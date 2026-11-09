@@ -1,0 +1,23 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Swarm Coordinator",
+  "description": "Portable 6-Gate Kanban pipeline, Gate 0 Up Next backlog queue, Gate 5 human review queue & digest, live continuous-improvement scorecard & human escape flywheel, dynamic quota pools, cross-model review controls, circuit-breaker controls, and showcase demo mode (v0.1.0)",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Swarm Coordinator",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Swarm Coordinator"
+      },
+      {
+        "path": "/dashboard",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Swarm Coordinator"
+      }
+    ]
+  }
+}

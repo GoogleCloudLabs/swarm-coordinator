@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "name": "swarm-coordinator",
+  "title": "Swarm Coordinator",
+  "displayName": "Swarm Coordinator",
+  "version": "0.1.0",
+  "description": "Portable 6-Gate multi-agent backlog coordinator, cross-family review pipeline, and live continuous-improvement scorecard sidecar.",
+  "category": "Multi-Agent Collaboration",
+  "license": "Apache-2.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Swarm Coordinator to inspect the 6-Gate pipeline and review queue",
+    "Coordinate the next unblocked wave of issues through the 6-Gate pipeline",
+    "Check swarm worker health, quota headroom, and scorecard trends"
+  ]
+}

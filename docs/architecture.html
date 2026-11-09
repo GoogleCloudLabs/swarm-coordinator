@@ -1,0 +1,486 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Swarm Coordinator Architecture &amp; 6-Gate Pipeline</title>
+  <style>
+    /* Self-contained offline layout and utility classes (zero external CDN requests) */
+    body {
+      margin: 0;
+      padding: 10px;
+      box-sizing: border-box;
+      background: transparent;
+      color: var(--app-foreground, var(--foreground, #e2e8f0));
+      font-family: var(--vscode-font-family, system-ui, -apple-system, sans-serif);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    h2 {
+      margin: 0;
+    }
+    button {
+      font-family: inherit;
+    }
+    .flex { display: flex; }
+    .flex-wrap { flex-wrap: wrap; }
+    .items-center { align-items: center; }
+    .items-baseline { align-items: baseline; }
+    .justify-between { justify-content: space-between; }
+    .gap-1 { gap: 4px; }
+    .gap-2 { gap: 8px; }
+    .mb-2\.5 { margin-bottom: 10px; }
+    .w-full { width: 100%; }
+    .hidden { display: none; }
+    .select-none { user-select: none; }
+    .px-2 { padding-left: 8px; padding-right: 8px; }
+    .py-0\.5 { padding-top: 2px; padding-bottom: 2px; }
+    .rounded { border-radius: 4px; }
+    .rounded-md { border-radius: 6px; }
+    .border { border: 1px solid var(--app-border, var(--border, #334155)); }
+    .shadow-sm { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+    .font-medium { font-weight: 500; }
+    .font-semibold { font-weight: 600; }
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .text-xs { font-size: 12px; line-height: 16px; }
+    .text-sm { font-size: 14px; line-height: 20px; }
+    .leading-tight { line-height: 1.25; }
+    .leading-snug { line-height: 1.375; }
+    .hover\:opacity-80:hover { opacity: 0.8; }
+    @media (min-width: 640px) {
+      .sm\:text-base { font-size: 16px; line-height: 24px; }
+    }
+    @media (min-width: 768px) {
+      .md\:inline { display: inline; }
+    }
+    .outer-card {
+      padding: 14px 16px;
+      border-radius: 12px;
+      box-sizing: border-box;
+      background: var(--app-card, var(--card, #0f172a));
+      border: 1px solid var(--app-border, var(--border, #334155));
+    }
+    .detail-box {
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: var(--app-background, var(--background, #020617));
+      border: 1px solid var(--app-border, var(--border, #334155));
+    }
+    .pill-btn {
+      border: 1px solid var(--app-border, var(--border, #334155));
+      color: var(--app-muted-foreground, var(--muted-foreground, #94a3b8));
+      background: transparent;
+      cursor: pointer;
+    }
+    .pill-btn.active {
+      background: var(--app-muted, var(--accent, rgba(148, 163, 184, 0.18)));
+      color: var(--app-foreground, var(--foreground, #f8fafc));
+    }
+    .muted-copy {
+      color: var(--app-muted-foreground, var(--muted-foreground, #94a3b8));
+    }
+    .arch-node {
+      cursor: pointer;
+      transition: opacity 0.18s ease, filter 0.18s ease;
+    }
+    .arch-node:hover {
+      filter: brightness(1.1);
+    }
+    .arch-node.dimmed {
+      opacity: 0.2;
+    }
+    .arch-edge {
+      transition: opacity 0.18s ease;
+    }
+    .arch-edge.dimmed {
+      opacity: 0.14;
+    }
+    .arch-node.selected rect.node-box {
+      stroke-width: 2.6;
+    }
+    @keyframes flowDash {
+      to {
+        stroke-dashoffset: -20;
+      }
+    }
+    .flow-anim {
+      stroke-dasharray: 6 4;
+      animation: flowDash 1.1s linear infinite;
+    }
+  </style>
+</head>
+<body class="bg-transparent antialiased">
+  <div class="outer-card shadow-sm">
+    <!-- Compact Top Header & Filter Lenses -->
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+      <div class="flex items-baseline gap-2">
+        <h2 class="font-semibold text-sm sm:text-base leading-tight">
+          Swarm Coordinator Architecture &amp; 6-Gate Pipeline
+        </h2>
+        <span class="muted-copy text-xs hidden md:inline">
+          (click any box to inspect)
+        </span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1">
+        <button data-lens="all" class="lens-btn pill-btn active px-2 py-0.5 rounded-md text-xs font-medium">
+          All
+        </button>
+        <button data-lens="upgrades" class="lens-btn pill-btn px-2 py-0.5 rounded-md text-xs font-medium">
+          Factory Upgrades
+        </button>
+        <button data-lens="breakers" class="lens-btn pill-btn px-2 py-0.5 rounded-md text-xs font-medium">
+          Loop Caps
+        </button>
+        <button data-lens="fastmerge" class="lens-btn pill-btn px-2 py-0.5 rounded-md text-xs font-medium">
+          Fast Merge
+        </button>
+        <button data-lens="bestof" class="lens-btn pill-btn px-2 py-0.5 rounded-md text-xs font-medium">
+          Best-of-3
+        </button>
+        <button id="export-svg-btn" class="pill-btn px-2 py-0.5 rounded-md text-xs font-medium hover:opacity-80" title="Download standalone SVG graphic">
+          ↓ SVG
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Vector Architecture & Pipeline Graphic -->
+    <div class="w-full">
+      <svg
+        id="arch-svg"
+        viewBox="0 0 960 286"
+        style="width:100%; height:auto; display:block;"
+        class="select-none"
+        xmlns="http://www.w3.org/2000/svg"
+        role="img"
+        aria-label="Swarm Coordinator Architecture and 6-Gate Pipeline Diagram"
+      >
+        <defs>
+          <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b" />
+          </marker>
+          <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#3b82f6" />
+          </marker>
+          <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#06b6d4" />
+          </marker>
+          <marker id="arrow-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#8b5cf6" />
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#f59e0b" />
+          </marker>
+          <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#10b981" />
+          </marker>
+        </defs>
+
+        <!-- ==================== ROW 1: PORTABLE CONTROL PLANE ==================== -->
+        <g class="arch-edge" data-tags="all">
+          <line x1="230" y1="33" x2="250" y2="33" stroke="#3b82f6" stroke-width="1.8" marker-start="url(#arrow-blue)" marker-end="url(#arrow-blue)" />
+          <line x1="514" y1="33" x2="534" y2="33" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-slate)" />
+        </g>
+
+        <!-- Channel A (y=74): Coordinator Wave Dispatch -->
+        <g class="arch-edge" data-tags="all upgrades">
+          <path d="M 340 58 L 340 74 L 46 74 L 46 124" fill="none" stroke="#3b82f6" stroke-width="1.7" marker-end="url(#arrow-blue)" />
+          <text x="193" y="70" font-size="11.5" font-weight="600" fill="#3b82f6" text-anchor="middle">
+            Wave Dispatch + Spec Checklist
+          </text>
+        </g>
+
+        <!-- Channel B (y=91): Pre-Gate Best-of-3 Connector -->
+        <g class="arch-edge" data-tags="all bestof">
+          <path d="M 846 58 L 846 91 L 88 91 L 88 124" fill="none" stroke="#8b5cf6" stroke-width="1.8" class="flow-anim" marker-end="url(#arrow-violet)" />
+          <text x="615" y="86" font-size="11.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">
+            Optional Pre-Gate Fork: Winning Plan-of-3 or Chosen UI Variant
+          </text>
+        </g>
+
+        <!-- Channel C (y=111): Docs / Config Fast-Track Bypass (Gate 1 -> Gate 3) -->
+        <g class="arch-edge" data-tags="all upgrades">
+          <path d="M 126 126 L 126 111 L 358 111 L 358 124" fill="none" stroke="#06b6d4" stroke-width="1.7" stroke-dasharray="5 3" marker-end="url(#arrow-cyan)" />
+          <text x="242" y="107" font-size="11" font-weight="600" fill="#06b6d4" text-anchor="middle">
+            Docs / Config Fast-Track (skips Gate 2)
+          </text>
+        </g>
+
+        <!-- Node 1: Operator + Sidecar v2 (x=10..226, w=216) -->
+        <g class="arch-node" data-id="ops-ui" data-tags="all upgrades breakers fastmerge bestof">
+          <rect class="node-box" x="10" y="8" width="216" height="50" rx="9" fill="rgba(59,130,246,0.12)" stroke="#3b82f6" stroke-width="1.6" />
+          <text x="22" y="28" font-size="12.5" font-weight="700" fill="currentColor">You + Coordinator UI</text>
+          <text x="22" y="45" font-size="11.5" fill="#64748b">Pipeline · Scorecard · Demo Mode</text>
+        </g>
+
+        <!-- Node 2: Coordinator + Project Config (x=254..512, w=258) -->
+        <g class="arch-node selected" data-id="coordinator" data-tags="all upgrades breakers">
+          <rect class="node-box" x="254" y="8" width="258" height="50" rx="9" fill="rgba(16,185,129,0.12)" stroke="#10b981" stroke-width="1.8" />
+          <text x="266" y="28" font-size="12.5" font-weight="700" fill="currentColor">Coordinator + Project Config</text>
+          <text x="266" y="45" font-size="11.5" fill="#64748b">File Locks · Tier-Safe Pools · Pitfalls</text>
+        </g>
+
+        <!-- Node 3: Standing Daemons (x=538..720, w=182) -->
+        <g class="arch-node" data-id="daemons" data-tags="all fastmerge">
+          <rect class="node-box" x="538" y="8" width="182" height="50" rx="9" fill="rgba(100,116,139,0.13)" stroke="#64748b" stroke-width="1.5" />
+          <text x="550" y="28" font-size="12.5" font-weight="700" fill="currentColor">Standing Daemons</text>
+          <text x="550" y="45" font-size="11.5" fill="#64748b">PR Manager · Stall Monitor</text>
+        </g>
+
+        <!-- Node 4: Pre-Gate Best-of-3 (x=742..950, w=208) -->
+        <g class="arch-node" data-id="best-of-3" data-tags="all bestof">
+          <rect class="node-box" x="742" y="8" width="208" height="50" rx="9" fill="rgba(139,92,246,0.14)" stroke="#8b5cf6" stroke-width="1.7" />
+          <text x="754" y="28" font-size="12.5" font-weight="700" fill="currentColor">Pre-Gate Best-of-3</text>
+          <text x="754" y="45" font-size="11.5" fill="#8b5cf6">Plan-of-3 · UI Variants</text>
+        </g>
+
+        <!-- ==================== ROW 2: 6-GATE PIPELINE (y=126..204) ==================== -->
+        <g class="arch-edge" data-tags="all">
+          <line x1="148" y1="165" x2="168" y2="165" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+          <line x1="308" y1="165" x2="328" y2="165" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+          <line x1="468" y1="165" x2="488" y2="165" stroke="#64748b" stroke-width="1.8" marker-end="url(#arrow-slate)" />
+          <line x1="628" y1="165" x2="648" y2="165" stroke="#10b981" stroke-width="1.9" marker-end="url(#arrow-emerald)" />
+        </g>
+        <g class="arch-edge" data-tags="all fastmerge upgrades">
+          <line x1="788" y1="165" x2="808" y2="165" stroke="#10b981" stroke-width="2.1" class="flow-anim" marker-end="url(#arrow-emerald)" />
+        </g>
+
+        <!-- Gate 1 (x=10..148, w=138) -->
+        <g class="arch-node" data-id="gate-1" data-tags="all upgrades bestof">
+          <rect class="node-box" x="10" y="126" width="138" height="78" rx="9" fill="rgba(59,130,246,0.12)" stroke="#3b82f6" stroke-width="1.6" />
+          <text x="20" y="145" font-size="11.5" font-weight="700" fill="#3b82f6">GATE 1 · SPEC</text>
+          <text x="20" y="162" font-size="12.5" font-weight="600" fill="currentColor">Spec &amp; File Locks</text>
+          <text x="20" y="178" font-size="11.5" fill="#64748b">Isolated worktree</text>
+          <text x="20" y="194" font-size="11.5" fill="#10b981">0 file overlaps</text>
+        </g>
+
+        <!-- Gate 2 (x=170..308, w=138) -->
+        <g class="arch-node" data-id="gate-2" data-tags="all upgrades breakers">
+          <rect class="node-box" x="170" y="126" width="138" height="78" rx="9" fill="rgba(245,158,11,0.12)" stroke="#f59e0b" stroke-width="1.6" />
+          <text x="180" y="145" font-size="11.5" font-weight="700" fill="#f59e0b">GATE 2 · RED</text>
+          <text x="180" y="162" font-size="12.5" font-weight="600" fill="currentColor">Blind Test Audit</text>
+          <text x="180" y="178" font-size="11.5" fill="#64748b">Checks spec items</text>
+          <text x="180" y="194" font-size="11.5" fill="#f59e0b">Max 2 rounds</text>
+        </g>
+
+        <!-- Gate 3 (x=330..468, w=138) -->
+        <g class="arch-node" data-id="gate-3" data-tags="all upgrades">
+          <rect class="node-box" x="330" y="126" width="138" height="78" rx="9" fill="rgba(6,182,212,0.12)" stroke="#06b6d4" stroke-width="1.6" />
+          <text x="340" y="145" font-size="11.5" font-weight="700" fill="#06b6d4">GATE 3 · GREEN</text>
+          <text x="340" y="162" font-size="12.5" font-weight="600" fill="currentColor">Code &amp; Drift Check</text>
+          <text x="340" y="178" font-size="11.5" fill="#64748b">Lint + test suite</text>
+          <text x="340" y="194" font-size="11.5" fill="#06b6d4">0 file / test drift</text>
+        </g>
+
+        <!-- Gate 4 (x=490..628, w=138) -->
+        <g class="arch-node" data-id="gate-4" data-tags="all upgrades breakers">
+          <rect class="node-box" x="490" y="126" width="138" height="78" rx="9" fill="rgba(139,92,246,0.14)" stroke="#8b5cf6" stroke-width="1.7" />
+          <text x="500" y="145" font-size="11.5" font-weight="700" fill="#8b5cf6">GATE 4 · ADV REV</text>
+          <text x="500" y="162" font-size="12.5" font-weight="600" fill="currentColor">Cross-Family Audit</text>
+          <text x="500" y="178" font-size="11.5" fill="#64748b">Tags root cause</text>
+          <text x="500" y="194" font-size="11.5" fill="#f59e0b">Max 3 rds · Nits out</text>
+        </g>
+
+        <!-- Gate 5 (x=650..788, w=138) -->
+        <g class="arch-node" data-id="gate-5" data-tags="all upgrades breakers fastmerge">
+          <rect class="node-box" x="650" y="126" width="138" height="78" rx="9" fill="rgba(16,185,129,0.13)" stroke="#10b981" stroke-width="1.7" />
+          <text x="660" y="145" font-size="11.5" font-weight="700" fill="#10b981">GATE 5 · READY</text>
+          <text x="660" y="162" font-size="12.5" font-weight="600" fill="currentColor">Settle &amp; Queue</text>
+          <text x="660" y="178" font-size="11.5" fill="#64748b">Holds · PR Digest</text>
+          <text x="660" y="194" font-size="11.5" fill="#10b981">Saves pitfalls</text>
+        </g>
+
+        <!-- Gate 6 (x=810..950, w=140) -->
+        <g class="arch-node" data-id="gate-6" data-tags="all upgrades fastmerge">
+          <rect class="node-box" x="810" y="126" width="140" height="78" rx="9" fill="rgba(16,185,129,0.18)" stroke="#10b981" stroke-width="2" />
+          <text x="820" y="145" font-size="11.5" font-weight="700" fill="#10b981">GATE 6 · MERGE</text>
+          <text x="820" y="162" font-size="12.5" font-weight="600" fill="currentColor">Merge &amp; 24h Age</text>
+          <text x="820" y="178" font-size="11.5" fill="#10b981">Leaf → Shared files</text>
+          <text x="820" y="194" font-size="11.5" fill="#64748b">Archive + Scorecard</text>
+        </g>
+
+        <!-- ==================== INTER-ROW TELEMETRY & BOUNCE ARCS ==================== -->
+        <!-- Bounce Return Arrow from Gate 5 (x=688) back to Gate 4 (x=559) -->
+        <g class="arch-edge" data-tags="all breakers">
+          <path d="M 688 204 L 688 216 L 559 216 L 559 206" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-amber)" />
+        </g>
+
+        <!-- Ledger Telemetry Feed from Gate 6 (x=880) straight down into Scorecard Card -->
+        <g class="arch-edge" data-tags="all upgrades">
+          <line x1="880" y1="204" x2="880" y2="225" stroke="#06b6d4" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-cyan)" />
+        </g>
+
+        <!-- ==================== ROW 3: THREE NON-OVERLAPPING CALLOUT CARDS (y=227..277) ==================== -->
+        <!-- Card 1 (x=10..312, w=302): Leaf-First Fast-Merge Guard -->
+        <g class="arch-node" data-id="fast-path-rules" data-tags="all fastmerge">
+          <rect class="node-box" x="10" y="227" width="302" height="50" rx="8" fill="rgba(16,185,129,0.11)" stroke="#10b981" stroke-width="1.5" />
+          <text x="20" y="247" font-size="12" font-weight="700" fill="#10b981">⚡ Leaf-First Fast-Merge Guard</text>
+          <text x="20" y="265" font-size="11.2" fill="#64748b">Disjoint PRs skip trial merge · Main syncs keep LGTM</text>
+        </g>
+
+        <!-- Card 2 (x=328..632, w=304): Bounce & Loop Circuit Breaker -->
+        <g class="arch-node" data-id="bounce-breaker" data-tags="all breakers">
+          <rect class="node-box" x="328" y="227" width="304" height="50" rx="8" fill="rgba(245,158,11,0.11)" stroke="#f59e0b" stroke-width="1.5" />
+          <text x="338" y="247" font-size="12" font-weight="700" fill="#f59e0b">↺ Bounce &amp; Loop Circuit Breaker</text>
+          <text x="338" y="265" font-size="11.2" fill="#64748b">Delta-only re-review · Round caps → Referee</text>
+        </g>
+
+        <!-- Card 3 (x=648..950, w=302): Outcome Ledger & Scorecard -->
+        <g class="arch-node" data-id="scorecard-ledger" data-tags="all upgrades">
+          <rect class="node-box" x="648" y="227" width="302" height="50" rx="8" fill="rgba(6,182,212,0.12)" stroke="#06b6d4" stroke-width="1.6" />
+          <text x="658" y="247" font-size="12" font-weight="700" fill="#06b6d4">📊 Outcome Ledger &amp; Scorecard</text>
+          <text x="658" y="265" font-size="11.2" fill="#64748b">Tracks root causes, cycle time &amp; human escape rate</text>
+        </g>
+      </svg>
+    </div>
+
+    <!-- Interactive Detail Bar (updates on click; fixed compact height so embed never clips) -->
+    <div id="detail-panel" class="detail-box">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span id="detail-title" class="text-xs font-semibold"></span>
+        <span id="detail-meta" class="text-xs font-mono px-2 py-0.5 rounded border muted-copy"></span>
+      </div>
+      <p id="detail-body" style="margin:4px 0 0;" class="text-xs muted-copy leading-snug"></p>
+    </div>
+  </div>
+
+  <script>
+    const DETAILS = {
+      'ops-ui': {
+        title: 'You + Swarm Coordinator Sidecar (Inlined X-Sidecar-Token UI)',
+        meta: 'AuxPane & Sidebar · Compact Quota Bar · Cross-Model Toggle',
+        body: 'Inlines CSS and JS for token-protected Antigravity webviews, rendering a compact expandable quota bar, Cross-Model ON/OFF override, Gate 0 Up Next strip, clickable external and file:// ticket links, Scorecard, and auto-hiding Demo Mode.'
+      },
+      'coordinator': {
+        title: 'Coordinator + Layered Project Config (coordinator.json + .local.json)',
+        meta: 'GitHub / Local Markdown / Command Backlogs · Tier-Safe Routing',
+        body: 'Pulls tickets via coord_cli.py across GitHub Issues, local Markdown specs, or external tracker CLIs, overlays gitignored coordinator.local.json settings, locks in-flight files, and maps Language Server catalog models against live quota.'
+      },
+      'daemons': {
+        title: 'Standing Daemons: PR Manager & Stall Monitor',
+        meta: 'Configurable Settle · Dry-Run & Auto-Merge Holds',
+        body: 'Stall Monitor catches stuck workers without spending frontier quota. PR Manager enforces configurable settle_seconds (300s default, 0s when disabled), respects dry_run and auto_merge holds, handles solo-repo READY_TO_MERGE, and batch-drains PRs.'
+      },
+      'best-of-3': {
+        title: 'Optional Pre-Gate Best-of-3 Workflows',
+        meta: 'High-Headroom Pool · Complex Specs & UI Only',
+        body: 'Used selectively before coding starts: either a read-only Plan-of-3 that compares three independent design approaches with a blind judge, or three throwaway UI prototypes so you can pick a layout first.'
+      },
+      'gate-1': {
+        title: 'Gate 1 — Requirement Checklist & Wave File Locks',
+        meta: 'Isolated Git Worktree · Fast-Track Eligible',
+        body: 'Turns any GitHub, local Markdown, or external CLI ticket into numbered AC1..ACk items and locks exact assigned files so parallel workers never collide. Pure documentation or metadata edits skip Gate 2 only.'
+      },
+      'gate-2': {
+        title: 'Gate 2 — Failing Behavioral Tests & Blind Test Audit',
+        meta: 'Cross-Family Test Reviewer · Max 2 Rounds',
+        body: 'The developer writes failing tests first. An independent test reviewer (spawned on an opposite model family when cross_family_review is active) checks 1-for-1 AC1..ACk assertions blind without the developer pitch.'
+      },
+      'gate-3': {
+        title: 'Gate 3 — Implementation, verify-gate & Draft PR / Local Branch',
+        meta: 'Lint + Tests + File & Test-Deletion Check',
+        body: 'Runs gate_command inside the isolated worktree, blocks unassigned file drift, locked-file collisions, or unapproved test deletions, and opens a quiet Draft PR (github_pr) or verified branch commit (local_branch).'
+      },
+      'gate-4': {
+        title: 'Gate 4 — Cross-Family Adversarial Review (swarm / spawn-reviewer)',
+        meta: 'Opposite Vendor Family + Toolbar Override · Max 3 Rounds',
+        body: 'Routes adv-rev onto an opposite vendor family via swarm or agentapi spawn-reviewer (>=15% quota floor, with a live Cross-Model ON/OFF toolbar override) to audit diff and PR claims, tagging 5-bucket ORIGIN root causes.'
+      },
+      'gate-5': {
+        title: 'Gate 5 — Configurable Settle, Safety Holds & Human Review Queue',
+        meta: 'settle_seconds (300s or 0s) · Solo-Repo & Hold Aware',
+        body: 'Flips PRs Ready (or merges/holds local_branch), waits for settle_seconds, honors DRY_RUN_HOLD and READY_FOR_MANUAL_MERGE, transitions unguarded solo-repo PRs to READY_TO_MERGE, and sorts human reviews leaf-first.'
+      },
+      'gate-6': {
+        title: 'Gate 6 — Leaf-First Merge, 24h Retention & archive.jsonl',
+        meta: 'Prunes Worktrees · Ages >24h Cards · Backfills Ledger',
+        body: 'Drains approved leaf PRs before shared contracts, marks local tickets done, prunes merged worktrees, ages >24h cards off active columns into runtime/archive.jsonl (keeping them out of Gate 0), and preserves full Scorecard history.'
+      },
+      'fast-path-rules': {
+        title: 'Leaf-First Fast-Merge & Conflict Guard (Branch-Rule Aware)',
+        meta: 'Skips Redundant Re-Runs · Solo-Repo Ready',
+        body: 'Disjoint leaf PRs merge ahead of shared contract files, skipping trial merges when needs_trial_merge_gate is false, preserving LGTM across pure main merges, and supporting solo-maintainer repos with empty default_reviewers.'
+      },
+      'bounce-breaker': {
+        title: 'Bounce Recovery & Anti-Whack-a-Mole Circuit Breaker',
+        meta: 'Caps: 2 Test · 3 Draft Review · 2 Post-Ready Bounces',
+        body: 'Fixes after Ready get a focused delta re-review before returning to Gate 5. Hitting any round limit (or a contradictory review request) stops worker back-and-forth so the Coordinator settles it once.'
+      },
+      'scorecard-ledger': {
+        title: 'Outcome Ledger, archive.jsonl & Human Escape Flywheel',
+        meta: 'All Time & Last 20 · Cross-Family Pairing Matrix',
+        body: 'Combines LedgerStore snapshots with compacted archive.jsonl records and human_escapes.jsonl to track cycle times, devFamily x advFamily clean rates, 5-bucket bounce origins, and pitfall graduation candidates.'
+      }
+    };
+
+    const nodes = Array.from(document.querySelectorAll('.arch-node'));
+    const edges = Array.from(document.querySelectorAll('.arch-edge'));
+    const lensBtns = Array.from(document.querySelectorAll('.lens-btn'));
+    const titleEl = document.getElementById('detail-title');
+    const metaEl = document.getElementById('detail-meta');
+    const bodyEl = document.getElementById('detail-body');
+
+    function selectNode(id) {
+      const info = DETAILS[id] || DETAILS['coordinator'];
+      nodes.forEach((n) => n.classList.toggle('selected', n.dataset.id === id));
+      titleEl.textContent = info.title;
+      metaEl.textContent = info.meta;
+      bodyEl.textContent = info.body;
+    }
+
+    nodes.forEach((n) => {
+      n.addEventListener('click', () => selectNode(n.dataset.id));
+    });
+
+    lensBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lens = btn.dataset.lens;
+        lensBtns.forEach((b) => b.classList.toggle('active', b === btn));
+        nodes.forEach((n) => {
+          const tags = (n.dataset.tags || '').split(/\s+/);
+          n.classList.toggle('dimmed', lens !== 'all' && !tags.includes(lens));
+        });
+        edges.forEach((e) => {
+          const tags = (e.dataset.tags || '').split(/\s+/);
+          e.classList.toggle('dimmed', lens !== 'all' && !tags.includes(lens));
+        });
+        if (lens === 'upgrades') selectNode('scorecard-ledger');
+        else if (lens === 'bestof') selectNode('best-of-3');
+        else if (lens === 'breakers') selectNode('bounce-breaker');
+        else if (lens === 'fastmerge') selectNode('fast-path-rules');
+        else selectNode('coordinator');
+      });
+    });
+
+    document.getElementById('export-svg-btn').addEventListener('click', () => {
+      const svg = document.getElementById('arch-svg').cloneNode(true);
+      svg.setAttribute('style', 'background:#0f172a; color:#f8fafc; font-family:system-ui,-apple-system,sans-serif;');
+      const blob = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'swarm-coordinator-architecture.svg';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    selectNode('coordinator');
+  </script>
+</body>
+</html>

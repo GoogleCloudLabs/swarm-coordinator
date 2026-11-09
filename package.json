@@ -1,0 +1,18 @@
+{
+  "name": "swarm-coordinator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Portable 6-Gate multi-agent backlog coordinator and live pipeline sidecar.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/GoogleCloudLabs/swarm-coordinator",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GoogleCloudLabs/swarm-coordinator.git"
+  },
+  "scripts": {
+    "test": "node --test tests/node/*.test.mjs",
+    "hygiene": "python3 scripts/oss_hygiene.py",
+    "check": "./scripts/check.sh"
+  }
+}

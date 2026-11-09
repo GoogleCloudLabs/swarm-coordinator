@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+.coverage
+coverage.xml
+
+# Node
+node_modules/
+
+# OS & Editors
+.DS_Store
+*.swp
+*~
+
+# Local runtime, handoff notes & scratch
+.local/
+.agents/coordinator/coordinator.local.json
+.agents/coordinator/runtime/
+scratch/

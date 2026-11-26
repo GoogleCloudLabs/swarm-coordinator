@@ -480,7 +480,7 @@ Nothing that comes from a message, a transcript, a ticket or a request is read a
 - **Bot pull requests.** A bot's pull request can be approved without a person only when the bot is in `bot_logins`, the change touches only allowed manifest or lock files, and it was checked in a separate checkout.
 - **No shell strings.** The tool and the board call `git`, `gh`, `agentapi` and `python3` with a list of arguments and a time limit. No command line is built by joining strings.
 - **No outside requests.** Neither the board page nor `docs/architecture.html` loads anything from another site.
-- **The hygiene check.** `scripts/oss_hygiene.py` runs in the commit hook, in `./scripts/check.sh` and in CI. It checks the license text, the contributor and disclaimer notices, the license header on source files, that no binary file is present other than doc screenshots, and that no private address, short link, email, code name or token has leaked.
+- **The hygiene check.** `scripts/oss_hygiene.py` runs in the commit and push hooks, in `./scripts/check.sh` and in CI. It checks the license text, the contributor and disclaimer notices, the license header on source files, that no binary file is present other than doc screenshots, and that no private address, short link, email, code name or token has leaked.
 - **Screenshots.** A doc screenshot is a PNG placed directly in `docs/images/`, at most 1,000,000 bytes, holding picture data only. A PNG with text, camera data, a chunk of an unknown kind, or anything after the end of the image is refused.
 
 ## 9. Tests

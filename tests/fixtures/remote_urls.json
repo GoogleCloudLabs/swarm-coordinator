@@ -1,0 +1,30 @@
+{
+  "_comment": "Git remote addresses and the host, owner and name each must parse to. Both the CLI (Python) and the board (JavaScript) are tested against this one list.",
+  "cases": [
+    {"url": "https://github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://github.com/acme-org/widget-api", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://github.com/acme-org/widget-api/", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "http://git.example.com/acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://git.example.com/acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://git.example.com:8443/acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://someone:not-a-real-secret@github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://not-a-real-secret@github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "ssh://git@github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "ssh://git@git.example.com:2222/acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "ssh://deploy@git.example.com/acme-org/widget-api", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "git@github.com:acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "git@github.com:acme-org/widget-api", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "deploy@git.example.com:acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "git.example.com:acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "git+https://github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "git+ssh://git@github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "git://github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "acme-org/widget-api", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "  https://github.com/acme-org/widget-api.git\n", "host": "github.com", "owner": "acme-org", "name": "widget-api"},
+    {"url": "https://www.github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api", "www": true},
+    {"url": "https://WWW.github.com/acme-org/widget-api", "host": "github.com", "owner": "acme-org", "name": "widget-api", "www": true},
+    {"url": "git@www.github.com:acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api", "www": true},
+    {"url": "ssh://git@www.git.example.com:2222/acme-org/widget-api.git", "host": "git.example.com", "owner": "acme-org", "name": "widget-api", "www": true},
+    {"url": "https://someone:not-a-real-secret@www.github.com/acme-org/widget-api.git", "host": "github.com", "owner": "acme-org", "name": "widget-api", "www": true}
+  ]
+}

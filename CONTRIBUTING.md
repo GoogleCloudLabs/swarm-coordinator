@@ -23,4 +23,5 @@ After your signed CLA is on file, maintainers can check and merge your pull requ
   ./scripts/check.sh
   ```
 * Make sure new source files include the Apache 2.0 header (`python3 scripts/oss_hygiene.py`).
+* Take screenshots for the docs from the board's demo mode only, so that no real project data gets into an image.
 * Open a pull request explaining what changed (include how you tested it).

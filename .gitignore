@@ -20,6 +20,12 @@ node_modules/
 
 # Local runtime, handoff notes & scratch
 .local/
-.agents/coordinator/coordinator.local.json
-.agents/coordinator/runtime/
+# This repo's own coordinator config and runtime state, kept locally when the plugin is
+# pointed at itself. It is not part of the release.
+.agents/
 scratch/
+
+# Release tarballs built by scripts/build_tarball.py, and the commit stamp that only a
+# tarball may hold.
+dist/
+BUILD_COMMIT

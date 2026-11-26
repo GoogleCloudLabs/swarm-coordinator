@@ -7,7 +7,7 @@ Keep each bullet grounded in an area prefix (`[area:<name>]`) and state what to 
 ## Architecture and Contracts
 - `[area:contracts]` When adding configuration keys or schema fields, update starter templates and contract tests in the same commit rather than leaving defaults implicit.
 
-## Testing and Falsifiability
+## Testing and Assertions
 - `[area:tests]` Assert observable outputs at public entrypoints rather than mocking internal helper methods or recomputing the implementation formula inside the test.
 - `[area:tests]` Use synthetic low-entropy test credentials (`0000000000000001` or `test-token-placeholder`) so secret scanners never trip on test fixtures.
 

@@ -22,19 +22,47 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'self-hosted' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Detect preinstalled runtimes
+        id: runtime
+        run: |
+          for nvm_bin in "$HOME"/.nvm/versions/node/v*/bin; do
+            if [ -d "$nvm_bin" ]; then
+              echo "$nvm_bin" >> "$GITHUB_PATH"
+              export PATH="$nvm_bin:$PATH"
+            fi
+          done
+          if python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then
+            echo "has_python=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_python=false" >> "$GITHUB_OUTPUT"
+          fi
+          if node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null; then
+            echo "has_node=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_node=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: github.server_url == 'https://github.com' || steps.runtime.outputs.has_python != 'true'
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
+        if: github.server_url == 'https://github.com' || steps.runtime.outputs.has_node != 'true'
         with:
           node-version: "22"
       - name: Run OSS hygiene gate
         run: python3 scripts/oss_hygiene.py
+      - name: List the files in the checkout before the tests
+        run: python3 scripts/checkout_guard.py snapshot --root "$PWD" --out "$RUNNER_TEMP/checkout-before.json"
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests/python -p 'test_*.py' -v
       - name: Run Node syntax and unit tests
@@ -42,4 +70,8 @@ jobs:
           node --check sidecars/board/main.mjs
           node --check sidecars/board/demo_fixtures.mjs
           node --check sidecars/board/app.js
-          node --test tests/node/*.test.mjs
+          TZ=UTC node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
+          TZ=America/Los_Angeles node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
+          TZ=Asia/Tokyo node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
+      - name: Check that the tests left the checkout unchanged
+        run: python3 scripts/checkout_guard.py compare --root "$PWD" --against "$RUNNER_TEMP/checkout-before.json"

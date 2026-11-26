@@ -140,15 +140,18 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 swarm-coordinator/
 ├── plugin.json                # Antigravity plugin manifest (v0.5.4)
 ├── CHANGELOG.md               # What changed in each release
+├── .github/                   # Issue forms, pull request template and workflows
 ├── assets/logo.svg            # Plugin icon
 ├── docs/PRD.md                # Product Requirements Document
 ├── docs/TDD.md                # Technical Design Document & schemas
 ├── docs/architecture.html     # Offline interactive 6-Gate pipeline diagram
+├── docs/triage.md             # How maintainers label and sort issues
 ├── docs/images/               # Screenshots of the board in demo mode
 ├── scripts/oss_hygiene.py     # License header and leak verification gate
 ├── scripts/check.sh           # One-command offline test runner
 ├── scripts/checkout_guard.py  # Fails the run when a test writes into the checkout
 ├── scripts/build_tarball.py   # Builds the release tarball and stamps its commit id
+├── scripts/pr_issue_check.py  # Fails a pull request that links no ready issue
 ├── sidecars/board/            # Node.js ESM inlined Kanban + Scorecard sidecar
 ├── skills/coordinator/        # 6-Gate coordinator skill + role briefs + CLI
 └── tests/                     # Python + Node.js unit suites

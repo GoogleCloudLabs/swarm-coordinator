@@ -18,13 +18,31 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
+# Keep the checkout clean: no bytecode folders are left behind by the test run.
+export PYTHONDONTWRITEBYTECODE=1
+
+# List every file in the checkout now, files that git ignores included. The same listing
+# is taken again after the suites: a test must write to a temporary folder only.
+GUARD_SNAPSHOT="$(mktemp)"
+trap 'rm -f "${GUARD_SNAPSHOT}"' EXIT
+python3 scripts/checkout_guard.py snapshot --root "${REPO_ROOT}" --out "${GUARD_SNAPSHOT}"
+
 python3 scripts/oss_hygiene.py --root "${REPO_ROOT}"
 if command -v ruff >/dev/null 2>&1; then
   ruff format --no-cache --check skills/ scripts/ tests/
   ruff check --no-cache skills/ scripts/ tests/
 fi
 python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+# The board build has a fixed time limit that is checked on a developer's machine only: a
+# shared CI machine is too uneven for it. CI still checks how the build time grows.
+if [[ -z "${CI:-}" ]]; then
+  export COORD_LOCAL_TIMING=1
+fi
 node --check sidecars/board/main.mjs
 node --check sidecars/board/demo_fixtures.mjs
 node --check sidecars/board/app.js
-node --test tests/node/*.test.mjs
+TZ=UTC node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
+TZ=America/Los_Angeles node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
+TZ=Asia/Tokyo node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
+
+python3 scripts/checkout_guard.py compare --root "${REPO_ROOT}" --against "${GUARD_SNAPSHOT}"

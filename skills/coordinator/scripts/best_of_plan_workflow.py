@@ -26,7 +26,7 @@ Run via run_workflow:
 Uses read-only `workspace="inherit"` agents on a high-quota planning tier (never burning scarce
 implementation quota on 3 full builds), assigns 3 distinct architectural lenses, randomizes
 candidate order to eliminate position bias, and runs a blind Judge that picks a winner plus any
-high-value hybrid graft from the runners-up.
+high-value edge-case additions from the runners-up.
 """
 
 import json
@@ -65,9 +65,9 @@ hotspots_str = ", ".join(shared_contracts[:6]) if shared_contracts else "shared 
 
 LENSES = [
     (
-        "Deep-Module Minimalist",
-        "Optimize for Ousterhout deep-module simplicity: smallest public interface, "
-        "fewest touched files, zero leaky abstractions, and behavioral testing at a high seam.",
+        "Minimalist Module",
+        "Optimize for simple module boundaries: smallest public interface, "
+        "fewest touched files, zero leaky abstractions, and testing at public entrypoints.",
     ),
     (
         "Adversarial Security & Race Hardened",
@@ -75,8 +75,8 @@ LENSES = [
         f"elimination, and compliance with AGENTS.md and {pitfalls_ref}.",
     ),
     (
-        "Zero-Overlap Surgical Slice",
-        f"Optimize for surgical diff isolation that avoids every locked open-PR file and "
+        "Zero-Overlap Focused Slice",
+        f"Optimize for tight diff isolation that avoids every locked open-PR file and "
         f"shared-contract hotspot ({hotspots_str}), keeping existing callers untouched.",
     ),
 ]
@@ -184,11 +184,11 @@ judge_prompt = (
     f"issue #{issue_num} on {repo_slug}. Do NOT edit any files.\n"
     f"Verify factual codebase claims against the repository if candidates disagree, and score on:\n"
     f"1. Spec & ADR fidelity + numbered AC1..ACk completeness + repo invariants (40%)\n"
-    f"2. Deep-module simplicity & high-seam behavioral testability (30%)\n"
+    f"2. Module simplicity & public-interface behavioral testability (30%)\n"
     f"3. Zero file collision with locked open-PR files: {locked_files} (15%)\n"
     f"4. Race/security/edge-case resilience without over-engineering (15%)\n\n"
     f"{listing}\n\n"
-    f"Pick the winning candidate (1..3), graft any high-value edge-case check from the runners-up "
+    f"Pick the winning candidate (1..3), add any high-value edge-case check from the runners-up "
     f"(`hybrid_grafts_from_runners_up`), and produce `final_approved_plan_brief` ready to hand "
     f"straight to `dev-{issue_num}`."
 )

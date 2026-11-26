@@ -20,7 +20,10 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
+
+import _support  # noqa: F401  (keeps git off the network for every test)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "oss_hygiene.py"
@@ -97,6 +100,110 @@ class OssHygieneTests(unittest.TestCase):
             rules = {f.rule for f in oss_hygiene.scan_repository(root)}
             self.assertIn("modified-license", rules)
 
+    @staticmethod
+    def _png(*chunks: tuple[bytes, bytes], tail: bytes = b"") -> bytes:
+        """A PNG made of the given chunks, in order, with correct lengths and checksums."""
+        out = b"\x89PNG\r\n\x1a\n"
+        for kind, body in chunks:
+            out += len(body).to_bytes(4, "big") + kind + body
+            out += zlib.crc32(kind + body).to_bytes(4, "big")
+        return out + tail
+
+    _IHDR = (b"IHDR", b"\x00" * 13)
+    _IDAT = (b"IDAT", b"\x00" * 16)
+    _IEND = (b"IEND", b"")
+    # The smallest picture the check accepts: a header, some image data and the end mark.
+    _PNG_BYTES = _png.__func__(_IHDR, _IDAT, _IEND)
+
+    def _findings_with_file(self, rel: str, data: bytes) -> list:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_minimal_clean_repo(root)
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            return oss_hygiene.scan_repository(root)
+
+    def test_allows_a_png_in_the_docs_images_folder(self) -> None:
+        self.assertEqual(self._findings_with_file("docs/images/board.png", self._PNG_BYTES), [])
+
+    def test_a_png_outside_the_docs_images_folder_is_a_binary_artifact(self) -> None:
+        for rel in (
+            "board.png",
+            "docs/board.png",
+            "assets/images/board.png",
+            "docs/images/more/board.png",
+        ):
+            with self.subTest(rel=rel):
+                rules = {f.rule for f in self._findings_with_file(rel, self._PNG_BYTES)}
+                self.assertEqual(rules, {"binary-artifact"})
+
+    def test_other_binary_types_stay_blocked_in_the_docs_images_folder(self) -> None:
+        for name in ("board.jpg", "board.gif", "board.webp", "board.pdf"):
+            with self.subTest(name=name):
+                rules = {f.rule for f in self._findings_with_file(f"docs/images/{name}", b"x")}
+                self.assertEqual(rules, {"binary-artifact"})
+
+    def test_a_png_over_the_size_limit_is_reported(self) -> None:
+        limit = oss_hygiene.DOC_IMAGE_LIMIT_BYTES
+
+        def sized(total: int) -> bytes:
+            body = b"\x00" * (total - len(self._PNG_BYTES) + 16)
+            return self._png(self._IHDR, (b"IDAT", body), self._IEND)
+
+        self.assertEqual(len(sized(limit)), limit)
+        self.assertEqual(self._findings_with_file("docs/images/board.png", sized(limit)), [])
+        findings = self._findings_with_file("docs/images/board.png", sized(limit + 1))
+        self.assertEqual([f.rule for f in findings], ["image-too-large"])
+        self.assertEqual(findings[0].path, "docs/images/board.png")
+
+    def test_a_png_with_text_or_camera_data_is_refused(self) -> None:
+        for kind in (b"tEXt", b"zTXt", b"iTXt", b"eXIf"):
+            with self.subTest(kind=kind):
+                data = self._png(self._IHDR, (kind, b"Author\x00someone"), self._IDAT, self._IEND)
+                findings = self._findings_with_file("docs/images/board.png", data)
+                self.assertEqual([f.rule for f in findings], ["image-metadata"])
+                self.assertIn(kind.decode(), findings[0].detail)
+
+    def test_a_png_with_a_chunk_of_an_unknown_kind_is_refused(self) -> None:
+        for kind in (b"tIME", b"iCCP", b"prVt"):
+            with self.subTest(kind=kind):
+                data = self._png(self._IHDR, (kind, b"x"), self._IDAT, self._IEND)
+                rules = [f.rule for f in self._findings_with_file("docs/images/board.png", data)]
+                self.assertEqual(rules, ["image-metadata"])
+
+    def test_the_chunks_that_hold_the_picture_are_allowed(self) -> None:
+        extra = [(k, b"\x00") for k in (b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"sBIT")]
+        extra += [(b"bKGD", b"\x00"), (b"pHYs", b"\x00" * 9)]
+        data = self._png(self._IHDR, *extra, self._IDAT, self._IDAT, self._IEND)
+        self.assertEqual(self._findings_with_file("docs/images/board.png", data), [])
+
+    def test_data_after_the_end_of_the_image_is_refused(self) -> None:
+        data = self._png(self._IHDR, self._IDAT, self._IEND, tail=b"a private name")
+        rules = [f.rule for f in self._findings_with_file("docs/images/board.png", data)]
+        self.assertEqual(rules, ["image-metadata"])
+
+    def test_a_file_that_is_not_a_readable_png_is_refused(self) -> None:
+        whole = self._png(self._IHDR, self._IDAT, self._IEND)
+        cases = {
+            "not a png": b"GIF89a" + b"\x00" * 40,
+            "empty": b"",
+            "cut short": whole[:-6],
+            "no end mark": self._png(self._IHDR, self._IDAT),
+            "chunk longer than the file": whole[:8] + (10_000).to_bytes(4, "big") + whole[12:],
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                rules = [f.rule for f in self._findings_with_file("docs/images/board.png", data)]
+                self.assertEqual(rules, ["image-unreadable"])
+
+    def test_the_repository_screenshots_hold_only_picture_data(self) -> None:
+        images = sorted((REPO_ROOT / "docs" / "images").glob("*.png"))
+        self.assertTrue(images)
+        for image in images:
+            with self.subTest(image=image.name):
+                self.assertIsNone(oss_hygiene.png_problem(image.read_bytes()))
+
     def test_catches_internal_leaks_and_tokens(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -118,6 +225,88 @@ class OssHygieneTests(unittest.TestCase):
             self.assertIn("employee-email", rules)
             self.assertIn("internal-codename", rules)
             self.assertIn("credential-pattern", rules)
+
+    def _rules_for_line(self, line: str) -> set[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_minimal_clean_repo(root)
+            (root / "notes.md").write_text(line + "\n", encoding="utf-8")
+            return {f.rule for f in oss_hygiene.scan_repository(root)}
+
+    def test_codename_rule_is_case_insensitive(self) -> None:
+        for parts in (
+            ("a", "r", "g", "o", "n"),
+            ("c", "a", "r", "b", "o", "n"),
+            ("F", "A", "B", "L", "E"),
+            ("j", "e", "t", "s", "k", "i"),
+        ):
+            word = "".join(parts)
+            self.assertIn("internal-codename", self._rules_for_line(f"runs on {word} today"), word)
+
+    def test_catches_unreleased_model_names_and_versions(self) -> None:
+        gem = "".join(("g", "e", "m", "i", "n", "i"))
+        opus = "".join(("o", "p", "u", "s"))
+        sonnet = "".join(("S", "o", "n", "n", "e", "t"))
+        samples = (
+            "".join(("h", "y", "d", "r", "o", "g", "e", "n")) + "-l-tf-high",
+            "".join(("l", "a", "u", "n", "c", "h"))
+            + "-"
+            + "".join(("c", "a", "n", "d", "i", "d", "a", "t", "e")),
+            "".join(("L", "a", "u", "n", "c", "h"))
+            + " "
+            + "".join(("C", "a", "n", "d", "i", "d", "a", "t", "e")),
+            f"{gem}-4",
+            f"{gem.capitalize()} 4 preview",
+            f"{gem}-3.8-flash",
+            f"claude-{opus}-5",
+            f"{sonnet} 5",
+        )
+        for sample in samples:
+            self.assertIn("unreleased-model", self._rules_for_line(f"model: {sample}"), sample)
+        # Released public model names stay allowed.
+        for allowed in (
+            f"{gem}-2.5-pro",
+            f"claude-{opus}-4-6",
+            f"claude-{sonnet.lower()}-4-6",
+            "gpt-4o",
+        ):
+            self.assertEqual(self._rules_for_line(f"model: {allowed}"), set(), allowed)
+
+    def test_catches_internal_tooling_and_hosts(self) -> None:
+        samples = (
+            ("c", "l", "o", "u", "d", "t", "o", "p"),
+            ("g", "M", "a", "c"),
+            ("G", "H", "O", "P"),
+            ("o", "s", "p", "o", "-", "i", "n", "t", "e", "r", "n", "a", "l"),
+            ("B", "u", "g", "a", "n", "i", "z", "e", "r"),
+            ("C", "r", "i", "t", "i", "q", "u", "e"),
+            ("C", "i", "t", "C"),
+            ("s", "k", "i", "l", "l", "e", "v", "a", "l"),
+            ("T", "a", "s", "k", "F", "l", "o", "w"),
+            ("s", "e", "c", "-", "f", "e", "s", "t", "i", "v", "a", "l"),
+        )
+        for parts in samples:
+            word = "".join(parts)
+            self.assertIn("internal-tooling", self._rules_for_line(f"tracked in {word} here"), word)
+        # Short tool names only match as whole words.
+        self.assertEqual(self._rules_for_line("an explicitcase and a logmachine"), set())
+
+    def test_review_tool_name_does_not_block_the_english_word(self) -> None:
+        word = "".join(("c", "r", "i", "t", "i", "q", "u", "e"))
+        # Lowercase prose is ordinary English and stays allowed.
+        for allowed in (
+            f"reviewers {word} the plan before work starts",
+            f"a short {word} of the design",
+            f"self-{word}s and {word}d drafts",
+        ):
+            self.assertEqual(self._rules_for_line(allowed), set(), allowed)
+        # The capitalized tool name and host-style references are still caught.
+        for leak in (
+            f"mailed for review in {word.capitalize()} today",
+            f"open {word}.example-host to see the change",
+            f"see {word.upper()[0] + word[1:]}: change 12345",
+        ):
+            self.assertIn("internal-tooling", self._rules_for_line(leak), leak)
 
     def test_allows_js_word_boundary_regex_literals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -6,6 +6,10 @@
   "delivery_mode": "github_pr",
   "base_branch": "main",
   "gate_command": null,
+  "gate_timeout_seconds": 900,
+  "scoped_gates": {},
+  "path_gates": {},
+  "max_parallel_gates": null,
   "project_id": null,
   "owner_login": null,
   "default_reviewers": [],
@@ -17,6 +21,7 @@
   "min_cross_family_quota_pct": 15,
   "merged_retention_hours": 24,
   "worktree_root": null,
+  "worktree_prune_min_age_minutes": 30,
   "shared_contract_patterns": [
     "pyproject.toml",
     "uv.lock",

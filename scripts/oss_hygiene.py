@@ -49,6 +49,19 @@ BINARY_EXTENSIONS = {
     ".pdf",
 }
 
+# Screenshots for the docs are the one kind of binary file the repository keeps: PNG files
+# directly inside this folder, each no larger than the limit.
+DOC_IMAGE_DIR = "docs/images"
+DOC_IMAGE_SUFFIX = ".png"
+DOC_IMAGE_LIMIT_BYTES = 1_000_000
+# A picture cannot be searched for names the way text can, so the only parts of a PNG that
+# are let through are the ones that hold the picture itself: no text, no camera data, no
+# chunk of an unknown kind, and nothing after the end of the image.
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_ALLOWED_CHUNKS = frozenset(
+    {"IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "sBIT", "bKGD", "pHYs"}
+)
+
 REQUIRED_README_SNIPPETS = (
     "This is not an officially supported Google product",
     "not eligible for the Google Open Source Software Vulnerability Rewards Program",
@@ -138,7 +151,53 @@ LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
                     _join("m", "o", "d", "e", "l", "r", "e", "c"),
                 )
             )
-            + r")\b"
+            + r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "unreleased-model",
+        re.compile(
+            r"(?:"
+            + "|".join(
+                (
+                    _join("h", "y", "d", "r", "o", "g", "e", "n"),
+                    _join("l", "a", "u", "n", "c", "h")
+                    + r"[-_.\s]?"
+                    + _join("c", "a", "n", "d", "i", "d", "a", "t", "e"),
+                    _join("g", "e", "m", "i", "n", "i") + r"[-_.\s]?4\b",
+                    _join("g", "e", "m", "i", "n", "i") + r"[-_.\s]?3\.[5-9]\b",
+                    _join("o", "p", "u", "s") + r"[-_.\s]?5\b",
+                    _join("s", "o", "n", "n", "e", "t") + r"[-_.\s]?5\b",
+                )
+            )
+            + r")",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "internal-tooling",
+        re.compile(
+            r"(?:"
+            + "|".join(
+                (
+                    _join("c", "l", "o", "u", "d", "t", "o", "p"),
+                    r"\b" + _join("g", "m", "a", "c") + r"\b",
+                    r"\b" + _join("g", "h", "o", "p") + r"\b",
+                    _join("o", "s", "p", "o") + "-" + _join("i", "n", "t", "e", "r", "n", "a", "l"),
+                    _join("b", "u", "g", "a", "n", "i", "z", "e", "r"),
+                    # The review tool is matched only as a capitalized name or as part of a
+                    # host name, so the ordinary lowercase English word stays allowed.
+                    r"(?-i:\b" + _join("C", "r", "i", "t", "i", "q", "u", "e") + r"\b)",
+                    r"\b" + _join("c", "r", "i", "t", "i", "q", "u", "e") + r"\.[a-z0-9-]+\b",
+                    r"\b" + _join("c", "i", "t", "c") + r"\b",
+                    _join("s", "k", "i", "l", "l", "e", "v", "a", "l"),
+                    _join("t", "a", "s", "k", "f", "l", "o", "w"),
+                    _join("s", "e", "c") + "-" + _join("f", "e", "s", "t", "i", "v", "a", "l"),
+                )
+            )
+            + r")",
+            re.IGNORECASE,
         ),
     ),
     (
@@ -201,6 +260,32 @@ def list_repo_files(root: Path) -> list[Path]:
     return sorted(results)
 
 
+def png_problem(data: bytes) -> tuple[str, str] | None:
+    """Return (rule, detail) when a PNG holds more than a picture, or cannot be read."""
+    if not data.startswith(PNG_SIGNATURE):
+        return ("image-unreadable", "The file is not a PNG image.")
+    pos = len(PNG_SIGNATURE)
+    while True:
+        if pos + 12 > len(data):
+            return ("image-unreadable", "The PNG ends before its end-of-image chunk.")
+        length = int.from_bytes(data[pos : pos + 4], "big")
+        kind = data[pos + 4 : pos + 8].decode("latin-1")
+        pos += 12 + length
+        if pos > len(data):
+            return ("image-unreadable", f"The PNG chunk {kind!r} runs past the end of the file.")
+        if kind not in PNG_ALLOWED_CHUNKS:
+            return (
+                "image-metadata",
+                f"The PNG holds a {kind!r} chunk. Text, camera data and unknown chunks are not "
+                "allowed in a screenshot; save it again without them.",
+            )
+        if kind == "IEND":
+            break
+    if pos != len(data):
+        return ("image-metadata", "The PNG holds data after the end of the image.")
+    return None
+
+
 def has_apache_header(text: str) -> bool:
     head = "\n".join(text.splitlines()[:25])
     return (
@@ -208,6 +293,27 @@ def has_apache_header(text: str) -> bool:
         and "Licensed under the Apache License, Version 2.0" in head
         and "http://www.apache.org/licenses/LICENSE-2.0" in head
     )
+
+
+# Some hosts load only this many bytes of a skill file's body, and say nothing about the
+# rest. The same limit is kept for the reference files a skill links to.
+SKILL_BODY_LIMIT_BYTES = 24_000
+_FRONT_MATTER_RE = re.compile(r"\A---\n.*?\n---\n", re.DOTALL)
+
+
+def skill_body_bytes(text: str) -> int:
+    """The size of a skill file's body in bytes: the text after the front matter."""
+    return len(_FRONT_MATTER_RE.sub("", text, count=1).encode("utf-8"))
+
+
+def is_skill_or_reference_file(rel: str) -> bool:
+    """A `SKILL.md`, or a Markdown file anywhere under a skill's `references` folder."""
+    parts = Path(rel).parts
+    if not parts or parts[0] != "skills":
+        return False
+    if parts[-1] == "SKILL.md":
+        return True
+    return "references" in parts[1:-1] and parts[-1].endswith(".md")
 
 
 def scan_repository(root: Path) -> list[Finding]:
@@ -271,14 +377,34 @@ def scan_repository(root: Path) -> list[Finding]:
         rel = file_path.relative_to(root).as_posix()
         suffix = file_path.suffix.lower()
         if suffix in BINARY_EXTENSIONS:
-            findings.append(
-                Finding(
-                    rel,
-                    1,
-                    "binary-artifact",
-                    "Binary files should not be committed; prefer SVG/text.",
-                )
+            is_doc_image = (
+                suffix == DOC_IMAGE_SUFFIX
+                and file_path.parent.relative_to(root).as_posix() == DOC_IMAGE_DIR
             )
+            if not is_doc_image:
+                findings.append(
+                    Finding(
+                        rel,
+                        1,
+                        "binary-artifact",
+                        "Binary files should not be committed; prefer SVG/text. "
+                        f"Only PNG screenshots directly inside {DOC_IMAGE_DIR}/ are allowed.",
+                    )
+                )
+            elif file_path.stat().st_size > DOC_IMAGE_LIMIT_BYTES:
+                findings.append(
+                    Finding(
+                        rel,
+                        1,
+                        "image-too-large",
+                        f"Image is {file_path.stat().st_size} bytes; the limit is "
+                        f"{DOC_IMAGE_LIMIT_BYTES}.",
+                    )
+                )
+            else:
+                problem = png_problem(file_path.read_bytes())
+                if problem is not None:
+                    findings.append(Finding(rel, 1, problem[0], problem[1]))
             continue
 
         try:
@@ -296,6 +422,19 @@ def scan_repository(root: Path) -> list[Finding]:
                     "Source/config file is missing the Google LLC Apache 2.0 header.",
                 )
             )
+
+        if is_skill_or_reference_file(rel):
+            size = skill_body_bytes(text)
+            if size > SKILL_BODY_LIMIT_BYTES:
+                findings.append(
+                    Finding(
+                        rel,
+                        1,
+                        "skill-body-too-large",
+                        f"The body is {size} bytes; hosts load only the first "
+                        f"{SKILL_BODY_LIMIT_BYTES}. Move detail into a reference file.",
+                    )
+                )
 
         for idx, line in enumerate(text.splitlines(), start=1):
             for rule_name, pattern in LEAK_RULES:

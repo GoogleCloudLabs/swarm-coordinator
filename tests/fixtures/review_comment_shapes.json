@@ -1,0 +1,1966 @@
+{
+ "_comment": "Made-up review comment shapes and how each must be read. `expect` is LGTM, CHANGES_NEEDED, UNCLEAR or NOT_A_REVIEW; for LGTM, `commit` is the commit the approval names, or null when it names none. `threads` lists comments oldest first and says whether the head commit ends up approved. No text here comes from a real pull request.",
+ "head": "abc1234000000000000000000000000000000000",
+ "loop_ruling_title": "### Adversarial Review — LOOP_RESOLVED (`<head_sha[:7]>`) — LGTM",
+ "marker_line": "<!-- adv-rev head:<head_sha> -->",
+ "first_line_verdict": "Verdict: LGTM (ADV_REVIEW_CLEAN) @ <head_sha[:7]>",
+ "shapes": [
+  {
+   "group": "documented",
+   "name": "title approval",
+   "body": "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nAll good.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "documented",
+   "name": "approval on a line of its own",
+   "body": "### Adversarial Review (adv-rev-41)\nCommit: `abc1234`\nLGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "documented",
+   "name": "verdict line approval",
+   "body": "### Gate 4 Adversarial Review\n- Verdict: LGTM\n- Head SHA: `abc1234`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "documented",
+   "name": "bold verdict label",
+   "body": "### Adversarial Review — Round 3 (abc1234)\n**Verdict:** `LGTM`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "documented",
+   "name": "title rejection",
+   "body": "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "documented",
+   "name": "verdict line rejection",
+   "body": "### Adversarial Review — Round 1 (abc1234)\nVerdict: CHANGES_NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "documented",
+   "name": "blocking issues section",
+   "body": "### Adversarial Review — Round 1 (abc1234)\n**Blocking Issues**\n- B1: the retry path drops the last item.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "documented",
+   "name": "not LGTM yet",
+   "body": "### Adversarial Review — Round 1 (abc1234)\nVerdict: not LGTM yet",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "documented",
+   "name": "heading with notes only",
+   "body": "### Adversarial Review — Round 1 (abc1234)\nNotes follow.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "documented",
+   "name": "approval word in passing",
+   "body": "A plain comment that says LGTM in passing.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "documented",
+   "name": "approval with no commit named",
+   "body": "### Adversarial Review — Round 2 — LGTM",
+   "expect": "LGTM",
+   "commit": null
+  },
+  {
+   "group": "quotes and code",
+   "name": "quoted approval",
+   "body": "> ### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nThanks, will merge once CI is green.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "quotes and code",
+   "name": "approval inside a code block",
+   "body": "```\n### Adversarial Review — Round 1 (`abc1234`) — LGTM\n```\nThat is the format to use.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "quotes and code",
+   "name": "quoted approval under a real heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n> Verdict: LGTM\n\nStill reading the retry path.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "approval endings",
+   "name": "nit count in the bracket",
+   "body": "### Adversarial Review (`abc1234`) — LGTM (2 nits logged)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "approval endings",
+   "name": "condition in the bracket",
+   "body": "### Adversarial Review (`abc1234`) — LGTM (once the null check is added)",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "approval endings",
+   "name": "on a commit",
+   "body": "### Adversarial Review — Round 2 — LGTM on `abc1234`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "approval endings",
+   "name": "round n of m in the bracket",
+   "body": "### Adversarial Review — LGTM (Round 2/3) on `abc1234`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "approval endings",
+   "name": "round and commit in one bracket",
+   "body": "### Adversarial Review — LGTM (Round 3/3, `abc1234`)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "approval endings",
+   "name": "round bracket with a condition",
+   "body": "### Adversarial Review (`abc1234`) — LGTM (round 2/3, once fixed)",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "approval endings",
+   "name": "condition on the verdict line",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: LGTM when CI is green",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "approval endings",
+   "name": "question mark",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: LGTM?",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marks",
+   "name": "tick beside the word",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — ✅ LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marks",
+   "name": "struck-out approval",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: ~~LGTM~~",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marks",
+   "name": "unticked box",
+   "body": "### Adversarial Review (`abc1234`)\n- [ ] LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marks",
+   "name": "cross before the word",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: ❌ LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "title words",
+   "name": "refusal before the verdict",
+   "body": "### Adversarial Review (`abc1234`) — cannot give — LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "title words",
+   "name": "waiting before the verdict",
+   "body": "### Adversarial Review (`abc1234`) — awaiting fixes — LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "title words",
+   "name": "post-ready bounce re-review",
+   "body": "### Adversarial Review: Post-Ready Bounce Re-Review 1 (`abc1234`): LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "title words",
+   "name": "not ready before the verdict",
+   "body": "### Adversarial Review (`abc1234`) — not ready — LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "title words",
+   "name": "clean is not the approval word",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — CLEAN",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "headings",
+   "name": "words before the review name",
+   "body": "## Delta Adversarial Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "headings",
+   "name": "rejection under an unfamiliar lead-in",
+   "body": "### Cross-family adversarial review of PR #12 (abc1234) — Changes Needed",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "headings",
+   "name": "reply heading that does not reject",
+   "body": "### Response to Adversarial Review — Round 1\nAll items fixed in def5678. LGTM expected.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "headings",
+   "name": "reply heading that rejects",
+   "body": "### Response to Adversarial Review — Round 1\nVerdict: CHANGES_NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "headings",
+   "name": "another kind of review",
+   "body": "### Test Review — Round 1 (abc1234) — LGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "headings",
+   "name": "fix round heading",
+   "body": "### Fix Round 2 (abc1234)\n- B1: fixed",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "headings",
+   "name": "plain first line may reject",
+   "body": "Adversarial Review — Round 1 (abc1234) — Changes Needed\n- B1",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "headings",
+   "name": "plain first line never approves",
+   "body": "Adversarial Review — Round 1 (abc1234) — LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "headings",
+   "name": "bold title approves",
+   "body": "**Adversarial Review — Round 2 (`abc1234`) — LGTM**",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "several reviews in one comment",
+   "name": "later round rejects",
+   "body": "### Adversarial Review — Round 1 (`def5678`) — LGTM\n\n### Adversarial Review — Round 2 (`abc1234`) — Changes Needed\n- B1",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "several reviews in one comment",
+   "name": "sub-heading under an approval",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n\n### Adversarial Review Notes\n- checked the retry path",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "which commit",
+   "name": "labelled commit line",
+   "body": "### Adversarial Review — Round 2 — LGTM\nCommit: `abc1234`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "which commit",
+   "name": "commit only in a prose range",
+   "body": "### Adversarial Review — Round 2 — LGTM\nReviewed the range def5678..abc1234.",
+   "expect": "LGTM",
+   "commit": null
+  },
+  {
+   "group": "words inside the review name",
+   "name": "one word inside, verdict line rejects",
+   "body": "### Adversarial Security Review (Reviewer 2 of 2)\n\n**Verdict: CHANGES NEEDED**\n- B1: the token is logged.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "words before and one inside",
+   "body": "## Independent adversarial security review #1\n\nVerdict: CHANGES_NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "one word inside, title rejects",
+   "body": "### Adversarial Security Review — Round 1 (`abc1234`) — Changes Needed",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "three words inside",
+   "body": "### Adversarial Design And Code Review (`abc1234`)\n**Blocking Issues**\n- B1: the lock is never released.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "one word inside, title approves",
+   "body": "### Adversarial Security Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "one word inside, notes only",
+   "body": "### Adversarial Security Review (`abc1234`)\nNotes follow.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "refusal inside the name",
+   "body": "### Adversarial cannot pass review (`abc1234`) — LGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "refusal inside the name, title rejects",
+   "body": "### Adversarial cannot pass review (`abc1234`) — Changes Needed",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "words inside the review name",
+   "name": "four words inside is not the review name",
+   "body": "### Adversarial input and load test review (abc1234) — LGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "bold verdict line rejects",
+   "body": "**Verdict: CHANGES NEEDED** — head abc1234\n\nB1: the retry path drops the last item.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "plain verdict line rejects",
+   "body": "Verdict: Changes Requested\n- the retry path drops the last item",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "verdict line below a preamble",
+   "body": "Read the diff twice and ran the suite.\n\n- Verdict: REQUEST CHANGES",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "quoted verdict line",
+   "body": "> **Verdict: CHANGES NEEDED**\n\nFixed in def5678.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "verdict line inside a code block",
+   "body": "```\nVerdict: CHANGES NEEDED\n```\nThat was the earlier text.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "verdict line says no changes needed",
+   "body": "Verdict: no changes needed, thanks.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "verdict line that names the commit after other words",
+   "body": "**Verdict: LGTM** — head abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "verdict line with no commit",
+   "body": "Verdict: LGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line with no review heading",
+   "name": "the word verdict in a sentence",
+   "body": "The verdict last round was that changes were needed; see the fix commit.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "event word with no review heading",
+   "name": "reviewer hand-off line",
+   "body": "@dev-12 ADV_REVIEW_CHANGES_NEEDED on PR #12 Round 1 (abc1234) ORIGIN=CODE_BUG — see PR comment for B1..B2",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "event word with no review heading",
+   "name": "recorded event",
+   "body": "Recorded ADV_CHANGES_NEEDED for round 2; two blocking items remain.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "event word with no review heading",
+   "name": "quoted event word",
+   "body": "> @dev-12 ADV_REVIEW_CHANGES_NEEDED on PR #12 Round 1 (def5678)\n\nFixed in abc1234.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "event word with no review heading",
+   "name": "event word inside a code block",
+   "body": "```\nADV_CHANGES_NEEDED\n```\nThat is the event name.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "event word with no review heading",
+   "name": "event word in a review title",
+   "body": "### Adversarial Review — Round 1 (`abc1234`) — ADV_CHANGES_NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "bold, event word in the bracket, at a commit",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "event word alone, at-sign and a commit",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "event word alone, on a commit",
+   "body": "Verdict: ADV_REVIEW_CLEAN on `abc1234`\n\nAll checks verified.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "event word first, approval word in the bracket",
+   "body": "**Verdict:** ADV_REVIEW_CLEAN (LGTM) (abc1234)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "approval word with no event word, at-sign and a commit",
+   "body": "Verdict: LGTM @ abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "approval word with no event word, commit in the bracket",
+   "body": "Verdict: LGTM (abc1234)",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "approval word with no event word, on a commit",
+   "body": "Verdict: LGTM on `abc1234`\n\nAll checks verified.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "no commit on that line",
+   "body": "Verdict: LGTM (ADV_REVIEW_CLEAN)\nCommit: abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "not the first line",
+   "body": "Read the diff twice.\n\nVerdict: LGTM (ADV_REVIEW_CLEAN) @ abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a condition after the approval word",
+   "body": "Verdict: LGTM from my side once CI passes",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a condition and a commit",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234 once CI passes",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "event word only in a sentence on that line",
+   "body": "Verdict: LGTM @ abc1234, ADV_REVIEW_CLEAN to follow",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "event word negated",
+   "body": "Verdict: LGTM (not ADV_REVIEW_CLEAN) @ abc1234",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "quoted",
+   "body": "> Verdict: ADV_REVIEW_CLEAN @ abc1234\n\nThanks.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "final verdict label",
+   "body": "**Final Verdict: ADV_REVIEW_CLEAN** @ abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "blocking issues below it",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234\n**Blocking Issues**\n- B1: the retry path drops the last item.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a second verdict line that rejects",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234\nVerdict: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a rejecting final verdict line below it",
+   "body": "Verdict: LGTM (ADV_REVIEW_CLEAN) (abc1234)\nFinal Verdict: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "the rejection event word below it",
+   "body": "Verdict: LGTM (ADV_REVIEW_CLEAN) (abc1234)\nRecorded ADV_CHANGES_NEEDED for round 2.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a bold rejecting review line below it",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234\n**Adversarial Security Review — CHANGES NEEDED (abc1234)**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a plain rejecting review line below it",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234\nAdversarial Re-Review of abc1234: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "a sentence below it that mentions fixed changes",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234\nThe changes requested in round 1 are all fixed.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "the whole line is inline code",
+   "body": "`Verdict: ADV_REVIEW_CLEAN (abc1234)`",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "another role's verdict, event word and all",
+   "body": "Verdict: LGTM (ADV_REVIEW_CLEAN) (abc1234)\n@coordinator @dev-12 TESTS_APPROVED",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "at a commit on a review title",
+   "body": "### Adversarial Review — Round 2 — LGTM @ abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict line that opens a comment",
+   "name": "at a commit on a verdict line under a review title",
+   "body": "### Adversarial Review — Round 2\nVerdict: LGTM at `abc1234`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "round and a commit range in a bracket",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 (Round 2, delta def5678..abc1234)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "round and the head commit after a dash",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — Round 2, head abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "round after a comma",
+   "body": "Verdict: ADV_REVIEW_CLEAN @ abc1234, round 2 of 3",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "the range starts at the other commit",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at def5678 (Round 2, delta abc1234..def5678)",
+   "expect": "LGTM",
+   "commit": "def5678"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "head names the commit after a dash",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** — Round 2, head abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "commit names the commit after a dash",
+   "body": "Verdict: ADV_REVIEW_CLEAN — Round 2, commit `abc1234`",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "head names the commit, then a word",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** — Round 2, head abc1234 pending",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "a round and no commit at all",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** — Round 2",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "a range before the head commit",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** — Round 2, delta def5678..abc1234, head abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "a condition after the commit",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 once CI passes",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "an open item in the bracket",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 (Round 2, B1 still open)",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "not final after a dash",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — not final",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "pending fixes after a dash",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — pending fixes",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "a question mark in the tail",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — Round 2?",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "words with no bracket, dash or comma",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 Round 2",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "a count of open items in the bracket",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 (2 P0s)",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "item names after a dash",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — B1, B2",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "plain words that ask for something first",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — re-run the gate first",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "plain words that ask for another review",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — re-review the final commit",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "no event word before the commit",
+   "body": "Verdict: LGTM at abc1234 — Round 2",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "tail after the commit on a verdict line with no heading",
+   "name": "a rejecting verdict line below the tail",
+   "body": "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 — Round 2\nVerdict: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "nine body lines, then an approving verdict line",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "twelve body lines, then an approving verdict line",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n- checked item 9\n- checked item 10\n- checked item 11\n**Verdict:** LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "nine body lines, then a bare approval word",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nLGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "twelve body lines, then a bare approval word",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n- checked item 9\n- checked item 10\n- checked item 11\nLGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "a bare approval word in the middle of a long body",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nLGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late rejecting verdict line",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nVerdict: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late blocking issues section",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n**Blocking Issues**\n- B1: the retry path drops the last item.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late blocking issues: none",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nBlocking Issues: none",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late blocking issues heading with none under it",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n### Blocking Issues\n_None_",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late blocking issues heading over a sentence that is not the word none",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n### Blocking Issues\nNo issues found.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "rejecting plain first line over an approving sub-heading",
+   "body": "Adversarial Review: CHANGES NEEDED (abc1234)\n#### Adversarial Review notes\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nLGTM (abc1234)",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late blocking issues heading over a missing test",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n### Blocking Issues\nNo tests cover the retry path.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, blocking issues heading over a sentence that opens with no issues",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n### Blocking Issues\nNo issues with the tests, but the parser still reads markers in quoted text.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, blocking issues heading over none fixed",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n### Blocking Issues\nNone were fixed.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, a none line with an issue listed under it",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n### Blocking Issues\nNo new issues.\n1. The token leak from round 1 is still there.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "rejecting reply heading over an approving sub-heading",
+   "body": "### Response to Adversarial Review — CHANGES NEEDED (abc1234)\n#### Adversarial Review notes\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nLGTM (abc1234)",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "prose in the first lines asks for changes, late approving verdict line",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\nChanges needed before merge; details below.\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nExpected after the fix:\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late verdict line that says neither",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nVerdict: see the notes above",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "late verdict line with a condition",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\nVerdict: LGTM once CI is green",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "verdict below the first eight lines",
+   "name": "approving title, late recap of an earlier round's fixed issues",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n**Round 1 blocking issues, all fixed**\n- B1: fixed in abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blockers heading above a closing verdict",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Blockers\n- B1: the retry path drops the last item.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blocking heading above a closing verdict",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Blocking\n- B1: the retry path drops the last item.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blocker heading above a closing verdict",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Blocker\n- B1: the retry path drops the last item.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blocking findings heading above a closing verdict",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Blocking findings\n- B1: the retry path drops the last item.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blocking items heading above a closing verdict",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n## Blocking items\n- B1: the retry path drops the last item.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "bold blocking label with text",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n**Blocking:** the token is written to the debug log.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "bold blockers label above a list",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n**Blockers**\n- B1: the retry path drops the last item.\nVerdict: LGTM",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "non-blocking heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Non-blocking\n- a naming nit\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "bold non-blocking label",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n**Non-blocking:** a naming nit\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blocking heading that says none",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Blocking: none\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "blockers heading over none",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Blockers\nNone.\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "a sentence that starts with blocking",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\nBlocking 1 is fixed.\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "blocker sections under other names",
+   "name": "inline item label",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- B1 (blocking): fixed in abc1234\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "spec review heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\nNotes on the retry path.\n## Spec review\nVerdict: LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "standards review heading with a bracket",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\nNotes on the retry path.\n## Standards review (round 2)\nVerdict: LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "security audit heading over a bare approval word",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\nNotes on the retry path.\n### Security audit\nLGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "a bare approval word just above another review's heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n**Tests**\nLGTM\n### Security review\n1. The token is logged; this must be fixed before merge.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "the review's own verified sub-heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### Verified\n- the retry path\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "the review's own notes sub-heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n## Notes\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "a heading that mentions a review only in a bracket",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n### 2. Legacy target kinds (review 12345)\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "approving title above another review's heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n## Spec review\nAll acceptance checks are met.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "verdict under another review's heading",
+   "name": "rejecting verdict under another review's heading",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n## Spec review\nVerdict: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "spec review",
+   "body": "Verdict: LGTM (abc1234)\n\nSpec review: every acceptance check is met.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "standards review",
+   "body": "Verdict: LGTM @ abc1234\n\nStandards review: follows the repo conventions.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "security review",
+   "body": "**Verdict: LGTM** at abc1234\n\nSecurity review: no secrets in logs.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "pre-merge gate note",
+   "body": "Verdict: LGTM (abc1234)\n\nPre-merge trial gate passed. Merging.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "developer self-check",
+   "body": "Verdict: LGTM @ abc1234\n\nSelf-review by dev-12: all items addressed.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "a person's comment",
+   "body": "Verdict: LGTM at abc1234\n\nThanks, this looks right to me.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "verdict line from another kind of comment",
+   "name": "code-review bot comment",
+   "body": "**Verdict:** LGTM @ abc1234\n\nAutomated code review found no issues.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "clean event word",
+   "name": "at the end of the title",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — ADV_REVIEW_CLEAN",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "clean event word",
+   "name": "on a verdict line",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\nVerdict: ADV_REVIEW_CLEAN",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "clean event word",
+   "name": "on a line of its own",
+   "body": "### Adversarial Review — Round 2 (`abc1234`)\n\nADV_REVIEW_CLEAN",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "clean event word",
+   "name": "in the bracket after the approval word",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: LGTM (ADV_REVIEW_CLEAN)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "clean event word",
+   "name": "title and verdict line agree",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n\nVerdict: ADV_REVIEW_CLEAN",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "clean event word",
+   "name": "status line in a list",
+   "body": "- Adversarial review passed Round 2 (`ADV_REVIEW_CLEAN` by `adv-rev-12`).",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "clean event word",
+   "name": "status sentence about the reviewer",
+   "body": "Adversarial reviewer passed Round 2 (`ADV_REVIEW_CLEAN` on `abc1234`).",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "clean event word",
+   "name": "status line with round first",
+   "body": "- Round 1 adversarial review clean (ADV_REVIEW_CLEAN on abc1234 by adv-rev-12)",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "clean event word",
+   "name": "hand-off line to the coordinator",
+   "body": "@coordinator ADV_REVIEW_CLEAN PR #12 head=abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "clean event word",
+   "name": "event word alone with no review heading",
+   "body": "ADV_REVIEW_CLEAN on abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "clean event word",
+   "name": "negated on the verdict line",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: not ADV_REVIEW_CLEAN yet",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "clean event word",
+   "name": "in prose under a review heading",
+   "body": "### Adversarial Review (`abc1234`)\nThe ADV_REVIEW_CLEAN transition was recorded for the last round.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "clean event word",
+   "name": "bare clean on the verdict line",
+   "body": "### Adversarial Review (`abc1234`)\nVerdict: Clean",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "loop ruling",
+   "name": "after the approval word",
+   "body": "### Adversarial Review — Round 3 (`abc1234`) — LGTM / LOOP_RESOLVED",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "loop ruling",
+   "name": "before the approval word",
+   "body": "### Adversarial Review — LOOP_RESOLVED — LGTM (abc1234)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "loop ruling",
+   "name": "in the bracket after the approval word",
+   "body": "### Adversarial Review — Round 3 (`abc1234`) — LGTM (LOOP_RESOLVED)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "loop ruling",
+   "name": "alone in the title",
+   "body": "### Adversarial Review — Round 3 (`abc1234`) — LOOP_RESOLVED",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "loop ruling",
+   "name": "with no review heading",
+   "body": "LOOP_RESOLVED on PR #12 (abc1234); advancing.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "marker line",
+   "name": "names the commit for a title that names none",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — Round 2 — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marker line",
+   "name": "agrees with the title",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marker line",
+   "name": "full id in the marker, short id in the title",
+   "body": "<!-- adv-rev head:abc1234000000000000000000000000000000000 -->\n### Adversarial Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marker line",
+   "name": "names a different commit than the title",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — Round 2 (`def5678`) — LGTM",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker line",
+   "name": "opens a review with a verdict line",
+   "body": "<!-- adv-rev head:abc1234 -->\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marker line",
+   "name": "opens a review that rejects",
+   "body": "<!-- adv-rev head:abc1234 -->\nVerdict: CHANGES NEEDED\n- B1: the retry path drops the last item.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "marker line",
+   "name": "opens a review with no verdict",
+   "body": "<!-- adv-rev head:abc1234 -->\nLooks fine to me overall.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker line",
+   "name": "verdict line names a different commit",
+   "body": "<!-- adv-rev head:abc1234 -->\nVerdict: LGTM on def5678",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker line",
+   "name": "quoted marker",
+   "body": "> <!-- adv-rev head:abc1234 -->\n> Verdict: LGTM\n\nThanks.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "marker line",
+   "name": "marker with too short an id",
+   "body": "<!-- adv-rev head:abc -->\nVerdict: LGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "status notes",
+   "name": "bold label in a status list",
+   "body": "Status for #12:\n**Gate 2:** passed\n**Adversarial Review:** ADV_REVIEW_CLEAN (abc1234)\n**CI:** green",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "status notes",
+   "name": "status heading with the event word below",
+   "body": "### Adversarial Review status\n`ADV_REVIEW_CLEAN` on `abc1234`",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "status notes",
+   "name": "event word under a preamble",
+   "body": "Results below.\n\n### Adversarial Review — Round 2 (`abc1234`) — ADV_REVIEW_CLEAN",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "status notes",
+   "name": "approval word under a preamble",
+   "body": "Results below.\n\n### Adversarial Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "status notes",
+   "name": "event word agrees with a title lower down",
+   "body": "Results below.\n\n### Adversarial Review — Round 2 (`abc1234`) — LGTM\nVerdict: ADV_REVIEW_CLEAN",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "status notes",
+   "name": "heading that says it is not a review",
+   "body": "### Not an Adversarial Review — LGTM (abc1234)",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "labelled commit differs from the marker",
+   "body": "<!-- adv-rev head:abc1234 -->\nVerdict: LGTM\nCommit: def5678",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "two labelled commits, one differs",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — LGTM\nReviewed commit: def5678\nHead SHA: abc1234",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "labelled commit agrees with the marker",
+   "body": "<!-- adv-rev head:abc1234 -->\nVerdict: LGTM\nCommit: abc1234",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "title names a range that ends at the marker's commit",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review (delta def5678..abc1234) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "table row names another commit",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — LGTM\n| Commit | def5678 |",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "labelled commit far below differs",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n- checked item 9\nCommit: def5678",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "marker and labelled commit",
+   "name": "marker over a reply heading",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Response to Adversarial Review\nAll four findings are fixed.\nLGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "prefix joined to the review word",
+   "body": "### Adversarial Re-Review — Round 2: CHANGES NEEDED (abc1234)",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "prefix joined to the review word, approval",
+   "body": "### Adversarial Re-Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "bold title with a word inside the name",
+   "body": "**Adversarial Security Review — CHANGES NEEDED (abc1234)**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "plain first line with a word inside the name",
+   "body": "Adversarial Security Review: CHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "bold title with a word inside the name cannot approve",
+   "body": "**Adversarial Security Review — LGTM (abc1234)**",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "sentence that starts like the review name",
+   "body": "Adversarial input is now covered by review tests.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "ampersand inside the name",
+   "body": "### Adversarial Security & Privacy Review — CHANGES NEEDED (abc1234)",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "verdict heading with the value on the next line",
+   "body": "## Verdict\nCHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "bold verdict label with the value on the next line",
+   "body": "**Verdict:**\nCHANGES NEEDED",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "verdict heading with an approval on the next line",
+   "body": "## Verdict\nLGTM on abc1234",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "final verdict line",
+   "body": "**Final Verdict: CHANGES NEEDED**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "rejected on a verdict line",
+   "body": "**Verdict: REJECTED** — head abc1234",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "not approved on a verdict line",
+   "body": "Verdict: not approved",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "not rejected on a verdict line",
+   "body": "Verdict: not rejected, see the notes.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "rejected in a review title",
+   "body": "### Adversarial Review — Round 1 (`abc1234`) — Rejected",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "rejection words that open a sentence under an approving title",
+   "body": "### Adversarial Review — Round 2 (`abc1234`) — LGTM\nChanges requested in round 1 are all fixed.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "bold first line with words before the name",
+   "body": "**Cross-Family Adversarial Review — CHANGES NEEDED**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "needs changes on a verdict line",
+   "body": "**Verdict: NEEDS CHANGES**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "more rejection shapes",
+   "name": "negated clean event on a verdict line",
+   "body": "**Verdict: NOT ADV_REVIEW_CLEAN**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "approving sub-heading under a rejecting title",
+   "body": "### Adversarial Review — Round 2 — CHANGES NEEDED (abc1234)\n#### Adversarial Security Review\nLGTM (abc1234)\n#### Adversarial Concurrency Review\n1. race in the board refresh",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "approving plain sub-heading under a rejecting title",
+   "body": "### Adversarial Review — Round 2 — CHANGES NEEDED (abc1234)\n#### Adversarial Review: Security\nLGTM (abc1234)",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "word inside the name that is not plain, approval below",
+   "body": "### Adversarial Self-Review (abc1234)\nLGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "review heading below a heading that is not one",
+   "body": "### Adversarial Self-Review notes\nLooks fine to me.\n### Adversarial Review\nVerdict: LGTM (abc1234)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "sub-heading that mentions a rejected approach",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n#### Adversarial Review of the rejected approach\nIt is gone.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "summary sub-heading that approves, with a note on earlier changes",
+   "body": "## Cross-Family Adversarial Review (Round 2, second model)\n### Adversarial Review summary\nVerdict: LGTM (abc1234)\nChanges requested in round 1 are all fixed.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "verdict label followed by a sub-heading",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n## Verdict\n#### Adversarial Review notes\nnothing more",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "review heading below an unmarked first-line title",
+   "body": "Adversarial Review for PR 12\n### Adversarial Review\nVerdict: LGTM (abc1234)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "marker with a revision label",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — LGTM\nRevision: def5678",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "title approves with no commit, verdict line names it",
+   "body": "### Adversarial Review — Round 2 — ADV_REVIEW_CLEAN\n**Verdict:** LGTM (`abc1234`)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "loop word title with no commit, verdict line names it",
+   "body": "### Adversarial Review — Round 3 — LGTM / LOOP_RESOLVED\n**Verdict:** LGTM (`abc1234`)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "sub-heading about an earlier round under an approval",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n#### Adversarial Re-Review of Round 1 findings\nAll four are fixed.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "bold label inside an approving review",
+   "body": "### Adversarial Review — Round 2 (abc1234)\n**Adversarial Security Review:** no issues\nVerdict: LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "list of rounds under an approval",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n- Changes requested (Round 1)\n- LGTM (Round 2)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "changes label with nothing listed",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n**Changes Requested**\n(none)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "approving sub-heading under a bold rejection that is not the first line",
+   "body": "Round 2 result below.\n**Cross-Family Adversarial Review — CHANGES NEEDED**\n#### Adversarial Security Review\nLGTM (abc1234)",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "sub-heading whose prose says earlier changes are fixed",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n#### Adversarial Re-Review of Round 1 findings\nChanges requested in round 1 are all fixed.",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "plain sub-heading that asks for changes in prose",
+   "body": "### Adversarial Review — Round 2 — LGTM (abc1234)\n#### Adversarial Review follow-up\nChanges needed in the retry path before merge.",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "earlier round's approval listed below the verdict",
+   "body": "### Adversarial Review — Round 2 (abc1234)\nVerdict: LGTM\nPrevious round:\nLGTM on def5678",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "review heading below a reply heading",
+   "body": "### Response to Adversarial Review\nAll fixed.\n### Adversarial Review\nVerdict: LGTM (abc1234)",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "words before the name that sound like a rejection",
+   "body": "### Rejected-items recheck: Adversarial Review — Round 2 (`abc1234`) — LGTM",
+   "expect": "LGTM",
+   "commit": "abc1234"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "blocked on a verdict line",
+   "body": "**Verdict: BLOCKED**",
+   "expect": "CHANGES_NEEDED"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "marker over a first line that is not a review",
+   "body": "<!-- adv-rev head:abc1234 -->\nAdversarial Self-Review: all good\nLGTM",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "marker with a numbered commit line",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — LGTM\n1. Commit: def5678",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "sub-headings and several approving lines",
+   "name": "marker with a reviewed label",
+   "body": "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — LGTM\n**Reviewed:** def5678",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "still not approvals",
+   "name": "someone else approved",
+   "body": "The coordinator approved this.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "still not approvals",
+   "name": "approval of edits",
+   "body": "I approve the edits.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "still not approvals",
+   "name": "clean in a status sentence",
+   "body": "Status: adversarial review clean on abc1234.",
+   "expect": "NOT_A_REVIEW"
+  },
+  {
+   "group": "still not approvals",
+   "name": "someone else approved, under a review heading",
+   "body": "### Adversarial Review (`abc1234`)\nThe coordinator approved this.",
+   "expect": "UNCLEAR"
+  },
+  {
+   "group": "still not approvals",
+   "name": "clean in prose under a review heading",
+   "body": "### Adversarial Review (`abc1234`)\nRound 2: adversarial review clean on abc1234.",
+   "expect": "UNCLEAR"
+  }
+ ],
+ "threads": [
+  {
+   "name": "approval alone",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks."
+   ],
+   "approved": true
+  },
+  {
+   "name": "approval, then a rejection with words inside the review name",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "### Adversarial Security Review (Reviewer 2 of 2)\n\n**Verdict: CHANGES NEEDED**\n- B1: the token is logged."
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then a verdict line with no review heading",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "**Verdict: CHANGES NEEDED** — head abc1234\n\nB1: the retry path drops the last item."
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then the reviewer hand-off event",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "@dev-12 ADV_REVIEW_CHANGES_NEEDED on PR #12 Round 2 (abc1234) ORIGIN=CODE_BUG — see PR comment for B1"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then the recorded event",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "Recorded ADV_CHANGES_NEEDED for round 2; one blocking item remains."
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then a quoted rejection",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "> **Verdict: CHANGES NEEDED** — head def5678\n\nThat was the earlier round; nothing new."
+   ],
+   "approved": true
+  },
+  {
+   "name": "rejection, then a second-round approval that says the first-round items are fixed",
+   "comments": [
+    "@dev-12 ADV_REVIEW_CHANGES_NEEDED on PR #12 Round 1 (def5678) ORIGIN=CODE_BUG — see PR comment for B1",
+    "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n\nThe round 1 ADV_CHANGES_NEEDED items are fixed on `abc1234`."
+   ],
+   "approved": true
+  },
+  {
+   "name": "approval by the clean event word",
+   "comments": [
+    "### Adversarial Review — Round 2 (`abc1234`) — ADV_REVIEW_CLEAN"
+   ],
+   "approved": true
+  },
+  {
+   "name": "status lines only",
+   "comments": [
+    "- Adversarial review passed Round 2 (`ADV_REVIEW_CLEAN` by `adv-rev-12`).",
+    "@coordinator ADV_REVIEW_CLEAN PR #12 head=abc1234"
+   ],
+   "approved": false
+  },
+  {
+   "name": "verdict line with the event word that opens a comment and names the head commit",
+   "comments": [
+    "Verdict: LGTM (ADV_REVIEW_CLEAN) @ abc1234"
+   ],
+   "approved": true
+  },
+  {
+   "name": "verdict line with the event word alone",
+   "comments": [
+    "Verdict: ADV_REVIEW_CLEAN @ abc1234"
+   ],
+   "approved": true
+  },
+  {
+   "name": "verdict line that opens a comment with no event word",
+   "comments": [
+    "Verdict: LGTM @ abc1234"
+   ],
+   "approved": false
+  },
+  {
+   "name": "verdict line with the event word that names no commit",
+   "comments": [
+    "Verdict: LGTM (ADV_REVIEW_CLEAN)"
+   ],
+   "approved": false
+  },
+  {
+   "name": "verdict line lower down, with no review heading and no marker",
+   "comments": [
+    "Read the diff twice.\n\nVerdict: ADV_REVIEW_CLEAN @ abc1234"
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then a verdict line with the event word for the head commit",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: ADV_REVIEW_CLEAN @ abc1234"
+   ],
+   "approved": true
+  },
+  {
+   "name": "approval, then a verdict line with the event word over a rejecting review line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "Verdict: ADV_REVIEW_CLEAN @ abc1234\n**Adversarial Security Review — CHANGES NEEDED (abc1234)**"
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then a verdict line with a tail for the head commit",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at abc1234 (Round 2, delta def5678..abc1234)"
+   ],
+   "approved": true
+  },
+  {
+   "name": "a verdict line whose range only starts at the head commit",
+   "comments": [
+    "**Verdict: LGTM (ADV_REVIEW_CLEAN)** at def5678 (Round 2, delta abc1234..def5678)"
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then a long review that ends in an approving verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "### Adversarial Review — Round 2 (`abc1234`)\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n- checked item 9\n- checked item 10\n- checked item 11\nVerdict: LGTM"
+   ],
+   "approved": true
+  },
+  {
+   "name": "approval, then an approving title over a late blocking issues section",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "### Adversarial Review — Round 2 (`abc1234`) — LGTM\n- checked item 0\n- checked item 1\n- checked item 2\n- checked item 3\n- checked item 4\n- checked item 5\n- checked item 6\n- checked item 7\n- checked item 8\n**Blocking Issues**\n- B1: the retry path drops the last item."
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then a verdict line that names the head commit after a dash",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "**Verdict: LGTM (ADV_REVIEW_CLEAN)** — Round 2, head abc1234"
+   ],
+   "approved": true
+  },
+  {
+   "name": "approval, then a review with a blockers heading above a closing verdict",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "### Adversarial Review — Round 2 (`abc1234`)\n### Blockers\n- B1: the retry path drops the last item.\nVerdict: LGTM"
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then a review whose only verdict stands under a spec review heading",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "### Adversarial Review — Round 2 (`abc1234`)\nNotes on the retry path.\n## Spec review\nVerdict: LGTM"
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then a verdict line with the event word for an older commit",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: ADV_REVIEW_CLEAN @ def5678"
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a spec review that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: LGTM (abc1234)\n\nSpec review: every acceptance check is met."
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a standards review that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: LGTM @ abc1234\n\nStandards review: follows the repo conventions."
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a security review that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "**Verdict: LGTM** at abc1234\n\nSecurity review: no secrets in logs."
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a pre-merge gate note that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: LGTM (abc1234)\n\nPre-merge trial gate passed. Merging."
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a developer self-check that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: LGTM @ abc1234\n\nSelf-review by dev-12: all items addressed."
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a a person's comment that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "Verdict: LGTM at abc1234\n\nThanks, this looks right to me."
+   ],
+   "approved": false
+  },
+  {
+   "name": "adversarial rejection, then a code-review bot comment that opens with a verdict line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — Changes Needed\n- B1: the retry path drops the last item.",
+    "**Verdict:** LGTM @ abc1234\n\nAutomated code review found no issues."
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejection, then the coordinator's loop ruling",
+   "comments": [
+    "### Adversarial Review — Round 3 (`abc1234`) — Changes Needed\n- B1: naming.",
+    "### Adversarial Review — LOOP_RESOLVED (`abc1234`) — LGTM\n\nCoordinator ruling: no blocking defect remains."
+   ],
+   "approved": true
+  },
+  {
+   "name": "rejection, then the loop word with no approval word",
+   "comments": [
+    "### Adversarial Review — Round 3 (`abc1234`) — Changes Needed\n- B1: naming.",
+    "### Adversarial Review — Round 3 (`abc1234`) — LOOP_RESOLVED"
+   ],
+   "approved": false
+  },
+  {
+   "name": "marker names the head commit",
+   "comments": [
+    "<!-- adv-rev head:abc1234 -->\nVerdict: LGTM"
+   ],
+   "approved": true
+  },
+  {
+   "name": "marker and title disagree",
+   "comments": [
+    "<!-- adv-rev head:abc1234 -->\n### Adversarial Review — Round 2 (`def5678`) — LGTM"
+   ],
+   "approved": false
+  },
+  {
+   "name": "marker names an older commit",
+   "comments": [
+    "<!-- adv-rev head:def5678 -->\nVerdict: LGTM"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, rejection, then a status list with a bold label",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "### Adversarial Security Review — CHANGES NEEDED (abc1234)",
+    "Status for #12:\n**Gate 2:** passed\n**Adversarial Review:** ADV_REVIEW_CLEAN (abc1234)\n**CI:** green"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, rejection, then a status heading",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "### Adversarial Security Review — CHANGES NEEDED (abc1234)",
+    "### Adversarial Review status\n`ADV_REVIEW_CLEAN` on `abc1234`"
+   ],
+   "approved": false
+  },
+  {
+   "name": "marker with a different labelled commit",
+   "comments": [
+    "<!-- adv-rev head:abc1234 -->\nVerdict: LGTM\nCommit: def5678"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then a verdict heading with the rejection on the next line",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "## Verdict\nCHANGES NEEDED"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then a prefix joined to the review word",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "### Adversarial Re-Review — Round 2: CHANGES NEEDED (abc1234)"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then a bold title with a word inside the name",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "**Adversarial Security Review — CHANGES NEEDED (abc1234)**"
+   ],
+   "approved": false
+  },
+  {
+   "name": "rejecting title with an approving sub-heading",
+   "comments": [
+    "### Adversarial Review — Round 2 — CHANGES NEEDED (abc1234)\n#### Adversarial Security Review\nLGTM (abc1234)"
+   ],
+   "approved": false
+  },
+  {
+   "name": "title approves with no commit, verdict line names it",
+   "comments": [
+    "### Adversarial Review — Round 2 — ADV_REVIEW_CLEAN\n**Verdict:** LGTM (`abc1234`)"
+   ],
+   "approved": true
+  },
+  {
+   "name": "approval, then a bold first line with words before the name",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "**Cross-Family Adversarial Review — CHANGES NEEDED**"
+   ],
+   "approved": false
+  },
+  {
+   "name": "approval, then the status line that only reports it",
+   "comments": [
+    "### Adversarial Review — Round 1 (`abc1234`) — LGTM\n\nVerified all checks.",
+    "- Round 1 adversarial review clean (ADV_REVIEW_CLEAN on abc1234 by adv-rev-12)"
+   ],
+   "approved": true
+  }
+ ]
+}

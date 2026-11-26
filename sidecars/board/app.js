@@ -27,7 +27,7 @@ const GATES = [
     id: 2,
     short: '2. Red Tests',
     title: '2. Red Tests & Audit',
-    hint: 'Developer writes failing behavioral tests covering AC1..ACk at public seams. An independent Test-Expert Reviewer runs tests blind within a 2-round circuit-breaker cap.',
+    hint: 'Developer writes failing behavioral tests covering AC1..ACk at public interfaces. An independent Test-Expert Reviewer runs tests blind within a 2-round circuit-breaker cap.',
   },
   {
     id: 3,
@@ -60,12 +60,22 @@ const pageToken = initialParams.get('token') || '';
 
 const ui = {
   selectedSwarmId: initialParams.get('swarmId') || '',
+  userPinnedSwarm: Boolean(initialParams.get('swarmId')),
+  showAllSwarms: false,
   demoMode: initialParams.get('demo') === '1' || initialParams.get('demo') === 'true',
   activeView: initialParams.get('view') === 'scorecard' ? 'scorecard' : 'pipeline',
   scorecardWindow: initialParams.get('window') === 'last20' ? 'last20' : 'all',
   workspaceUri: '',
+  workspaceUris: [],
   upNextExpanded: false,
+  reviewQueueExpanded: false,
   quotaExpanded: false,
+  scorePanelsExpanded: {
+    latency: false,
+    ciFailures: false,
+    humanEscapes: false,
+    pitfalls: false,
+  },
   showAllMerged: false,
   demoCrossFamily: true,
   hideEmptyGates: window.innerWidth < 960,
@@ -75,6 +85,8 @@ const ui = {
   lastData: null,
   lastScorecard: null,
   lastEscalationKey: '',
+  expandedEscalationKey: '',
+  locallyDismissedKeys: new Set(),
 };
 
 const apiFetch = (url, opts = {}) => {
@@ -94,7 +106,8 @@ function esc(s) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function tipAttr(title, body) {
@@ -111,9 +124,35 @@ function isFileUrl(url) {
   return /^file:\/\//i.test(String(url ?? '').trim());
 }
 
-function renderIssueRefLink({ issue, url, title = '', stopCard = true }) {
+// Label for a ticket: `#479` for a numbered issue, the slug (`nit-analyst`) for a named
+// workstream. Workstream cards carry an internal number that is never shown.
+function ticketLabel(t) {
+  return t?.displayId ? String(t.displayId) : `#${t?.issue}`;
+}
+
+function ticketDevHandle(t) {
+  return `@dev-${t?.workstreamSlug || t?.issue}`;
+}
+
+function renderIssueRefLink({ issue, url, title = '', stopCard = true, label = '', trackerIssues = [] }) {
   const rawUrl = String(url ?? '').trim();
   const stopAttr = stopCard ? 'data-stop-card="1"' : '';
+  if (label) {
+    // Named workstream: link to its PR once one is open, else to the collector issue it is
+    // part of, and never to an /issues/<number> page that does not exist.
+    const tracker = Array.isArray(trackerIssues) && trackerIssues.length ? ` Part of #${trackerIssues.join(', #')}.` : '';
+    const detail = `${title ? `"${title}".` : 'Named workstream.'}${tracker}`;
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      return `<span class="mono issue-link workstream-id" ${stopAttr} ${tipAttr(
+        `Workstream ${label}`,
+        detail
+      )}>${esc(label)}</span>`;
+    }
+    return `<a href="${esc(safeHref(rawUrl))}" target="_blank" rel="noopener noreferrer" class="mono issue-link workstream-id" ${stopAttr} ${tipAttr(
+      `Workstream ${label}`,
+      `${detail} Click to open ${/\/pull\//.test(rawUrl) ? 'its pull request' : 'the collector issue'} in a new tab.`
+    )}>${esc(label)} ↗</a>`;
+  }
   if (isFileUrl(rawUrl)) {
     const detail = title
       ? `Click to open local ticket file for #${issue} in the host viewer: "${title}"`
@@ -121,7 +160,7 @@ function renderIssueRefLink({ issue, url, title = '', stopCard = true }) {
     return `<button type="button" class="mono issue-link" data-open-file="${esc(rawUrl)}" ${stopAttr} ${tipAttr(
       `Local Ticket #${issue}`,
       detail
-    )}>#${issue} 📄</button>`;
+    )}>#${esc(issue)} 📄</button>`;
   }
   const detail = title
     ? `Click to open Issue #${issue} in a new tab: "${title}"`
@@ -129,7 +168,7 @@ function renderIssueRefLink({ issue, url, title = '', stopCard = true }) {
   return `<a href="${esc(safeHref(rawUrl))}" target="_blank" rel="noopener noreferrer" class="mono issue-link" ${stopAttr} ${tipAttr(
     `Issue #${issue}`,
     detail
-  )}>#${issue} ↗</a>`;
+  )}>#${esc(issue)} ↗</a>`;
 }
 
 function currentWebBaseUrl() {
@@ -161,15 +200,14 @@ function linkifyRepoRefs(text, explicitBaseUrl = '') {
   const base = safeHref(explicitBaseUrl || currentWebBaseUrl());
   const safe = esc(text);
   if (base === '#') return safe;
-  return safe
-    .replace(
-      /\bPR\s+#(\d+)\b/gi,
-      `<a href="${esc(base)}/pull/$1" target="_blank" rel="noopener noreferrer" class="inline-gh-link" data-stop-card="1" data-tip-title="Pull Request #$1" data-tip="Click to open PR #$1 on GitHub in a new tab.">PR #$1 ↗</a>`
-    )
-    .replace(
-      /(^|[\s(\[])#(\d{1,6})\b/g,
-      `$1<a href="${esc(base)}/issues/$2" target="_blank" rel="noopener noreferrer" class="inline-gh-link" data-stop-card="1" data-tip-title="Issue #$2" data-tip="Click to open Issue #$2 on GitHub in a new tab.">#$2</a>`
-    );
+  const safeBase = esc(base);
+  // Single-pass replacement (avoids sequential /pull/$1 -> #$2 double-linkifying inside data-tip attributes)
+  return safe.replace(/\bPR\s+#(\d+)\b|(^|[\s(\[])#(\d{1,6})\b/gi, (_match, prNum, prefix, issueNum) => {
+    if (prNum) {
+      return `<a href="${safeBase}/pull/${prNum}" target="_blank" rel="noopener noreferrer" class="inline-gh-link" data-stop-card="1" data-tip-title="Pull Request #${prNum}" data-tip="Click to open PR #${prNum} on GitHub in a new tab.">PR #${prNum} ↗</a>`;
+    }
+    return `${prefix}<a href="${safeBase}/issues/${issueNum}" target="_blank" rel="noopener noreferrer" class="inline-gh-link" data-stop-card="1" data-tip-title="Issue #${issueNum}" data-tip="Click to open Issue #${issueNum} on GitHub in a new tab.">#${issueNum}</a>`;
+  });
 }
 
 function explainWorkerRole(name) {
@@ -247,11 +285,30 @@ function explainSubPhase(sub) {
   if (s === 'READY_TO_MERGE') {
     return 'Review satisfied (human approval or solo-repo Adversarial LGTM), CI settled, CLEAN against base branch, and 0 unresolved threads. Ready for @pr-mgr Fast-Drain squash-merge!';
   }
+  if (s === 'BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE') {
+    return 'Bot-authored PR passed Coordinator assessment, CI checks, and the 5-minute settle window with 0 concerns. Ready for Coordinator / @pr-mgr to approve and squash-merge.';
+  }
+  if (s === 'BOT_PR_NEEDS_ASSESSMENT' || s.includes('Needs assessment')) {
+    return 'Automated dependency or security bot PR awaiting Coordinator analysis (diff safety, semver bump level, lockfile/manifest consistency, and gate check).';
+  }
+  if (s === 'BOT_PR_ASSESSING' || s.includes('Assessing bot PR')) {
+    return 'Coordinator is actively analyzing the bot PR diff, semver bump, and gate checks before deciding whether to auto-merge or escalate concerns.';
+  }
+  if (s === 'BOT_PR_CONCERNS_NEEDS_OPERATOR' || s.includes('Bot PR concerns')) {
+    return 'Coordinator found concerns on this bot PR (such as a major version bump, unexpected non-dependency edits, or failing checks) and escalated to the operator for decision.';
+  }
   if (s.startsWith('WAITING_5M_BOT_SETTLE')) {
     return 'CI finished green; waiting out the mandatory 5-minute post-CI window so asynchronous review bots finish posting before @pr-mgr resolves threads or merges.';
   }
   if (s === 'WAITING_CI') {
     return 'CI presubmit checks are currently running on the latest commit.';
+  }
+  if (s.startsWith('WAITING_COMPLETE_DATA')) {
+    const parts = (/\(([^)]*)\)/.exec(s) || [])[1] || 'some parts';
+    return `Part of this pull request could not be read in full (${parts}), so it is not treated as ready and must not be merged yet. This clears on a later refresh, once the code host answers the full query again.`;
+  }
+  if (s === 'WAITING_LOCAL_GATE') {
+    return 'This repository has no CI ("ci": "none"), and the latest commit has no passing local verify-gate receipt yet. Run coord_cli.py verify-gate on that commit before review or merge continues.';
   }
   if (s === 'FAILING_CI') {
     return 'One or more CI checks failed on the latest commit. @pr-mgr reruns known flakes once or bounces real failures back to the developer.';
@@ -272,7 +329,7 @@ function explainSubPhase(sub) {
     return 'Bounce fix passed adversarial re-review and human re-review has been requested.';
   }
   if (s === 'CONFLICTING_NEEDS_MAIN_MERGE') {
-    return 'Branch has a merge conflict (DIRTY) with base branch. Developer needs to merge origin/main forward (pure main syncs preserve existing Adv LGTM).';
+    return 'Branch has a merge conflict with its base branch. The developer needs to merge the base branch forward and settle the conflict. A conflict settled by hand needs a delta adversarial re-review; only a merge that git completes by itself keeps the earlier Adv LGTM.';
   }
   if (s === 'NEEDS_REVIEWER_REQUEST') {
     return 'PR flipped to Ready and needs @pr-mgr to request human reviewers.';
@@ -287,19 +344,31 @@ function explainSubPhase(sub) {
     return 'Auto-merge disabled (auto_merge: false): PR passed review, CI settle, and thread checks, and is ready for manual merge.';
   }
   if (s.startsWith('ADV_LOOP_CAP_REACHED')) {
-    return 'Hit the anti-whack-a-mole adversarial review round cap. Worker ping-pong is halted for Coordinator refereeing.';
+    return 'Hit the adversarial review round cap. Back-and-forth review rounds are stopped so the Coordinator can decide once.';
   }
   if (s.includes('Fast-Track')) {
-    return 'Pure docs/config/chore ticket approved for Fast-Track: skipped Gate 2 red-test ceremony straight to Gate 3 verify-gate.';
+    return 'Pure docs/config/chore ticket approved for Fast-Track: skipped Gate 2 red-test step straight to Gate 3 verify-gate.';
   }
   if (s.includes('Auditing red tests')) {
     return 'Independent Test-Expert Reviewer is running failing behavioral tests blind against AC1..ACk and the verbatim issue spec.';
   }
   if (s.includes('Writing red tests') || s.includes('Fixing red tests')) {
-    return 'Developer is authoring failing behavioral tests at public interface seams before writing implementation code.';
+    return 'Developer is authoring failing behavioral tests at public interfaces before writing implementation code.';
   }
   if (s.includes('Auditing') || s.includes('Re-reviewing')) {
     return 'Cross-family Adversarial Reviewer (opposite model family from developer) is auditing the PR diff against Spec, Standards, and project invariants.';
+  }
+  if (s.startsWith('⏳ Queued for gate slot')) {
+    return 'Waiting in fair FIFO order (.agents/coordinator/runtime/gate_queue.json) for a local verify-gate execution slot so parallel worktrees never overload host CPUs.';
+  }
+  if (s.startsWith('⚙ Running local gate')) {
+    return 'Actively executing coord_cli.py verify-gate inside a FIFO slot with elastic test worker allocation (Nw = allocated workers scaled dynamically from host CPU/RAM capacity and live concurrent gate slots).';
+  }
+  if (s.startsWith('⏸ Pre-staged')) {
+    return 'Passed all 4 local quality gates (Plan, Red Tests, verify-gate, and Adversarial Review) on a depth-1 parent branch and is parked waiting for the parent Gate 5 PR to squash-merge before rebasing onto main.';
+  }
+  if (s.includes('Orphaned (all workers reaped)')) {
+    return 'All workers attached to this Gate 1–3 ticket have been reaped and no active branch worktree or open PR exists.';
   }
   return `Current ticket sub-stage: ${s}`;
 }
@@ -309,6 +378,131 @@ function formatSettleShortLabel(sec) {
   if (s <= 0) return '';
   if (s % 60 === 0) return `${s / 60}m`;
   return `${s}s`;
+}
+
+function formatStageDuration(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  if (s < 60) return `${s}s`;
+  const totalMin = Math.floor(s / 60);
+  const remSec = s % 60;
+  if (totalMin < 60) {
+    return `${totalMin}m ${String(remSec).padStart(2, '0')}s`;
+  }
+  const hrs = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  return `${hrs}h ${String(remMin).padStart(2, '0')}m`;
+}
+
+function computeClientStageTone(gate, stageElapsedSec, batonBucket) {
+  const g = Number(gate || 1);
+  const sec = Math.max(0, Number(stageElapsedSec || 0));
+  if (g === 6) return 'done';
+  if (batonBucket === 'human_wait') return 'normal';
+  if (g >= 1 && g <= 3) return sec >= 2700 ? 'alert' : sec >= 1200 ? 'warn' : 'normal';
+  if (g === 4) return sec >= 2700 ? 'alert' : sec >= 1800 ? 'warn' : 'normal';
+  if (g === 5 && batonBucket !== 'human_wait') {
+    return sec >= 1800 ? 'alert' : sec >= 900 ? 'warn' : 'normal';
+  }
+  return 'normal';
+}
+
+function renderStageWaterfall(t) {
+  const sp = t.subPhaseMs || {};
+  const segments = [
+    { key: 'dev', cls: 'seg-dev', label: 'Dev', ms: Math.max(0, Number(sp.devMs || 0)) },
+    { key: 'gate', cls: 'seg-gate', label: 'verify-gate', ms: Math.max(0, Number(sp.verifyGateMs || 0)) },
+    { key: 'rev', cls: 'seg-rev', label: 'Reviewer', ms: Math.max(0, Number(sp.reviewerMs || 0)) },
+    { key: 'ci', cls: 'seg-ci', label: 'CI/Settle', ms: Math.max(0, Number(sp.ciSettleMs || 0)) },
+    { key: 'idle', cls: 'seg-idle', label: 'Idle Handoff', ms: Math.max(0, Number(sp.idleHandoffMs || 0)) },
+  ];
+  const totalMs = segments.reduce((acc, s) => acc + s.ms, 0);
+  const totalMin = Math.round((totalMs / 60000) * 10) / 10;
+  const batonCls =
+    t.batonBucket === 'idle_handoff'
+      ? 'pill-amber'
+      : t.batonBucket === 'verify_gate_queue'
+      ? 'pill-violet'
+      : t.batonBucket === 'reviewer'
+      ? 'pill-green'
+      : t.batonBucket === 'dev'
+      ? 'pill-sky'
+      : t.batonBucket === 'ci_settle'
+      ? 'pill-violet'
+      : '';
+  const gateChips = [1, 2, 3, 4, 5]
+    .map((g) => {
+      const m = Number(t.gateDurationsMin?.[g] ?? t.gateDurationsMin?.[String(g)] ?? 0);
+      if (m <= 0) return '';
+      const isCur = Number(t.gate) === g;
+      return `<span class="pill mono ${isCur ? 'pill-sky' : ''}">G${g}: ${m}m</span>`;
+    })
+    .filter(Boolean)
+    .join('');
+
+  return `
+    <div class="waterfall-box" ${tipAttr(
+      'Active Stage Wall-Clock Attribution',
+      'Separates active coding, local verify-gate test execution, cross-family review, CI/settle, and idle relay wait. Excludes human PR approval wait.'
+    )}>
+      <div class="waterfall-head">
+        <div class="worker-line">
+          <strong>Stage Wall-Clock Waterfall</strong>
+          ${
+            t.gate < 6
+              ? `<span class="pill mono stage-timer stage-timer-${esc(
+                  t.stageTone || 'normal'
+                )}" data-drawer-stage-clock="${t.issue}">⏱ Gate ${t.gate}: ${esc(
+                  formatStageDuration(t.stageElapsedSec || 0)
+                )}</span>`
+              : `<span class="pill mono pill-green">Merged ✓</span>`
+          }
+          ${
+            t.batonLabel
+              ? `<span class="pill mono ${batonCls}">${esc(t.batonLabel)}${
+                  t.gate < 6 && (t.batonElapsedSec || 0) >= 60
+                    ? ` · ${esc(formatStageDuration(t.batonElapsedSec))}`
+                    : ''
+                }</span>`
+              : ''
+          }
+        </div>
+        <span class="mono" style="color:var(--muted-foreground,#94a3b8)">
+          Active total: ${totalMin > 0 ? `${totalMin}m` : '—'}${
+            t.humanWaitMinutes > 0 ? ` (excl. ${t.humanWaitMinutes}m PR approval wait)` : ''
+          }
+        </span>
+      </div>
+      <div class="waterfall-track">
+        ${
+          totalMs > 0
+            ? segments
+                .filter((s) => s.ms > 0)
+                .map((s) => {
+                  const pct = Math.max(2, Math.round((s.ms / totalMs) * 100));
+                  const mins = Math.round((s.ms / 60000) * 10) / 10;
+                  return `<div class="waterfall-seg ${s.cls}" style="width:${pct}%" ${tipAttr(
+                    s.label,
+                    `${mins}m (${Math.round((s.ms / totalMs) * 100)}% of active working time)`
+                  )}></div>`;
+                })
+                .join('')
+            : ''
+        }
+      </div>
+      <div class="waterfall-legend">
+        ${segments
+          .map((s) => {
+            const mins = Math.round((s.ms / 60000) * 10) / 10;
+            const pct = totalMs > 0 ? Math.round((s.ms / totalMs) * 100) : 0;
+            return `<span class="waterfall-legend-item"><span class="waterfall-dot ${s.cls}"></span><span>${esc(
+              s.label
+            )}:</span><strong class="mono">${mins}m</strong><span class="mono" style="color:var(--muted-foreground,#94a3b8)">(${pct}%)</span></span>`;
+          })
+          .join('')}
+      </div>
+      ${gateChips ? `<div class="worker-line" style="gap:5px;">${gateChips}</div>` : ''}
+    </div>
+  `;
 }
 
 function getGatesForRepo(settleSec = ui.lastData?.repo?.settleSeconds ?? 300) {
@@ -461,7 +655,33 @@ function formatResetCountdown(iso) {
   const mins = Math.floor(diffMs / 60000);
   const h = Math.floor(mins / 60);
   const m = mins % 60;
+  if (h >= 48) return `${Math.floor(h / 24)}d ${h % 24}h`;
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function quotaWindowLabel(kind) {
+  if (kind === '7d') return 'Weekly';
+  return kind || '';
+}
+
+// One line per quota window, e.g. "Weekly: 37% (resets in 6d 1h) · 5h: 85% (resets in 2h 49m)".
+function describeQuotaWindows(pool) {
+  const windows = Array.isArray(pool?.windows)
+    ? pool.windows.filter((w) => typeof w?.pct === 'number')
+    : [];
+  if (windows.length === 0) {
+    const r = formatResetCountdown(pool?.resetTime);
+    const label = pool?.windowLabel || quotaWindowLabel(pool?.windowKind);
+    return `${label ? `${label}: ` : ''}${typeof pool?.pct === 'number' ? `${pool.pct}%` : '—'}${
+      r ? ` (resets in ${r})` : ''
+    }`;
+  }
+  return windows
+    .map((w) => {
+      const r = formatResetCountdown(w.resetTime);
+      return `${w.label || quotaWindowLabel(w.kind) || 'quota'}: ${w.pct}%${r ? ` (resets in ${r})` : ''}`;
+    })
+    .join(' · ');
 }
 
 function openConversationInHost(convId) {
@@ -490,27 +710,65 @@ function openFileInHost(fileUri) {
   }
 }
 
-async function postOperatorAction(payload) {
+async function postOperatorAction(payload, triggerEl = null) {
+  // The buttons to hold while the request is in flight: the one clicked (or a form's
+  // submit button), or a list of them.
+  const controls = (Array.isArray(triggerEl) ? triggerEl : [triggerEl])
+    .map((el) =>
+      el && el.tagName === 'FORM' ? el.querySelector('button[type="submit"], button') : el
+    )
+    .filter(Boolean);
+  if (controls.some((el) => el.disabled)) return false;
+  // The page is redrawn by timers, which makes new, enabled buttons. The action itself is
+  // tracked, so the same action cannot be sent again from a redrawn button, and the timers
+  // leave the page alone until it settles.
+  if (!ui.inFlightActions) ui.inFlightActions = new Set();
+  const actionKey = [
+    payload.action,
+    payload.issue ?? '',
+    payload.key ?? payload.cardId ?? payload.id ?? payload.pr ?? payload.prNumber ?? '',
+    payload.escalationKey ?? '',
+  ].join('|');
+  if (ui.inFlightActions.has(actionKey)) return false;
+  ui.inFlightActions.add(actionKey);
+  for (const el of controls) {
+    el.disabled = true;
+    el.setAttribute?.('aria-busy', 'true');
+  }
+  let succeeded = false;
   try {
     const swarmId = payload.swarmId || ui.lastData?.swarm?.id || '';
     const conversationId = payload.conversationId || window.sidecar?.conversationId || '';
     const workspaceUri = payload.workspaceUri || ui.workspaceUri || '';
     const res = await apiFetch('/api/action', {
       method: 'POST',
-      body: JSON.stringify({ ...payload, swarmId, conversationId, workspaceUri, demo: ui.demoMode }),
+      body: JSON.stringify({
+        ...payload,
+        swarmId,
+        conversationId,
+        workspaceUri,
+        workspaceUris: payload.workspaceUri ? [] : ui.workspaceUris,
+        demo: ui.demoMode,
+      }),
     });
     const out = await res.json();
     if (!res.ok || out.ok === false) {
-      showToast(out.error || `Request failed (${res.status})`, true);
-      return false;
+      showToast(out.error || out.message || `Request failed (${res.status})`, true);
+    } else {
+      showToast(out.message || 'Action dispatched.');
+      succeeded = true;
     }
-    showToast(out.message || 'Action dispatched.');
-    await pollAll();
-    return true;
   } catch (err) {
     showToast(`Action error: ${err.message}`, true);
-    return false;
+  } finally {
+    ui.inFlightActions.delete(actionKey);
+    for (const el of controls) {
+      el.disabled = false;
+      el.removeAttribute?.('aria-busy');
+    }
   }
+  if (succeeded) await pollAll();
+  return succeeded;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,10 +801,9 @@ function applyActiveView() {
 function syncDemoButtonState() {
   const btn = document.getElementById('btn-demo-toggle');
   if (!btn) return;
-  const hasLiveSwarm = Boolean(ui.lastData?.swarm) && !ui.demoMode;
-  btn.classList.toggle('hidden', hasLiveSwarm);
+  btn.classList.remove('hidden');
   btn.classList.toggle('btn-demo-active', ui.demoMode);
-  btn.textContent = ui.demoMode ? '🎭 Exit Demo' : '🎭 Preview Demo';
+  btn.textContent = ui.demoMode ? '🎭 Demo Active (Exit)' : '🎭 Demo Mode';
 }
 
 function currentCrossFamilyEnabled(data = ui.lastData) {
@@ -559,8 +816,29 @@ function syncCrossModelButtonState(data = ui.lastData) {
   if (!btn) return;
   const enabled = currentCrossFamilyEnabled(data);
   const floorPct = data?.repo?.minCrossFamilyQuotaPct ?? 15;
-  btn.classList.toggle('btn-success', enabled);
-  btn.classList.toggle('btn-warn', !enabled);
+  // Reserve: the policy is ON, but too few model families have quota above the floor,
+  // so reviews are falling back to the developer's own family until quota resets.
+  const status = ui.demoMode ? null : data?.crossFamilyStatus || null;
+  const reserve = enabled && status?.state === 'reserve';
+  btn.classList.toggle('btn-success', enabled && !reserve);
+  btn.classList.toggle('btn-warn', !enabled || reserve);
+  btn.dataset.crossModelState = reserve ? 'reserve' : enabled ? 'on' : 'off';
+  if (reserve) {
+    const below = status.familiesBelowFloor || [];
+    const belowTxt = below
+      .map((fam) => `${fam} (${status.familyPct?.[fam] ?? '—'}%)`)
+      .join(' and ');
+    const resetTxt = formatResetCountdown(status.nextResetTime);
+    btn.textContent = `🔀 Cross-Model: Reserve (<${floorPct}%)`;
+    btn.setAttribute('data-tip-title', 'Cross-Model Family Reviews: ON, Falling Back on Low Quota');
+    btn.setAttribute(
+      'data-tip',
+      `The cross-model policy is still ON. ${belowTxt || 'An opposite model family'} quota is below the ${floorPct}% floor, so Gate 2 (test-rev) and Gate 4 (adv-rev) reviews temporarily fall back to the developer's own model family until quota resets${
+        resetTxt ? ` (in ${resetTxt})` : ''
+      }. Click to turn the policy OFF.`
+    );
+    return;
+  }
   btn.textContent = enabled ? '🔀 Cross-Model: ON' : '⚡ Cross-Model: OFF';
   btn.setAttribute(
     'data-tip-title',
@@ -612,11 +890,8 @@ function renderTelemetryStrip(data) {
     const pct = g.minPct;
     const toneCls = pct === null ? '' : pct <= 10 ? 'low' : pct <= 25 ? 'warn' : '';
     const breakdown = g.items
-      .map((it) => {
-        const r = formatResetCountdown(it.resetTime);
-        return `${it.title}: ${typeof it.pct === 'number' ? `${it.pct}%` : '—'}${r ? ` (resets ${r})` : ''}`;
-      })
-      .join(' · ');
+      .map((it) => `${it.title}${it.shared ? ' (shared)' : ''} — ${describeQuotaWindows(it)}`)
+      .join(' | ');
     return `
       <span class="quota-pill ${toneCls}" ${tipAttr(`${g.family} Quota`, breakdown)}>
         <span class="quota-dot ${toneCls}"></span>
@@ -652,15 +927,31 @@ function renderTelemetryStrip(data) {
     const fillCls =
       pct === null ? 'fill-good' : pct <= 10 ? 'fill-low' : pct <= 25 ? 'fill-warn' : 'fill-good';
     const resetTxt = formatResetCountdown(p.resetTime);
+    const windowLabel = p.windowLabel || quotaWindowLabel(p.windowKind);
+    const hasBothWindows = typeof p.weeklyPct === 'number' && typeof p.fiveHourPct === 'number';
+    const members = Array.isArray(p.members) ? p.members : [];
+    const memberTxt =
+      members.length > 0
+        ? ` Models: ${members.slice(0, 12).join(', ')}${members.length > 12 ? `, +${members.length - 12} more` : ''}.`
+        : '';
     const poolDesc =
       (p.hint || 'Dynamically discovered model quota pool.') +
-      (pct !== null ? ` Remaining: ${pct}%.` : '') +
-      (resetTxt ? ` Resets in ${resetTxt}.` : '');
+      ` ${describeQuotaWindows(p)}.` +
+      (hasBothWindows ? ` Routing uses the lower of the two (${pct}%).` : '') +
+      memberTxt;
+    // Always name the window so a 5h timer and a weekly timer never look alike.
+    const valueTxt = hasBothWindows
+      ? `Weekly: ${p.weeklyPct}% · 5h: ${p.fiveHourPct}%`
+      : `${pct !== null ? `${pct}%` : '—'}${windowLabel ? ` · ${windowLabel}` : ''}${
+          resetTxt ? ` · ${windowLabel ? 'resets ' : ''}${resetTxt}` : ''
+        }`;
     return `
-      <div class="telemetry-card" ${tipAttr(p.title, poolDesc)}>
+      <div class="telemetry-card" data-quota-window="${esc(p.windowKind || '')}" ${tipAttr(p.title, poolDesc)}>
         <div class="telemetry-top">
-          <span class="telemetry-label">${esc(p.title)}</span>
-          <strong class="mono">${pct !== null ? `${pct}%` : '—'}${resetTxt ? ` · ${esc(resetTxt)}` : ''}</strong>
+          <span class="telemetry-label">${esc(p.title)}${
+            p.shared ? ' <span class="pool-shared-badge">shared</span>' : ''
+          }</span>
+          <strong class="mono">${esc(valueTxt)}</strong>
         </div>
         <div class="progress-track">
           <div class="progress-fill ${fillCls}" style="width: ${pct !== null ? Math.max(2, pct) : 0}%"></div>
@@ -778,35 +1069,76 @@ document.getElementById('btn-cross-model-toggle')?.addEventListener('click', asy
     );
     return;
   }
-  await postOperatorAction({ action: 'set_cross_family', enabled: nextEnabled });
+  await postOperatorAction(
+    { action: 'set_cross_family', enabled: nextEnabled },
+    document.getElementById('btn-cross-model-toggle')
+  );
 });
 
 document.getElementById('swarm-select').addEventListener('change', (e) => {
-  ui.selectedSwarmId = e.target.value;
+  const val = e.target.value;
+  if (val === '__show_all_swarms__') {
+    ui.showAllSwarms = true;
+    if (ui.lastData) renderHeader(ui.lastData);
+    return;
+  }
+  if (val === '__hide_all_swarms__') {
+    ui.showAllSwarms = false;
+    const activeSwarm = (ui.lastData?.swarms || []).find((s) => s.id === ui.lastData?.swarm?.id);
+    if (activeSwarm && (activeSwarm.isArchived || activeSwarm.matchesActiveRepo === false)) {
+      const liveMatch = (ui.lastData?.swarms || []).find(
+        (s) => s.matchesActiveRepo !== false && !s.isArchived && s.isLive !== false
+      );
+      if (liveMatch) {
+        ui.selectedSwarmId = liveMatch.id;
+        ui.userPinnedSwarm = false;
+        syncUrlQuery();
+        void pollAll();
+        return;
+      }
+      // This project has no live swarm: go back to its own empty choice, not to the
+      // swarm of another project that was being looked at.
+      if (activeSwarm.matchesActiveRepo === false) {
+        ui.selectedSwarmId = '';
+        ui.userPinnedSwarm = false;
+        syncUrlQuery();
+        void pollAll();
+        return;
+      }
+    }
+    if (ui.lastData) renderHeader(ui.lastData);
+    return;
+  }
+  ui.selectedSwarmId = val;
+  ui.userPinnedSwarm = Boolean(val);
+  if (ui.demoMode && !val.startsWith('demo-')) {
+    ui.demoMode = false;
+    syncDemoButtonState();
+  }
   syncUrlQuery();
   void pollAll();
 });
 
-document.getElementById('btn-drain-ready')?.addEventListener('click', () => {
-  postOperatorAction({ action: 'drain_ready_prs' });
+document.getElementById('btn-drain-ready')?.addEventListener('click', (e) => {
+  postOperatorAction({ action: 'drain_ready_prs' }, e.currentTarget);
 });
 
-document.getElementById('btn-rereview-bounced').addEventListener('click', () => {
-  postOperatorAction({ action: 'rereview_all_bounced' });
+document.getElementById('btn-rereview-bounced').addEventListener('click', (e) => {
+  postOperatorAction({ action: 'rereview_all_bounced' }, e.currentTarget);
 });
 
-document.getElementById('btn-revive').addEventListener('click', () => {
-  postOperatorAction({ action: 'revive' });
+document.getElementById('btn-revive').addEventListener('click', (e) => {
+  postOperatorAction({ action: 'revive' }, e.currentTarget);
 });
 
-document.getElementById('btn-sync-board').addEventListener('click', () => {
+document.getElementById('btn-sync-board').addEventListener('click', (e) => {
   showToast('Syncing Projects V2 board…');
-  postOperatorAction({ action: 'sync_board' });
+  postOperatorAction({ action: 'sync_board' }, e.currentTarget);
 });
 
-document.getElementById('btn-refresh').addEventListener('click', () => {
+document.getElementById('btn-refresh').addEventListener('click', (e) => {
   showToast('Refreshing PRs, issues, quota pools, and worktrees…');
-  postOperatorAction({ action: 'refresh' });
+  postOperatorAction({ action: 'refresh' }, e.currentTarget);
 });
 
 document.getElementById('global-directive-form').addEventListener('submit', async (e) => {
@@ -814,7 +1146,7 @@ document.getElementById('global-directive-form').addEventListener('submit', asyn
   const input = document.getElementById('global-directive-input');
   const text = input.value.trim();
   if (!text) return;
-  const ok = await postOperatorAction({ action: 'directive', text });
+  const ok = await postOperatorAction({ action: 'directive', text }, e.currentTarget);
   if (ok) input.value = '';
 });
 
@@ -826,6 +1158,195 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------
 // Render Header Telemetry & Escalation Banner
 // ---------------------------------------------------------------------------
+
+function formatSwarmOptionLabel(s, { duplicateTitles = new Set(), showRepo = false, demo = false } = {}) {
+  const baseTitle = String(s.title || 'Coordinator Swarm').trim();
+  const isArchived = Boolean(s.isArchived) || s.isLive === false;
+  const prefix = demo ? '🎭 DEMO · ' : isArchived ? 'Archived · ' : '🟢 LIVE · ';
+  const needsShortId =
+    !demo &&
+    !s.isLocalBoard &&
+    s.shortId &&
+    s.shortId !== 'local' &&
+    !String(s.id || '').startsWith('local-') &&
+    duplicateTitles.has(baseTitle);
+  const idSuffix = needsShortId ? ` · #${s.shortId}` : '';
+  const repoSuffix =
+    showRepo && s.repoSlug && !baseTitle.includes(s.repoSlug) ? ` (${s.repoSlug})` : '';
+  return `${prefix}${baseTitle}${idSuffix}${repoSuffix}`;
+}
+
+function buildSwarmSelectHtml(swarms, activeSwarmId, isDemo) {
+  if (!swarms.length) {
+    return `<option value="">No active swarm for this project</option>`;
+  }
+  if (isDemo) {
+    return swarms
+      .map(
+        (s) =>
+          `<option value="${esc(s.id)}">${esc(formatSwarmOptionLabel(s, { demo: true }))}</option>`
+      )
+      .join('');
+  }
+
+  const titleCounts = new Map();
+  for (const s of swarms) {
+    const t = String(s.title || '').trim();
+    titleCounts.set(t, (titleCounts.get(t) || 0) + 1);
+  }
+  const duplicateTitles = new Set(
+    [...titleCounts.entries()].filter(([, cnt]) => cnt > 1).map(([t]) => t)
+  );
+
+  const activeLive = swarms.filter(
+    (s) => s.matchesActiveRepo !== false && !s.isArchived && s.isLive !== false
+  );
+  const activeArchived = swarms.filter(
+    (s) => s.matchesActiveRepo !== false && (Boolean(s.isArchived) || s.isLive === false)
+  );
+  const otherRepos = swarms.filter((s) => s.matchesActiveRepo === false);
+
+  const renderOpt = (s, showRepo = false) =>
+    `<option value="${esc(s.id)}">${esc(
+      formatSwarmOptionLabel(s, { duplicateTitles, showRepo })
+    )}</option>`;
+
+  // This project has no swarm of its own to show: an empty choice stands first, so the
+  // list never picks another project's swarm by itself and there is a way back to it.
+  const noneForProject = !activeSwarmId;
+  const emptyChoice = `<option value="">No active swarm for this project</option>`;
+
+  if (!ui.showAllSwarms) {
+    const visible = [...activeLive];
+    if (visible.length === 0 && activeArchived.length > 0 && !noneForProject) {
+      visible.push(activeArchived[0]);
+    }
+    if (activeSwarmId && !visible.some((s) => s.id === activeSwarmId)) {
+      const selectedObj = swarms.find((s) => s.id === activeSwarmId);
+      if (selectedObj) visible.push(selectedObj);
+    }
+    const hiddenCount = Math.max(0, swarms.length - visible.length);
+    const parts = visible.map((s) => renderOpt(s, s.matchesActiveRepo === false));
+    if (noneForProject) parts.unshift(emptyChoice);
+    if (hiddenCount > 0) {
+      parts.push(
+        `<option value="__show_all_swarms__">📂 Show archived / other repos (${hiddenCount})…</option>`
+      );
+    }
+    return parts.join('');
+  }
+
+  const groups = [];
+  if (noneForProject) groups.push(emptyChoice);
+  if (activeLive.length > 0) {
+    groups.push(
+      `<optgroup label="Active Repository · Live">${activeLive
+        .map((s) => renderOpt(s, false))
+        .join('')}</optgroup>`
+    );
+  }
+  if (activeArchived.length > 0) {
+    groups.push(
+      `<optgroup label="Active Repository · Archived (${activeArchived.length})">${activeArchived
+        .map((s) => renderOpt(s, false))
+        .join('')}</optgroup>`
+    );
+  }
+  if (otherRepos.length > 0) {
+    groups.push(
+      `<optgroup label="Other Repositories (${otherRepos.length})">${otherRepos
+        .map((s) => renderOpt(s, true))
+        .join('')}</optgroup>`
+    );
+  }
+  if (activeArchived.length + otherRepos.length > 0) {
+    groups.push(`<option value="__hide_all_swarms__">▴ Hide archived / other repos</option>`);
+  }
+  return groups.join('');
+}
+
+// Runtime files the board could not read, skipped for their size, or could not save. The
+// numbers below may be missing what those files hold, so the page says so.
+function renderPluginUpdateNotice(data) {
+  const banner = document.getElementById('plugin-update-banner');
+  if (!banner) return;
+  if (data?.demo || !data?.pluginUpdate?.updatedOnDisk) {
+    banner.classList.add('hidden');
+    banner.textContent = '';
+    return;
+  }
+  banner.classList.remove('hidden');
+  banner.textContent =
+    data.pluginUpdate.message || 'The plugin was updated on disk. Restart the board.';
+}
+
+function renderDataWarnings(data) {
+  const banner = document.getElementById('data-warnings-banner');
+  if (!banner) return;
+  const warnings = Array.isArray(data?.dataWarnings) ? data.dataWarnings : [];
+  if (data?.demo || warnings.length === 0) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const problems = warnings.filter((w) => w.level !== 'info');
+  banner.classList.remove('hidden');
+  banner.classList.toggle('is-info', problems.length === 0);
+  banner.innerHTML = `
+    <div class="data-warnings-title">
+      <span class="pill ${problems.length ? 'pill-red' : 'pill-amber'}">${
+        problems.length ? 'Data problem' : 'Data notice'
+      }</span>
+      <span>${
+        problems.length
+          ? 'Some runtime files could not be used. Figures on this page may be missing what they hold.'
+          : 'Saved board data was updated.'
+      }</span>
+    </div>
+    <ul class="data-warnings-list">
+      ${warnings.map((w) => `<li>${esc(w.message || '')}</li>`).join('')}
+    </ul>
+  `;
+}
+
+function renderArchivedSwarmBanner(data) {
+  const banner = document.getElementById('archived-swarm-banner');
+  if (!banner) return;
+  if (data.demo || !data.swarm?.isArchived) {
+    banner.classList.add('hidden');
+    banner.innerHTML = '';
+    return;
+  }
+  const reason = data.swarm.retiredReason || 'This swarm run has finished.';
+  const prCount = Number(data.swarm.suppressedOpenPrCount || 0);
+  const prNote =
+    prCount > 0
+      ? `Current open pull requests (${prCount}) are hidden so active repository work is not mixed into this archived run.`
+      : 'Current repository pull requests are isolated from this archived run.';
+  const liveId = String(data.swarm.liveReplacementSwarmId || '').trim();
+  const liveTitle = String(data.swarm.liveReplacementTitle || 'Active Swarm').trim();
+  banner.classList.remove('hidden');
+  banner.innerHTML = `
+    <div class="archived-banner-text">
+      <span class="pill pill-amber">Archived Swarm</span>
+      <span><strong>${esc(data.swarm.title || 'Retired Swarm')}</strong> — ${esc(reason)} ${esc(prNote)}</span>
+    </div>
+    ${
+      liveId
+        ? `<button type="button" class="btn btn-success btn-xs" data-switch-live-swarm="${esc(
+            liveId
+          )}">🟢 Switch to Live · ${esc(liveTitle)}</button>`
+        : ''
+    }
+  `;
+  banner.querySelector('[data-switch-live-swarm]')?.addEventListener('click', (e) => {
+    const targetId = e.currentTarget.getAttribute('data-switch-live-swarm') || '';
+    ui.selectedSwarmId = targetId;
+    ui.userPinnedSwarm = false;
+    syncUrlQuery();
+    void pollAll();
+  });
+}
 
 function renderHeader(data) {
   syncDemoButtonState();
@@ -845,31 +1366,79 @@ function renderHeader(data) {
     repoBadge.classList.add('hidden');
   }
 
+  const ghSyncPill = document.getElementById('gh-sync-pill');
+  if (ghSyncPill) {
+    const ghSync = data.githubSync || null;
+    const ghMode =
+      ghSync?.mode || (ghSync && (ghSync.stale || ghSync.warning) ? 'cached_stale' : 'live');
+    if (!data.demo && ghSync && ghMode !== 'live') {
+      const lastSyncShort = ghSync.lastSuccessAt
+        ? `${ghSync.lastSuccessAt.replace('T', ' ').slice(0, 19)}Z`
+        : '';
+      ghSyncPill.dataset.syncMode = ghMode;
+      if (ghMode === 'rest_fallback') {
+        // GraphQL is paused but PRs, backlog, and issues keep refreshing over REST.
+        ghSyncPill.textContent = '⚡ GitHub REST';
+        ghSyncPill.setAttribute('data-tip-title', 'Live via GitHub REST (GraphQL Paused)');
+        ghSyncPill.setAttribute(
+          'data-tip',
+          `GitHub data is current and refreshing over REST${
+            lastSyncShort ? ` (last synced: ${lastSyncShort})` : ''
+          }. ${ghSync.warning || 'GraphQL is paused to protect its budget.'}`
+        );
+      } else {
+        ghSyncPill.textContent = '⚡ Cached GitHub';
+        ghSyncPill.setAttribute('data-tip-title', 'Serving Persisted GitHub Metadata Cache');
+        ghSyncPill.setAttribute(
+          'data-tip',
+          `Serving canonical on-disk GitHub cache (last synced: ${lastSyncShort || 'cached on disk'}). ${
+            ghSync.warning || 'GitHub API temporarily rate-limited or unreachable.'
+          }`
+        );
+      }
+      ghSyncPill.classList.remove('hidden');
+    } else {
+      ghSyncPill.classList.add('hidden');
+    }
+  }
+
   const select = document.getElementById('swarm-select');
   const swarms = data.swarms || [];
-  const desiredOptions = `${ui.demoMode ? 'demo' : 'live'}::` + swarms.map((s) => `${s.id}:${s.title}`).join('|');
+  const desiredOptions =
+    `${ui.demoMode ? 'demo' : 'live'}:${ui.showAllSwarms ? 'all' : 'scoped'}:${data.swarm?.id || ''}::` +
+    swarms
+      .map(
+        (s) =>
+          `${s.id}:${s.title}:${s.isLive ? '1' : '0'}:${s.isArchived ? '1' : '0'}:${
+            s.matchesActiveRepo === false ? '0' : '1'
+          }`
+      )
+      .join('|');
   if (select.dataset.sig !== desiredOptions) {
     select.dataset.sig = desiredOptions;
-    select.innerHTML = swarms.length
-      ? swarms
-          .map(
-            (s) =>
-              `<option value="${esc(s.id)}">${esc(s.title)} (${esc(s.shortId)})</option>`
-          )
-          .join('')
-      : `<option value="">No active swarms</option>`;
+    select.innerHTML = buildSwarmSelectHtml(swarms, data.swarm?.id || '', Boolean(data.demo));
   }
   if (data.swarm?.id && select.value !== data.swarm.id) {
     select.value = data.swarm.id;
   }
+  if (!data.swarm && !ui.showAllSwarms && select.value !== '') {
+    select.value = '';
+  }
+  // There is nothing to revive when no swarm is shown.
+  document.getElementById('btn-revive').disabled = !data.demo && !data.swarm;
+
+  renderArchivedSwarmBanner(data);
+  renderPluginUpdateNotice(data);
+  renderDataWarnings(data);
 
   const sub = document.getElementById('header-subtitle');
   const rerevBtn = document.getElementById('btn-rereview-bounced');
   const drainBtn = document.getElementById('btn-drain-ready');
 
   if (!data.swarm) {
-    sub.textContent =
-      'No active swarm or local board found yet. Start /coordinator or click 🎭 Demo Mode to preview.';
+    sub.textContent = data.projectUnknown
+      ? 'The board does not know which project this is, so it shows nothing and saves nothing. Open it from a chat in a project, or pick a swarm from the list.'
+      : 'No active swarm for this project yet. Start /coordinator or click 🎭 Demo Mode to preview.';
     rerevBtn.classList.add('hidden');
     drainBtn?.classList.add('hidden');
   } else {
@@ -899,34 +1468,116 @@ function renderHeader(data) {
   // Compact 1-Line Collapsible Quota + Daemons Bar
   renderTelemetryStrip(data);
 
-  // Escalation Banner (only re-render when escalation key changes so reply input is never wiped)
+  // Escalation Banner (only re-render when escalation key changes so reply input & expansion state are never wiped)
   const escBox = document.getElementById('escalation-container');
-  const escKey = data.escalation?.key || '';
+  const rawEscKey = data.escalation?.key || '';
+  const escKey = rawEscKey && !ui.locallyDismissedKeys.has(rawEscKey) ? rawEscKey : '';
   if (!escKey) {
     escBox.classList.add('hidden');
     escBox.innerHTML = '';
     ui.lastEscalationKey = '';
   } else if (ui.lastEscalationKey !== escKey) {
     ui.lastEscalationKey = escKey;
-    const isRuntimeErr = data.escalation.kind === 'runtime_error';
-    const escConvId = String(data.escalation.conversationId || '').trim();
     escBox.classList.remove('hidden');
+    const escData = data.escalation;
+    const isRuntimeErr = escData.kind === 'runtime_error';
+    const isLoopCap = escData.kind === 'loop_cap';
+    const escConvId = String(escData.conversationId || '').trim();
+    const escTitle = isRuntimeErr
+      ? `🚨 AGENT HALTED ON ERROR · ${esc(escData.source)}`
+      : isLoopCap
+      ? `🛑 LOOP CIRCUIT BREAKER · ${esc(escData.source)}`
+      : `⚠ NEEDS DECISION · ${esc(escData.source)}`;
+    const escHint = isRuntimeErr
+      ? 'An orchestrator or worker turn aborted on a runtime or 429/503 model capacity error instead of parking cleanly. Automatic API retries still in flight are not reported here.'
+      : 'Surfaced when a ticket hits a real product/architecture fork, protected-resource guardrail, or review loop cap.';
+
+    const summaryText = escData.summary || escData.text || '';
+    const fullText = escData.fullText || summaryText;
+    const options = Array.isArray(escData.options) ? escData.options : [];
+    const recommendation = escData.recommendation || '';
+    const recOptId = escData.recommendedOptionId || '';
+    const recOpt = options.find((o) => o.id === recOptId) || null;
+    const isExpanded = ui.expandedEscalationKey === escKey;
+    const headlineHtml = escData.headline
+      ? `<span class="esc-headline-pill">${linkifyRepoRefs(escData.headline)}</span>`
+      : '';
+
+    const optionsHtml =
+      options.length > 0
+        ? `
+          <div class="esc-section">
+            <div class="esc-field-label">Options <span class="esc-field-hint">(click to pre-fill reply)</span></div>
+            <div class="esc-options-list">
+              ${options
+                .map((opt, idx) => {
+                  const isRec = recOptId && opt.id === recOptId;
+                  return `
+                    <button type="button" class="esc-option-btn${isRec ? ' is-recommended' : ''}" data-esc-opt-idx="${idx}" ${tipAttr(
+                      `Select Option ${opt.id}`,
+                      'Click to load this option into the decision input below (edit if needed, or press Send Decision).'
+                    )}>
+                      <span class="esc-option-text">${linkifyRepoRefs(opt.label)}</span>
+                      ${isRec ? `<span class="esc-rec-pill">★ Recommended</span>` : ''}
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    const recApproveReply = recOpt
+      ? recOpt.replyText
+      : recommendation
+      ? `Proceed with recommended option: ${recommendation}`
+      : '';
+
+    const recommendationHtml = recommendation
+      ? `
+          <div class="esc-rec-box">
+            <div class="esc-rec-copy">
+              <span class="esc-field-label">★ Recommendation</span>
+              <span class="esc-rec-text">${linkifyRepoRefs(recommendation)}</span>
+            </div>
+            ${
+              recApproveReply
+                ? `<button type="button" id="btn-approve-rec" class="btn btn-xs btn-primary" ${tipAttr(
+                    'Approve Recommendation in 1 Click',
+                    `Immediately send: "${recApproveReply}"`
+                  )}>✓ Approve Recommended</button>`
+                : ''
+            }
+          </div>
+        `
+      : '';
+
     escBox.innerHTML = `
-      <div class="escalation-card ${isRuntimeErr ? 'runtime-error' : ''}">
+      <div class="escalation-card${isRuntimeErr ? ' runtime-error is-runtime-error' : ''}">
         <div class="escalation-header">
-          <span ${tipAttr(
-            isRuntimeErr ? 'Runtime / Model API Error' : 'Operator Escalation',
-            isRuntimeErr
-              ? 'An orchestrator or worker turn aborted on a runtime or 429/503 model capacity error instead of parking cleanly.'
-              : 'Surfaced when a ticket hits a real product/architecture fork, protected-resource guardrail, or anti-whack-a-mole loop cap.'
-          )}>${isRuntimeErr ? '🚨 AGENT HALTED ON ERROR' : '⚠ NEEDS DECISION'} · ${esc(data.escalation.source)}</span>
-          <div style="display:flex; align-items:center; gap:6px;">
+          <div class="escalation-title-wrap">
+            <span ${tipAttr(
+              isRuntimeErr ? 'Runtime / Model API Error' : 'Operator Escalation',
+              escHint
+            )}>${escTitle}</span>
+            ${headlineHtml}
+          </div>
+          <div class="escalation-actions">
+            ${
+              fullText
+                ? `<button type="button" id="btn-toggle-esc-full" class="btn btn-xs btn-secondary" ${tipAttr(
+                    'Full Untruncated Message',
+                    'Expand or collapse the complete multi-line message without leaving the board.'
+                  )}>${isExpanded ? '▴ Hide full message' : '▾ Show full message'}</button>`
+                : ''
+            }
             ${
               escConvId
                 ? `<button type="button" id="btn-open-esc-chat" class="btn btn-xs btn-secondary" ${tipAttr(
-                    'Open Halted Agent Chat',
+                    'Open Full Conversation',
                     'Jump directly to this agent conversation thread in the host window.'
-                  )}>Open Chat</button>`
+                  )}>Open Chat ↗</button>`
                 : ''
             }
             <button type="button" id="btn-dismiss-esc" class="btn btn-xs btn-secondary" ${tipAttr(
@@ -935,12 +1586,23 @@ function renderHeader(data) {
             )}>Dismiss</button>
           </div>
         </div>
-        <div class="escalation-body">${linkifyRepoRefs(data.escalation.text)}</div>
+        <div class="escalation-body">
+          <div class="esc-section">
+            <div class="esc-field-label">Summary</div>
+            <div class="esc-summary-text">${linkifyRepoRefs(summaryText)}</div>
+          </div>
+          ${optionsHtml}
+          ${recommendationHtml}
+          <div id="esc-fulltext-panel" class="esc-fulltext-panel${isExpanded ? '' : ' hidden'}">
+            <div class="esc-field-label">Full Message</div>
+            <pre class="esc-fulltext-pre">${linkifyRepoRefs(fullText)}</pre>
+          </div>
+        </div>
         <form id="esc-reply-form" class="control-row">
           <input id="esc-reply-input" type="text" class="input-text" placeholder="${
             isRuntimeErr
               ? 'Optional recovery note (or click Wake Coordinator to resume)…'
-              : 'Type decision or answer for Coordinator…'
+              : 'Click an option above or type your decision for Coordinator…'
           }" autocomplete="off" />
           <button type="submit" class="btn btn-primary btn-xs" ${tipAttr(
             isRuntimeErr ? 'Wake Coordinator' : 'Send Decision',
@@ -954,22 +1616,89 @@ function renderHeader(data) {
     escBox.querySelectorAll('[data-stop-card]').forEach((el) => {
       el.addEventListener('click', (e) => e.stopPropagation());
     });
+    escBox.querySelectorAll('[data-esc-opt-idx]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        if (ev.target instanceof Element && ev.target.closest('a')) return;
+        const idx = Number(btn.getAttribute('data-esc-opt-idx'));
+        const chosen = options[idx];
+        if (!chosen) return;
+        escBox.querySelectorAll('.esc-option-btn').forEach((b) => b.classList.remove('is-selected'));
+        btn.classList.add('is-selected');
+        const inp = document.getElementById('esc-reply-input');
+        if (inp) {
+          inp.value = chosen.replyText || chosen.label;
+          inp.focus();
+        }
+      });
+    });
+    const clearEscalationAfterSuccess = () => {
+      ui.locallyDismissedKeys.add(escKey);
+      escBox.classList.add('hidden');
+      escBox.innerHTML = '';
+      ui.lastEscalationKey = '';
+    };
+    const approveBtnEl = document.getElementById('btn-approve-rec');
+    const bannerControls = () =>
+      [
+        document.getElementById('btn-approve-rec'),
+        document.getElementById('btn-dismiss-esc'),
+        document.getElementById('esc-reply-form')?.querySelector?.('button[type="submit"], button'),
+      ].filter(Boolean);
+    approveBtnEl?.addEventListener('click', async () => {
+      if (!recApproveReply) return;
+      const ok = await postOperatorAction(
+        {
+          action: 'directive',
+          issue: escData.issue || undefined,
+          text: recApproveReply,
+          escalationKey: escKey,
+        },
+        bannerControls()
+      );
+      if (ok) clearEscalationAfterSuccess();
+    });
+    document.getElementById('btn-toggle-esc-full')?.addEventListener('click', (ev) => {
+      const panel = document.getElementById('esc-fulltext-panel');
+      if (!panel) return;
+      const nowHidden = panel.classList.toggle('hidden');
+      ui.expandedEscalationKey = nowHidden ? '' : escKey;
+      ev.currentTarget.textContent = nowHidden ? '▾ Show full message' : '▴ Hide full message';
+    });
     document.getElementById('btn-open-esc-chat')?.addEventListener('click', () => {
       openConversationInHost(escConvId);
     });
-    document.getElementById('btn-dismiss-esc').addEventListener('click', () => {
-      postOperatorAction({ action: 'dismiss_escalation', key: escKey });
+    const dismissBtnEl = document.getElementById('btn-dismiss-esc');
+    dismissBtnEl.addEventListener('click', async () => {
+      const ok = await postOperatorAction(
+        { action: 'dismiss_escalation', key: escKey },
+        bannerControls()
+      );
+      if (ok) clearEscalationAfterSuccess();
     });
-    document.getElementById('esc-reply-form').addEventListener('submit', async (ev) => {
+    const replyFormEl = document.getElementById('esc-reply-form');
+    replyFormEl.addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const rawVal = document.getElementById('esc-reply-input').value.trim();
+      const inputEl = document.getElementById('esc-reply-input');
+      const rawVal = inputEl.value.trim();
       const val =
         rawVal ||
         (isRuntimeErr
           ? 'Recover halted agent turn, switch off any 429/503 capacity-exhausted model slug, and resume active ticket gates.'
           : '');
       if (!val) return;
-      await postOperatorAction({ action: 'directive', text: val, escalationKey: escKey });
+      const ok = await postOperatorAction(
+        {
+          action: 'directive',
+          issue: escData.issue || undefined,
+          text: val,
+          escalationKey: escKey,
+        },
+        bannerControls()
+      );
+      if (ok) {
+        inputEl.value = '';
+        clearEscalationAfterSuccess();
+      }
     });
   }
   syncTooltipAtPointer();
@@ -978,6 +1707,65 @@ function renderHeader(data) {
 // ---------------------------------------------------------------------------
 // Gate 0 · Up Next Collapsible Backlog Queue
 // ---------------------------------------------------------------------------
+
+// 'warn_locked' is the current status kind; 'locked_warning' is accepted for older sidecars.
+function isLockedWarning(it) {
+  return it?.statusKind === 'warn_locked' || it?.statusKind === 'locked_warning';
+}
+
+function renderUpNextBundles(bundles) {
+  if (!bundles.length) return '';
+  return bundles
+    .map((bc, idx) => {
+      const files = (bc.sharedFiles || []).slice(0, 4);
+      const moreFiles = (bc.sharedFiles || []).length - files.length;
+      const inferred = bc.overlapSource === 'shared_contract';
+      const sourceTip = inferred
+        ? `At least one of these tickets names no code file, so it is assumed to edit the repo's shared core files (${(
+            bc.inferredSharedFiles || []
+          ).join(', ')}).`
+        : 'These tickets name the same code files.';
+      return `
+        <div class="up-next-row up-next-bundle">
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            <span class="pill pill-violet mono" ${tipAttr(
+              'Bundle Candidate',
+              `One compound worker and one PR for ${bc.closesClause}. ${sourceTip}`
+            )}>📦 ${esc(bc.branchSlug)}</span>
+            ${bc.area ? `<span class="pill mono">${esc(bc.area)}</span>` : ''}
+            <span class="mono">${esc(bc.closesClause)}</span>
+          </div>
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            <span class="pill mono ${inferred ? 'pill-sky' : 'pill-green'}" ${tipAttr(
+              'Shared Files',
+              `${sourceTip} Shared: ${(bc.sharedFiles || []).join(', ') || 'none listed'}.`
+            )}>${inferred ? 'shared core' : 'same files'}: ${esc(files.join(', '))}${
+        moreFiles > 0 ? ` +${moreFiles}` : ''
+      }</span>
+            ${
+              (bc.activeEditOverlaps || []).length
+                ? `<span class="pill pill-amber mono" ${tipAttr(
+                    'Open PR Overlap',
+                    `Files under active edit in open PRs: ${bc.activeEditOverlaps.join(', ')}.`
+                  )}>⚠ ${bc.activeEditOverlaps.length} locked</span>`
+                : ''
+            }
+            <button
+              type="button"
+              class="btn btn-primary btn-xs"
+              data-dispatch-bundle="${idx}"
+              data-stop-card="1"
+              ${tipAttr(
+                `Dispatch Bundle ${bc.branchSlug}`,
+                `Instruct Coordinator to spawn one compound worker ${bc.branchSlug} on a single branch and PR (${bc.closesClause}).`
+              )}
+            >Dispatch Bundle</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
 
 function renderUpNextBar() {
   const bar = document.getElementById('up-next-bar');
@@ -998,7 +1786,21 @@ function renderUpNextBar() {
   }
 
   const base = data?.repo?.webBaseUrl || currentWebBaseUrl();
-  const disjointIds = Array.isArray(upNext.disjointReadyIds) ? upNext.disjointReadyIds : [];
+  const allDisjointIds = Array.isArray(upNext.disjointReadyIds) ? upNext.disjointReadyIds : [];
+  // The wave launches one worker per ticket, so it skips tickets that belong to a bundle
+  // candidate and stops at the host's recommended lane count.
+  const disjointIds = Array.isArray(upNext.waveDispatchIds) ? upNext.waveDispatchIds : allDisjointIds;
+  const bundles = Array.isArray(upNext.bundleCandidates) ? upNext.bundleCandidates : [];
+  const bundledCount = Array.isArray(upNext.bundledReadyIds) ? upNext.bundledReadyIds.length : 0;
+  const deferredCount = Array.isArray(upNext.waveDeferredIds) ? upNext.waveDeferredIds.length : 0;
+  const waveLanes =
+    upNext.recommendedWaveLanes || data?.repo?.hostCapacity?.recommendedWaveLanes || 0;
+  const waveNote =
+    (waveLanes ? ` Capped at ${waveLanes} worker lanes for this host.` : '') +
+    (deferredCount ? ` ${deferredCount} more ready ticket(s) wait for the next wave.` : '') +
+    (bundledCount
+      ? ` ${bundledCount} ticket(s) that share files are left for the bundle buttons.`
+      : '');
   const caret = ui.upNextExpanded ? '▾' : '▸';
   const sourceLabel = String(upNext.backlogSource || data?.repo?.backlogSource || 'github');
   const warningHtml = upNext.boardWarning
@@ -1011,13 +1813,14 @@ function renderUpNextBar() {
   const itemsHtml = ui.upNextExpanded
     ? `
       <div class="up-next-list">
+        ${renderUpNextBundles(bundles)}
         ${
           !(upNext.items || []).length
             ? `<div class="up-next-row"><span style="color:var(--muted-foreground,#94a3b8)">No unscheduled ready or soft-ready tickets outside active swarm gates (${upNext.lockedFilesCount} locked files across open PRs).</span></div>`
             : (upNext.items || [])
                 .map((it) => {
                   const rowCls =
-                    it.statusKind === 'warn_locked'
+                    isLockedWarning(it)
                       ? 'warn-lock'
                       : it.statusKind === 'soft_ready'
                       ? 'soft-ready'
@@ -1025,11 +1828,11 @@ function renderUpNextBar() {
                   const badgeCls =
                     it.statusKind === 'disjoint'
                       ? 'pill-green'
-                      : it.statusKind === 'warn_locked'
+                      : isLockedWarning(it)
                       ? 'pill-amber'
                       : 'pill-sky';
                   const lockTip =
-                    it.statusKind === 'warn_locked' && it.mentionedLockedFiles?.length
+                    isLockedWarning(it) && it.mentionedLockedFiles?.length
                       ? `Mentions files currently touched by open PRs: ${it.mentionedLockedFiles
                           .map((m) => `${m.path} (${(m.prs || []).map((p) => `PR #${p}`).join(', ')})`)
                           .join('; ')}`
@@ -1040,7 +1843,7 @@ function renderUpNextBar() {
                       : 'Zero mentioned files collide with in-flight open PR file locks — safe to dispatch immediately.';
 
                   const linkedPrBadges =
-                    it.statusKind === 'warn_locked'
+                    isLockedWarning(it)
                       ? [...new Set((it.mentionedLockedFiles || []).flatMap((m) => m.prs || []))]
                       : it.statusKind === 'soft_ready'
                       ? it.blockerOpenPrs || []
@@ -1063,7 +1866,7 @@ function renderUpNextBar() {
                                 class="pill mono"
                                 data-stop-card="1"
                                 ${tipAttr(`Parent Epic #${it.epic}`, `Open Parent Epic #${it.epic} on GitHub.`)}
-                              >E#${it.epic} ↗</a>`
+                              >E#${esc(it.epic)} ↗</a>`
                             : ''
                         }
                         ${(it.areas || [])
@@ -1091,19 +1894,19 @@ function renderUpNextBar() {
                                 class="pill mono inline-gh-link"
                                 data-stop-card="1"
                                 ${tipAttr(`Open PR #${prNum}`, `Inspect open Pull Request #${prNum} on GitHub.`)}
-                              >PR #${prNum} ↗</a>`
+                              >PR #${esc(prNum)} ↗</a>`
                           )
                           .join('')}
                         <button
                           type="button"
                           class="btn btn-secondary btn-xs"
-                          data-dispatch-issue="${it.issue}"
+                          data-dispatch-issue="${esc(it.issue)}"
                           data-stop-card="1"
                           ${tipAttr(
                             `Dispatch #${it.issue} to Gate 1`,
                             `Instruct Coordinator to verify file locks and spawn @dev-${it.issue} in Gate 1.`
                           )}
-                        >Dispatch #${it.issue}</button>
+                        >Dispatch #${esc(it.issue)}</button>
                       </div>
                     </div>
                   `;
@@ -1145,9 +1948,19 @@ function renderUpNextBar() {
                 data-stop-card="1"
                 ${tipAttr(
                   'Dispatch Disjoint Wave',
-                  `Dispatch ${disjointIds.map((n) => `#${n}`).join(', ')} into Gate 1 — zero mentioned file-lock overlaps with currently open PRs.`
+                  `Dispatch ${disjointIds.map((n) => `#${n}`).join(', ')} into Gate 1 — zero mentioned file-lock overlaps with currently open PRs.${waveNote}`
                 )}
-              >▶ Dispatch Disjoint Wave (${disjointIds.length})</button>`
+              >▶ Dispatch Disjoint Wave (${disjointIds.length}${
+                waveLanes && deferredCount ? ` of ${disjointIds.length + deferredCount}` : ''
+              })</button>`
+            : ''
+        }
+        ${
+          bundles.length > 0
+            ? `<span class="pill pill-violet mono" ${tipAttr(
+                'Bundle Candidates',
+                `${bundles.length} group(s) of 2-3 ready tickets edit the same files. Expand the strip to dispatch each as one compound worker and one PR.`
+              )}>📦 ${bundles.length} bundle${bundles.length === 1 ? '' : 's'}</span>`
             : ''
         }
         <button
@@ -1170,13 +1983,29 @@ function renderUpNextBar() {
       renderUpNextBar();
     });
   });
-  bar.querySelector('[data-dispatch-wave]')?.addEventListener('click', () => {
-    postOperatorAction({ action: 'dispatch_wave', issues: disjointIds });
+  const waveBtn = bar.querySelector('[data-dispatch-wave]');
+  waveBtn?.addEventListener('click', () => {
+    postOperatorAction({ action: 'dispatch_wave', issues: disjointIds }, waveBtn);
+  });
+  bar.querySelectorAll('[data-dispatch-bundle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const bc = bundles[Number(btn.getAttribute('data-dispatch-bundle'))];
+      if (bc) {
+        postOperatorAction(
+          {
+            action: 'dispatch_bundle',
+            issues: bc.issues,
+            branchSlug: bc.branchSlug,
+          },
+          btn
+        );
+      }
+    });
   });
   bar.querySelectorAll('[data-dispatch-issue]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const iss = Number(btn.getAttribute('data-dispatch-issue'));
-      if (iss) postOperatorAction({ action: 'dispatch_issue', issue: iss });
+      if (iss) postOperatorAction({ action: 'dispatch_issue', issue: iss }, btn);
     });
   });
   bar.querySelectorAll('[data-open-file]').forEach((btn) => {
@@ -1202,65 +2031,141 @@ function renderReviewQueueBar() {
     return;
   }
 
+  const caret = ui.reviewQueueExpanded ? '▾' : '▸';
+  let readyLeafCount = 0;
+  let reviewLeafCount = 0;
+  let sharedContractCount = 0;
+  let otherCount = 0;
+  let settledCount = 0;
+  for (const q of queue) {
+    if (q.tier === 'READY_LEAF') readyLeafCount += 1;
+    else if (q.tier === 'REVIEW_LEAF') reviewLeafCount += 1;
+    else if (q.tier === 'SHARED_CONTRACT') sharedContractCount += 1;
+    else otherCount += 1;
+    if (q.ciSettled5m) settledCount += 1;
+  }
+  const settlingCount = queue.length - settledCount;
+
+  const summaryChips = [];
+  if (readyLeafCount > 0) {
+    summaryChips.push(`<span class="pill mono pill-green">${readyLeafCount} ready leaf</span>`);
+  }
+  if (reviewLeafCount > 0) {
+    summaryChips.push(`<span class="pill mono pill-sky">${reviewLeafCount} review leaf</span>`);
+  }
+  if (sharedContractCount > 0) {
+    summaryChips.push(`<span class="pill mono pill-amber">${sharedContractCount} shared</span>`);
+  }
+  if (otherCount > 0) {
+    summaryChips.push(`<span class="pill mono">${otherCount} overlap/settling</span>`);
+  }
+  if (settlingCount > 0) {
+    summaryChips.push(
+      `<span class="mono" style="font-size:11.5px; color:var(--tone-amber)">${settlingCount} settling</span>`
+    );
+  } else if (settledCount > 0) {
+    summaryChips.push(
+      `<span class="mono" style="font-size:11.5px; color:var(--tone-green)">${settledCount}/${queue.length} settled ✓</span>`
+    );
+  }
+
+  const itemsHtml = ui.reviewQueueExpanded
+    ? `
+      <div class="review-queue-items">
+        ${queue
+          .map((q) => {
+            const pillCls =
+              q.tier === 'READY_LEAF'
+                ? 'pill-green'
+                : q.tier === 'REVIEW_LEAF'
+                ? 'pill-sky'
+                : q.tier === 'SHARED_CONTRACT'
+                ? 'pill-amber'
+                : '';
+            return `
+              <div class="review-queue-item" data-rq-issue="${q.issue}" ${tipAttr(
+                `${q.tierLabel} · PR #${q.prNumber}`,
+                `${q.title} (${ticketLabel(q)}) — Click item to inspect in Peek Drawer, or click PR #${q.prNumber} ↗ to open on GitHub.`
+              )}>
+                <span class="pill mono ${pillCls}">${esc(q.tierLabel)}</span>
+                <a
+                  href="${esc(safeHref(q.url))}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="mono inline-gh-link"
+                  data-stop-card="1"
+                >PR #${esc(q.prNumber)} ↗</a>
+                <span style="max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(q.title)}</span>
+                ${
+                  q.ciSettled5m
+                    ? `<span class="mono" style="color:var(--tone-green)">Settled ✓</span>`
+                    : `<span class="mono" style="color:var(--tone-amber)">${formatClock(q.settleRemaining)}</span>`
+                }
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+    : '';
+
   bar.classList.remove('hidden');
+  bar.classList.toggle('is-collapsed', !ui.reviewQueueExpanded);
   bar.innerHTML = `
     <div class="review-queue-head">
-      <div class="worker-line">
-        <strong ${tipAttr(
-          'Gate 5 Human Review & Merge Queue',
-          'Orders Ready PRs from fastest zero-conflict leaf unblockers (drain first) to shared-contract PRs (drain last) and PRs still in 5m bot settle.'
-        )}>Gate 5 Human Review Queue (${queue.length})</strong>
-        <span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">Ordered: Ready Leaves → Review Leaves → Shared Contracts → Overlaps / Settling</span>
-      </div>
       <button
         type="button"
-        id="btn-copy-review-digest"
-        class="btn btn-secondary btn-xs"
+        class="up-next-toggle-btn"
+        data-toggle-review-queue="1"
+        aria-expanded="${String(ui.reviewQueueExpanded)}"
         ${tipAttr(
-          'Copy Markdown Review Checklist',
-          'Copy a ranked Markdown checklist of all Gate 5 Ready PRs with GitHub links, tier tags, and Adversarial LGTM status.'
+          'Gate 5 Human Review & Merge Queue (Click to Expand / Collapse)',
+          'Orders Ready PRs from fastest zero-conflict leaf unblockers (drain first) to shared-contract PRs (drain last) and PRs still in 5m bot settle. Click to expand or collapse.'
         )}
-      >📋 Copy Review Digest</button>
+      >
+        <span class="mono">${caret}</span>
+        <strong>Gate 5 Human Review Queue (${queue.length})</strong>
+        ${summaryChips.join('')}
+        ${
+          ui.reviewQueueExpanded
+            ? `<span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">Ordered: Ready Leaves → Review Leaves → Shared Contracts → Overlaps / Settling</span>`
+            : ''
+        }
+      </button>
+      <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+        <button
+          type="button"
+          id="btn-copy-review-digest"
+          class="btn btn-secondary btn-xs"
+          data-stop-card="1"
+          ${tipAttr(
+            'Copy Markdown Review Checklist',
+            'Copy a ranked Markdown checklist of all Gate 5 Ready PRs with GitHub links, tier tags, and Adversarial LGTM status.'
+          )}
+        >📋 Copy Review Digest</button>
+        <button
+          type="button"
+          class="btn btn-secondary btn-xs"
+          data-toggle-review-queue="1"
+          ${tipAttr(
+            'Toggle Gate 5 Review Queue',
+            ui.reviewQueueExpanded ? 'Collapse Gate 5 PR rows.' : `Expand all ${queue.length} Gate 5 Ready PR rows.`
+          )}
+        >${ui.reviewQueueExpanded ? 'Hide' : 'Expand'}</button>
+      </div>
     </div>
-    <div class="review-queue-items">
-      ${queue
-        .map((q) => {
-          const pillCls =
-            q.tier === 'READY_LEAF'
-              ? 'pill-green'
-              : q.tier === 'REVIEW_LEAF'
-              ? 'pill-sky'
-              : q.tier === 'SHARED_CONTRACT'
-              ? 'pill-amber'
-              : '';
-          return `
-            <div class="review-queue-item" data-rq-issue="${q.issue}" ${tipAttr(
-              `${q.tierLabel} · PR #${q.prNumber}`,
-              `${q.title} (#${q.issue}) — Click item to inspect in Peek Drawer, or click PR #${q.prNumber} ↗ to open on GitHub.`
-            )}>
-              <span class="pill mono ${pillCls}">${esc(q.tierLabel)}</span>
-              <a
-                href="${esc(safeHref(q.url))}"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="mono inline-gh-link"
-                data-stop-card="1"
-              >PR #${q.prNumber} ↗</a>
-              <span style="max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(q.title)}</span>
-              ${
-                q.ciSettled5m
-                  ? `<span class="mono" style="color:#34d399">Settled ✓</span>`
-                  : `<span class="mono" style="color:#fbbf24">${formatClock(q.settleRemaining)}</span>`
-              }
-            </div>
-          `;
-        })
-        .join('')}
-    </div>
+    ${itemsHtml}
   `;
 
   bar.querySelectorAll('[data-stop-card]').forEach((el) => {
     el.addEventListener('click', (e) => e.stopPropagation());
+  });
+  bar.querySelectorAll('[data-toggle-review-queue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.reviewQueueExpanded = !ui.reviewQueueExpanded;
+      renderReviewQueueBar();
+      syncTooltipAtPointer();
+    });
   });
   bar.querySelectorAll('[data-rq-issue]').forEach((el) => {
     el.addEventListener('click', () => openDrawer(Number(el.getAttribute('data-rq-issue'))));
@@ -1301,6 +2206,17 @@ function prChecksBadge(pr) {
       `All ${pr.passingCount} CI checks passed on head commit ${pr.headOid}.`
     )}>✓ ${pr.passingCount} checks</span>`;
   }
+  if (pr.ciNotRequired) {
+    return pr.localGateOnHead
+      ? `<span class="pill pill-green" ${tipAttr(
+          `No CI · Local Gate Passed on PR #${pr.number}`,
+          `This repository declares "ci": "none". The local verify-gate passed on head commit ${pr.headOid}, which stands in for CI checks.`
+        )}>No CI · local gate PASS</span>`
+      : `<span class="pill pill-amber" ${tipAttr(
+          `No CI · Local Gate Needed on PR #${pr.number}`,
+          `This repository declares "ci": "none", and head commit ${pr.headOid} has no passing verify-gate receipt yet. Run coord_cli.py verify-gate on that commit.`
+        )}>No CI · local gate needed</span>`;
+  }
   return '';
 }
 
@@ -1314,13 +2230,23 @@ function renderReviewLoopBanner(t, includeActions = true) {
   if (includeActions && rl.cta === 'rerun_adversarial') {
     ctaHtml = `<button type="button" class="btn btn-warn btn-xs" data-rerun-adv="${t.issue}" data-pr-num="${pr?.number || ''}" data-head-oid="${esc(pr?.headOid || '')}" ${tipAttr(
       'Dispatch Delta Re-Review',
-      `Instruct Coordinator to run a delta-scoped cross-family Adversarial Review on head ${pr?.headOid || 'HEAD'} so #${t.issue} can return to Gate 5.`
+      `Instruct Coordinator to run a delta-scoped cross-family Adversarial Review on head ${pr?.headOid || 'HEAD'} so ${ticketLabel(t)} can return to Gate 5.`
     )}>🔍 Send to Re-Review</button>`;
   } else if (includeActions && rl.cta === 'bounce_to_dev') {
     ctaHtml = `<button type="button" class="btn btn-warn btn-xs" data-bounce-dev="${t.issue}" data-pr-num="${pr?.number || ''}" data-head-oid="${esc(pr?.headOid || '')}" ${tipAttr(
       'Bounce PR to Developer',
-      `Wake @dev-${t.issue} to fix the review findings on PR #${pr?.number || ''}, push a commit, and run delta adversarial re-review.`
+      `Wake ${ticketDevHandle(t)} to fix the review findings on PR #${pr?.number || ''}, push a commit, and run delta adversarial re-review.`
     )}>↩ Bounce to Dev</button>`;
+  } else if (includeActions && rl.cta === 'assess_bot_pr') {
+    ctaHtml = `<button type="button" class="btn btn-warn btn-xs" data-assess-bot-pr="${t.issue}" data-pr-num="${pr?.number || t.issue}" ${tipAttr(
+      'Run Full Bot PR Assessment',
+      `Instruct Coordinator to run coord_cli.py assess-bot-pr on PR #${pr?.number || t.issue}, post findings, and auto-approve & merge if clean.`
+    )}>🔍 Assess Bot PR</button>`;
+  } else if (includeActions && rl.cta === 'approve_merge_bot_pr') {
+    ctaHtml = `<button type="button" class="btn btn-success btn-xs" data-approve-bot-pr="${t.issue}" data-pr-num="${pr?.number || t.issue}" ${tipAttr(
+      'Approve & Merge Bot PR',
+      `Override concerns and instruct Coordinator / @pr-mgr to approve and squash-merge Bot PR #${pr?.number || t.issue}.`
+    )}>✓ Approve &amp; Merge</button>`;
   }
   return `
     <div class="bounce-box ${sevCls}" ${tipAttr('PR Review / Re-Review Loop', rl.detail || rl.headline)}>
@@ -1369,13 +2295,23 @@ function renderTicketCard(t) {
     <article class="ticket-card ${cardAccent}" data-open-issue="${t.issue}">
       <div class="card-top">
         <div class="worker-line">
-          ${renderIssueRefLink({ issue: t.issue, url: t.issueUrl, title: t.title })}
+          ${renderIssueRefLink({ issue: t.issue, url: t.issueUrl, title: t.title, label: t.displayId || '', trackerIssues: t.trackerIssues })}
+          ${
+            t.isBotPr
+              ? `<span class="pill pill-violet" ${tipAttr(
+                  `Bot-Created PR${t.botAuthor ? ` (@${t.botAuthor})` : ''}`,
+                  `Automated dependency or security PR authored by ${
+                    t.botAuthor ? `@${t.botAuthor}` : 'a repository bot'
+                  }. Coordinator assesses diff safety, semver impact, and gate status before auto-approving and merging (or escalating concerns).`
+                )}>🤖 Bot PR</span>`
+              : ''
+          }
           ${renderEpicPill(t.epic)}
           ${
             t.fastTrack
               ? `<span class="pill pill-sky" ${tipAttr(
                   'Fast-Track Docs / Config Lane',
-                  'Pure docs/config/chore change with zero behavioral seams — skipped Gate 2 red-test audit.'
+                  'Pure docs/config/chore change with no runtime behavior changes — skipped Gate 2 red-test audit.'
                 )}>⚡ Fast-Track</span>`
               : ''
           }
@@ -1384,19 +2320,41 @@ function renderTicketCard(t) {
               ? `<span class="pill mono" ${tipAttr(
                   'Acceptance Criteria Spec Trace',
                   `Gate 1 enumerated AC1..AC${t.acCount} for 1-to-1 verification in Gate 2.`
-                )}>AC1..AC${t.acCount}</span>`
+                )}>AC1..AC${esc(t.acCount)}</span>`
               : ''
           }
           ${
             t.paused
               ? `<span class="pill pill-amber" ${tipAttr(
                   'Ticket Paused by Operator',
-                  `Coordinator will hold gate transitions on #${t.issue} until you click Resume.`
+                  `Coordinator will hold gate transitions on ${ticketLabel(t)} until you click Resume.`
                 )}>PAUSED</span>`
               : ''
           }
         </div>
         <div class="worker-line">
+          ${
+            t.gate >= 1 && t.gate <= 5
+              ? `<span
+                  class="pill mono stage-timer stage-timer-${esc(t.stageTone || 'normal')}"
+                  data-stage-clock="${t.issue}"
+                  ${tipAttr(
+                    `Time in Gate ${t.gate} (${t.batonLabel || 'active'})`,
+                    `In Gate ${t.gate} for ${formatStageDuration(t.stageElapsedSec || 0)}. Active split — Dev: ${
+                      Math.round(((t.subPhaseMs?.devMs || 0) / 60000) * 10) / 10
+                    }m · verify-gate: ${
+                      Math.round(((t.subPhaseMs?.verifyGateMs || 0) / 60000) * 10) / 10
+                    }m · Reviewer: ${
+                      Math.round(((t.subPhaseMs?.reviewerMs || 0) / 60000) * 10) / 10
+                    }m · CI/Settle: ${
+                      Math.round(((t.subPhaseMs?.ciSettleMs || 0) / 60000) * 10) / 10
+                    }m · Idle handoff: ${
+                      Math.round(((t.subPhaseMs?.idleHandoffMs || 0) / 60000) * 10) / 10
+                    }m.`
+                  )}
+                >⏱ ${esc(formatStageDuration(t.stageElapsedSec || 0))}</span>`
+              : ''
+          }
           ${
             pr
               ? `<a
@@ -1409,7 +2367,7 @@ function renderTicketCard(t) {
                     `${pr.isDraft ? 'Draft' : 'Ready'} Pull Request #${pr.number}`,
                     `Click to open PR #${pr.number} on GitHub (branch: ${pr.branch || '?'}, head: ${pr.headOid || '?'}).`
                   )}
-                >${pr.isDraft ? 'Draft' : 'PR'} #${pr.number} ↗</a>`
+                >${pr.isDraft ? 'Draft' : 'PR'} #${esc(pr.number)} ↗</a>`
               : ''
           }
           ${prChecksBadge(pr)}
@@ -1417,7 +2375,7 @@ function renderTicketCard(t) {
       </div>
 
       <h3 class="card-title" ${tipAttr(
-        `Inspect Ticket #${t.issue}`,
+        `Inspect Ticket ${ticketLabel(t)}`,
         `Click anywhere on this card to open the Peek & Operator Controls drawer (live worker transcript tail, PR threads, timeline, and branch files).`
       )}>${esc(t.title)}</h3>
 
@@ -1445,7 +2403,7 @@ function renderTicketCard(t) {
               <span style="color:var(--muted-foreground,#94a3b8)" ${tipAttr(
                 'Worker Transcript Steps',
                 `${aw.steps} step(s) recorded in @${aw.name}'s conversation log. Open Peek & Controls to read its live transcript tail.`
-              )}>s${aw.steps}</span>
+              )}>s${esc(aw.steps)}</span>
               ${
                 aw.quotaError
                   ? `<span class="pill pill-red" ${tipAttr(
@@ -1472,22 +2430,44 @@ function renderTicketCard(t) {
                       t.subPhase.includes('FAILING') ||
                       t.subPhase.includes('BOUNCE') ||
                       t.subPhase.includes('Changes requested') ||
-                      t.subPhase.includes('Bounced')
+                      t.subPhase.includes('Bounced') ||
+                      t.subPhase.includes('Bot PR concerns') ||
+                      t.subPhase === 'BOT_PR_CONCERNS_NEEDS_OPERATOR'
                         ? 'pill-red'
                         : t.subPhase.includes('Needs adv re-review') ||
+                          t.subPhase.includes('Needs assessment') ||
+                          t.subPhase === 'BOT_PR_NEEDS_ASSESSMENT' ||
                           t.subPhase.startsWith('DRY_RUN_') ||
                           t.subPhase === 'READY_FOR_MANUAL_MERGE'
                         ? 'pill-amber'
-                        : t.gate === 4
+                        : t.subPhase.startsWith('⏳ Queued for gate slot') ||
+                          t.subPhase.includes('Assessing bot PR') ||
+                          t.subPhase === 'BOT_PR_ASSESSING'
+                        ? 'pill-violet'
+                        : t.subPhase.startsWith('⚙ Running local gate') || t.gate === 4
                         ? 'pill-sky'
                         : 'pill-green'
                     }" ${tipAttr('Current Sub-Stage', explainSubPhase(t.subPhase))}>${esc(t.subPhase)}</span>`
                   : ''
               }
               ${
+                t.batonBucket === 'idle_handoff' && (t.batonElapsedSec || 0) >= 180
+                  ? `<span
+                      class="pill mono pill-amber"
+                      data-baton-clock="${t.issue}"
+                      ${tipAttr(
+                        'Idle Handoff / Relay Wait',
+                        `Zero ticket workers are currently running and no remote CI checks are pending (${formatStageDuration(
+                          t.batonElapsedSec
+                        )} waiting on Coordinator or reviewer wakeup).`
+                      )}
+                    >⚠ Idle handoff · ${esc(formatStageDuration(t.batonElapsedSec))}</span>`
+                  : ''
+              }
+              ${
                 lg?.badge
                   ? `<span class="pill mono ${lg.tripped ? 'pill-red' : lg.warn ? 'pill-amber' : ''}" ${tipAttr(
-                      'Anti-Whack-a-Mole Loop Circuit Breaker',
+                      'Review Loop Circuit Breaker',
                       lgTipBody
                     )}>${esc(lg.badge)}</span>`
                   : ''
@@ -1497,7 +2477,7 @@ function renderTicketCard(t) {
                   (orig) =>
                     `<span class="pill pill-amber mono" ${tipAttr(
                       '5-Bucket Bounce Origin',
-                      `Tagged ORIGIN: ${orig} — tracked in ledger.jsonl for Scorecard repeat-pitfall detection.`
+                      `Tagged ORIGIN: ${orig} — tracked in the board history file for Scorecard repeat-pitfall detection.`
                     )}>ORIGIN: ${esc(orig)}</span>`
                 )
                 .join('')}
@@ -1521,10 +2501,10 @@ function renderTicketCard(t) {
             <span>${esc(lg.badge || '🛑 Loop Circuit Breaker Tripped')}</span>
             <button type="button" class="btn btn-warn btn-xs" data-break-loop="${t.issue}" data-pr-num="${pr?.number || ''}" ${tipAttr(
               'Break Review Loop',
-              'Stop worker ping-pong immediately: Coordinator referees once, routes non-P0 items to Nit Collector, and advances or escalates a single blocker.'
+              'Stop back-and-forth review rounds immediately: Coordinator decides once, routes non-P0 items to Nit Collector, and advances or escalates a single blocker.'
             )}>⏭ Break Loop</button>
           </div>
-          <div class="bounce-detail">${esc(lg.reason || 'Reached hard iteration cap — halt worker ping-pong and referee once.')}</div>
+          <div class="bounce-detail">${esc(lg.reason || 'Reached hard iteration cap — stop review loop and decide once.')}</div>
         </div>
       `
           : ''
@@ -1542,8 +2522,8 @@ function renderTicketCard(t) {
                   `Mandatory ${formatSettleShortLabel(settleTotal)} Post-CI Bot Settle Guardrail`,
                   `After all CI checks turn green, @pr-mgr waits ${formatSettleShortLabel(settleTotal)} so asynchronous review bots finish posting inline threads before resolving comments or squash-merging.`
                 )}>
-                  <span style="color:#34d399; font-weight:500;">${esc(formatSettleShortLabel(settleTotal))} Bot Settle</span>
-                  <span class="mono" style="color:#34d399; font-weight:600;">${
+                  <span style="color:var(--tone-green); font-weight:500;">${esc(formatSettleShortLabel(settleTotal))} Bot Settle</span>
+                  <span class="mono" style="color:var(--tone-green); font-weight:600;">${
                     pr.failingCount > 0
                       ? 'Paused (CI failing)'
                       : pr.settleRemaining > 0
@@ -1567,12 +2547,12 @@ function renderTicketCard(t) {
             )}>Decision: <strong>${esc(pr.reviewDecision || 'PENDING')}</strong></span>
             ${
               pr.advLgtmOnHead
-                ? ` · <span style="color:#34d399" ${tipAttr(
+                ? ` · <span style="color:var(--tone-green)" ${tipAttr(
                     'Cross-Family Adversarial LGTM Verified',
                     `Opposite-family Adversarial Reviewer posted LGTM matching current head commit ${pr.headOid}.`
                   )}>Adv LGTM ✓ (${esc(pr.headOid)})</span>`
                 : pr.pureMainMergeSinceAdvLgtm
-                ? ` · <span style="color:#34d399" ${tipAttr(
+                ? ` · <span style="color:var(--tone-green)" ${tipAttr(
                     'Adversarial LGTM Preserved Across Main Sync',
                     `Only pure base-branch merge commits landed since Adv LGTM on ${pr.lastAdvReviewOid || '?'}; no fresh LLM re-review needed.`
                   )}>Adv LGTM ✓ (main sync)</span>`
@@ -1601,7 +2581,7 @@ function renderTicketCard(t) {
                 ? `<span class="pill pill-amber" ${tipAttr(
                     'In-Flight Sibling PR File Overlap',
                     pr.overlappingOpenPrs.map((o) => `PR #${o.pr}: ${o.files.join(', ')}`).join(' · ')
-                  )}>⚠ Shares files w/ PR ${pr.overlappingOpenPrs.map((o) => `#${o.pr}`).join(', ')}</span>`
+                  )}>⚠ Shares files w/ PR ${pr.overlappingOpenPrs.map((o) => `#${esc(o.pr)}`).join(', ')}</span>`
                 : ''
             }
           </div>
@@ -1620,7 +2600,7 @@ function renderTicketCard(t) {
       <div class="card-actions">
         <button type="button" class="btn btn-secondary btn-xs" data-open-issue="${t.issue}" ${tipAttr(
           'Open Peek & Operator Controls',
-          `Slide open the detailed inspector for #${t.issue}: review status, worker transcripts, board timeline, branch files, and operator actions.`
+          `Slide open the detailed inspector for ${ticketLabel(t)}: review status, worker transcripts, board timeline, branch files, and operator actions.`
         )}>Peek &amp; Controls</button>
         ${
           aw?.conversationId
@@ -1638,10 +2618,10 @@ function renderTicketCard(t) {
                 data-toggle-pause="${t.issue}"
                 data-paused="${t.paused ? '1' : '0'}"
                 ${tipAttr(
-                  t.paused ? `Resume Ticket #${t.issue}` : `Pause Ticket #${t.issue}`,
+                  t.paused ? `Resume Ticket ${ticketLabel(t)}` : `Pause Ticket ${ticketLabel(t)}`,
                   t.paused
-                    ? `Lift the operator hold on #${t.issue} and tell Coordinator to resume advancing gates.`
-                    : `Hold gate transitions on #${t.issue} while letting all other parallel tickets continue.`
+                    ? `Lift the operator hold on ${ticketLabel(t)} and tell Coordinator to resume advancing gates.`
+                    : `Hold gate transitions on ${ticketLabel(t)} while letting all other parallel tickets continue.`
                 )}
               >
                 ${t.paused ? 'Resume' : 'Pause'}
@@ -1768,7 +2748,7 @@ function renderKanban() {
       e.stopPropagation();
       const issue = Number(btn.getAttribute('data-toggle-pause'));
       const isPaused = btn.getAttribute('data-paused') === '1';
-      postOperatorAction({ action: isPaused ? 'resume_ticket' : 'pause_ticket', issue });
+      postOperatorAction({ action: isPaused ? 'resume_ticket' : 'pause_ticket', issue }, btn);
     });
   });
 
@@ -1778,7 +2758,7 @@ function renderKanban() {
       const issue = Number(btn.getAttribute('data-rerun-adv'));
       const prNumber = Number(btn.getAttribute('data-pr-num')) || undefined;
       const headOid = btn.getAttribute('data-head-oid') || undefined;
-      postOperatorAction({ action: 'rerun_adversarial', issue, prNumber, headOid });
+      postOperatorAction({ action: 'rerun_adversarial', issue, prNumber, headOid }, btn);
     });
   });
 
@@ -1788,7 +2768,25 @@ function renderKanban() {
       const issue = Number(btn.getAttribute('data-bounce-dev'));
       const prNumber = Number(btn.getAttribute('data-pr-num')) || undefined;
       const headOid = btn.getAttribute('data-head-oid') || undefined;
-      postOperatorAction({ action: 'bounce_to_dev', issue, prNumber, headOid });
+      postOperatorAction({ action: 'bounce_to_dev', issue, prNumber, headOid }, btn);
+    });
+  });
+
+  root.querySelectorAll('[data-assess-bot-pr]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const issue = Number(btn.getAttribute('data-assess-bot-pr'));
+      const prNumber = Number(btn.getAttribute('data-pr-num')) || issue;
+      postOperatorAction({ action: 'assess_bot_pr', issue, prNumber }, btn);
+    });
+  });
+
+  root.querySelectorAll('[data-approve-bot-pr]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const issue = Number(btn.getAttribute('data-approve-bot-pr'));
+      const prNumber = Number(btn.getAttribute('data-pr-num')) || issue;
+      postOperatorAction({ action: 'approve_merge_bot_pr', issue, prNumber }, btn);
     });
   });
 
@@ -1797,7 +2795,7 @@ function renderKanban() {
       e.stopPropagation();
       const issue = Number(btn.getAttribute('data-break-loop'));
       const prNumber = Number(btn.getAttribute('data-pr-num')) || undefined;
-      postOperatorAction({ action: 'break_loop', issue, prNumber });
+      postOperatorAction({ action: 'break_loop', issue, prNumber }, btn);
     });
   });
 
@@ -1837,15 +2835,56 @@ function renderScorecard() {
     cleanPassRatePct: 100,
     bounceRatePct: 0,
     humanEscapeRatePct: 0,
-    avgCycleMinutes: 0,
   };
+
+  // A time figure is a median with its p90 and sample size, for example "70m" over
+  // "median · p90 86m · n=3". A figure with no samples shows a dash.
+  const statOf = (st) => ({
+    median: Number(st?.median || 0),
+    p90: Number(st?.p90 || 0),
+    n: Number(st?.n || 0),
+  });
+  const statValue = (st, unit = 'm') => (st.n > 0 ? `${st.median}${unit}` : '—');
+  // `sample` names what was counted, so two figures over different samples are not read
+  // as one: the headline tiles count merged tickets, the gate and step figures count
+  // every finished step.
+  const statSub = (st, unit = 'm', sample = 'merged tickets') =>
+    `median · p90 ${st.p90}${unit} · n=${st.n} ${sample}`;
+  const workingStat = statOf(k.workingMinutes);
+  const pausedStat = statOf(k.pausedOrOfflineMinutes);
+  const humanWaitStat = statOf(k.humanWaitMinutes);
+  const workerStepStat = statOf(k.workerSteps);
+  const activityWindow = Number(sc.activityWindowMinutes || 60);
+  const escapeCounts = k.humanEscapes || null;
+  // A rate with no sample is unknown: it shows as a dash, never as 0% or 100%.
+  const pctText = (pct) => (typeof pct === 'number' ? `${pct}%` : '—');
+  const sampleNote = (n) =>
+    typeof n === 'number'
+      ? ` <span style="color:var(--muted-foreground,#94a3b8)">(n=${n})</span>`
+      : '';
+  // Review rounds: the median, with the p90 and the number of tickets.
+  const roundsCell = (r) =>
+    r && Number(r.n) > 0
+      ? `${r.median} <span style="color:var(--muted-foreground,#94a3b8)">(p90 ${r.p90}, n=${r.n})</span>`
+      : '—';
+  const ROUND_DEFINITION =
+    'A review round is one verdict on record: a request for changes or a clean pass. A clean pass recorded twice in a row counts once. When a change request carries its own round number and it is higher than the count, the number is used. The figure is the median per ticket, with the p90 and the number of tickets.';
+  const gate2Clean = k.gate2Clean || null;
+  const gate4Clean = k.gate4Clean || null;
+  const bouncedRate = k.bounced || null;
+  const reviewsFromRecords = k.reviewSource !== 'history rows';
+  // The escape rate is a number only when every escape record is classified. Until then
+  // it is unknown: the tile shows a dash and the reason, never a figure or a colour that
+  // would read as good or bad.
+  const escapeRateKnown = typeof k.humanEscapeRatePct === 'number';
+  const escapeRateReason = String(escapeCounts?.rateReason || '');
 
   if (k.trackedTickets === 0) {
     root.innerHTML = `
       <div class="score-panel">
         <h2>No Outcome Ledger History Yet (${esc(sc.repo?.repoSlug || 'local')})</h2>
         <p style="margin:0; color:var(--muted-foreground,#94a3b8)">
-          As tickets move across Gates 1–6, Swarm Coordinator records deduplicated gate durations, model pairings, 5-bucket bounce origins, and human review escapes in <span class="mono">ledger.jsonl</span>. Click <strong>🎭 Demo Mode</strong> above to explore a 14-ticket showcase scorecard.
+          As tickets move across Gates 1–6, Swarm Coordinator records deduplicated gate durations, model pairings, 5-bucket bounce origins, and human review escapes in <span class="mono">.agents/coordinator/runtime/board_ledger.jsonl</span>. Click <strong>🎭 Demo Mode</strong> above to explore a 14-ticket showcase scorecard.
         </p>
       </div>
     `;
@@ -1853,11 +2892,107 @@ function renderScorecard() {
     return;
   }
 
-  const maxGateMin = Math.max(1, ...(sc.gateCycleTimes || []).map((g) => g.avgMinutes || 0));
+  // Worker gates share one scale. A person's review can take far longer, so its bar is
+  // capped at full width.
+  const maxGateMin = Math.max(
+    1,
+    ...(sc.gateCycleTimes || []).filter((g) => g.kind !== 'human').map((g) => g.medianMinutes || 0)
+  );
   const maxOriginCount = Math.max(1, ...(sc.bounceOrigins || []).map((o) => o.count || 0));
   const webBase = sc.repo?.webBaseUrl || currentWebBaseUrl();
   const activeWindow = sc.window === 'last20' || ui.scorecardWindow === 'last20' ? 'last20' : 'all';
   const totalAllTime = Number(sc.totalTrackedAllTime ?? k.trackedTickets);
+
+  // Per-item verdicts: every row in the panels below says what to do with it and why,
+  // and the button that matches the verdict is the highlighted one.
+  const recTone = {
+    do: 'pill-green',
+    blocked: 'pill-amber',
+    analyze: 'pill-sky',
+    watch: '',
+    dont: 'pill-red',
+    done: 'pill-green',
+  };
+  const recShort = {
+    do: '✅ do',
+    blocked: '🧹 compact first',
+    analyze: '🔎 analyze',
+    watch: '👀 watch',
+    dont: "🛑 don't act",
+    done: '✓ done',
+  };
+  const recSummary = sc.recommendationSummary || {};
+  const recStatusBadge = (rec) => {
+    if (!rec?.actionStatus) return '';
+    if (rec.actionStatus === 'requested') {
+      return '<span class="pill mono pill-amber">Requested · awaiting Coordinator</span>';
+    }
+    if (rec.actionStatus === 'acknowledged') {
+      return '<span class="pill mono pill-sky">Acknowledged · in progress</span>';
+    }
+    if (rec.actionStatus === 'declined') {
+      return `<span class="pill mono pill-red">Declined${
+        rec.declinedReason ? `: ${esc(rec.declinedReason)}` : ''
+      }</span>`;
+    }
+    if (rec.actionStatus === 'done' && rec.effect) {
+      const effTone =
+        rec.effect.status === 'did_not_move'
+          ? 'pill-amber'
+          : rec.effect.status === 'improved' || rec.effect.status === 'held_at_zero'
+          ? 'pill-green'
+          : '';
+      return `<span class="pill mono ${effTone}">${esc(rec.effect.summary)}</span>`;
+    }
+    return '';
+  };
+  const recLine = (rec) =>
+    rec
+      ? `<div class="rec-line rec-${esc(rec.verdict)}"><span class="pill mono ${
+          recTone[rec.verdict] || ''
+        }">${esc(rec.label)}</span>${recStatusBadge(rec)}<span>${linkifyRepoRefs(
+          rec.why || '',
+          webBase
+        )}</span></div>`
+      : '';
+  const recPills = (summary) =>
+    summary
+      ? Object.keys(recShort)
+          .filter((key) => Number(summary[key] || 0) > 0)
+          .map(
+            (key) =>
+              `<span class="pill mono ${recTone[key]}" data-rec-count="${key}">${summary[key]} ${esc(
+                recShort[key]
+              )}</span>`
+          )
+          .join('')
+      : '';
+  const btnCls = (rec, key, fallback) =>
+    !rec
+      ? fallback
+      : rec.actionKey === key && (rec.verdict === 'do' || rec.verdict === 'blocked')
+      ? 'btn-primary'
+      : 'btn-secondary';
+  // An item whose action is with the Coordinator, or finished, offers no button.
+  const actionSettled = (rec) =>
+    rec?.actionStatus === 'requested' ||
+    rec?.actionStatus === 'acknowledged' ||
+    rec?.actionStatus === 'done';
+  const analyzeBtn = (rec, list, idx) =>
+    rec?.actionKey === 'analyze_item' && !actionSettled(rec)
+      ? `<button
+          type="button"
+          class="btn btn-primary btn-xs"
+          data-analyze-item="${list}:${idx}"
+          ${tipAttr(
+            'Ask Coordinator to Analyze',
+            'Ask the Coordinator to read the related tickets and PRs and report one of: a fast check, one area rule, or no common cause. Nothing is changed until you pick.'
+          )}
+        >${esc(rec.buttonLabel || '🔎 Ask Coordinator to Analyze')}</button>`
+      : '';
+  const pitCands = sc.pitfallCandidates || [];
+  const pitBlips = sc.singlePrBlips || [];
+  const latResolved = sc.latencyResolved || [];
 
   const windowHeaderHtml = `
     <div class="review-queue-head">
@@ -1884,169 +3019,881 @@ function renderScorecard() {
     </div>
   `;
 
-  const pitfallHtml = (sc.pitfallCandidates || []).length
-    ? `
-      <section class="score-panel">
-        <div class="review-queue-head">
-          <h2 ${tipAttr(
-            '2+ Repeat-Pitfall Graduation Prompts',
-            'Whenever 2 or more tickets in the same area:* share a bounce ORIGIN bucket, graduate the check into verify-gate / repository lint tests (preferred) or append a scoped rule to .agents/coordinator/review-pitfalls.md.'
-          )}>🔁 Repeat-Pitfall Candidates (${sc.pitfallCandidates.length})</h2>
-          <span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">2+ recurring findings in the same domain → graduate to deterministic check or scoped pitfall rule</span>
+  // Operator Action Brief: the few highest-value actions, each with the evidence, the
+  // expected effect, and why the other option is worse. Always shown, so it needs no
+  // expand state and survives poll refreshes.
+  const health = sc.pitfallHealth || null;
+  const pitfallsBloated = health?.status === 'bloated';
+  const briefCards = Array.isArray(sc.operatorBrief) ? sc.operatorBrief : [];
+  const tierTone = {
+    deterministic_check: 'green',
+    wave_config: 'sky',
+    pitfall_rule: 'violet',
+    do_not: 'red',
+  };
+  const healthPillHtml = health
+    ? `<span class="pill mono ${pitfallsBloated ? 'pill-red' : 'pill-green'}" ${tipAttr(
+        'review-pitfalls.md Budget',
+        `${health.bulletCount} of ${health.maxBullets} bullets, ${Math.round(health.byteSize / 1024)} of ${Math.round(
+          health.maxBytes / 1024
+        )} KiB (about ${health.approxTokens} tokens in each worker prompt). ${
+          health.untaggedBullets
+        } bullet(s) have no [area:*] tag. ${
+          pitfallsBloated
+            ? 'Over budget: compact before adding rules.'
+            : 'Within budget.'
+        }`
+      )}>📚 Pitfalls ${health.bulletCount}/${health.maxBullets} · ${
+        pitfallsBloated ? 'over budget' : 'in budget'
+      }</span>`
+    : '';
+  const gate2 = sc.gate2Churn || null;
+  const gate2PillHtml =
+    gate2 && gate2.evaluated > 0
+      ? `<span class="pill mono ${gate2.detected ? 'pill-amber' : 'pill-green'}" ${tipAttr(
+          'Gate 2 Clean Rate',
+          `${gate2.evaluated - gate2.churned} of the ${gate2.evaluated} tickets that reached test review and left it had no change requested. Tickets still in test review and fast-track tickets are not counted.${
+            gate2.topOriginLabel ? ` Most common finding: ${gate2.topOriginLabel}.` : ''
+          }${
+            gate2.rowsWithoutFinding > 0
+              ? ` ${gate2.rowsWithoutFinding} of ${gate2.changeRequests} change requests on record name no finding.`
+              : ''
+          }`
+        )}>🧪 Gate 2 clean ${gate2.gate2CleanPct}% (${gate2.evaluated - gate2.churned} of ${gate2.evaluated})</span>`
+      : '';
+  const coverage = sc.areaLabelCoverage || null;
+  const coveragePillHtml = coverage?.needsLabels
+    ? `<span class="pill mono pill-amber" ${tipAttr(
+        'Area Labels Missing',
+        `${coverage.unlabeled} of ${coverage.total} tickets have no area:* label and are grouped by a guess from their files. Run "${coverage.helper}" to see proposed labels.`
+      )}>🏷 ${coverage.unlabeledPct}% unlabeled</span>`
+    : '';
+  // Open by default; the operator can fold it away and it stays folded across refreshes.
+  const briefExpanded = ui.scorePanelsExpanded?.brief !== false;
+  const briefDontCount = briefCards.filter((b) => b.tierKey === 'do_not').length;
+  const briefSentCount = briefCards.filter((b) => b.tierKey !== 'do_not' && b.requested).length;
+  const briefDoCount = briefCards.length - briefDontCount - briefSentCount;
+  const briefHtml =
+    briefCards.length || healthPillHtml || gate2PillHtml
+      ? `
+    <section id="score-panel-brief" class="score-panel operator-brief ${briefExpanded ? '' : 'is-collapsed'}">
+      <div class="review-queue-head">
+        <button
+          type="button"
+          class="up-next-toggle-btn"
+          data-toggle-score-panel="brief"
+          aria-expanded="${String(briefExpanded)}"
+          ${tipAttr(
+            'Operator Action Brief (Click to Expand / Collapse)',
+            'The few highest-value actions for this window, each with the evidence, the expected effect, and why the alternative is worse.'
+          )}
+        >
+          <span class="mono">${briefExpanded ? '▾' : '▸'}</span>
+          <strong>🎯 Operator Action Brief (Do / Don't)</strong>
+          ${
+            briefExpanded
+              ? `<span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">${
+                  briefCards.length
+                    ? `Top ${briefCards.length} by expected effect`
+                    : 'Nothing needs action in this window'
+                }</span>`
+              : `${
+                  briefDoCount > 0
+                    ? `<span class="pill mono pill-green" data-brief-count="do">${briefDoCount} to do</span>`
+                    : ''
+                }${
+                  briefSentCount > 0
+                    ? `<span class="pill mono" data-brief-count="sent">${briefSentCount} sent ✓</span>`
+                    : ''
+                }${
+                  briefDontCount > 0
+                    ? `<span class="pill mono pill-red" data-brief-count="dont">${briefDontCount} don't</span>`
+                    : ''
+                }${
+                  briefCards.length === 0
+                    ? `<span class="pill mono pill-green">nothing needs action ✓</span>`
+                    : ''
+                }`
+          }
+        </button>
+        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+          ${healthPillHtml}${gate2PillHtml}${coveragePillHtml}
+          ${
+            briefCards.length
+              ? `<button
+            type="button"
+            class="btn btn-secondary btn-xs"
+            data-toggle-score-panel="brief"
+            ${tipAttr(
+              'Toggle Operator Action Brief',
+              briefExpanded ? 'Collapse the brief cards.' : `Expand ${briefCards.length} brief card(s).`
+            )}
+          >${briefExpanded ? 'Hide' : 'Expand'}</button>`
+              : ''
+          }
         </div>
-        ${sc.pitfallCandidates
-          .map(
-            (c, idx) => `
+      </div>
+      ${(briefExpanded ? briefCards : [])
+        .map(
+          (b, briefIdx) => `
+        <div class="brief-card brief-${esc(tierTone[b.tierKey] || 'sky')}" data-brief-tier="${esc(b.tierKey)}">
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            <span class="pill mono">${b.rank}</span>
+            <span class="pill mono brief-tier-pill">${esc(b.tierLabel)}</span>
+            <strong>${esc(b.title)}</strong>
+          </div>
+          <div class="brief-row"><span class="brief-label">What We Saw</span><span>${linkifyRepoRefs(
+            b.evidence,
+            webBase
+          )}</span></div>
+          <div class="brief-row"><span class="brief-label">Recommended Action</span><span>${esc(b.action)}</span></div>
+          <div class="brief-row"><span class="brief-label">Expected Impact</span><span>${esc(b.impact)}</span></div>
+          <div class="brief-row"><span class="brief-label">Why Not the Alternative</span><span>${esc(b.risk)}</span></div>
+          <div class="worker-line brief-actions" style="flex-wrap:wrap; gap:6px;">
+            ${
+              b.actionState?.state === 'done'
+                ? `<span class="pill mono pill-green">Done ✓${
+                    b.actionState.link ? ` · ${esc(b.actionState.link)}` : ''
+                  }</span>`
+                : b.actionState?.state === 'acknowledged'
+                ? `<span class="pill mono pill-sky">Acknowledged · in progress</span>`
+                : b.requested
+                ? `<span class="pill mono pill-green">Sent to Coordinator ✓</span>`
+                : b.actionKey === 'compact_pitfalls' || b.operatorAction?.action === 'compact_pitfalls'
+                ? `${
+                    b.actionState?.state === 'declined'
+                      ? `<span class="pill mono pill-red">Declined${
+                          b.actionState.reason ? `: ${esc(b.actionState.reason)}` : ''
+                        }</span>`
+                      : ''
+                  }<button
+                  type="button"
+                  class="btn btn-primary btn-xs"
+                  data-brief-action="compact_pitfalls"
+                  ${tipAttr(
+                    'Compact & Graduate Pitfalls',
+                    'Ask the Coordinator to move checkable rules into tests or checks, delete one-off stories, tag what remains, and bring the file back under budget.'
+                  )}
+                >🧹 Compact & Graduate Pitfalls</button>`
+                : b.operatorAction
+                ? `${
+                    b.actionState?.state === 'declined'
+                      ? `<span class="pill mono pill-red">Declined${
+                          b.actionState.reason ? `: ${esc(b.actionState.reason)}` : ''
+                        }</span>`
+                      : ''
+                  }<button
+                  type="button"
+                  class="btn btn-primary btn-xs"
+                  data-brief-card="${briefIdx}"
+                  ${tipAttr(
+                    b.buttonLabel || 'Send to Coordinator',
+                    'Hand this recommended action to the Coordinator now. Nothing is sent until you click.'
+                  )}
+                >${esc(b.buttonLabel || '📨 Send to Coordinator')}</button>`
+                : b.tierKey === 'do_not'
+                ? `<span class="pill mono">No action needed</span>`
+                : ''
+            }
+            ${
+              b.panel
+                ? `<button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  data-brief-panel="${esc(b.panel)}"
+                  ${tipAttr('Show the Items', 'Open the panel below that lists the items this card is about, each with its own recommendation.')}
+                >Show items ▾</button>`
+                : ''
+            }
+          </div>
+        </div>
+      `
+        )
+        .join('')}
+    </section>
+  `
+      : '';
+
+  // Escapes of one table row (a model family or a pairing), from the classified escape
+  // records: "1 of 12 (8%)". While any record is unclassified the rate is unknown, so the
+  // cell shows the count and a dash and takes no colour.
+  const escapeCell = (row) => {
+    const count = Number(row.humanEscapeCount || 0);
+    if (typeof row.humanEscapePct !== 'number') return `${count} (—)`;
+    return typeof row.humanEscapeMergedPrs === 'number'
+      ? `${count} of ${row.humanEscapeMergedPrs} (${row.humanEscapePct}%)`
+      : `${count} (${row.humanEscapePct}%)`;
+  };
+  const escapeTone = (row) =>
+    typeof row.humanEscapePct !== 'number'
+      ? 'inherit'
+      : Number(row.humanEscapeCount || 0) > 0
+      ? 'var(--tone-red)'
+      : 'var(--tone-green)';
+  // The area of a card. An area guessed from the changed files says so.
+  const formatAreaLabel = (raw) => {
+    const area = String(raw || '');
+    return area.startsWith('inferred:') ? `${area.slice('inferred:'.length)} (inferred)` : area;
+  };
+  const areaPill = (c) => {
+    const area = String(c.area || '');
+    if (!c.areaInferred || !area.startsWith('inferred:')) {
+      return `<span class="pill mono pill-amber">${esc(area)}</span>`;
+    }
+    return `<span class="pill mono pill-amber" ${tipAttr(
+      'Inferred Area',
+      'These tickets carry no area:* label. The area is a guess from the files they changed, or from the title when no file is on record.'
+    )}>${esc(formatAreaLabel(area))}</span>`;
+  };
+  // Why the pull requests of a card are listed together.
+  const whyTogether = (c) => {
+    const parts = [];
+    if ((c.sharedFiles || []).length) parts.push(`they change the same files (${c.sharedFiles.join(', ')})`);
+    if ((c.sharedWords || []).length) parts.push(`their findings share words (${c.sharedWords.join(', ')})`);
+    return parts.length
+      ? `Same cause, and ${parts.join(' and ')}.`
+      : 'Same cause in the same area.';
+  };
+  const pitExpanded = Boolean(ui.scorePanelsExpanded?.pitfalls);
+  const pitAreas = [...new Set((sc.pitfallCandidates || []).map((c) => c.area).filter(Boolean))].slice(
+    0,
+    3
+  );
+  const pitfallHtml =
+    pitCands.length || pitBlips.length
+    ? `
+      <section id="score-panel-pitfalls" class="score-panel ${pitExpanded ? '' : 'is-collapsed'}">
+        <div class="review-queue-head">
+          <button
+            type="button"
+            class="up-next-toggle-btn"
+            data-toggle-score-panel="pitfalls"
+            aria-expanded="${String(pitExpanded)}"
+            ${tipAttr(
+              'Repeat-Pitfall Candidates (Click to Expand / Collapse)',
+              'A card lists pull requests that were sent back for the same cause in the same area and that share changed files or distinctive words in what was found. Its count is the number of pull requests listed. A rule is offered only when every pull request has a finding on record and the findings agree.'
+            )}
+          >
+            <span class="mono">${pitExpanded ? '▾' : '▸'}</span>
+            <strong>🔁 Repeat-Pitfall Candidates (${pitCands.length})</strong>
+            ${recPills(recSummary.pitfalls)}
+            ${pitAreas
+              .map((ar) => `<span class="pill mono pill-amber">${esc(formatAreaLabel(ar))}</span>`)
+              .join('')}
+          </button>
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            ${
+              pitExpanded
+                ? `<span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">2+ pull requests with the same cause that share files or finding words. A rule is offered only when their findings agree.</span>`
+                : ''
+            }
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-toggle-score-panel="pitfalls"
+              ${tipAttr(
+                'Toggle Repeat-Pitfall Candidates',
+                pitExpanded
+                  ? 'Collapse repeat-pitfall cards.'
+                  : `Expand ${pitCands.length} repeat-pitfall candidate(s).`
+              )}
+            >${pitExpanded ? 'Hide' : 'Expand'}</button>
+          </div>
+        </div>
+        ${
+          pitExpanded
+            ? pitCands
+                .map(
+                  (c, idx) => `
           <div class="pitfall-card">
+            ${recLine(c.rec)}
             <div class="review-queue-head">
               <div class="worker-line">
-                <span class="pill mono pill-amber">${esc(c.area)}</span>
+                ${areaPill(c)}
                 <span class="pill mono">ORIGIN: ${esc(c.origin)}</span>
-                <span style="font-weight:600">${c.count} occurrences (${c.issues
-                  .map((iss) => linkifyRepoRefs(`#${iss}`, webBase))
-                  .join(', ')})</span>
+                <span style="font-weight:600">${c.prCount ?? c.count} pull request${
+                  (c.prCount ?? c.count) === 1 ? '' : 's'
+                } (${(c.prs || []).map((n) => linkifyRepoRefs(`PR #${n}`, webBase)).join(', ')})</span>
               </div>
               <div class="worker-line">
-                <button
+                ${analyzeBtn(c.rec, 'pitfallCandidates', idx)}
+                ${
+                  !c.suggestedRule || actionSettled(c.rec)
+                    ? ''
+                    : `<button
                   type="button"
                   class="btn btn-secondary btn-xs"
                   data-copy-pitfall="${idx}"
-                  ${tipAttr('Copy Markdown Bullet', 'Copy this guardrail rule to clipboard.')}
+                  ${tipAttr('Copy Markdown Bullet', 'Copy this rule to the clipboard.')}
                 >📋 Copy</button>
-                <button
+                ${
+                  pitfallsBloated
+                    ? `<button
                   type="button"
-                  class="btn btn-secondary btn-xs"
+                  class="btn ${btnCls(c.rec, 'compact_pitfalls', 'btn-secondary')} btn-xs"
+                  data-brief-action="compact_pitfalls"
+                  ${tipAttr(
+                    'Pitfalls File Over Budget',
+                    `review-pitfalls.md has ${health.bulletCount} bullets (budget ${health.maxBullets}). Adding another rule is blocked until it is compacted.`
+                  )}
+                >🧹 Compact First</button>`
+                    : `<button
+                  type="button"
+                  class="btn ${btnCls(c.rec, 'promote_pitfall', 'btn-secondary')} btn-xs"
                   data-promote-pitfall="${idx}"
                   ${tipAttr(
                     'Append to .agents/coordinator/review-pitfalls.md',
-                    `Secondary fallback: write this bullet under "## ${c.area}" in .agents/coordinator/review-pitfalls.md.`
+                    `Write this bullet under an [area:*] heading for "${c.area}" in .agents/coordinator/review-pitfalls.md.`
                   )}
-                >Append Pitfall Rule</button>
-                <button
+                >Append Pitfall Rule</button>`
+                }
+                ${
+                  c.lintable
+                    ? `<button
                   type="button"
-                  class="btn btn-primary btn-xs"
+                  class="btn ${btnCls(c.rec, 'graduate_pitfall', 'btn-primary')} btn-xs"
                   data-graduate-pitfall="${idx}"
                   ${tipAttr(
                     'Graduate to Deterministic Check (verify-gate / repo lint)',
-                    `Instruct Coordinator to turn this recurring ${c.area} [${c.origin}] pattern into an automated hygiene/lint test so CI catches it mechanically.`
+                    `A script can check this kind of finding (${c.checkLabel || 'named kind'}). Ask the Coordinator to turn it into an automated check so it is caught on every commit.`
                   )}
-                >🛡 Graduate to Deterministic Check</button>
+                >🛡 Graduate to Deterministic Check</button>`
+                    : ''
+                }`
+                }
               </div>
             </div>
-            <div class="mono" style="font-size:12px; color:var(--foreground,#f1f5f9)">- **[${esc(c.origin)}]** ${esc(c.suggestedRule)}</div>
+            ${
+              c.suggestedRule
+                ? `<div class="mono" style="font-size:12px; color:var(--foreground,#f1f5f9)">- **[${esc(c.origin)}]** ${esc(c.suggestedRule)}</div>`
+                : `<div style="font-size:12px; color:var(--muted-foreground,#94a3b8)">No rule is offered: a rule is only written when every pull request has a finding on record and the findings agree.</div>`
+            }
+            <div class="brief-row"><span class="brief-label">Why Together</span><span>${esc(whyTogether(c))}</span></div>
+            <div class="brief-row"><span class="brief-label">Findings</span><span>${(c.prFindings || [])
+              .map(
+                (f) =>
+                  `${linkifyRepoRefs(`PR #${f.pr}`, webBase)}: ${
+                    f.text ? esc(f.text) : 'no finding on record'
+                  }`
+              )
+              .join('<br/>')}</span></div>
           </div>
         `
-          )
-          .join('')}
+                )
+                .join('') +
+              pitBlips
+                .map(
+                  (bl) => `
+          <div class="pitfall-card">
+            ${recLine(bl.rec)}
+            <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+              ${areaPill(bl)}
+              <span class="pill mono">ORIGIN: ${esc(bl.origin)}</span>
+              <span style="font-weight:600">1 PR (${(bl.prs || [])
+                .map((n) => linkifyRepoRefs(`PR #${n}`, webBase))
+                .join(', ')}) closing ${(bl.issues || [])
+                .map((iss) => linkifyRepoRefs(`#${iss}`, webBase))
+                .join(', ')}</span>
+            </div>
+          </div>
+        `
+                )
+                .join('')
+            : ''
+        }
       </section>
     `
     : '';
 
   const escapesList = sc.humanEscapes || [];
-  const escapesHtml = escapesList.length
+  const ciFailuresList = sc.ciFailures || [];
+  const ciExpanded = Boolean(ui.scorePanelsExpanded?.ciFailures);
+  const unresolvedCiCount = ciFailuresList.filter((c) => !c.resolved).length;
+  const resolvedCiCount = ciFailuresList.length - unresolvedCiCount;
+  const ciFailuresHtml = ciFailuresList.length
     ? `
-      <section class="score-panel">
+      <section id="score-panel-ciFailures" class="score-panel ${ciExpanded ? '' : 'is-collapsed'}">
         <div class="review-queue-head">
-          <h2 ${tipAttr(
-            'Captured Human Review Escapes (human_escapes.jsonl)',
-            'Concrete human reviewer findings caught in Gate 5 AFTER cross-family Adversarial Review posted LGTM — captured automatically on merge via coord_cli.py record-escape.'
-          )}>🔬 Captured Human Review Escapes (${escapesList.filter((e) => !e.distilled).length} undistilled / ${escapesList.length} total)</h2>
-          <span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">Captured substance from <span class="mono">.agents/coordinator/runtime/human_escapes.jsonl</span></span>
+          <button
+            type="button"
+            class="up-next-toggle-btn"
+            data-toggle-score-panel="ciFailures"
+            aria-expanded="${String(ciExpanded)}"
+            ${tipAttr(
+              'Captured CI Failures & Flake Flywheel (Click to Expand / Collapse)',
+              'Every red PR CI check captured via coord_cli.py record-ci-failure. Single transient infra hiccups are auto-cleared once; repeated signatures (>=2x) or local-vs-CI gate gaps stay unresolved until turned into a deterministic pre-push check, a pitfall rule, or a filed tracking issue.'
+            )}
+          >
+            <span class="mono">${ciExpanded ? '▾' : '▸'}</span>
+            <strong>🚨 CI Failure &amp; Flake Flywheel (${ciFailuresList.length})</strong>
+            ${recPills(recSummary.ciFailures)}
+            ${
+              !recSummary.ciFailures && unresolvedCiCount > 0
+                ? `<span class="pill mono pill-red">${unresolvedCiCount} unresolved</span>`
+                : ''
+            }
+            ${
+              !recSummary.ciFailures && resolvedCiCount > 0
+                ? `<span class="pill mono pill-green">${resolvedCiCount} resolved ✓</span>`
+                : ''
+            }
+          </button>
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            ${
+              ciExpanded
+                ? `<span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">From <span class="mono">.agents/coordinator/runtime/ci_failures.jsonl</span></span>`
+                : ''
+            }
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-toggle-score-panel="ciFailures"
+              ${tipAttr(
+                'Toggle CI Failure & Flake Flywheel',
+                ciExpanded
+                  ? 'Collapse CI failure entries.'
+                  : `Expand ${ciFailuresList.length} captured CI failure record(s).`
+              )}
+            >${ciExpanded ? 'Hide' : 'Expand'}</button>
+          </div>
         </div>
-        ${escapesList
-          .map((escItem, idx) => {
-            const prNum = Number(escItem.pr || 0);
-            const issNum = Number(escItem.issue || 0);
-            const comments = Array.isArray(escItem.reviewer_comments) ? escItem.reviewer_comments : [];
-            const fixFiles = Array.isArray(escItem.fix_files) ? escItem.fix_files : [];
-            return `
-              <div class="escape-card ${escItem.distilled ? 'distilled' : ''}">
-                <div class="review-queue-head">
-                  <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
-                    <a
-                      href="${esc(safeHref(`${webBase}/pull/${prNum}`))}"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="pill mono inline-gh-link"
-                      data-stop-card="1"
-                      ${tipAttr(`Pull Request #${prNum}`, `Open merged PR #${prNum} on GitHub.`)}
-                    >PR #${prNum} ↗</a>
-                    ${
-                      issNum
-                        ? renderIssueRefLink({
-                            issue: issNum,
-                            url: escItem.issue_url || `${webBase}/issues/${issNum}`,
-                            title: escItem.title || '',
-                          })
-                        : ''
-                    }
-                    <span class="pill mono">${esc(escItem.area || 'unscoped')}</span>
-                    <span class="pill mono" ${tipAttr(
-                      'Builder → Adversarial Reviewer Family Pair',
-                      `Dev model: ${escItem.dev_model || escItem.devFamily} · Adv model: ${escItem.adv_model || escItem.advFamily}`
-                    )}>${esc(escItem.devFamily)} → ${esc(escItem.advFamily)}</span>
-                    ${
-                      (escItem.human_reviewers || []).length
-                        ? `<span style="color:var(--muted-foreground,#94a3b8)">caught by @${esc(
-                            escItem.human_reviewers.join(', @')
-                          )}</span>`
-                        : ''
-                    }
-                  </div>
-                  <div class="worker-line">
-                    ${
-                      escItem.distilled
-                        ? `<span class="pill pill-green mono" ${tipAttr(
-                            'Already Distilled',
-                            `Marked distilled via coord_cli.py escapes --mark-distilled ${prNum}.`
-                          )}>Distilled ✓</span>`
-                        : `<button
-                            type="button"
-                            class="btn btn-primary btn-xs"
-                            data-distill-escape="${idx}"
-                            ${tipAttr(
-                              'Distill Escape into Lint / Scoped Pitfall',
-                              `Instruct Coordinator to inspect PR #${prNum}'s captured reviewer comments, add a deterministic check or [${escItem.area || 'unscoped'}] pitfall rule, and mark PR #${prNum} distilled.`
-                            )}
-                          >🔬 Distill Escape → Lint / Pitfall</button>`
-                    }
-                  </div>
-                </div>
-                ${escItem.title ? `<div style="font-weight:600; font-size:12px;">${esc(escItem.title)}</div>` : ''}
-                ${comments
-                  .slice(0, 3)
-                  .map(
-                    (cm) => `
-                  <div class="escape-comment">
-                    <div class="mono" style="color:var(--muted-foreground,#94a3b8); margin-bottom:2px;">
-                      @${esc(cm.author || 'reviewer')}${cm.path ? ` · ${esc(cm.path)}${cm.line ? `:${cm.line}` : ''}` : ''}
+        ${
+          ciExpanded
+            ? ciFailuresList
+                .map((cf, idx) => {
+                  const prNum = Number(cf.pr || 0);
+                  const issNum = Number(cf.issue || 0);
+                  const occ = Number(cf.occurrences || 1);
+                  const cat = String(cf.category || 'REPEATABLE_PITFALL');
+                  const catPillCls =
+                    cat === 'UNRELATED_REPO_BUG' || occ >= 2
+                      ? 'pill-red'
+                      : cat === 'LOCAL_CI_GAP'
+                      ? 'pill-amber'
+                      : cat === 'TRANSIENT_INFRA'
+                      ? ''
+                      : 'pill-violet';
+                  return `
+                    <div class="escape-card ${cf.resolved ? 'distilled' : ''}">
+                      ${recLine(cf.rec)}
+                      <div class="review-queue-head">
+                        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+                          ${
+                            prNum
+                              ? `<a
+                                  href="${esc(safeHref(`${webBase}/pull/${prNum}`))}"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  class="pill mono inline-gh-link"
+                                  data-stop-card="1"
+                                  ${tipAttr(`Pull Request #${prNum}`, `Open PR #${prNum} on GitHub.`)}
+                                >PR #${prNum} ↗</a>`
+                              : ''
+                          }
+                          ${
+                            issNum
+                              ? renderIssueRefLink({
+                                  issue: issNum,
+                                  url: `${webBase}/issues/${issNum}`,
+                                  title: cf.check_name || '',
+                                })
+                              : ''
+                          }
+                          <span class="pill mono ${catPillCls}">${esc(cat)}</span>
+                          <span class="pill mono ${occ >= 2 ? 'pill-red' : ''}">${occ}x</span>
+                          <span class="pill mono">${esc(cf.area || 'area:global')}</span>
+                          <span class="mono" style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">${esc(
+                            cf.signature || cf.check_name || ''
+                          )}</span>
+                        </div>
+                        <div class="worker-line" style="gap:6px;">
+                          ${
+                            cf.resolved
+                              ? `<span class="pill pill-green mono">Resolved (${esc(cf.resolution_kind || 'done')}${
+                                  cf.resolution_ref ? `: ${esc(cf.resolution_ref)}` : ''
+                                }) ✓</span>`
+                              : actionSettled(cf.rec)
+                              ? ''
+                              : `
+                                ${analyzeBtn(cf.rec, 'ciFailures', idx)}
+                                <button
+                                  type="button"
+                                  class="btn ${btnCls(cf.rec, 'distill_ci_failure', 'btn-primary')} btn-xs"
+                                  data-distill-ci-failure="${idx}"
+                                  ${tipAttr(
+                                    'Add Pre-Push Gate or Pitfall Rule',
+                                    'Instruct Coordinator to add a deterministic path_gates / hygiene check or review-pitfalls.md rule and mark this CI failure resolved.'
+                                  )}
+                                >🛡 Add Gate / Pitfall</button>
+                                <button
+                                  type="button"
+                                  class="btn ${btnCls(cf.rec, 'file_ci_issue', 'btn-secondary')} btn-xs"
+                                  data-file-ci-issue="${idx}"
+                                  ${tipAttr(
+                                    'File Tracking Issue for Flake / Repo Bug',
+                                    'Instruct Coordinator to file a GitHub issue with the captured signature and log snippet so workers stop fighting unrelated CI flakes.'
+                                  )}
+                                >🐛 File Issue</button>
+                              `
+                          }
+                        </div>
+                      </div>
+                      <div style="font-weight:600; font-size:12px;">${esc(cf.check_name || 'CI Check')}</div>
+                      ${
+                        cf.log_snippet
+                          ? `<div class="escape-comment mono" style="white-space:pre-wrap; font-size:11px;">${esc(
+                              cf.log_snippet
+                            )}</div>`
+                          : ''
+                      }
                     </div>
-                    <div>${esc(cm.body || '')}</div>
-                  </div>
-                `
-                  )
-                  .join('')}
-                ${
-                  fixFiles.length
-                    ? `<div class="mono" style="font-size:11px; color:var(--muted-foreground,#94a3b8)">Fixed files: ${esc(
-                        fixFiles.join(', ')
-                      )}</div>`
-                    : ''
-                }
-              </div>
-            `;
-          })
-          .join('')}
+                  `;
+                })
+                .join('')
+            : ''
+        }
       </section>
     `
     : '';
+  const escExpanded = Boolean(ui.scorePanelsExpanded?.humanEscapes);
+  const undistilledEscCount = escapesList.filter((e) => !e.distilled).length;
+  const distilledEscCount = escapesList.length - undistilledEscCount;
+  const escapesHtml = escapesList.length
+    ? `
+      <section id="score-panel-humanEscapes" class="score-panel ${escExpanded ? '' : 'is-collapsed'}">
+        <div class="review-queue-head">
+          <button
+            type="button"
+            class="up-next-toggle-btn"
+            data-toggle-score-panel="humanEscapes"
+            aria-expanded="${String(escExpanded)}"
+            ${tipAttr(
+              'Captured Human Review Escapes (Click to Expand / Collapse)',
+              'Concrete human reviewer findings caught in Gate 5 AFTER cross-family Adversarial Review posted LGTM — captured automatically on merge via coord_cli.py record-escape.'
+            )}
+          >
+            <span class="mono">${escExpanded ? '▾' : '▸'}</span>
+            <strong>🔬 Captured Human Review Escapes (${escapesList.length})</strong>
+            ${recPills(recSummary.humanEscapes)}
+            ${
+              !recSummary.humanEscapes && undistilledEscCount > 0
+                ? `<span class="pill mono pill-amber">${undistilledEscCount} undistilled</span>`
+                : ''
+            }
+            ${
+              !recSummary.humanEscapes && distilledEscCount > 0
+                ? `<span class="pill mono pill-green">${distilledEscCount} distilled ✓</span>`
+                : ''
+            }
+          </button>
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            ${
+              escExpanded
+                ? `<span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">Captured substance from <span class="mono">.agents/coordinator/runtime/human_escapes.jsonl</span></span>`
+                : ''
+            }
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-toggle-score-panel="humanEscapes"
+              ${tipAttr(
+                'Toggle Captured Human Review Escapes',
+                escExpanded
+                  ? 'Collapse human review escape entries.'
+                  : `Expand ${escapesList.length} captured human review escape(s).`
+              )}
+            >${escExpanded ? 'Hide' : 'Expand'}</button>
+          </div>
+        </div>
+        ${
+          escExpanded
+            ? escapesList
+                .map((escItem, idx) => {
+                  const prNum = Number(escItem.pr || 0);
+                  const issNum = Number(escItem.issue || 0);
+                  const comments = Array.isArray(escItem.reviewer_comments)
+                    ? escItem.reviewer_comments
+                    : [];
+                  const fixFiles = Array.isArray(escItem.fix_files) ? escItem.fix_files : [];
+                  return `
+                    <div class="escape-card ${escItem.distilled ? 'distilled' : ''}">
+                      ${recLine(escItem.rec)}
+                      <div class="review-queue-head">
+                        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+                          <a
+                            href="${esc(safeHref(`${webBase}/pull/${prNum}`))}"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="pill mono inline-gh-link"
+                            data-stop-card="1"
+                            ${tipAttr(`Pull Request #${prNum}`, `Open merged PR #${prNum} on GitHub.`)}
+                          >PR #${prNum} ↗</a>
+                          ${
+                            issNum
+                              ? renderIssueRefLink({
+                                  issue: issNum,
+                                  url: escItem.issue_url || `${webBase}/issues/${issNum}`,
+                                  title: escItem.title || '',
+                                })
+                              : ''
+                          }
+                          <span class="pill mono">${esc(escItem.area || 'unscoped')}</span>
+                          ${
+                            escItem.classification === 'escape'
+                              ? `<span class="pill mono pill-red" ${tipAttr(
+                                  'Classified as an Escape',
+                                  escItem.rule ? `Rule: ${escItem.rule}` : 'Counted in the escape rate.'
+                                )}>escape</span>`
+                              : `<span class="pill mono pill-amber" ${tipAttr(
+                                  'Not Classified Yet',
+                                  'Written by an older version with no classification, so it is not counted in the escape rate. Run "coord_cli.py escapes --reclassify" to classify it.'
+                                )}>not classified</span>`
+                          }
+                          <span class="pill mono" ${tipAttr(
+                            'Builder → Adversarial Reviewer Family Pair',
+                            `Dev model: ${escItem.dev_model || escItem.devFamily} · Adv model: ${escItem.adv_model || escItem.advFamily}`
+                          )}>${esc(escItem.devFamily)} → ${esc(escItem.advFamily)}</span>
+                          ${
+                            (escItem.human_reviewers || []).length
+                              ? `<span style="color:var(--muted-foreground,#94a3b8)">caught by @${esc(
+                                  escItem.human_reviewers.join(', @')
+                                )}</span>`
+                              : ''
+                          }
+                        </div>
+                        <div class="worker-line">
+                          ${
+                            escItem.distilled
+                              ? `<span class="pill pill-green mono" ${tipAttr(
+                                  'Already Distilled',
+                                  `Marked distilled via coord_cli.py escapes --mark-distilled ${prNum}.`
+                                )}>Distilled ✓</span>`
+                              : actionSettled(escItem.rec)
+                              ? ''
+                              : `${analyzeBtn(escItem.rec, 'humanEscapes', idx)}<button
+                                  type="button"
+                                  class="btn ${btnCls(escItem.rec, 'distill_escape', 'btn-primary')} btn-xs"
+                                  data-distill-escape="${idx}"
+                                  ${tipAttr(
+                                    'Distill Escape into Lint / Scoped Pitfall',
+                                    `Instruct Coordinator to inspect PR #${prNum}'s captured reviewer comments, add a deterministic check or [${escItem.area || 'unscoped'}] pitfall rule, and mark PR #${prNum} distilled.`
+                                  )}
+                                >🔬 Distill Escape → Lint / Pitfall</button>`
+                          }
+                        </div>
+                      </div>
+                      ${escItem.title ? `<div style="font-weight:600; font-size:12px;">${esc(escItem.title)}</div>` : ''}
+                      ${
+                        escItem.rule
+                          ? `<div style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">Classified by rule: ${esc(escItem.rule)}</div>`
+                          : ''
+                      }
+                      ${comments
+                        .slice(0, 3)
+                        .map(
+                          (cm) => `
+                        <div class="escape-comment">
+                          <div class="mono" style="color:var(--muted-foreground,#94a3b8); margin-bottom:2px;">
+                            @${esc(cm.author || 'reviewer')}${cm.path ? ` · ${esc(cm.path)}${cm.line ? `:${esc(cm.line)}` : ''}` : ''}
+                          </div>
+                          <div>${esc(cm.body || '')}</div>
+                        </div>
+                      `
+                        )
+                        .join('')}
+                      ${
+                        fixFiles.length
+                          ? `<div class="mono" style="font-size:11px; color:var(--muted-foreground,#94a3b8)">Fixed files: ${esc(
+                              fixFiles.join(', ')
+                            )}</div>`
+                          : ''
+                      }
+                    </div>
+                  `;
+                })
+                .join('')
+            : ''
+        }
+      </section>
+    `
+    : '';
+
+  const latSummary = sc.latencySummary || null;
+  const latBottlenecks = Array.isArray(sc.latencyBottlenecks) ? sc.latencyBottlenecks : [];
+  const latExpanded = Boolean(ui.scorePanelsExpanded?.latency);
+  const openLatCount = latBottlenecks.filter((b) => !b.actioned).length;
+  const actionedLatCount = latBottlenecks.length - openLatCount;
+  const latBuckets = Array.isArray(latSummary?.buckets) ? latSummary.buckets : [];
+  const latGateBucket = latBuckets.find((b) => b.key === 'verify_gate');
+  const latSegClassMap = {
+    dev: 'seg-dev',
+    verify_gate: 'seg-gate',
+    reviewer: 'seg-rev',
+    ci_settle: 'seg-ci',
+  };
+  const latencyHtml =
+    (latSummary && latSummary.sampleCount > 0) || latBottlenecks.length > 0
+      ? `
+      <section id="score-panel-latency" class="score-panel ${latExpanded ? '' : 'is-collapsed'}">
+        <div class="review-queue-head">
+          <button
+            type="button"
+            class="up-next-toggle-btn"
+            data-toggle-score-panel="latency"
+            aria-expanded="${String(latExpanded)}"
+            ${tipAttr(
+              'Stage Latency & Bottleneck Flywheel (Click to Expand / Collapse)',
+              'Splits the working time of merged tickets into four kinds of work (dev, local verify-gate, review, CI and settle), built from the recorded events and gate receipts, and flags speedups that cost no quality, such as a path-scoped verify-gate or a Round-1 check for repeated Gate 4 findings.'
+            )}
+          >
+            <span class="mono">${latExpanded ? '▾' : '▸'}</span>
+            <strong>⚡ Stage Latency &amp; Bottleneck Flywheel (${latBottlenecks.length})</strong>
+            ${
+              recSummary.latency && latBottlenecks.length + latResolved.length > 0
+                ? recPills(recSummary.latency)
+                : openLatCount > 0
+                ? `<span class="pill mono pill-amber">${openLatCount} actionable</span>`
+                : latBottlenecks.length === 0
+                ? `<span class="pill mono pill-green">0 bottlenecks ✓</span>`
+                : ''
+            }
+            ${
+              !recSummary.latency && actionedLatCount > 0
+                ? `<span class="pill mono pill-green">${actionedLatCount} actioned ✓</span>`
+                : ''
+            }
+            ${
+              latGateBucket && latGateBucket.medianMinutes > 0
+                ? `<span class="pill mono pill-violet">verify-gate median ${latGateBucket.medianMinutes}m</span>`
+                : ''
+            }
+          </button>
+          <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+            ${
+              latExpanded && latSummary?.sampleCount > 0
+                ? `<span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">Working time of ${latSummary.sampleCount} merged ticket(s), by kind of work</span>`
+                : ''
+            }
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-toggle-score-panel="latency"
+              ${tipAttr(
+                'Toggle Stage Latency & Bottleneck Flywheel',
+                latExpanded
+                  ? 'Collapse stage latency breakdown and bottleneck proposals.'
+                  : 'Expand the working-time breakdown and 1-click speedup proposals.'
+              )}
+            >${latExpanded ? 'Hide' : 'Expand'}</button>
+          </div>
+        </div>
+        ${
+          latExpanded
+            ? `
+          ${
+            latSummary && latSummary.sampleCount > 0
+              ? `
+            <div class="waterfall-box" style="margin-top:8px;">
+              <div class="waterfall-head">
+                <strong>Where Working Time Goes</strong>
+                <span class="mono" style="color:var(--muted-foreground,#94a3b8)">Working time per merged ticket: median ${Number(latSummary.totalMedianMinutes || 0)}m (p90 ${Number(latSummary.totalP90Minutes || 0)}m, n=${latSummary.sampleCount}; paused time and waiting for a person left out)</span>
+              </div>
+              <div class="waterfall-track">
+                ${latBuckets
+                  .filter((b) => b.sharePct > 0)
+                  .map(
+                    (b) =>
+                      `<div class="waterfall-seg ${latSegClassMap[b.key] || 'seg-dev'}" style="width:${Math.max(
+                        3,
+                        b.sharePct
+                      )}%" ${tipAttr(b.label, `Median ${b.medianMinutes}m per ticket (p90 ${b.p90Minutes}m, n=${b.sampleCount}); ${b.sharePct}% of all working time.`)}></div>`
+                  )
+                  .join('')}
+              </div>
+              <div class="waterfall-legend">
+                ${latBuckets
+                  .map(
+                    (b) =>
+                      `<span class="waterfall-legend-item"><span class="waterfall-dot ${
+                        latSegClassMap[b.key] || 'seg-dev'
+                      }"></span><span>${esc(b.label)}:</span><strong class="mono">${b.medianMinutes}m</strong><span class="mono" style="color:var(--muted-foreground,#94a3b8)">(p90 ${b.p90Minutes}m · ${b.sharePct}%)</span></span>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+          `
+              : ''
+          }
+          ${latBottlenecks
+            .map((b, idx) => {
+              const btnLabel =
+                b.action === 'propose_scoped_gate'
+                  ? '⚡ Propose Scoped Gate'
+                  : '🛡 Distill Round-1 Check';
+              return `
+                <div class="latency-card ${b.severity === 'red' ? 'severity-red' : ''} ${b.actioned ? 'actioned' : ''}">
+                  ${recLine(b.rec)}
+                  <div class="review-queue-head">
+                    <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+                      <span class="pill mono ${b.severity === 'red' ? 'pill-red' : 'pill-amber'}">${esc(b.kind)}</span>
+                      ${b.prefix ? `<span class="pill mono pill-violet">${esc(b.prefix)}/**</span>` : ''}
+                      ${b.area ? `<span class="pill mono">${esc(b.area)}</span>` : ''}
+                      <span style="font-weight:600">${esc(b.title)}</span>
+                      ${
+                        (b.issues || []).length
+                          ? `<span class="mono" style="color:var(--muted-foreground,#94a3b8)">(${b.issues
+                              .map((iss) => linkifyRepoRefs(`#${iss}`, webBase))
+                              .join(', ')})</span>`
+                          : ''
+                      }
+                    </div>
+                    <div class="worker-line">
+                      ${
+                        b.actioned
+                          ? `<span class="pill mono pill-green">Actioned ✓</span>`
+                          : actionSettled(b.rec)
+                          ? ''
+                          : `${analyzeBtn(b.rec, 'latencyBottlenecks', idx)}<button
+                              type="button"
+                              class="btn ${btnCls(b.rec, b.action, 'btn-primary')} btn-xs"
+                              data-latency-action="${idx}"
+                              ${tipAttr(btnLabel, b.recommendation || b.title)}
+                            >${esc(btnLabel)}</button>`
+                      }
+                    </div>
+                  </div>
+                  <div style="font-size:12px; color:var(--muted-foreground,#94a3b8)">${esc(b.recommendation || '')}</div>
+                </div>
+              `;
+            })
+            .join('')}
+          ${latResolved
+            .map(
+              (r) => `
+                <div class="latency-card actioned">
+                  ${recLine(r.rec)}
+                  <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+                    <span class="pill mono">${esc(r.kind)}</span>
+                    <span class="pill mono pill-violet">${esc(r.prefix)}/**</span>
+                    <span class="pill mono pill-green">verified fast ✓</span>
+                  </div>
+                </div>
+              `
+            )
+            .join('')}
+        `
+            : ''
+        }
+      </section>
+    `
+      : '';
 
   const pairingHtml = (sc.byModelPairing || []).length
     ? `
       <section class="score-panel">
         <h2 ${tipAttr(
           'Cross-Family Builder × Adversarial Pairing Matrix',
-          'Measures how each Dev Family → Adversarial Family pairing performs on 1st-pass clean rate, bounce rate, adversarial rounds, and human review escapes.'
+          `How each builder family and reviewer family pairing does on first-pass clean rate, bounce rate, adversarial rounds and human review escapes. ${ROUND_DEFINITION}`
         )}>Cross-Family Pairing Matrix (<span class="mono">devFamily × advFamily</span>)</h2>
         <table class="score-table">
           <thead>
@@ -2055,7 +3902,7 @@ function renderScorecard() {
               <th>Tickets</th>
               <th>1st-Pass Clean</th>
               <th>Bounce %</th>
-              <th>Avg Adv Rnds</th>
+              <th>Adv Rounds</th>
               <th>Human Escapes</th>
             </tr>
           </thead>
@@ -2066,10 +3913,16 @@ function renderScorecard() {
               <tr>
                 <td><strong class="mono">${esc(p.pairKey)}</strong></td>
                 <td class="mono">${p.tickets} (${p.merged} merged)</td>
-                <td class="mono" style="color:${p.cleanPassPct >= 70 ? '#34d399' : '#fbbf24'}">${p.cleanPassPct}%</td>
-                <td class="mono">${p.bouncePct}%</td>
-                <td class="mono">${p.avgAdvRounds}</td>
-                <td class="mono" style="color:${p.humanEscapeCount > 0 ? '#f87171' : '#34d399'}">${p.humanEscapeCount} (${p.humanEscapePct}%)</td>
+                <td class="mono" style="color:${
+                  typeof p.cleanPassPct !== 'number'
+                    ? 'inherit'
+                    : p.cleanPassPct >= 70
+                    ? 'var(--tone-green)'
+                    : 'var(--tone-amber)'
+                }">${pctText(p.cleanPassPct)}${sampleNote(p.cleanN)}</td>
+                <td class="mono">${pctText(p.bouncePct)}</td>
+                <td class="mono">${roundsCell(p.advRounds)}</td>
+                <td class="mono" style="color:${escapeTone(p)}">${escapeCell(p)}</td>
               </tr>
             `
               )
@@ -2080,8 +3933,74 @@ function renderScorecard() {
     `
     : '';
 
+  const actionEffects = Array.isArray(sc.actionEffects) ? sc.actionEffects : [];
+  const effectsHtml = actionEffects.length
+    ? `
+      <section class="score-panel">
+        <div class="review-queue-head">
+          <h2 ${tipAttr(
+            'Applied Fixes & Effect Check',
+            'Compares the baseline measure stored when a fix was applied against later merged pull requests in the same area, surfacing fixes that did not move the measure.'
+          )}>Applied Fixes &amp; Effect Check (${actionEffects.length})</h2>
+        </div>
+        <table class="score-table">
+          <thead>
+            <tr>
+              <th>Action</th>
+              <th>Area</th>
+              <th>Measure</th>
+              <th>Baseline</th>
+              <th>After</th>
+              <th>Outcome</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${actionEffects
+              .map((ef) => {
+                const pillCls =
+                  ef.status === 'did_not_move'
+                    ? 'pill-amber'
+                    : ef.status === 'improved' || ef.status === 'held_at_zero'
+                    ? 'pill-green'
+                    : '';
+                const statusLabel =
+                  ef.status === 'did_not_move'
+                    ? 'Did not move'
+                    : ef.status === 'improved'
+                    ? 'Moved'
+                    : ef.status === 'held_at_zero'
+                    ? 'Stayed at 0'
+                    : ef.status === 'no_baseline'
+                    ? 'No baseline'
+                    : `Waiting (${ef.laterMergedPrs}/${ef.requiredMergedPrs})`;
+                return `
+              <tr>
+                <td class="mono">${esc(ef.action)}${ef.link ? ` · ${esc(ef.link)}` : ''}</td>
+                <td class="mono">${esc(ef.area)}</td>
+                <td>${esc(ef.label)}</td>
+                <td class="mono">${
+                  ef.baselineValue === null ? '—' : `${esc(ef.baselineValue)}${esc(ef.unit)}`
+                }</td>
+                <td class="mono">${
+                  ef.afterValue === null ? '—' : `${esc(ef.afterValue)}${esc(ef.unit)}`
+                }</td>
+                <td><span class="pill mono ${pillCls}">${esc(statusLabel)}</span> <span style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">${esc(
+                  ef.summary
+                )}</span></td>
+              </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </section>
+    `
+    : '';
+
   root.innerHTML = `
     ${windowHeaderHtml}
+
+    ${briefHtml}
+    ${effectsHtml}
 
     <section class="kpi-grid">
       <div class="kpi-card" ${tipAttr(
@@ -2095,62 +4014,158 @@ function renderScorecard() {
 
       <div class="kpi-card" ${tipAttr(
         '1st-Pass Adversarial Clean Rate',
-        'Percentage of Gate 4+ tickets that passed cross-family adversarial review on Round 1 with zero post-Ready bounces and zero human escapes.'
+        reviewsFromRecords
+          ? 'Tickets that left Gate 4 with no change requested by the adversarial review, out of all tickets that reached Gate 4 and left it (a hand-over or a merge on record). Tickets still in the gate and fast-track tickets are not counted. "Bounced" is the share of the same tickets sent back after the hand-over. The Gate 2 figure counts tickets that left test review with no change requested. All three are read from the transition records.'
+          : 'This project has no transition records, so these figures come from what the board counted on each history row: tickets at Gate 4 or later that passed adversarial review on Round 1 with no bounce.'
       )}>
         <div class="telemetry-label">1st-Pass Clean Rate</div>
-        <div class="kpi-value mono" style="color:${k.cleanPassRatePct >= 70 ? '#34d399' : '#fbbf24'}">${k.cleanPassRatePct}%</div>
-        <div class="kpi-sub">Bounce rate: ${k.bounceRatePct}%</div>
+        <div class="kpi-value mono" style="color:${
+          typeof k.cleanPassRatePct !== 'number'
+            ? 'inherit'
+            : k.cleanPassRatePct >= 70
+            ? 'var(--tone-green)'
+            : 'var(--tone-amber)'
+        }">${pctText(k.cleanPassRatePct)}</div>
+        ${
+          gate4Clean
+            ? `<div class="kpi-sub">${gate4Clean.clean} of ${gate4Clean.n} ${
+                reviewsFromRecords ? 'tickets that left Gate 4' : 'tickets at Gate 4 or later'
+              }</div>
+        <div class="kpi-sub">Bounced after hand-over: ${pctText(bouncedRate?.pct)} (${bouncedRate?.bounced ?? 0} of ${bouncedRate?.n ?? 0})</div>
+        <div class="kpi-sub">Gate 2 clean: ${pctText(gate2Clean?.pct)} (${gate2Clean?.clean ?? 0} of ${gate2Clean?.n ?? 0})</div>`
+            : `<div class="kpi-sub">Bounce rate: ${pctText(k.bounceRatePct)}</div>`
+        }
       </div>
 
       <div class="kpi-card" ${tipAttr(
         'Human Review Escape Rate',
-        'Percentage of Ready/Merged PRs where a human reviewer requested changes AFTER cross-family Adversarial Review posted LGTM. Lower is better.'
+        `Merged pull requests where a person found a problem after the adversarial review passed, out of all merged pull requests in this window. Follow-up requests and reviews that were not escapes are counted on their own. Lower is better; the target is 10% or less.${
+          escapeCounts
+            ? ` In this window: ${escapeCounts.escapes} escapes, ${escapeCounts.followUps} follow-ups, ${escapeCounts.notEscapes} not an escape, ${escapeCounts.unclassified} not classified.${
+                Number(escapeCounts.escapesNotMerged || 0) > 0
+                  ? ` ${escapeCounts.escapesNotMerged} more escapes are on pull requests that are not merged, so they are not in the rate.`
+                  : ''
+              }${
+                Number(escapeCounts.mergedWithoutRecord || 0) > 0
+                  ? ` ${escapeCounts.mergedWithoutRecord} merged tickets have no merge event on record and are not in the rate.`
+                  : ''
+              }`
+            : ''
+        }${escapeRateKnown || !escapeRateReason ? '' : ` ${escapeRateReason}`}`
       )}>
         <div class="telemetry-label">Human Review Escape Rate</div>
-        <div class="kpi-value mono" style="color:${k.humanEscapeRatePct <= 15 ? '#34d399' : '#f87171'}">${k.humanEscapeRatePct}%</div>
-        <div class="kpi-sub">Target: &lt;= 10% escape rate</div>
+        ${
+          !escapeRateKnown
+            ? `<div class="kpi-value mono" style="color:inherit">—</div>
+        ${
+          Number(escapeCounts?.unclassified || 0) > 0
+            ? `<div class="kpi-sub"><span style="color:var(--tone-amber)">${Number(escapeCounts.unclassified)} not classified</span></div>`
+            : ''
+        }
+        <div class="kpi-sub">${esc(escapeRateReason || 'There is no rate yet.')}</div>`
+            : `<div class="kpi-value mono" style="color:${k.humanEscapeRatePct <= 15 ? 'var(--tone-green)' : 'var(--tone-red)'}">${k.humanEscapeRatePct}%</div>
+        ${
+          escapeCounts
+            ? `<div class="kpi-sub">(${escapeCounts.escapes} of ${escapeCounts.mergedPrs} merged PRs)</div>
+        ${
+          escapeCounts.byCause && escapeCounts.escapes > 0
+            ? `<div class="kpi-sub" ${tipAttr(
+                'Escapes by Cause',
+                'The cause the Coordinator set on each escape record when it handled it: a defect in the code, or a gap in the process. "Not set" means the record has no cause yet.'
+              )}>${escapeCounts.escapes} of ${escapeCounts.mergedPrs} (${k.humanEscapeRatePct}%): ${
+                escapeCounts.byCause.code
+              } code, ${escapeCounts.byCause.process} process, ${escapeCounts.byCause.unset} not set</div>`
+            : ''
+        }
+        <div class="kpi-sub">Follow-ups: ${escapeCounts.followUps}${
+                Number(escapeCounts.escapesNotMerged || 0) > 0
+                  ? ` · ${escapeCounts.escapesNotMerged} more on PRs not merged`
+                  : ''
+              }</div>`
+            : `<div class="kpi-sub">Target: &lt;= 10% escape rate</div>`
+        }`
+        }
       </div>
 
       <div class="kpi-card" ${tipAttr(
-        'Average End-to-End Gate Cycle Time',
-        'Mean cumulative time across Gates 1–5 for merged tickets recorded in ledger.jsonl.'
+        'Working Time per Merged Ticket',
+        `Worker time from the first recorded event to the merge: the median over merged tickets, with the p90 and the number of tickets measured. Built from the times in the transition records, gate receipts and board messages. A gap longer than ${activityWindow} minutes between two signs of activity is not working time; it is counted as paused or offline. Time waiting for a person is not included.`
       )}>
-        <div class="telemetry-label">Avg Merged Cycle Time</div>
-        <div class="kpi-value mono">${k.avgCycleMinutes > 0 ? `${k.avgCycleMinutes}m` : '—'}</div>
-        <div class="kpi-sub">Across Gates 1–5</div>
+        <div class="telemetry-label">Working Time</div>
+        <div class="kpi-value mono">${statValue(workingStat)}</div>
+        <div class="kpi-sub">${statSub(workingStat)}</div>
+      </div>
+
+      <div class="kpi-card" ${tipAttr(
+        'Paused or Offline per Merged Ticket',
+        `Time inside worker steps with no sign of activity for more than ${activityWindow} minutes: nights, weekends, a stopped session. Median over the same merged tickets as Working Time, with the p90. It is never added to working time.`
+      )}>
+        <div class="telemetry-label">Paused or Offline</div>
+        <div class="kpi-value mono">${statValue(pausedStat)}</div>
+        <div class="kpi-sub">${statSub(pausedStat)}</div>
+      </div>
+
+      <div class="kpi-card" ${tipAttr(
+        'Waiting for a Person per Merged Ticket',
+        'Time from the hand-over to a person until the next recorded event (a merge or a bounce). Median over merged tickets that reached a person, with the p90. This is not worker time.'
+      )}>
+        <div class="telemetry-label">Waiting for a Person</div>
+        <div class="kpi-value mono">${statValue(humanWaitStat)}</div>
+        <div class="kpi-sub">${statSub(humanWaitStat)}</div>
       </div>
 
       <div class="kpi-card" ${tipAttr(
         'Worker Steps & 429 Quota Telemetry',
-        'High-water worker tool steps and 429 quota hits preserved in ledger.jsonl even after ticket workers are reaped at Gate 6.'
+        'Worker tool steps per ticket (median, p90 and number of tickets) and 429 quota hits, kept in the board history file after the ticket workers are gone.'
       )}>
-        <div class="telemetry-label">Avg Worker Steps</div>
-        <div class="kpi-value mono">${k.avgWorkerSteps > 0 ? k.avgWorkerSteps : '—'}</div>
-        <div class="kpi-sub" style="color:${k.totalQuota429s > 0 ? '#fbbf24' : 'inherit'}">429 quota hits: ${k.totalQuota429s || 0}</div>
+        <div class="telemetry-label">Worker Steps</div>
+        <div class="kpi-value mono">${statValue(workerStepStat, '')}</div>
+        <div class="kpi-sub">${statSub(workerStepStat, '', 'tickets')}</div>
+        <div class="kpi-sub" style="color:${k.totalQuota429s > 0 ? 'var(--tone-amber)' : 'inherit'}">429 quota hits: ${k.totalQuota429s || 0}</div>
       </div>
     </section>
 
+    ${
+      sc.humanEscapeNote
+        ? `<div class="kpi-sub" style="color:var(--tone-amber); margin:6px 2px 0;">⚠ ${esc(sc.humanEscapeNote)}</div>`
+        : ''
+    }
+
+    ${latencyHtml}
+    ${ciFailuresHtml}
     ${escapesHtml}
     ${pitfallHtml}
     ${pairingHtml}
 
     <div class="score-two-col">
       <section class="score-panel">
-        <h2 ${tipAttr(
-          'Average Duration per Gate',
-          'Average minutes tickets spend inside each pipeline gate before advancing.'
-        )}>Gate 1–5 Cycle-Time Breakdown</h2>
+        <div class="review-queue-head">
+          <h2 ${tipAttr(
+            'Working Time per Gate',
+            `Working minutes per ticket in each gate: the median, the p90 and the number of tickets. Every ticket with a finished step in the gate is counted, open tickets included, so the sample is not the same as the merged tickets of the headline tiles. Built from the recorded events; gaps longer than ${activityWindow} minutes count as paused or offline and are left out. Gate 5 is a person's review, so its figure is waiting time.`
+          )}>Gate 1–5 Working-Time Breakdown</h2>
+          <span style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">Median per ticket · p90 · n = tickets with a finished step in the gate, open tickets included</span>
+        </div>
         ${(sc.gateCycleTimes || [])
           .map((g) => {
-            const widthPct = g.avgMinutes > 0 ? Math.max(4, Math.round((g.avgMinutes / maxGateMin) * 100)) : 0;
+            const median = Number(g.medianMinutes || 0);
+            const p90 = Number(g.p90Minutes || 0);
+            const isHuman = g.kind === 'human';
+            const widthPct = median > 0 ? Math.min(100, Math.max(4, Math.round((median / maxGateMin) * 100))) : 0;
+            const tip =
+              g.sampleCount > 0
+                ? isHuman
+                  ? `Median ${median} minutes waiting for a person per ticket (p90 ${p90}, n=${g.sampleCount}). This is waiting time, not worker time.`
+                  : `Median ${median} working minutes per ticket in this gate (p90 ${p90}, n=${g.sampleCount}). Paused or offline time is left out.`
+                : 'No time is measured for this gate: the records hold no event that starts it.';
             return `
-              <div class="bar-row" ${tipAttr(g.label, `${g.sampleCount} recorded gate transition(s); average ${g.avgMinutes} minutes.`)}>
+              <div class="bar-row" ${tipAttr(g.label, tip)}>
                 <div class="bar-meta">
-                  <span>${esc(g.label)}</span>
-                  <span class="mono">${g.avgMinutes > 0 ? `${g.avgMinutes}m` : '—'} <span style="color:var(--muted-foreground,#94a3b8)">(n=${g.sampleCount})</span></span>
+                  <span>${esc(g.label)}${isHuman ? ' <span style="color:var(--muted-foreground,#94a3b8)">(waiting for a person)</span>' : ''}</span>
+                  <span class="mono">${g.sampleCount > 0 ? `${median}m` : '—'} <span style="color:var(--muted-foreground,#94a3b8)">(${g.sampleCount > 0 ? `p90 ${p90}m, ` : ''}n=${g.sampleCount})</span></span>
                 </div>
                 <div class="progress-track">
-                  <div class="progress-fill fill-sky" style="width:${widthPct}%"></div>
+                  <div class="progress-fill ${isHuman ? 'fill-warn' : 'fill-sky'}" style="width:${widthPct}%"></div>
                 </div>
               </div>
             `;
@@ -2184,11 +4199,59 @@ function renderScorecard() {
       </section>
     </div>
 
+    ${
+      (sc.stepTimes || []).length
+        ? `
+    <section class="score-panel">
+      <div class="review-queue-head">
+        <h2 ${tipAttr(
+          'Step Times',
+          'Each step runs from one recorded event to the next. Median and p90 are over the working minutes of every finished step, on open tickets as well as merged ones, so n here is a count of steps and not of merged tickets. Paused or offline time is shown on its own and is never added to working time.'
+        )}>Step Times</h2>
+        <span style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">Every finished step, open tickets included · gaps longer than ${activityWindow} minutes between signs of activity count as paused or offline</span>
+      </div>
+      <table class="score-table">
+        <thead>
+          <tr>
+            <th>Step</th>
+            <th>Gate</th>
+            <th>Median</th>
+            <th>p90</th>
+            <th>n</th>
+            <th>Paused or offline</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${sc.stepTimes
+            .map(
+              (st) => `
+            <tr>
+              <td>${esc(st.label)}${st.kind === 'human' ? ' <span style="color:var(--muted-foreground,#94a3b8)">(not worker time)</span>' : ''}</td>
+              <td class="mono">${st.gate ? `G${st.gate}` : '—'}</td>
+              <td class="mono">${st.sampleCount > 0 ? `${st.medianMinutes}m` : '—'}</td>
+              <td class="mono">${st.sampleCount > 0 ? `${st.p90Minutes}m` : '—'}</td>
+              <td class="mono">${st.sampleCount}</td>
+              <td class="mono">${
+                st.pausedCount > 0
+                  ? `${st.pausedOrOfflineMinutes}m in ${st.pausedCount} of ${st.stepCount} step(s)`
+                  : '—'
+              }</td>
+            </tr>
+          `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </section>
+    `
+        : ''
+    }
+
     <div class="score-two-col">
       <section class="score-panel">
         <h2 ${tipAttr(
           'Developer Model Family Telemetry',
-          'Compares 1st-pass Gate 2 red-test rate, Gate 4 adversarial clean-pass rate, average adversarial rounds, and human review escape rate by builder model family.'
+          `Gate 2 clean rate, Gate 4 clean rate, adversarial rounds and human review escape rate by builder model family. A clean rate counts only tickets that reached the gate and left it. ${ROUND_DEFINITION}`
         )}>By Developer Model Family</h2>
         <table class="score-table">
           <thead>
@@ -2197,7 +4260,7 @@ function renderScorecard() {
               <th>Tickets</th>
               <th>Gate 2 Clean</th>
               <th>Gate 4 Clean</th>
-              <th>Avg Adv Rnds</th>
+              <th>Adv Rounds</th>
               <th>Human Escape</th>
             </tr>
           </thead>
@@ -2208,10 +4271,10 @@ function renderScorecard() {
               <tr>
                 <td><strong>${esc(f.family)}</strong></td>
                 <td class="mono">${f.tickets} (${f.merged} merged)</td>
-                <td class="mono">${f.gate2CleanPct}%</td>
-                <td class="mono">${f.gate4CleanPct}%</td>
-                <td class="mono">${f.avgAdvRounds}</td>
-                <td class="mono" style="color:${f.humanEscapePct > 0 ? '#f87171' : '#34d399'}">${f.humanEscapePct}%</td>
+                <td class="mono">${pctText(f.gate2CleanPct)}${sampleNote(f.gate2N)}</td>
+                <td class="mono">${pctText(f.gate4CleanPct)}${sampleNote(f.gate4N)}</td>
+                <td class="mono">${roundsCell(f.advRounds)}</td>
+                <td class="mono" style="color:${escapeTone(f)}">${escapeCell(f)}</td>
               </tr>
             `
               )
@@ -2241,11 +4304,11 @@ function renderScorecard() {
               .map(
                 (a) => `
               <tr>
-                <td><span class="pill mono">${esc(a.area)}</span></td>
+                <td><span class="pill mono">${esc(formatAreaLabel(a.area))}</span></td>
                 <td class="mono">${a.tickets}</td>
-                <td class="mono">${a.cleanPassPct}%</td>
-                <td class="mono">${a.bouncePct}%</td>
-                <td class="mono" style="color:${a.humanEscapeCount > 0 ? '#f87171' : 'inherit'}">${a.humanEscapeCount}</td>
+                <td class="mono">${pctText(a.cleanPassPct)}${sampleNote(a.cleanN)}</td>
+                <td class="mono">${pctText(a.bouncePct)}</td>
+                <td class="mono" style="color:${a.humanEscapeCount > 0 ? 'var(--tone-red)' : 'inherit'}">${a.humanEscapeCount}</td>
                 <td class="mono">${esc(a.topOrigin)}</td>
               </tr>
             `
@@ -2267,6 +4330,25 @@ function renderScorecard() {
     });
   });
 
+  root.querySelectorAll('[data-toggle-score-panel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-toggle-score-panel');
+      if (!key) return;
+      if (!ui.scorePanelsExpanded) {
+        ui.scorePanelsExpanded = {
+          latency: false,
+          ciFailures: false,
+          humanEscapes: false,
+          pitfalls: false,
+        };
+      }
+      // The brief starts open, so an unset value counts as expanded.
+      const isOpen = key === 'brief' ? ui.scorePanelsExpanded.brief !== false : Boolean(ui.scorePanelsExpanded[key]);
+      ui.scorePanelsExpanded[key] = !isOpen;
+      renderScorecard();
+    });
+  });
+
   root.querySelectorAll('[data-score-window]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const nextWin = btn.getAttribute('data-score-window') === 'last20' ? 'last20' : 'all';
@@ -2274,6 +4356,75 @@ function renderScorecard() {
       ui.scorecardWindow = nextWin;
       syncUrlQuery();
       await pollScorecard();
+    });
+  });
+
+  root.querySelectorAll('[data-brief-action]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const briefAction = btn.getAttribute('data-brief-action');
+      if (briefAction) await postOperatorAction({ action: briefAction }, btn);
+    });
+  });
+
+  root.querySelectorAll('[data-brief-card]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const card = sc.operatorBrief?.[Number(btn.getAttribute('data-brief-card'))];
+      if (!card?.operatorAction) return;
+      const ok = await postOperatorAction(card.operatorAction, btn);
+      if (ok) {
+        card.requested = true;
+        renderScorecard();
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-brief-panel]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.getAttribute('data-brief-panel');
+      if (!key) return;
+      ui.scorePanelsExpanded = { ...(ui.scorePanelsExpanded || {}), [key]: true };
+      renderScorecard();
+      document.getElementById(`score-panel-${key}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    });
+  });
+
+  root.querySelectorAll('[data-analyze-item]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const [list, rawIdx] = String(btn.getAttribute('data-analyze-item') || '').split(':');
+      const item = sc[list]?.[Number(rawIdx)];
+      if (!item?.rec) return;
+      const prNum = Number(item.pr || 0);
+      const ok = await postOperatorAction(
+        {
+          action: 'analyze_item',
+          key:
+            list === 'humanEscapes'
+              ? `escape:${prNum}`
+              : String(item.key || item.id || item.signature || `pr:${prNum}`),
+          title:
+            list === 'pitfallCandidates'
+              ? `Repeat ${item.origin} bounces in ${item.area}`
+              : list === 'latencyBottlenecks'
+              ? item.title
+              : list === 'ciFailures'
+              ? `CI failure on ${item.check_name || `PR #${prNum}`}`
+              : `Human review catch on PR #${prNum}`,
+          why: item.rec.why,
+          issues: item.issues || (item.issue ? [item.issue] : []),
+          prs: item.prs || (prNum ? [prNum] : []),
+        },
+        btn
+      );
+      if (ok) {
+        item.rec = {
+          ...item.rec,
+          why: 'Analysis was requested from the Coordinator. Wait for its report before acting.',
+          actionKey: '',
+          requested: true,
+          actionStatus: 'requested',
+        };
+        renderScorecard();
+      }
     });
   });
 
@@ -2293,14 +4444,17 @@ function renderScorecard() {
       const idx = Number(btn.getAttribute('data-promote-pitfall'));
       const cand = sc.pitfallCandidates?.[idx];
       if (!cand) return;
-      await postOperatorAction({
-        action: 'promote_pitfall',
-        key: cand.key,
-        area: cand.area,
-        origin: cand.origin,
-        ruleText: cand.suggestedRule,
-        issues: cand.issues,
-      });
+      await postOperatorAction(
+        {
+          action: 'promote_pitfall',
+          key: cand.key,
+          area: cand.area,
+          origin: cand.origin,
+          ruleText: cand.suggestedRule,
+          issues: cand.issues,
+        },
+        btn
+      );
     });
   });
 
@@ -2309,13 +4463,16 @@ function renderScorecard() {
       const idx = Number(btn.getAttribute('data-graduate-pitfall'));
       const cand = sc.pitfallCandidates?.[idx];
       if (!cand) return;
-      await postOperatorAction({
-        action: 'graduate_pitfall',
-        key: cand.key,
-        area: cand.area,
-        origin: cand.origin,
-        issues: cand.issues,
-      });
+      await postOperatorAction(
+        {
+          action: 'graduate_pitfall',
+          key: cand.key,
+          area: cand.area,
+          origin: cand.origin,
+          issues: cand.issues,
+        },
+        btn
+      );
     });
   });
 
@@ -2325,13 +4482,84 @@ function renderScorecard() {
       const escItem = sc.humanEscapes?.[idx];
       if (!escItem) return;
       const firstBody = escItem.reviewer_comments?.[0]?.body || '';
-      await postOperatorAction({
-        action: 'distill_escape',
-        pr: escItem.pr,
-        issue: escItem.issue,
-        area: escItem.area,
-        summary: firstBody,
-      });
+      await postOperatorAction(
+        {
+          action: 'distill_escape',
+          pr: escItem.pr,
+          issue: escItem.issue,
+          area: escItem.area,
+          summary: firstBody,
+        },
+        btn
+      );
+    });
+  });
+
+  root.querySelectorAll('[data-distill-ci-failure]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.getAttribute('data-distill-ci-failure'));
+      const cf = sc.ciFailures?.[idx];
+      if (!cf) return;
+      await postOperatorAction(
+        {
+          action: 'distill_ci_failure',
+          id: cf.id,
+          pr: cf.pr,
+          issue: cf.issue,
+          area: cf.area,
+          category: cf.category,
+          signature: cf.signature,
+        },
+        btn
+      );
+    });
+  });
+
+  root.querySelectorAll('[data-file-ci-issue]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.getAttribute('data-file-ci-issue'));
+      const cf = sc.ciFailures?.[idx];
+      if (!cf) return;
+      await postOperatorAction(
+        {
+          action: 'file_ci_issue',
+          id: cf.id,
+          pr: cf.pr,
+          issue: cf.issue,
+          checkName: cf.check_name,
+          signature: cf.signature,
+          occurrences: cf.occurrences,
+          summary: cf.log_snippet,
+        },
+        btn
+      );
+    });
+  });
+
+  root.querySelectorAll('[data-latency-action]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.getAttribute('data-latency-action'));
+      const b = sc.latencyBottlenecks?.[idx];
+      if (!b) return;
+      const ok = await postOperatorAction(
+        {
+          action: b.action,
+          key: b.key,
+          prefix: b.prefix,
+          area: b.area,
+          topOrigin: b.topOrigin,
+          medianMinutes: b.medianMinutes,
+          p90Minutes: b.p90Minutes,
+          sampleCount: b.sampleCount,
+          advRounds: b.advRounds,
+          issues: b.issues,
+        },
+        btn
+      );
+      if (ok) {
+        b.rec = { ...b.rec, requested: true, actionStatus: 'requested' };
+        renderScorecard();
+      }
     });
   });
 
@@ -2375,7 +4603,17 @@ function renderDrawer() {
   headerEl.innerHTML = `
     <div>
       <div class="worker-line">
-        ${renderIssueRefLink({ issue: t.issue, url: t.issueUrl, title: t.title, stopCard: false })}
+        ${renderIssueRefLink({ issue: t.issue, url: t.issueUrl, title: t.title, stopCard: false, label: t.displayId || '', trackerIssues: t.trackerIssues })}
+        ${
+          t.isBotPr
+            ? `<span class="pill pill-violet" ${tipAttr(
+                `Bot-Created PR${t.botAuthor ? ` (@${t.botAuthor})` : ''}`,
+                `Automated dependency or security PR authored by ${
+                  t.botAuthor ? `@${t.botAuthor}` : 'a repository bot'
+                }.`
+              )}>🤖 Bot PR${t.botAuthor ? ` · @${esc(t.botAuthor)}` : ''}</span>`
+            : ''
+        }
         ${renderEpicPill(t.epic)}
         ${
           t.fastTrack
@@ -2384,7 +4622,7 @@ function renderDrawer() {
         }
         ${
           t.acCount > 0
-            ? `<span class="pill mono">AC1..AC${t.acCount}</span>`
+            ? `<span class="pill mono">AC1..AC${esc(t.acCount)}</span>`
             : ''
         }
         ${
@@ -2398,7 +4636,7 @@ function renderDrawer() {
                   `${t.pr.isDraft ? 'Draft' : 'Ready'} Pull Request #${t.pr.number}`,
                   `Click to open PR #${t.pr.number} on GitHub (branch: ${t.pr.branch || '?'}, head: ${t.pr.headOid || '?'}).`
                 )}
-              >${t.pr.isDraft ? 'Draft' : 'Ready'} PR #${t.pr.number} ↗</a>`
+              >${t.pr.isDraft ? 'Draft' : 'Ready'} PR #${esc(t.pr.number)} ↗</a>`
             : ''
         }
         ${prChecksBadge(t.pr)}
@@ -2406,7 +4644,7 @@ function renderDrawer() {
           t.paused
             ? `<span class="pill pill-amber" ${tipAttr(
                 'Ticket Paused by Operator',
-                `Gate transitions on #${t.issue} are paused until you click Resume Ticket.`
+                `Gate transitions on ${ticketLabel(t)} are paused until you click Resume Ticket.`
               )}>PAUSED</span>`
             : ''
         }
@@ -2425,13 +4663,13 @@ function renderDrawer() {
 
   const liveWorkers = t.workers.filter((w) => !w.killed);
   const models = ui.lastData.availableModels || [];
-  const controlsSig = `${ui.demoMode}|${t.issue}|${t.paused}|${t.gate}|${t.pr?.number || 0}|${t.pr?.isDraft}|${t.pr?.headOid || ''}|${t.reviewLoop?.kind || ''}|${t.loopGuard?.tripped ? 1 : 0}|${liveWorkers.map((w) => w.name).join(',')}|${models.length}`;
+  const controlsSig = `${ui.demoMode}|${t.issue}|${t.paused}|${t.gate}|${t.isBotPr ? 1 : 0}|${t.botAssessmentStatus || ''}|${t.pr?.number || 0}|${t.pr?.isDraft}|${t.pr?.headOid || ''}|${t.reviewLoop?.kind || ''}|${t.loopGuard?.tripped ? 1 : 0}|${liveWorkers.map((w) => w.name).join(',')}|${models.length}`;
   const controlsEl = document.getElementById('drawer-controls');
 
   if (ui.controlsRenderedForKey !== controlsSig) {
     ui.controlsRenderedForKey = controlsSig;
     controlsEl.innerHTML = `
-      <div style="font-size:12px; font-weight:600; color:var(--muted-foreground,#94a3b8); text-transform:uppercase;">Operator Controls · #${t.issue}</div>
+      <div style="font-size:12px; font-weight:600; color:var(--muted-foreground,#94a3b8); text-transform:uppercase;">Operator Controls · ${esc(ticketLabel(t))}</div>
 
       <div class="control-row">
         <button
@@ -2439,10 +4677,10 @@ function renderDrawer() {
           id="ctl-pause"
           class="btn ${t.paused ? 'btn-success' : 'btn-warn'} btn-xs"
           ${tipAttr(
-            t.paused ? `Resume Ticket #${t.issue}` : `Pause Ticket #${t.issue}`,
+            t.paused ? `Resume Ticket ${ticketLabel(t)}` : `Pause Ticket ${ticketLabel(t)}`,
             t.paused
-              ? `Lift the operator hold on #${t.issue} and resume gate transitions.`
-              : `Hold gate transitions on #${t.issue} while letting sibling tickets proceed.`
+              ? `Lift the operator hold on ${ticketLabel(t)} and resume gate transitions.`
+              : `Hold gate transitions on ${ticketLabel(t)} while letting sibling tickets proceed.`
           )}
         >
           ${t.paused ? '▶ Resume Ticket' : '⏸ Pause Ticket'}
@@ -2466,7 +4704,7 @@ function renderDrawer() {
                 class="btn btn-warn btn-xs"
                 ${tipAttr(
                   'Bounce PR to Developer & Re-Review',
-                  `Send review findings to @dev-${t.issue}, require verify-gate pass, and run delta adversarial re-review.`
+                  `Send review findings to ${ticketDevHandle(t)}, require verify-gate pass, and run delta adversarial re-review.`
                 )}
               >↩ Bounce to Dev &amp; Re-Review</button>`
             : ''
@@ -2479,7 +4717,7 @@ function renderDrawer() {
                 class="btn ${t.loopGuard?.tripped ? 'btn-warn' : 'btn-secondary'} btn-xs"
                 ${tipAttr(
                   'Break Dev / Review Loop',
-                  'Stop worker ping-pong immediately, log non-P0 items via append-nits, and either advance to the next gate or surface the single P0 decision.'
+                  'Stop back-and-forth review rounds immediately, log non-P0 items via append-nits, and either advance to the next gate or surface the single P0 decision.'
                 )}
               >⏭ Break Loop → Nit &amp; Advance</button>`
             : ''
@@ -2492,7 +4730,7 @@ function renderDrawer() {
                 class="btn btn-secondary btn-xs"
                 ${tipAttr(
                   'Best-of-3 Architecture Plan (Pro Pool)',
-                  'Run 3 parallel read-only candidate plans (Minimal-Seam, Failure-Mode, Testability) + blind hybrid-grafting judge.'
+                  'Run 3 parallel read-only candidate plans (Minimal-Scope, Failure-Mode, Testability) + blind synthesis judge.'
                 )}
               >🎲 Plan-of-3</button>
                <button
@@ -2517,6 +4755,28 @@ function renderDrawer() {
                   `Mark Draft PR #${t.pr.number} Ready on GitHub and hand it off to @pr-mgr (Gate 5).`
                 )}
               >🚀 Flip Ready → pr-mgr</button>`
+            : ''
+        }
+        ${
+          t.isBotPr && t.gate < 6
+            ? `<button
+                type="button"
+                id="ctl-assess-bot-pr"
+                class="btn ${t.botAssessmentStatus === 'needs_assessment' ? 'btn-warn' : 'btn-secondary'} btn-xs"
+                ${tipAttr(
+                  'Run Full Bot PR Assessment',
+                  `Run coord_cli.py assess-bot-pr --pr ${t.pr?.number || t.issue} --run-gate --record --post --json to audit dependency changes, semver impact, and gates.`
+                )}
+              >🔍 Assess Bot PR</button>
+              <button
+                type="button"
+                id="ctl-approve-bot-pr"
+                class="btn btn-success btn-xs"
+                ${tipAttr(
+                  'Approve & Squash-Merge Bot PR',
+                  `Instruct Coordinator / @pr-mgr to approve and squash-merge Bot PR #${t.pr?.number || t.issue} once CI checks pass.`
+                )}
+              >✓ Approve &amp; Merge Bot PR</button>`
             : ''
         }
       </div>
@@ -2563,67 +4823,105 @@ function renderDrawer() {
           id="ctl-ticket-input"
           type="text"
           class="input-text"
-          placeholder="Send instruction scoped to #${t.issue}…"
+          placeholder="Send instruction scoped to ${esc(ticketLabel(t))}…"
           autocomplete="off"
           ${tipAttr(
-            `Scoped Directive for #${t.issue}`,
-            `Send an instruction tagged [#${t.issue}] directly to the Coordinator.`
+            `Scoped Directive for ${ticketLabel(t)}`,
+            `Send an instruction tagged [${ticketLabel(t)}] directly to the Coordinator.`
           )}
         />
         <button
           type="submit"
           class="btn btn-primary btn-xs"
-          ${tipAttr('Send Ticket Directive', `Dispatch this [#${t.issue}]-scoped instruction to Coordinator.`)}
+          ${tipAttr('Send Ticket Directive', `Dispatch this [${ticketLabel(t)}]-scoped instruction to Coordinator.`)}
         >Send to Coordinator</button>
       </form>
     `;
 
-    document.getElementById('ctl-pause')?.addEventListener('click', () => {
-      postOperatorAction({ action: t.paused ? 'resume_ticket' : 'pause_ticket', issue: t.issue });
+    document.getElementById('ctl-pause')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        { action: t.paused ? 'resume_ticket' : 'pause_ticket', issue: t.issue },
+        ev.currentTarget
+      );
     });
-    document.getElementById('ctl-rerun-adv')?.addEventListener('click', () => {
-      postOperatorAction({
-        action: 'rerun_adversarial',
-        issue: t.issue,
-        prNumber: t.pr?.number,
-        headOid: t.pr?.headOid,
-      });
+    document.getElementById('ctl-rerun-adv')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        {
+          action: 'rerun_adversarial',
+          issue: t.issue,
+          prNumber: t.pr?.number,
+          headOid: t.pr?.headOid,
+        },
+        ev.currentTarget
+      );
     });
-    document.getElementById('ctl-bounce-dev')?.addEventListener('click', () => {
-      postOperatorAction({
-        action: 'bounce_to_dev',
-        issue: t.issue,
-        prNumber: t.pr?.number,
-        headOid: t.pr?.headOid,
-      });
+    document.getElementById('ctl-bounce-dev')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        {
+          action: 'bounce_to_dev',
+          issue: t.issue,
+          prNumber: t.pr?.number,
+          headOid: t.pr?.headOid,
+        },
+        ev.currentTarget
+      );
     });
-    document.getElementById('ctl-break-loop')?.addEventListener('click', () => {
-      postOperatorAction({
-        action: 'break_loop',
-        issue: t.issue,
-        prNumber: t.pr?.number,
-      });
+    document.getElementById('ctl-break-loop')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        {
+          action: 'break_loop',
+          issue: t.issue,
+          prNumber: t.pr?.number,
+        },
+        ev.currentTarget
+      );
     });
-    document.getElementById('ctl-plan-of-3')?.addEventListener('click', () => {
-      postOperatorAction({ action: 'plan_of_3', issue: t.issue });
+    document.getElementById('ctl-plan-of-3')?.addEventListener('click', (ev) => {
+      postOperatorAction({ action: 'plan_of_3', issue: t.issue }, ev.currentTarget);
     });
-    document.getElementById('ctl-ui-variants')?.addEventListener('click', () => {
-      postOperatorAction({ action: 'ui_variants', issue: t.issue });
+    document.getElementById('ctl-ui-variants')?.addEventListener('click', (ev) => {
+      postOperatorAction({ action: 'ui_variants', issue: t.issue }, ev.currentTarget);
     });
-    document.getElementById('ctl-flip-ready')?.addEventListener('click', () => {
-      postOperatorAction({ action: 'flip_ready', issue: t.issue, prNumber: t.pr?.number });
+    document.getElementById('ctl-flip-ready')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        { action: 'flip_ready', issue: t.issue, prNumber: t.pr?.number },
+        ev.currentTarget
+      );
     });
-    document.getElementById('ctl-swap-btn')?.addEventListener('click', () => {
+    document.getElementById('ctl-assess-bot-pr')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        {
+          action: 'assess_bot_pr',
+          issue: t.issue,
+          prNumber: t.pr?.number || t.issue,
+        },
+        ev.currentTarget
+      );
+    });
+    document.getElementById('ctl-approve-bot-pr')?.addEventListener('click', (ev) => {
+      postOperatorAction(
+        {
+          action: 'approve_merge_bot_pr',
+          issue: t.issue,
+          prNumber: t.pr?.number || t.issue,
+        },
+        ev.currentTarget
+      );
+    });
+    document.getElementById('ctl-swap-btn')?.addEventListener('click', (ev) => {
       const worker = document.getElementById('ctl-swap-worker').value;
       const model = document.getElementById('ctl-swap-model').value;
-      postOperatorAction({ action: 'swap_model', issue: t.issue, worker, model });
+      postOperatorAction({ action: 'swap_model', issue: t.issue, worker, model }, ev.currentTarget);
     });
     document.getElementById('ctl-ticket-directive')?.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const inp = document.getElementById('ctl-ticket-input');
       const text = inp.value.trim();
       if (!text) return;
-      const ok = await postOperatorAction({ action: 'directive', issue: t.issue, text });
+      const ok = await postOperatorAction(
+        { action: 'directive', issue: t.issue, text },
+        ev.currentTarget
+      );
       if (ok) inp.value = '';
     });
   }
@@ -2636,7 +4934,7 @@ function renderDrawer() {
   const pr = t.pr;
   const prReviewSectionHtml = pr
     ? `
-    <div class="section-heading">PR Review &amp; Re-Review Loop (PR #${pr.number})</div>
+    <div class="section-heading">PR Review &amp; Re-Review Loop (PR #${esc(pr.number)})</div>
     ${t.reviewLoop ? `<div style="margin-bottom:8px;">${renderReviewLoopBanner(t, false)}</div>` : ''}
     <div class="list-box">
       ${
@@ -2645,22 +4943,30 @@ function renderDrawer() {
       <div class="list-item">
         <strong>Loop Circuit Breaker:</strong>
         <span class="pill mono ${t.loopGuard.tripped ? 'pill-red' : t.loopGuard.warn ? 'pill-amber' : 'pill-green'}" style="margin-left:6px;" ${tipAttr(
-          'Anti-Whack-a-Mole Loop Caps',
-          'Hard caps prevent endless worker ping-pong: max 2 Gate-2 red-test rounds, max 3 consecutive Draft adversarial rounds, and max 2 post-Ready bounce cycles.'
+          'Review Loop Caps',
+          'Hard caps prevent endless review loops: max 2 Gate-2 red-test rounds, max 3 consecutive Draft adversarial rounds, and max 2 post-Ready bounce cycles.'
         )}>
           ${t.loopGuard.tripped ? esc(t.loopGuard.badge || 'TRIPPED') : 'Within Cap'}
         </span>
         <span class="mono" style="margin-left:6px; color:var(--muted-foreground,#94a3b8)">
           Tests ${t.loopGuard.testChangesRounds}/2 · Adv streak ${t.loopGuard.advFailureStreak}/${t.loopGuard.advStreakCap} (${t.loopGuard.advTotalRounds} total) · Bounces ${t.loopGuard.bounceCycles}/2
         </span>
-        ${t.loopGuard.reason ? `<div style="margin-top:4px; color:#f87171;">${esc(t.loopGuard.reason)}</div>` : ''}
+        ${t.loopGuard.reason ? `<div style="margin-top:4px; color:var(--tone-red);">${esc(t.loopGuard.reason)}</div>` : ''}
       </div>`
           : ''
       }
       <div class="list-item">
         <strong>Adversarial Review Coverage:</strong>
         ${
-          pr.advLgtmOnHead
+          t.isBotPr
+            ? t.botAssessmentStatus === 'approved'
+              ? `<span class="pill pill-green mono" style="margin-left:6px;">🤖 Bot PR Assessed — LGTM (${esc(pr.headOid || 'HEAD')})</span>`
+              : t.botAssessmentStatus === 'concerns'
+              ? `<span class="pill pill-red mono" style="margin-left:6px;">⚠ Bot PR Concerns Raised</span>`
+              : t.botAssessmentStatus === 'assessing'
+              ? `<span class="pill pill-violet mono" style="margin-left:6px;">🤖 Assessing Bot PR…</span>`
+              : `<span class="pill pill-amber mono" style="margin-left:6px;">🤖 Needs Bot PR Assessment</span>`
+            : pr.advLgtmOnHead
             ? `<span class="pill pill-green mono" style="margin-left:6px;" ${tipAttr(
                 'Verified on Current Commit',
                 `Opposite-family Adversarial Reviewer posted LGTM matching head SHA ${pr.headOid}.`
@@ -2682,6 +4988,13 @@ function renderDrawer() {
         ${(t.bounceOrigins || [])
           .map((o) => `<span class="pill pill-amber mono" style="margin-left:6px;">ORIGIN: ${esc(o)}</span>`)
           .join('')}
+        ${
+          t.isBotPr && (t.botConcerns?.length || t.botAssessmentSummary)
+            ? `<div style="margin-top:4px; color:var(--muted-foreground,#94a3b8);">${esc(
+                t.botConcerns?.length ? t.botConcerns.join(' · ') : t.botAssessmentSummary
+              )}</div>`
+            : ''
+        }
       </div>
       <div class="list-item">
         <strong>Merge Finish-Line Path:</strong>
@@ -2706,7 +5019,7 @@ function renderDrawer() {
         }
         ${
           pr.overlappingOpenPrs?.length
-            ? `<div style="margin-top:4px; color:#fbbf24;">⚠ Shares files with open ${pr.overlappingOpenPrs
+            ? `<div style="margin-top:4px; color:var(--tone-amber);">⚠ Shares files with open ${pr.overlappingOpenPrs
                 .map((o) => linkifyRepoRefs(`PR #${o.pr}`) + ` (${esc(o.files.join(', '))})`)
                 .join('; ')}</div>`
             : `<span style="margin-left:6px; color:var(--muted-foreground,#94a3b8)">0 file overlaps with sibling open PRs</span>`
@@ -2746,7 +5059,7 @@ function renderDrawer() {
         <div class="list-item">
           <span class="pill pill-red">Human Thread</span>
           <strong class="mono" style="margin-left:4px;">@${esc(th.author)}</strong>
-          <span class="mono" style="color:var(--muted-foreground,#94a3b8)">${esc(th.path)}:${th.line ?? '?'}</span>
+          <span class="mono" style="color:var(--muted-foreground,#94a3b8)">${esc(th.path)}:${esc(th.line ?? '?')}</span>
           <div style="margin-top:4px;">${esc(th.snippet || '')}</div>
         </div>
       `
@@ -2757,7 +5070,7 @@ function renderDrawer() {
           (th) => `
         <div class="list-item">
           <span class="pill pill-amber">Bot Thread</span>
-          <span class="mono" style="margin-left:4px;">${esc(th.path)}:${th.line ?? '?'}</span>
+          <span class="mono" style="margin-left:4px;">${esc(th.path)}:${esc(th.line ?? '?')}</span>
           <div style="margin-top:4px;">${esc(th.snippet || '')}</div>
         </div>
       `
@@ -2789,13 +5102,15 @@ function renderDrawer() {
       }).join('')}
     </div>
 
+    ${renderStageWaterfall(t)}
+
     ${prReviewSectionHtml}
 
     <div class="section-heading">Ticket Workers (${t.workers.length})</div>
     <div class="list-box">
       ${
         t.workers.length === 0
-          ? `<div class="list-item" style="color:var(--muted-foreground,#94a3b8)">No dedicated swarm workers recorded for #${t.issue}.</div>`
+          ? `<div class="list-item" style="color:var(--muted-foreground,#94a3b8)">No dedicated swarm workers recorded for ${esc(ticketLabel(t))}.</div>`
           : t.workers
               .map(
                 (w) => `
@@ -2814,7 +5129,7 @@ function renderDrawer() {
                 )}></span>
                 <strong class="mono" ${tipAttr(`@${w.name}`, explainWorkerRole(w.name))}>${esc(w.name)}</strong>
                 <span class="pill">${esc(w.model)}</span>
-                <span style="color:var(--muted-foreground,#94a3b8)">(${esc(w.state)} · ${w.steps} steps)</span>
+                <span style="color:var(--muted-foreground,#94a3b8)">(${esc(w.state)} · ${esc(w.steps)} steps)</span>
               </div>
               <div class="mono" style="margin-top:4px; color:var(--muted-foreground,#94a3b8)">${esc(w.activity)}</div>
             </div>
@@ -2860,7 +5175,7 @@ function renderDrawer() {
                   (st) => `
             <div class="list-item">
               <div class="worker-line">
-                <span class="mono" style="color:var(--muted-foreground,#94a3b8)">#${st.step}</span>
+                <span class="mono" style="color:var(--muted-foreground,#94a3b8)">#${esc(st.step)}</span>
                 <span class="pill mono">${esc(st.tool)}</span>
               </div>
               <div class="mono" style="margin-top:4px; word-break:break-word;">${esc(st.text)}</div>
@@ -2874,17 +5189,17 @@ function renderDrawer() {
         : `<div class="list-box"><div class="list-item">No worker transcripts available.</div></div>`
     }
 
-    <div class="section-heading">Filtered [#${t.issue}] Swarm Board Timeline</div>
+    <div class="section-heading">Filtered [${esc(ticketLabel(t))}] Swarm Board Timeline</div>
     <div class="list-box">
       ${
         !t.events?.length
-          ? `<div class="list-item" style="color:var(--muted-foreground,#94a3b8)">No board events for #${t.issue}.</div>`
+          ? `<div class="list-item" style="color:var(--muted-foreground,#94a3b8)">No board events for ${esc(ticketLabel(t))}.</div>`
           : [...t.events]
               .reverse()
               .map(
                 (ev) => `
           <div class="list-item">
-            <span class="mono" style="color:var(--muted-foreground,#94a3b8)">#${ev.seq} ${esc(ev.time)}</span>
+            <span class="mono" style="color:var(--muted-foreground,#94a3b8)">#${esc(ev.seq)} ${esc(ev.time)}</span>
             <strong style="margin-left:6px;">${esc(ev.agent)}:</strong>
             <span style="margin-left:4px;">${linkifyRepoRefs(ev.text)}</span>
           </div>
@@ -2942,6 +5257,14 @@ function renderDrawer() {
 // Polling & Live 1s Settle Countdown Loop
 // ---------------------------------------------------------------------------
 
+// The footer line, as plain text. The board fills it in when it serves the page; each
+// state answer repeats it, so the page follows the board process that is answering.
+function renderPluginVersion(data) {
+  const el = document.getElementById('plugin-version');
+  const label = data?.plugin?.label;
+  if (el && typeof label === 'string' && label) el.textContent = label;
+}
+
 async function pollState() {
   try {
     const qs = new URLSearchParams();
@@ -2949,12 +5272,21 @@ async function pollState() {
     else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
     if (window.sidecar?.conversationId) qs.set('conversationId', window.sidecar.conversationId);
     if (ui.workspaceUri) qs.set('workspaceUri', ui.workspaceUri);
+    if (ui.workspaceUris.length > 1) qs.set('workspaceUris', JSON.stringify(ui.workspaceUris));
 
     const res = await apiFetch(`/api/state?${qs.toString()}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     ui.lastData = data;
+    // A swarm picked by hand that no longer exists: drop it from the address, so the next
+    // refresh asks for this project's own board.
+    if (data.requestedSwarmMissing && ui.selectedSwarmId && !ui.demoMode) {
+      ui.selectedSwarmId = '';
+      ui.userPinnedSwarm = false;
+      syncUrlQuery();
+    }
     document.getElementById('live-dot').className = 'pulse-dot working';
+    renderPluginVersion(data);
     renderHeader(data);
     renderUpNextBar();
     renderReviewQueueBar();
@@ -2974,6 +5306,7 @@ async function pollScorecard() {
     if (ui.scorecardWindow === 'last20') qs.set('window', 'last20');
     if (window.sidecar?.conversationId) qs.set('conversationId', window.sidecar.conversationId);
     if (ui.workspaceUri) qs.set('workspaceUri', ui.workspaceUri);
+    if (ui.workspaceUris.length > 1) qs.set('workspaceUris', JSON.stringify(ui.workspaceUris));
 
     const res = await apiFetch(`/api/scorecard?${qs.toString()}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2992,38 +5325,78 @@ async function pollAll() {
 }
 
 setInterval(() => {
+  // A redraw would replace the buttons held for an action that is still in flight.
+  if (ui.inFlightActions?.size > 0) return;
   void pollState();
   if (ui.activeView === 'scorecard') {
     void pollScorecard();
   }
 }, 2500);
 
-// Smooth 1s local decrement on Gate 5 bot-settle clocks between 2.5s polls
+// Smooth 1s local tick on active Gate 1-5 stage clocks and Gate 5 bot-settle countdowns
 setInterval(() => {
   if (!ui.lastData?.tickets) return;
-  let ticked = false;
+  const actionInFlight = ui.inFlightActions?.size > 0;
+  let settleTicked = false;
   for (const t of ui.lastData.tickets) {
-    if (t.gate === 5 && t.pr && t.pr.failingCount === 0 && t.pr.settleRemaining > 0) {
-      t.pr.settleRemaining -= 1;
-      ticked = true;
-    }
-  }
-  if (ticked) {
-    for (const q of ui.lastData.reviewQueue || []) {
-      if (!q.ciSettled5m && q.settleRemaining > 0) {
-        q.settleRemaining -= 1;
+    if (t.gate >= 1 && t.gate <= 5) {
+      t.stageElapsedSec = Math.max(0, Number(t.stageElapsedSec || 0)) + 1;
+      t.batonElapsedSec = Math.max(0, Number(t.batonElapsedSec || 0)) + 1;
+      t.stageTone = computeClientStageTone(t.gate, t.stageElapsedSec, t.batonBucket);
+      const cardClock = document.querySelector(`[data-stage-clock="${t.issue}"]`);
+      if (cardClock) {
+        cardClock.textContent = `⏱ ${formatStageDuration(t.stageElapsedSec)}`;
+        cardClock.className = `pill mono stage-timer stage-timer-${t.stageTone}`;
+      }
+      const batonClock = document.querySelector(`[data-baton-clock="${t.issue}"]`);
+      if (batonClock && t.batonBucket === 'idle_handoff') {
+        batonClock.textContent = `⚠ Idle handoff · ${formatStageDuration(t.batonElapsedSec)}`;
+      }
+      const drawerClock = document.querySelector(`[data-drawer-stage-clock="${t.issue}"]`);
+      if (drawerClock) {
+        drawerClock.textContent = `⏱ Gate ${t.gate}: ${formatStageDuration(t.stageElapsedSec)}`;
+        drawerClock.className = `pill mono stage-timer stage-timer-${t.stageTone}`;
       }
     }
-    renderReviewQueueBar();
-    renderKanban();
+    if (t.gate === 5 && t.pr && t.pr.settleActive && t.pr.settleRemaining > 0) {
+      t.pr.settleRemaining -= 1;
+      if (t.pr.settleRemaining === 0) {
+        t.pr.settleActive = false;
+        t.pr.ciSettled5m = true;
+      }
+      settleTicked = true;
+    }
+  }
+  if (settleTicked) {
+    for (const q of ui.lastData.reviewQueue || []) {
+      if (q.settleActive && q.settleRemaining > 0) {
+        q.settleRemaining -= 1;
+        if (q.settleRemaining === 0) {
+          q.settleActive = false;
+          q.ciSettled5m = true;
+        }
+      }
+    }
+    if (!actionInFlight) {
+      renderReviewQueueBar();
+      renderKanban();
+    }
   }
 }, 1000);
 
 if (typeof window.sidecar?.onWorkspaceChange === 'function') {
   window.sidecar.onWorkspaceChange((uris) => {
-    const nextUri = Array.isArray(uris) && uris.length > 0 ? String(uris[0] || '') : '';
-    if (nextUri && nextUri !== ui.workspaceUri) {
+    // Every folder is kept and sent: with folders in more than one project the board
+    // takes none of them. An empty list clears what was known.
+    const list = Array.isArray(uris) ? uris.map((u) => String(u || '')).filter(Boolean) : [];
+    const nextUri = list[0] || '';
+    if (nextUri !== ui.workspaceUri || JSON.stringify(list) !== JSON.stringify(ui.workspaceUris)) {
       ui.workspaceUri = nextUri;
+      ui.workspaceUris = list;
+      if (!ui.userPinnedSwarm) {
+        ui.selectedSwarmId = '';
+        syncUrlQuery();
+      }
       void pollAll();
     }
   });

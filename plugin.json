@@ -1,9 +1,7 @@
 {
-  "schemaVersion": 1,
   "name": "swarm-coordinator",
-  "title": "Swarm Coordinator",
   "displayName": "Swarm Coordinator",
-  "version": "0.1.0",
+  "version": "0.5.4",
   "description": "Portable 6-Gate multi-agent backlog coordinator, cross-family review pipeline, and live continuous-improvement scorecard sidecar.",
   "category": "Multi-Agent Collaboration",
   "license": "Apache-2.0",

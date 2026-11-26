@@ -28,6 +28,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 
+import _support  # noqa: F401  (keeps git off the network for every test)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = REPO_ROOT / "skills" / "coordinator" / "scripts"
 BEST_OF_PLAN_PATH = SCRIPTS_DIR / "best_of_plan_workflow.py"

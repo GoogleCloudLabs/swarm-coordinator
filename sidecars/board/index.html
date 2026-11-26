@@ -49,6 +49,12 @@
               data-tip-title="Active Target Repository"
               data-tip="Click to open the discovered GitHub repository in a new tab."
             ></a>
+            <span
+              id="gh-sync-pill"
+              class="pill pill-amber mono hidden"
+              data-tip-title="GitHub Metadata Cache Status"
+              data-tip="Serving persisted GitHub issue and PR metadata while GitHub API is rate-limited or unreachable."
+            ></span>
             <select
               id="swarm-select"
               class="select-compact"
@@ -89,10 +95,10 @@
         <button
           type="button"
           id="btn-demo-toggle"
-          class="btn btn-secondary hidden"
-          data-tip-title="Showcase Demo Preview (?demo=1)"
-          data-tip="Preview a synthetic wave across all 6 gates, bounce loops, review queue sorting, and scorecard history."
-        >🎭 Preview Demo</button>
+          class="btn btn-secondary"
+          data-tip-title="Showcase Demo Mode (?demo=1)"
+          data-tip="Toggle a synthetic wave across all 6 gates, bounce loops, structured escalations, review queue sorting, and scorecard history."
+        >🎭 Demo Mode</button>
         <label
           id="hide-empty-wrap"
           class="toggle-chip"
@@ -150,7 +156,7 @@
     <!-- Compact 1-Line Collapsible Quota + System Daemons Telemetry Strip -->
     <div id="telemetry-strip" class="telemetry-strip-wrap"></div>
 
-    <!-- Persistent Global Operator Directive Input (never clobbered by background polling) -->
+    <!-- Persistent Global Operator Directive Input (never overwritten by background polling) -->
     <form id="global-directive-form" class="directive-bar">
       <input
         id="global-directive-input"
@@ -171,6 +177,15 @@
 
     <!-- Conditional "Needs You" Escalation Banner -->
     <div id="escalation-container" class="hidden"></div>
+
+    <!-- Conditional Archived Swarm Isolation Banner -->
+    <div id="archived-swarm-banner" class="archived-banner hidden" role="status"></div>
+
+    <!-- Conditional notice when the plugin on disk moved past the running board -->
+    <div id="plugin-update-banner" class="data-warnings is-info hidden" role="status"></div>
+
+    <!-- Conditional warning: runtime files that could not be read, were skipped or not saved -->
+    <div id="data-warnings-banner" class="data-warnings hidden" role="alert"></div>
   </header>
 
   <!-- View 1: 6-Gate Pipeline + Gate 0 Up Next + Gate 5 Human Review Queue -->
@@ -196,6 +211,9 @@
     <!-- Live Polled Ticket Telemetry inside Drawer -->
     <div id="drawer-live-body" class="drawer-live-body"></div>
   </aside>
+
+  <!-- Plugin version line. The board fills it in when it serves the page. -->
+  <footer id="plugin-version" class="plugin-version" aria-label="Plugin version"></footer>
 
   <script type="module" src="/app.js"></script>
 </body>

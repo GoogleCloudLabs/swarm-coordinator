@@ -1,75 +1,59 @@
-# Technical Design Document: Swarm Coordinator
+# Technical Design: Swarm Coordinator
 
-## 1. System Context and Design Principles
+This page says how Swarm Coordinator is built. For what it is for, read the [product requirements](PRD.md). For how to install it, read the [README](../README.md).
 
-Swarm Coordinator (v0.5.5) is an experimental, self-contained Antigravity plugin (`plugin.json`, `skills/coordinator/` and `sidecars/board/`). This is not an officially supported Google product. Multi-agent waves spin up separate workers per ticket and spend a lot more tokens and model quota than one chat thread to turn a ticket backlog into GitHub pull requests (`github_pr`) or Git branches (`local_branch`) with a web control plane in Antigravity.
+## 1. Overview and design rules
 
-There are 4 design principles that guide the implementation (see below).
+Swarm Coordinator is an experimental plugin for Antigravity, version 0.5.5. It is not an officially supported Google product. The plugin is three things in one folder: a manifest (`plugin.json`), a skill (`skills/coordinator/`) and a board (`sidecars/board/`).
 
-### Python and Node Built-Ins Only
+It turns a list of tickets into GitHub pull requests, or into tested Git branches. Each ticket gets several agents of its own, so a wave spends far more tokens than one chat does.
 
-All the 29 CLI subcommands use Python 3.10+ stdlib modules.
+Four rules shaped the design.
 
-The sidecar backend and frontend UI execute on Node.js 20+ ESM modules bundled with Antigravity (`sidecar_sdk`), needing no `pip install` or `npm install` commands.
+**Nothing to install.** The command-line tool uses only what comes with Python 3.10 or newer. The board runs on the Node.js that Antigravity ships, version 20 or newer. There is no `pip install` step. There is no `npm install` step.
 
-### Dual-Mode Runtime and Reviewer Portability
+**Two kinds of host.** Some hosts have a built-in swarm with a message board and a model for each worker. There the agents talk on that board. Other hosts only offer subagents by tier. There the Coordinator uses message files in the project, with file locks, and starts reviewers from another model family through `coord_cli.py spawn-reviewer`.
 
-On hosts with native `swarm`, workers collaborate on swarm boards with pinned model IDs. On hosts where `invoke_subagent` exposes capability tiers (`inherit`, `pro`, `flash`, `flash_lite`), the Coordinator uses file-locked JSONL files and launches cross-vendor graders via `coord_cli.py spawn-reviewer` (`agentapi` + Language Server model discovery).
+**Facts beat chat.** Once a pull request exists, what GitHub says about it counts for more than anything an agent wrote in chat. Steps that come ahead of the pull request are read from a file of checked records, one ticket per record. A status message about one ticket cannot change the state of another.
 
-### Ground-Truth Precedence
+**The board costs no tokens.** The board builds its page from files on disk and from cached answers of the command-line tool. It refreshes every one to two and a half seconds. No model is called for that.
 
-After a pull request has been created on GitHub, pull request metadata outranks stale chat prose. Pre-PR gate stages, depth-1 `LOCAL_PRE_PR_READY` staging, round counters as well as circuit breakers come from validated per-ticket JSONL entries (`transitions.jsonl` and compacted `archive.jsonl`) so that status messages from one ticket don't affect another.
+## 2. The parts
 
-### Token-Free UI Telemetry
-
-The sidecar assembles state from inlined assets, bounded JSONL tails, cached CLI polls as well as the board history file.
-
-Rapid 1 to 2.5 second UI refreshes don't spend any model tokens.
-
-## 2. High-Level Architecture
-
-```
-+---------------------------------------------------------------------------------------+
-|                              Antigravity Host Environment                             |
-|                                                                                       |
-|  +---------------------------------------+   +-------------------------------------+  |
-|  |   Sidecar UI (sidecars/board/)        |   |   Coordinator & Role Agents         |  |
-|  |  - AuxPane (/) & Sidebar (/dashboard) |   |  - coordinator (SKILL.md)           |  |
-|  |  - Inlined CSS/JS + X-Sidecar-Token   |   |  - dev-<N> (isolated git worktree)  |  |
-|  |  - Compact Quota Bar & Cross-Model UI |   |  - test-rev-<N> (cross-family, RO)  |  |
-|  |  - Gate 0, 6-Gate Kanban, Scorecard   |   |  - adv-rev-<N> (cross-family, RO)   |  |
-|  |  - Demo Fixtures (?demo=1 when empty) |   |  - pr-mgr (settle, holds & drain)   |  |
-|  +-------------------+-------------------+   +------------------+------------------+  |
-|                      |                                          |                     |
-|       SidecarApp.sendMessage /                                  | invokes             |
-|       board.jsonl + coordinator.local.json                      |                     |
-|                      v                                          v                     |
-|  +---------------------------------------------------------------------------------+  |
-|  |               Portable CLI & Workflows (skills/coordinator/scripts/)            |  |
-|  |  - coord_cli.py (29 subcommands: init, info, backlog, ticket, prs, verify-gate, |  |
-|  |    worktrees, check-push-receipt, audit-ci-parity, transition, board, models,   |  |
-|  |    register-worker, spawn-reviewer, record-ci-failure, ci-failures, ...)        |  |
-|  |  - best_of_plan_workflow.py (Gate 1 read-only 3-lens competition + blind judge) |  |
-|  |  - ui_variants_workflow.py (3 layout specs + prototype/<N>-variants branch)     |  |
-|  +-------------------+------------------------------------------+------------------+  |
-+----------------------|------------------------------------------|---------------------+
-                       |                                          |
-                       v                                          v
-+---------------------------------------------+   +-------------------------------------+
-| Target Git Repo (.agents/coordinator/)      |   | External Git, Tracker & Host APIs   |
-| - coordinator.json (committed config)       |   | - Isolated git worktrees & branches |
-| - coordinator.local.json (gitignored local) |   | - GitHub REST/GraphQL via gh_cli    |
-| - tickets/*.md & review-pitfalls.md         |   | - External backlog_command CLIs     |
-| - nit-backlog.md (gitignored local nits)    |   | - Language Server model/quota RPCs  |
-| - runtime/{transitions,board,archive}.jsonl |   |   & agentapi reviewer sessions      |
-| - runtime/{gate_queue.json,gate_receipts,   |   +-------------------------------------+
-|   ci_failures,human_escapes}.jsonl          |
-+---------------------------------------------+
+```mermaid
+flowchart TB
+  subgraph host["Antigravity"]
+    direction LR
+    board["Board<br/>side pane and sidebar:<br/>pipeline, Up Next,<br/>Scorecard, demo"]
+    agents["Agents<br/>Coordinator, developer,<br/>test reviewer, code reviewer,<br/>pull request manager"]
+    board -- "your actions" --> agents
+  end
+  cli["Command-line tool<br/>coord_cli.py and the two planning scripts"]
+  subgraph repo["Your repository: .agents/coordinator/"]
+    direction LR
+    settings["Settings<br/>coordinator.json<br/>coordinator.local.json"]
+    work["Tickets and<br/>review lessons"]
+    runtime["runtime/<br/>recorded steps, message board,<br/>check queue and receipts,<br/>history and archive"]
+  end
+  subgraph outside["Outside the plugin"]
+    direction LR
+    git["Git<br/>a worktree and a branch<br/>for each ticket"]
+    github["GitHub<br/>through the gh tool"]
+    tracker["Another tracker<br/>through a command<br/>you supply"]
+    models["The host<br/>model names, quota,<br/>reviewer sessions"]
+  end
+  board -- "asks for state" --> cli
+  agents -- "run commands" --> cli
+  cli -- "reads and writes" --> repo
+  cli -- "calls" --> outside
+  board -.->|"reads files"| repo
 ```
 
-## 3. Repository Layout, Data Schemas, and Configuration Reference
+Read the picture from the top. The board and the agents run inside Antigravity. Both call the command-line tool. The tool reads and writes files in your repository, under `.agents/coordinator/`; the board reads some of those files directly. The tool also calls Git, GitHub through the `gh` tool, another tracker if you set one up, and the host for model names, quota and reviewer sessions.
 
-### 3.1 Plugin Source Layout
+## 3. Files, records and settings
+
+### 3.1 Files in the plugin
 
 | Path | Responsibility |
 | :--- | :--- |
@@ -88,9 +72,9 @@ Rapid 1 to 2.5 second UI refreshes don't spend any model tokens.
 | `scripts/oss_hygiene.py` | License header, required disclaimer, binary-artifact, and leak verification gate. |
 | `scripts/build_tarball.py` | Builds `dist/swarm-coordinator-v<version>-<commit>.tar.gz` from one commit and stamps the short commit id into it as `BUILD_COMMIT`, which the version line falls back to outside a git checkout. |
 
-### 3.2 Target Repository and Sidecar State Files
+### 3.2 Files in your project
 
-Calling `coord_cli.py init` creates `.agents/coordinator/` and writes self-healing `.gitignore` entries (`coordinator.local.json`, `runtime/` and `nit-backlog.md`). Commands such as `append-nits` and `set_cross_family` also repair `.gitignore` if needed so per-machine overrides and logs stay out of git status:
+`coord_cli.py init` creates `.agents/coordinator/` in your repository. It also writes ignore rules for the files that belong to one machine: `coordinator.local.json`, `runtime/` and `nit-backlog.md`. A few other commands repair those rules if they go missing.
 
 | File Path | Format and Concurrency | Purpose |
 | :--- | :--- | :--- |
@@ -112,11 +96,9 @@ Calling `coord_cli.py init` creates `.agents/coordinator/` and writes self-heali
 | `<repo>/.agents/coordinator/runtime/board_ledger.jsonl` | Atomic JSONL, one row per ticket | Board history: the ticket outcome rows behind the Scorecard, with monotonic high-water marks and active vs human-wait durations. A first line names the format. Every save writes a temporary file and renames it. Read by the board and by `coord_cli.py scorecard`. |
 | `<repo>/.agents/coordinator/runtime/operator_state.json` | Atomic JSON | Persisted UI state (paused tickets, dismissed escalations, and `scorecardActions` records with their state and baseline measure), per project. Read by the board and by `coord_cli.py scorecard`. `coord_cli.py operator-action` updates action records under a lock file; the board reads the file again before each save and keeps the newer record of each action. |
 
-### 3.3 Runtime Data Schemas
+### 3.3 What the records look like
 
-All the runtime files under `.agents/coordinator/runtime/` use newline-delimited JSONL rows or atomic JSON objects. Versions before 0.5.0 kept the board history and the operator state in the host data folder (`<sidecar_data>/ledger.jsonl`, `<sidecar_data>/operator_state.json`) and added a history line for every change. The first time 0.5.0 opens a project it reads that project's rows from the old files line by line, keeps the newest row per ticket and saves them in the project; the old files are left as they are and are not read again. Old operator state was one file for every project, so only what can be tied to a project is carried over into it: a dismissed banner whose key names a swarm of that project or its own local board. Paused tickets, which the old file names by number alone, and Scorecard marks, whose keys name no project, are left out. An info note lists the paused tickets by number. A second note, about banners and marks, is given only where a banner was carried over or the project had swarm records from before the old file was last written. A note is one short line, with its counts and the old file's path under a details toggle; it stays until it is closed on the board or the board restarts, and a close is kept in memory only. The carry-over is done once for each project and recorded in `operator_state_carried_over.json` beside the old file; a project that already has a state file is recorded as done and left as it is. It waits while a live swarm named in the old file has no known project, and the command-line Scorecard leaves it to the board. A read never creates `operator_state.json`; it is written when the project has something of its own to save. Both files are written only in a set-up project, a folder with `.agents/coordinator`; anywhere else they stay in memory and a warning says so. A history file in the old shape at the new path is converted the same way and the old file is kept beside it as `<name>.old-shape.bak`.
-
-The following snippet shows the format of all the files:
+Every file under `runtime/` is one of two kinds. Either it holds one JSON record per line, or it is a single JSON object that is replaced whole on each save.
 
 ```json
 // transitions.jsonl
@@ -144,64 +126,123 @@ The following snippet shows the format of all the files:
 {"key": "owner/repo#28", "repoSlug": "owner/repo", "issue": 28, "gate": 6, "merged": true, "devFamily": "Gemini", "advFamily": "Claude", "steps": 38, "quota429Count": 0, "workerMaxSteps": {"dev-28": 29, "adv-rev-28": 9}, "workerQuota429": {}, "testRounds": 0, "advRounds": 1, "bounceCycles": 0, "bounceOrigins": [], "humanEscape": false, "humanWait": false, "batonBucket": "merged", "gateEnteredAtMs": 1762664400000, "gateDurationsMs": {"1": 120000, "3": 240000}, "activeGateDurationsMs": {"1": 120000, "3": 240000}, "humanWaitMs": 600000, "subPhaseMs": {"devMs": 180000, "verifyGateMs": 60000, "reviewerMs": 90000, "ciSettleMs": 30000, "idleHandoffMs": 10000}, "updatedAtMs": 1762665000000}
 ```
 
-### 3.4 Configuration Reference (`coordinator.json` & `coordinator.local.json`)
+**Data from before 0.5.0.** Older versions kept the board history and the operator state in the host's data folder, one file for every project on the machine. They also added a history line for every change. Here is what happens to that data now.
 
-`coord_cli.py` and `sidecars/board/main.mjs` load defaults, merge `coordinator.json` on top and then apply gitignored `coordinator.local.json` (`bot_logins` union-merges over all layers so per-machine config is able to add custom bot logins cleanly):
+Board history:
 
-| Key | Default | Description |
+- The first time a project is opened, the board reads that project's rows from the old file. It keeps the newest row for each ticket and saves them in the project.
+- The old file is left as it is. It is not read again.
+- A history file in the old shape at the new place is converted the same way. The old file stays beside it, with `.old-shape.bak` added to its name.
+
+Operator state:
+
+- Only what can be tied to a project is carried over: a dismissed banner whose key names one of the project's swarms, or its own local board.
+- Paused tickets are left out. The old file names them by number alone, so nothing says which project they belong to. A notice lists them by number.
+- Scorecard marks are left out. Their keys name no project.
+- A second notice, about banners and marks, is shown in two cases only: a banner was carried over, or the project had swarm records from before the old file was last written.
+- The carry-over happens once for each project. It is recorded in `operator_state_carried_over.json`, beside the old file. A project that already has a state file is recorded as done and left alone.
+- The carry-over waits while a live swarm named in the old file has no known project. The command-line Scorecard never does it; it leaves it to the board.
+
+Notices and saving:
+
+- A notice is one short line. Its counts and the old file's path are under a details toggle. It stays until you close it or the board restarts. A close is kept in memory only.
+- Reading never creates `operator_state.json`. The file is written when the project has something of its own to save.
+- Both files are written only in a project that has been set up, meaning a folder with `.agents/coordinator`. Anywhere else they stay in memory, and a warning says so.
+
+### 3.4 Settings
+
+Settings are read in three layers. The built-in defaults come first. `coordinator.json`, which you commit, goes on top. `coordinator.local.json`, which Git ignores, goes on top of that. One setting, `bot_logins`, is added up across the layers and not replaced.
+
+Tickets and delivery:
+
+| Setting | Default | What it does |
 | :--- | :--- | :--- |
-| `gh_cli` | `"gh"` | GitHub CLI binary name or path (also overridable via `COORDINATOR_GH_CLI`). |
-| `backlog_source` | `"auto"` | `"github"`, `"local"`, `"command"`, or `"auto"` (`auto` checks `backlog_command` -> `"command"` first, then non-empty `tickets_dir` -> `"local"`, else `"github"`). |
-| `tickets_dir` | `".agents/coordinator/tickets"` | Directory of local Markdown tickets (`~` expanded and resolved against repo root; relative and absolute paths supported). |
-| `backlog_command` | `null` | Shell/CLI command emitting external tracker tickets as JSON (`[{"number", "title", "state", "url", "labels", "blocked_by"}]`). |
-| `delivery_mode` | `"github_pr"` | `"github_pr"` (Draft PR -> Ready PR -> squash-merge) or `"local_branch"` (offline verified `feat/<N>-<slug>` branch merge or hold). |
-| `base_branch` | `"main"` | Target integration branch detected during `init`. |
-| `gate_command` | auto-detected | Verification command executed by `coord_cli.py verify-gate` inside worktrees. |
-| `gate_timeout_seconds` | `900` | Seconds one gate command may run. At the limit `verify-gate` stops the command and every process it started, fails, and writes a failed receipt marked `timed_out`. `--timeout-seconds` overrides it. |
-| `scoped_gates` | `{}` | Optional `{"<comma-globs>": "<fast-cmd>"}` map run in place of `gate_command` when all changed files match one rule. |
-| `path_gates` | `{}` | Optional `{"<comma-globs>": "<extra-cmd>"}` checks appended when any changed file matches. |
-| `max_parallel_gates` | `"auto"` (`1..8`, CPU + RAM bounded) | Maximum concurrent `verify-gate` slots across worktrees (`null`, `""`, or `"auto"` sizes from host CPUs and RAM; explicit positive integers override via config, `--max-parallel-gates`, or `COORD_MAX_PARALLEL_GATES`). |
-| `max_wave_lanes` | `"auto"` (`2..12`, RAM bounded) | Concurrent worker lanes per wave, reported as `host_capacity.recommended_wave_lanes`. Sized separately from gate slots because workers mostly wait on remote model calls and CI. Override with an integer here or with `COORD_MAX_WAVE_LANES`. |
-| `enforce_push_receipts` | `true` | Blocks `git push` from linked worker worktrees when `HEAD` lacks a `gate_receipts.jsonl` pass entry. |
-| `project_id` | `null` | Optional GitHub Projects V2 node ID (`PVT_...`) for status column sync. |
-| `owner_login` | `null` | Maintainer login assigned on Ready PRs; issues assigned elsewhere route to `teammate_lane`. |
-| `default_reviewers` | `[]` | Human logins requested at Gate 5. When `[]` and GitHub requires no review approval (`reviewDecision == ""`), settled Gate-4-clean PRs transition straight to `READY_TO_MERGE` (or `READY_FOR_MANUAL_MERGE` when `auto_merge: false`). |
-| `teammate_logins` | `[]` | Teammate logins whose assigned issues and PRs are left untouched. |
-| `tracker_issue_numbers` | `[]` | Standing epic/meta issue numbers excluded from Kanban ticket inference. |
-| `settle_seconds` | `300` | Mandatory post-CI quiet window in seconds prior to resolving bot threads or merging (`0` disables waiting on repos lacking async bots). |
-| `dry_run` | `false` | Holds PRs prior to reviewer pings (`DRY_RUN_NO_REVIEWER_PING`) and merges (`DRY_RUN_HOLD`), or holds `local_branch` merges. |
-| `auto_merge` | `true` | When `false`, verified settled PRs pause at `READY_FOR_MANUAL_MERGE` instead of running `gh pr merge`. |
-| `cross_family_review` | `true` | Enforces opposite-vendor Gate 2 and Gate 4 reviewers when quota >= `min_cross_family_quota_pct`; toggled live via toolbar `Cross-Model: ON / OFF`. |
-| `min_cross_family_quota_pct` | `15` | Minimum remaining pool percentage (`0`–`100`) needed to dispatch developers onto a vendor pool or enforce cross-family review without fallback. |
-| `merged_retention_hours` | `24` | Hours a completed Gate 6 card stays on the active Kanban board prior to aging off and compacting into `runtime/archive.jsonl` (`<= 0` disables aging). |
-| `worktree_root` | `null` | Custom parent directory for created git worktrees (defaults to `<repo>/.coord-worktrees`). |
+| `backlog_source` | `"auto"` | Where tickets come from: `"github"`, `"local"`, `"command"` or `"auto"`. With `"auto"`, a `backlog_command` wins; otherwise a ticket folder with files in it wins; otherwise GitHub. |
+| `tickets_dir` | `".agents/coordinator/tickets"` | The folder of Markdown tickets. A path from the repository root, a full path, or one that starts with `~`. |
+| `backlog_command` | `null` | A command that prints tickets from another tracker as JSON. Each ticket has `number`, `title`, `state`, `url`, `labels` and `blocked_by`. |
+| `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. |
+| `base_branch` | `"main"` | The branch work is merged into. `init` finds it. |
+| `ready_labels` | `[]` | Labels a GitHub issue must carry to be dispatched. Letter case does not matter. An open issue with none of them is listed as `not_ready`. This test comes after the epic, human-only, teammate and open pull request tests, and ahead of the blocked test. Empty turns it off. Local and command sources ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host says the repository is private. It never changes a project that already has a settings file. If the setting is empty and the repository is public, or the code host gives no answer in 10 seconds, `backlog` and `init` print a warning. |
+| `human_only_labels` | `["ready-for-human", "human-only"]` | An issue with one of these labels is held for a person. |
+| `epic_labels` | `["epic", "nit-collector"]` | An issue with one of these labels is a tracker, not work to dispatch. |
+| `tracker_issue_numbers` | `[]` | Issue numbers that are standing trackers. They never become cards. |
+| `nit_collector_issues` | `{"default": null}` | GitHub issue numbers, by area, that receive the small points set aside by `append-nits`. |
+
+Local checks:
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `gate_command` | found by `init` | The command `verify-gate` runs inside a worktree. |
+| `gate_timeout_seconds` | `900` | How long one check command may run. At the limit `verify-gate` stops the command and everything it started, fails, and writes a failed receipt marked `timed_out`. `--timeout-seconds` overrides it. |
+| `scoped_gates` | `{}` | A map from file patterns to a shorter command. The shorter command runs in place of `gate_command` when every changed file matches one entry. |
+| `path_gates` | `{}` | A map from file patterns to an extra command. The extra command also runs when any changed file matches. |
+| `max_parallel_gates` | `"auto"` | How many `verify-gate` runs may go at once. `"auto"` picks 1 to 8 from the machine's CPUs and memory. A number here, `--max-parallel-gates` or `COORD_MAX_PARALLEL_GATES` overrides it. |
+| `max_wave_lanes` | `"auto"` | How many workers a wave should have. `"auto"` picks 2 to 12 from the machine's memory. It is sized apart from the check runs, because workers mostly wait on model calls and CI. A number here or `COORD_MAX_WAVE_LANES` overrides it. `info` reports the result as `host_capacity.recommended_wave_lanes`. |
+| `enforce_push_receipts` | `true` | Blocks `git push` from a worker's worktree when the commit has no passing receipt. |
+| `test_file_globs` | `tests/**` and others | Which files count as tests when `verify-gate` checks that no test was deleted. |
+| `fast_track_globs` | `**/*.md`, `docs/**` and others | Docs and metadata files. A change to these alone skips Gate 2, and only Gate 2. |
+| `ci` | `"auto"` | Set to `"none"` for a repository with no CI checks. `"ci_required": false` does the same. A pull request with no checks then skips the wait for CI and the settle wait. The receipt from `verify-gate` stands in for CI, and a ready pull request with no receipt shows `WAITING_LOCAL_GATE`. |
+| `ignored_check_names` | `[]` | CI checks that do not block. `prs` leaves them out of the result. |
+
+Review and merge:
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `cross_family_review` | `true` | Sends the Gate 2 and Gate 4 reviews to a different model family, when that family has enough quota. The Cross-Model switch on the board changes it. |
+| `min_cross_family_quota_pct` | `15` | The share of quota, from 0 to 100, a family must have left. Below it, no new developer starts on that family, and reviews fall back to the same family. |
+| `settle_seconds` | `300` | How long to wait after CI finishes, so that review bots can post. `0` means no wait. |
+| `default_reviewers` | `[]` | People to ask for review at Gate 5. If the list is empty and GitHub asks for no approval, a clean, settled pull request goes straight to `READY_TO_MERGE`. |
+| `auto_merge` | `true` | With `false`, a pull request that is ready waits at `READY_FOR_MANUAL_MERGE` for you to merge it. |
+| `dry_run` | `false` | Holds a pull request ahead of the request to reviewers (`DRY_RUN_NO_REVIEWER_PING`) and ahead of the merge (`DRY_RUN_HOLD`). Holds merges of local branches too. |
+| `shared_contract_patterns` | lock files and schemas | Files many tickets share. Pull requests that touch them merge after the unrelated ones. |
+| `merged_retention_hours` | `24` | How long a merged card stays on the board. After that it moves to `runtime/archive.jsonl`. Zero or less turns this off. |
+
+People, tools and worktrees:
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `gh_cli` | `"gh"` | The name or path of the GitHub command-line tool. `COORDINATOR_GH_CLI` overrides it. |
+| `project_id` | `null` | The id of a GitHub project board (it starts with `PVT_`), if you want its status column kept in step. |
+| `owner_login` | `null` | The maintainer's login. Ready pull requests are assigned to it. An issue assigned to a teammate and not to the owner is left to that teammate. |
+| `teammate_logins` | `[]` | Teammates. Their issues and pull requests are left alone. |
+| `bot_logins` | `["dependabot[bot]", ...]` | Bot accounts. Used to handle bot threads and dependency pull requests. |
+| `worktree_root` | `null` | The folder that holds worktrees. The default is `<repo>/.coord-worktrees`. |
 | `worktree_prune_min_age_minutes` | `30` | `worktrees --prune-merged` never removes a worktree younger than this. `--min-age-minutes` overrides it. |
-| `shared_contract_patterns` | lockfiles/schemas | Globs ordered behind leaf PRs during Gate 5 batch drains. |
-| `test_file_globs` | `tests/**`, etc. | Globs recognized as test files during `verify-gate` test-deletion checks. |
-| `fast_track_globs` | `**/*.md`, `docs/**`, etc. | Documentation/metadata globs eligible for `FAST_TRACK_APPROVED` (skips Gate 2 only). |
-| `nit_collector_issues` | `{"default": null}` | Optional area-keyed GitHub issue numbers receiving `append-nits` items. |
-| `ready_labels` | `[]` | Labels an issue from the code host must carry to be dispatched, matched in any letter case. An open issue with none of them goes to `not_ready`; the test runs after the epic, human-only, teammate and open pull request tests and ahead of `blocked`. Empty turns the test off, and local and command backlogs ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host reports the repository as private, and never changes a project that already has its config file. With the setting empty on a repository that is public, or whose code host gives no answer within 10 seconds, `backlog` and `init` print a warning. |
-| `human_only_labels` / `epic_labels` | `["ready-for-human", ...]` | Labels routing issues out of autonomous dispatch into `human_only` or `epics_and_trackers`. |
-| `bot_logins` | `["dependabot[bot]", ...]` | Automated bot accounts union-merged across config layers for bot thread and dependency PR handling. |
-| `ignored_check_names` | `[]` | Non-blocking CI status contexts excluded from `prs` check rollups. |
-| `ci` | `"auto"` | Set to `"none"` (or `ci_required: false`) for a repo with no status checks. PRs with no checks then skip `WAITING_CI` and the settle window, `promote-ready` relies on the `verify-gate` receipt for the head commit, and a Ready head with no receipt shows `WAITING_LOCAL_GATE`. |
-| `protected_resources_note` | `"Never mutate production..."` | Guardrail reminder injected into worker briefs forbidding production database, cloud state, or release-tag mutations without explicit operator approval in chat. |
+| `protected_resources_note` | a sentence | A reminder put into every worker's brief: do not change production databases, cloud state or release tags unless the operator has agreed in chat. |
 
-## 4. State Machine, Safety Holds, and Gate Precedence
+## 4. How a ticket moves
 
-### 4.1 Ticket Lifecycle Across Gates 0 Through 6
+### 4.1 The gates
 
-* Gate 0 (Up Next Queue) classifies tickets via `coord_cli.py backlog` into `dispatchable_ready`, `soft_ready` as well as `bundle_candidates`, holds issues with no `ready_labels` label in `not_ready` and splits PR file locks into `active_edit_files` vs `settled_review_files`. Created from the pre-retention ticket set (including `archive.jsonl`) so that aged merged tickets don't show up again in Gate 0.
-* Gate 1 (Scope) operates in an isolated `dev-<N>` worktree to list `AC1..ACk` and `ASSIGNED_FILES` prior to `PLAN_APPROVED` or `FAST_TRACK_APPROVED`.
-* Gate 2 (Red Tests and Blind Audit) writes red behavioral assertions (`RED_TESTS_READY`) audited 1-for-1 by `test-rev-<N>` up to `TESTS_APPROVED` (skipped only under `FAST_TRACK_APPROVED`).
-* Gate 3 (Implementation and FIFO Gate Queue) calls `coord_cli.py verify-gate` in a budgeted FIFO slot (`gate_queue.json`) and writes a SHA-pinned receipt (`gate_receipts.jsonl`), followed by `DRAFT_PR_OPEN` (`github_pr` or `local_branch`) or Gate 4 pre-staging on `origin/feat/<parent>`.
-* Gate 4 (Adversarial Audit, Depth-1 Pre-Staging and Bounce Loop) dispatches `adv-rev-<N>` audits (`ADV_CHANGES_NEEDED` with 5-bucket `ORIGIN:` tags vs `ADV_REVIEW_CLEAN`). Depth-1 pre-staged branches park in Gate 4 under `LOCAL_PRE_PR_READY` (`batonBucket: "human_wait"`) until their parent Gate 5 PR merges. Ready PRs bounce back to Gate 4 if CI is red, merge conflicts arise, threads are unresolved or any post-Ready patch lacks an Adversarial LGTM on `head_oid`.
-* Gate 5 (Settle, Safety Pauses, Solo Merge and Fast Drain) waits out `ci_settled_5m` (`settle_seconds_remaining == 0`), honors `dry_run` as well as `auto_merge: false` flags, advances solo repos (`default_reviewers: []` with no GitHub approval setting) to `READY_TO_MERGE` after CI settles and drains approved PRs.
-* Gate 6 (Merged, 24h Retention and Archive) prunes merged worktrees and stale branches, sets Markdown tickets to `done`, writes outcomes to `LedgerStore` and compacts expired rows into `archive.jsonl`.
+**Gate 0, Up Next.** `coord_cli.py backlog` sorts open tickets into groups:
 
-### 4.2 Schema-Validated Transition Events
+| Group in the answer | Meaning |
+| :--- | :--- |
+| `dispatchable_ready` | Ready to dispatch now. |
+| `soft_ready` | Waiting only on a ticket whose pull request is open. |
+| `bundle_candidates` | Two or three ready tickets that touch the same files and could share one worker. |
+| `not_ready` | Open issues with no ready label, when `ready_labels` is set. |
+| `blocked` | Waiting on another ticket. |
+| `in_flight_pr` | Already has an open pull request. |
+| `human_only`, `teammate_lane`, `epics_and_trackers` | Held for a person, left to a teammate, or a tracker issue. |
 
-`coord_cli.py transition` validates `--event` against 21 constants with an exclusive `fcntl.flock` on `transitions.jsonl`:
+The command also lists the files that open pull requests have locked, in two lists: files being edited now (`active_edit_files`), and files in a pull request that is only waiting for review (`settled_review_files`). Tickets that were merged and archived are left out, so they do not show up again.
+
+**Gate 1, Scope.** The developer agent works in its own worktree. It lists the acceptance criteria and the files it will change. The gate ends with `PLAN_APPROVED`, or with `FAST_TRACK_APPROVED` for a docs-only change.
+
+**Gate 2, Failing tests.** The developer writes tests that fail and posts `RED_TESTS_READY`. The test reviewer checks them one by one against the acceptance criteria, then posts `TESTS_APPROVED`. A fast-tracked ticket skips this gate.
+
+**Gate 3, Code and local checks.** The developer writes the code and runs `coord_cli.py verify-gate`. The run waits its turn in a queue (`gate_queue.json`). A pass writes a receipt for that commit (`gate_receipts.jsonl`). Then comes `DRAFT_PR_OPEN`. A ticket that builds on a pull request still in review posts `LOCAL_PRE_PR_READY` and waits in Gate 4.
+
+**Gate 4, Independent review.** The code reviewer posts `ADV_CHANGES_NEEDED`, with a cause, or `ADV_REVIEW_CLEAN`. A staged ticket stays here, counted as waiting for a person, until the pull request under it is merged. A ready pull request comes back to this gate if CI fails, a conflict appears, a thread is open, or a commit made after ready has no review.
+
+**Gate 5, Wait and merge.** The pull request manager waits out the settle time, obeys the dry-run and manual-merge settings, and merges what is approved. On a repository with no required reviewers a clean pull request moves to `READY_TO_MERGE` once CI has settled.
+
+**Gate 6, Merged.** Merged worktrees and old branches are removed. Markdown tickets are set to done. The result is written to the board history. After the retention time the records are moved to `archive.jsonl`.
+
+### 4.2 Recorded events
+
+`coord_cli.py transition` writes each step to `transitions.jsonl` under a file lock. It accepts 21 event names and refuses any other.
 
 | Lifecycle Phase | Allowed `TRANSITION_EVENTS` | Key Payload Fields |
 | :--- | :--- | :--- |
@@ -212,49 +253,151 @@ The following snippet shows the format of all the files:
 | Gate 4 <-> Gate 5 | `TAKEOVER`, `BOUNCE`, `REREVIEW_NEEDED`, `BOUNCE_FIXED` | `issue`, `pr`, `head_oid`, `agent`, `reason`; on `BOUNCE` also `origin` and the optional `trigger` |
 | Circuit Breakers & Exit | `LOOP_CAP_REACHED`, `REVIEW_CONFLICT`, `LOOP_RESOLVED`, `MERGED`, `REOPENED` | `issue`, `pr`, `head_oid`, `agent`, `reason` |
 
-### 4.3 Three-Layer Gate Resolution Precedence
+### 4.3 How the board decides which gate a card is in
 
-There are 3 ordered layers in `sidecars/board/main.mjs` that compute ticket state so multi-PR status posts don't corrupt sibling tickets:
+The board looks in three places, in this order. The order is what stops one ticket's messages from moving another ticket's card.
 
-* Layer 1 (GitHub Pull Request Ground Truth) uses polled `coord_cli.py prs --json` data to drive PRs in Gates 4 to 6 (`is_draft`, `review_decision`, unresolved threads, CI rollup, `needs_adv_rereview`, `settle_seconds_remaining` and `next_action`).
-* Layer 2 (Typed Transitions in `transitions.jsonl` + `archive.jsonl`) drives Gates 1 to 3, `LOCAL_PRE_PR_READY` Gate 4 parking (separating `preStageParentPr` from child `linkedPrNum`), round and bounce counters, circuit-breaker banners (`LOOP_CAP_REACHED` and `REVIEW_CONFLICT`) and `MERGED` events.
-* Layer 3 (Clause-Scoped Board Text Fallback) evaluates legacy prose tokens (`DRAFT_PR_OPEN`, `TAKEOVER PR`, `BOUNCE PR`, `MERGED PR`) only in clauses tagged `[#<issue>]` or naming that ticket's linked PR.
+1. **GitHub.** For a ticket with a pull request, the answer of `coord_cli.py prs --json` decides Gates 4 to 6: draft or ready, the review decision, open threads, CI, whether a new review is needed, the settle time left.
+2. **Recorded events.** `transitions.jsonl` and `archive.jsonl` decide Gates 1 to 3, staging in Gate 4, the round and bounce counts, loop-limit banners and merges.
+3. **Message text.** Older free-text status words are read last, and only in a part of a message that is tagged with the ticket's number or names its pull request.
 
-## 5. Portable Coordinator CLI Design
+## 5. The command-line tool
 
-`skills/coordinator/scripts/coord_cli.py` exposes 28 subcommands with `--json` output and path flags (`--repo`, `--repo-dir`, `--config-file`, `COORDINATOR_CONFIG_PATH`, `COORDINATOR_LOCAL_CONFIG_PATH`, `COORDINATOR_PITFALLS_PATH`). `--version` prints the plugin version line shown in the board footer:
+`skills/coordinator/scripts/coord_cli.py` has 29 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
 
-| Subcommand | Core Behavior and Output Contract |
+To point a command at a project, use `--repo` or `--repo-dir`. To point it at other settings files, use `--config-file`, or the variables `COORDINATOR_CONFIG_PATH`, `COORDINATOR_LOCAL_CONFIG_PATH` and `COORDINATOR_PITFALLS_PATH`.
+
+| Command | What it does |
 | :--- | :--- |
-| `init` / `info` | `init` sets up the folder named by `--repo` or `--repo-dir` (the current folder with neither, and it refuses when the two differ). Scaffolds `coordinator.json`, `review-pitfalls.md`, optional `tickets/`, and self-healing `.gitignore` rules; reports merged config, resolved `backlog_source`, `delivery_mode`, safety flags, and remote URLs. |
-| `backlog` / `ticket` | Classifies tickets across `github`, `local` Markdown files, or `command` JSON CLIs; splits file locks into `active_edit_files` vs `settled_review_files` and emits `bundle_candidates`; `ticket <N> [--set-state open\|in-progress\|done]` reads tickets and updates Markdown or GitHub state. |
-| `prs` | Enriches open PRs with CI status, `head_gate_receipt`, configurable `settle_seconds` countdowns, `dry_run` / `auto_merge` holds, solo-repo `READY_TO_MERGE`, 5-bucket `ORIGIN:` tags, `human_escape` detection, and overlap metadata; auto-ingests failing CI checks. |
-| `assess-bot-pr` | Inspects automated bot or dependency pull requests in a detached worktree and records `BOT_PR_ASSESSING`, `BOT_PR_APPROVED`, or `BOT_PR_CONCERNS`; exits `3` (`ASSESS_AGAIN_LATER`) without recording or posting when `data_gaps` shows incomplete PR data. |
-| `models` / `register-worker` / `spawn-reviewer` | Joins Language Server `GetAvailableModels` catalog IDs with `GetCascadeModelConfigData` live quota pools, selects cross-family reviewers, records local workers in `runtime/members.json`, and launches isolated reviewer sessions via `agentapi`. |
-| `verify-gate` / `check-push-receipt` / `audit-ci-parity` | Serializes gate runs via FIFO `gate_queue.json` with CPU worker caps (`PYTEST_XDIST_AUTO_NUM_WORKERS`, `VITEST_MAX_THREADS`), evaluates `scoped_gates` and `path_gates`, scans for test secrets and workflow hazards, writes SHA-pinned `gate_receipts.jsonl`, stops a gate and its child processes at `gate_timeout_seconds`, reports the settings files it used (`settings_files`), and audits `.github/workflows/*.yml` parity. |
-| `worktrees` | Creates worktrees (`--create <N> <slug>` with `zdiff3`, `rerere`, and `.installed_v2` `pre-push` receipt hooks skipping redundant `.githooks/pre-push` re-runs), classifies `SAFE_TO_REMOVE` / `HOLD_DIRTY` / `HOLD_UNMERGED` / `KEEP_NO_COMMITS` / `KEEP_TOO_NEW` / `HOLD_PR_LIST_UNKNOWN`, and prunes merged checkouts and safe local branches. A worktree with no commits past its base, with uncommitted files, or younger than `worktree_prune_min_age_minutes` is never removed, and nothing is removed when open pull requests cannot be listed. |
-| `transition` / `board` | Appends `fcntl.flock`-locked entries to `transitions.jsonl` and `board.jsonl` (atomic dual-write via `transition --post` or `board --event`), compacts expired `MERGED` tickets into `archive.jsonl`, and supports incremental `--since` / `--mentions` reads. The three events that send work back (`TESTS_CHANGES_NEEDED`, `ADV_CHANGES_NEEDED`, `BOUNCE`) are refused without `--origin` and a `--reason` that names the finding; the two review events also need `--round`. The reason check looks at the shape of the text: at least four different words, or three when one names a file, a number or an identifier; the tool's own labels and a leading round label do not count. Records written before 0.5.0 load and count as they are. |
-| `promote-ready` | Flips a Draft PR to Ready and records `TAKEOVER` only when the head commit has a passing gate receipt, an adversarial LGTM with no re-review pending, fully green CI, and no unresolved review threads. It also refuses on bot findings left in a review summary, a merge conflict, a human change request with no later commit or reply, a base branch other than `base_branch`, the fix-round limit, mergeability the code host has not worked out yet, and pull request data that could not be read in full. Otherwise exits non-zero with a list of named `blockers` and changes nothing. `transition --event TAKEOVER` and `board --post --event TAKEOVER` run the same live check, whether or not the PR was in an earlier snapshot. `--force` skips it, needs `--reason`, and marks the record `"forced": true`. When mergeability is not known yet, these commands read the PR again for about 10 seconds; `prs` never waits. |
-| `watch` | Waits for GitHub changes over REST with conditional requests (no GraphQL while idle). Exits with `{reason, changes, actionable_prs, prs}` when an open PR changes or a settle window ends, with `no_open_prs`, or with `timeout` after `--max-wait`. Keeps per-PR fingerprints in `runtime/watch_state.json` so a restart reports anything it missed. |
-| `record-escape` / `escapes` / `record-ci-failure` / `ci-failures` | `escapes --reclassify [--dry-run] [--offline] [--all-merged [--leave-unhandled]]` re-checks every stored escape record, and with `--all-merged` adds records for merged pull requests that have none. On a project where workers post under the owner's login (automatic when the pull request was opened under it; `workers_post_as_owner` overrides), the owner's feedback counts only as a review with text or an inline thread opener. The command re-checks every stored escape record (a review that asks for changes, or feedback followed by a new commit, is an escape; an approval is not; a commit after an approval is a follow-up) and prints the rate with its sample. Logs deduplicated post-Gate-4 human review escapes (`human_escapes.jsonl`) and classified CI failures (`ci_failures.jsonl`) with resolution tracking (`gate_check`, `pitfall`, `issue`). `escapes --mark-distilled <PR> --cause code\|process` and `escapes --set-cause <PR> --cause ...` store an optional `cause` on the record. The sweep tries a failed read three times. It tells a pull request that no longer exists (`missing_prs`) from one that could not be read (`unreadable_prs`), stops asking after three unread pull requests in a row (`gave_up`), and a real run that leaves any unread saves the rest and exits with code 3 so that a second run finishes the job. A sweep that read every merged pull request writes `escape_sweep.json`; a dry run says what would be added and saves nothing. A following commit is a commit on the pull request's own first-parent line that is not a merge: commits a merge brought in are left out when the answer holds the parent ids, and count as before when it does not. A review by the pull request's own author, who is the project owner, whose first line says "ready to merge" and that asks for no work is an approval. |
-| `scorecard` / `label-areas` | `scorecard [--window all\|last20] [--json] [--full]` prints the board Scorecard (run through the sidecar's own code, so it needs `node` and the full plugin checkout; it reads the same `board_ledger.jsonl` and `operator_state.json` as the board). The default answer cuts the long lists down and keeps every item that asks for action; `--full` gives every item; `dataWarnings` names runtime files that could not be read, were over their read limit or could not be saved. The answer is led by `operatorBrief`: up to 5 ranked cards with evidence, action, impact, and why not the alternative. Each listed item also has a `rec` (`verdict`, `why`, `actionKey`), and `recommendationSummary` counts verdicts per panel. `label-areas [--apply] [--json]` proposes `area:*` labels for unlabeled tickets from their file paths and titles. |
-| `pitfalls` / `append-nits` | Filters `review-pitfalls.md` by global rules and `[area:<slug>]` tags, reports its size budget with `--audit` (35 bullets, 12 KiB, untagged bullets), and appends deferred nits to GitHub collector issues or gitignored `nit-backlog.md`. |
-| `sync-board` / `set-status` / `resolve-thread` | Syncs optional GitHub Projects V2 status fields and resolves verified automated bot review threads via GraphQL. |
+| `init` | Sets up a project: the settings file, the lessons file, the ignore rules and, if asked, a ticket folder. It refuses when `--repo` and `--repo-dir` name different folders. |
+| `info` | Prints the settings in force, where tickets come from, the delivery mode, the safety switches and the remote address. |
+| `backlog` | Sorts open tickets into groups and lists locked files and bundle candidates. Works for all three ticket sources. |
+| `ticket` | Reads one ticket. With `--set-state open`, `in-progress` or `done` it updates a Markdown ticket or a GitHub issue. |
+| `prs` | Lists open pull requests with everything Gate 5 needs: CI, the receipt for the head commit, the settle time left, holds, causes of findings, human escapes and file overlaps. It also records CI checks that failed. |
+| `promote-ready` | Marks a draft pull request ready, after a full check. See 5.1. |
+| `watch` | Waits for a change on GitHub without spending model tokens. See 5.2. |
+| `assess-bot-pr` | Checks a pull request from a bot in a separate checkout and records the result. It exits with code 3 and records nothing when the pull request data is incomplete. |
+| `models` | Lists real model names with the quota each has left, and picks a reviewer from a different family. |
+| `register-worker` | Adds a worker to the local roster, `runtime/members.json`. |
+| `spawn-reviewer` | Starts a reviewer in its own session through the host's `agentapi` tool. |
+| `verify-gate` | Runs the project's checks for one worktree. See 5.3. |
+| `check-push-receipt` | Used by the push hook: is there a passing receipt for this commit? |
+| `audit-ci-parity` | Compares the local checks with the CI workflow files and reports what CI runs that the local checks do not. |
+| `worktrees` | Creates and removes worktrees. See 5.4. |
+| `transition` | Records a gate event. See 5.5. |
+| `board` | Posts to and reads from the local message board. Can record an event in the same step. Reads can be limited to messages after a point, or to messages that mention a name. |
+| `record-escape`, `escapes` | Record and re-check the changes a human sent back after Gate 4. See 5.6. |
+| `record-ci-failure`, `ci-failures` | Record CI failures by kind, and track how each was dealt with: a new check, a lesson or an issue. |
+| `scorecard` | Prints the Scorecard. See 5.7. |
+| `label-areas` | Proposes `area:` labels for tickets that have none, from their file paths and titles. `--apply` adds them. |
+| `pitfalls` | Reads the lessons file, for all areas or one. `--audit` reports its size against the budget of 35 bullets and 12 KiB. |
+| `append-nits` | Adds small points to the collector issue on GitHub, or to `nit-backlog.md` when there is none. |
+| `operator-action` | Updates the record of an action taken from the Scorecard. |
+| `sync-board`, `set-status` | Keep a GitHub project board's status column in step. |
+| `resolve-thread` | Resolves a review thread from a bot once the fix is confirmed. |
 
-### 5.1 Conflict Prevention and Leaf-First Fast-Drain Merge Logic
+### 5.1 Marking a pull request ready
 
-On Gate 5 drains, `coord_cli.py prs` computes 4 merge-safety fields per PR:
+`promote-ready` marks a draft ready and records `TAKEOVER`. It does so only when all of this holds for the head commit:
 
-* `ci_settled_5m` is true after all the non-ignored CI contexts pass and `settle_seconds` (default 300, `0` if turned off) have elapsed since the last CI check completed.
-* `pure_main_merge_since_adv_lgtm` compares git trees between the last Adversarial LGTM commit and `head_oid` after merging `origin/<base_branch>` (`git merge-tree --write-tree` on `git 2.38+`, whereas older Git prints a warning and needs a delta re-review). An automatic merge with no conflict and no manual edits sets `needs_adv_rereview: false` so it avoids triggering another LLM audit round. Merge commits with manual conflict edits or hand edits still need a delta re-audit.
-* `needs_trial_merge_gate` is false if the PR head contains `origin/<base_branch>` or edits files disjoint from commits landed since divergence, skipping scratch trial merges.
-* Leaf-first drain order merges `READY_TO_MERGE` PRs in one sweep: disjoint leaf PRs go 1st, `touches_shared_contract` PRs go 2nd and `overlapping_open_prs` go last, pinned via `--match-head-commit <head_oid>`.
+- it has a passing receipt from `verify-gate`;
+- it has an approval from the code reviewer, with no new review pending;
+- CI is fully green;
+- no review thread is open.
 
-### 5.2 Backlog Adapter and Git Hosting Matrix (Capabilities and Limits)
+It also refuses when:
 
-Swarm Coordinator decouples ticket ingestion (`backlog_source`) from branch delivery (`delivery_mode`) and uses Git worktrees and commit graphs on disk.
+- a bot left findings in a review summary;
+- there is a merge conflict;
+- a person asked for changes and there is no later commit or reply;
+- the base branch is not the project's `base_branch`;
+- the limit on fix rounds is reached;
+- the code host has not yet worked out whether the pull request can be merged;
+- the pull request data could not be read in full.
 
-The following matrix shows what is supported in each pairing as well as the caveats:
+When it refuses, it exits with an error, names each blocker, and changes nothing. `transition --event TAKEOVER` and `board --post --event TAKEOVER` run the same check. `--force` skips the check; it needs `--reason`, and the record is marked as forced. When the code host has not worked out mergeability yet, these commands ask again for about 10 seconds. `prs` never waits.
+
+### 5.2 Waiting for GitHub
+
+`watch` asks GitHub over its REST interface, with requests that cost nothing when nothing changed. It returns in one of four cases: an open pull request changed, a settle wait ended, there are no open pull requests, or the time given with `--max-wait` ran out. It keeps what it last saw in `runtime/watch_state.json`, so after a restart it reports what it missed.
+
+### 5.3 Running the local checks
+
+`verify-gate` does these things:
+
+- It takes a place in the queue, `gate_queue.json`, and waits for a free slot.
+- It gives the run a share of the CPUs by setting the worker counts for common test runners (`PYTEST_XDIST_AUTO_NUM_WORKERS`, `VITEST_MAX_THREADS`).
+- It picks the command: a `scoped_gates` entry if every changed file matches one, otherwise `gate_command`. It adds any `path_gates` commands that apply.
+- It scans the change for secrets in tests and for risky workflow edits.
+- It stops the command, and everything the command started, at `gate_timeout_seconds`.
+- It writes a receipt for the commit to `gate_receipts.jsonl`, pass or fail.
+- It reports which settings files it used. Settings are read from the main checkout. The check command runs in the worktree.
+
+### 5.4 Worktrees
+
+`worktrees --create <N> <slug>` makes a worktree for a ticket. It turns on two Git options that make conflicts easier to resolve (`zdiff3` conflict markers and `rerere`), and installs a push hook that asks for a passing receipt.
+
+Listed, each worktree gets one of six labels: `SAFE_TO_REMOVE`, `HOLD_DIRTY`, `HOLD_UNMERGED`, `KEEP_NO_COMMITS`, `KEEP_TOO_NEW` or `HOLD_PR_LIST_UNKNOWN`.
+
+`--prune-merged` removes merged worktrees and their local branches. It never removes a worktree that has no commits past its base, has uncommitted files, or is younger than `worktree_prune_min_age_minutes`. It removes nothing at all when the open pull requests cannot be listed.
+
+### 5.5 Recording events
+
+`transition` adds a line to `transitions.jsonl` under a file lock. With `--post` it writes the board message in the same step. It also moves merged tickets that are past the retention time into `archive.jsonl`.
+
+Three events send work back: `TESTS_CHANGES_NEEDED`, `ADV_CHANGES_NEEDED` and `BOUNCE`. Each is refused without `--origin` and a `--reason` that names the finding. The two review events also need `--round`.
+
+The reason is checked by its shape. It needs at least four different words, or three when one of them names a file, a number or an identifier. The tool's own labels do not count, and neither does a round label at the start. Records written before 0.5.0 are read and counted as they are.
+
+### 5.6 Human escapes
+
+A human escape is a change that a person sent back after the agents had approved it. The records are in `human_escapes.jsonl`, one for each pull request.
+
+What counts:
+
+- A review that asks for changes is an escape.
+- Feedback followed by a new commit is an escape.
+- An approval is not. A commit after an approval is a follow-up.
+- A following commit is one on the pull request's own line of history that is not a merge. Commits that a merge brought in are left out when the answer from the code host gives the parent ids, and counted as before when it does not.
+- A review by the pull request's own author, who is the project owner, whose first line says "ready to merge" and that asks for no work, is an approval.
+- On a project where workers post under the owner's login, the owner's feedback counts only when it is a review with text or the first comment of an inline thread. This is detected when the pull request was opened under that login; `workers_post_as_owner` overrides it.
+
+`escapes --reclassify` re-checks every stored record and prints the rate with its sample size. Options: `--dry-run`, `--offline`, `--all-merged` and `--leave-unhandled`. With `--all-merged` it also adds records for merged pull requests that have none.
+
+How the sweep copes with errors:
+
+- It tries a failed read three times.
+- It tells a pull request that no longer exists (`missing_prs`) from one it could not read (`unreadable_prs`).
+- It stops asking after three unread pull requests in a row (`gave_up`).
+- A real run that leaves any unread saves the rest and exits with code 3. A second run finishes the job.
+- A sweep that read every merged pull request writes `escape_sweep.json`. A dry run says what it would add and saves nothing.
+
+`escapes --mark-distilled <PR> --cause code|process` and `escapes --set-cause <PR> --cause ...` store a cause on a record.
+
+### 5.7 The Scorecard on the command line
+
+`scorecard [--window all|last20] [--json] [--full]` prints the same Scorecard the board shows. It runs the board's own code, so it needs `node` and the whole plugin folder. It reads the same two files as the board: `board_ledger.jsonl` and `operator_state.json`.
+
+- By default long lists are cut down, and every item that asks for action is kept. `--full` gives every item.
+- `dataWarnings` names files that could not be read, were over their read limit, or could not be saved.
+- The answer starts with `operatorBrief`: up to five ranked cards. Each has the evidence, the action, the expected effect, and why not the alternative.
+- Every listed item has a recommendation (`rec`) with a verdict, a reason and an action key. `recommendationSummary` counts the verdicts for each panel.
+
+### 5.8 Merge order and avoiding conflicts
+
+For each pull request at Gate 5, `prs` works out four things.
+
+**Has CI settled?** `ci_settled_5m` is true when every check that counts has passed and `settle_seconds` have gone by since the last one finished.
+
+**Is the approval still good after a merge from the main branch?** `pure_main_merge_since_adv_lgtm` compares the approved commit with the head commit after the main branch is merged in. If that merge was automatic, with no conflict and no hand edits, no new review is needed. A merge with hand edits needs a review of the difference. The comparison needs Git 2.38 or newer. Older Git prints a warning, and a review of the difference is needed.
+
+**Is a trial merge needed?** `needs_trial_merge_gate` is false when the head already contains the main branch, or when the pull request touches no file changed on the main branch since it split off.
+
+**In what order?** Ready pull requests are merged in one pass. Unrelated ones go first. Ones that touch shared files go second. Ones that overlap another open pull request go last. Each merge is pinned to the head commit that was checked.
+
+### 5.9 Ticket sources and Git hosts
+
+Where tickets come from (`backlog_source`) and how work is delivered (`delivery_mode`) are set apart. Git worktrees are used in every case. This table says what works in each pairing.
 
 | Dimension | `github` + `github_pr` | `local` Markdown + `local_branch` (or `github_pr`) | `command` (Jira / Linear / GitLab CLI) + `github_pr` or `local_branch` |
 | :--- | :--- | :--- | :--- |
@@ -265,29 +408,30 @@ The following matrix shows what is supported in each pairing as well as the cave
 | Remote PR & CI Polling | Full (`coord_cli.py prs`, `ci_failures.jsonl`, bot settle, `human_escapes.jsonl`, `gh pr merge`). | Local-only in `local_branch` mode (no remote CI/MR API); full in `github_pr` mode. | Full when paired with GitHub (`github_pr`); local Gates 1-4 only (`local_branch`) when paired with GitLab, Bitbucket, Gitea, or Gerrit. |
 | VCS Requirement | Standard Git repository with `git worktree` support (non-Git VCS is unsupported). | Standard Git repository with `git worktree` support. | Standard Git repository with `git worktree` support. |
 
-## 6. Model Routing, Cross-Family Spawning, and Pre-Gate Workflows
+## 6. Models and reviewers
 
-### 6.1 Catalog Discovery, Cross-Vendor Spawning, and Operator Override
+### 6.1 Choosing models
 
-`coord_cli.py` and `sidecars/board/main.mjs` query the Language Server ConnectRPC endpoints (`GetAvailableModels` and `GetCascadeModelConfigData`) to group opaque catalog slugs under vendor names (`Claude`, `Gemini`, `GPT`) and bucket sub-pools by reset time.
+The tool and the board ask the host two questions: which models are there, and how much quota is left. Model names are grouped by family (Claude, Gemini, GPT) and quota by the time it resets.
 
-Feature slices use `high` or `pro` coding models and critical invariants use frontier tiers (`flash-lite` won't be picked on feature code or Gate 4 audits).
+- Feature work goes to a strong coding model. Work on critical rules goes to the strongest tier. The lightest tier is never used for feature code or for a Gate 4 review.
+- With `cross_family_review` on, and at least 15% of quota left in another family, the Gate 2 and Gate 4 reviews go to that family. On a host with a built-in swarm the reviewer is started with that model. Elsewhere `coord_cli.py spawn-reviewer` starts it and adds it to `runtime/members.json`.
+- When a family falls below 15%, new developers start on another family. What is left is kept for reviews.
+- When the Cross-Model switch is off, or the other family has run out, the review goes to a separate thread on the strongest model of the same family.
 
-With `cross_family_review` set to `true` and an opposite vendor having at least `min_cross_family_quota_pct` (15%) quota left, Gate 2 (`test-rev-<N>`) and Gate 4 (`adv-rev-<N>`) go to that opposite vendor via `swarm(model=...)` or `coord_cli.py spawn-reviewer` (`agentapi` `--model=<catalog_id>` + `runtime/members.json` registration). Below 15% remaining quota on a vendor, new `dev-<N>` tasks go elsewhere so that tail quota is available for audits and toggling `Cross-Model: ON / OFF` or exhausting an opposite pool allows `coord_cli.py models` to use an isolated same-vendor frontier thread.
+### 6.2 Optional steps ahead of the gates
 
-### 6.2 Selective Pre-Gate Best-of-N Workflows
+`best_of_plan_workflow.py` starts three read-only planners with different leanings: the smallest change, the most guarded against attack and timing faults, and the most narrowly cut. Their plans are shuffled so that order cannot sway the judge. A judge that does not know who wrote what makes one list of acceptance criteria.
 
-`best_of_plan_workflow.py` launches 3 read-only `model="pro"` planners (`Minimalist`, `Adversarial Security & Race Hardened`, `Focused Slice`), shuffles candidates to strip position bias and calls a blind Judge to create one `AC1..ACk` list. `ui_variants_workflow.py` launches 3 UI designers followed by an isolated `workspace="branch"` builder mounting `?variant=A|B|C` on throwaway branch `prototype/<issue>-variants` so that you are able to try out a design prior to TDD.
+`ui_variants_workflow.py` starts three designers and then one builder. The builder puts the three versions on a throwaway branch named `prototype/<issue>-variants`. You switch between them with `?variant=A`, `B` or `C` in the address.
 
-## 7. Sidecar Telemetry Server and Token-Safe Frontend Architecture
+## 7. The board
 
-### 7.1 Inlined Webview Delivery and Endpoints (`sidecars/board/main.mjs`)
+### 7.1 How the page is served
 
-There is a sidecar HTTP gateway in Antigravity that checks `X-Sidecar-Token` headers or `?token=` query parameters on webview requests (exempting `/preload.js`). Bare `<link href="/styles.css">` or `<script src="/app.js">` tags in isolated `vscode-webview://` iframes don't have those credentials and will not load.
+Antigravity puts a check in front of every sidecar page. A request needs a token, in the `X-Sidecar-Token` header or in the address. Inside the host's web view, a plain link to a style sheet or a script carries no token and does not load.
 
-To avoid subresource fetches, `buildBoardHtml()` inlines `styles.css` (`<style>`) as well as `app.js` (IIFE `<script>`) into `/` and `/dashboard`.
-
-Client `/api/*` calls use `window.sidecar.fetch` (with `?token=` fallback) and pass `workspaceUri` edits from `window.sidecar.onWorkspaceChange` that are resolved via `realpathSync`.
+So the board sends one page with everything in it. `buildBoardHtml()` puts `styles.css` and `app.js` inside the page for both views, `/` and `/dashboard`. Calls from the page to `/api/` go through the host's own fetch function, which adds the token. The page also tells the board which folder is open, and the board resolves that to a real path.
 
 | Endpoint | Method | Behavior |
 | :--- | :--- | :--- |
@@ -295,22 +439,27 @@ Client `/api/*` calls use `window.sidecar.fetch` (with `?token=` fallback) and p
 | `/api/scorecard` | `GET` | Runs `buildFullState` (ingesting live + `archive.jsonl` tickets into `LedgerStore`) and computes `?window=all` or `?window=last20` active working-time KPIs, 5-bucket origins, `devFamily × advFamily` pairing matrices, stage-latency recommendations, `ci_failures.jsonl`, and `human_escapes.jsonl`. |
 | `/api/action` | `POST` | Executes 33 operator actions (`refresh`, `set_cross_family`, `dismiss_escalation`, `sync_board`, `revive`, `directive`, `nudge_worker`, `pause_ticket`, `resume_ticket`, `rerun_adversarial`, `rereview_all_bounced`, `bounce_to_dev`, `plan_of_3`, `ui_variants`, `break_loop`, `drain_ready_prs`, `swap_model`, `flip_ready`, `promote_pitfall`, `graduate_pitfall`, `distill_escape`, `distill_ci_failure`, `file_ci_issue`, `propose_scoped_gate`, `distill_latency_churn`, `dispatch_issue`, `dispatch_wave`, `dispatch_bundle`, `assess_bot_pr`, `approve_merge_bot_pr`, `apply_brief_card`, `analyze_item`, `compact_pitfalls`). |
 
-File polls on `board.jsonl`, `transitions.jsonl`, `archive.jsonl`, `gate_queue.json`, `gate_receipts.jsonl`, `ci_failures.jsonl`, `members.json` as well as `human_escapes.jsonl` are cached in memory by `mtimeMs:size`. Worker `transcript.jsonl` tails read only the last 128 KiB (`TRANSCRIPT_TAIL_BYTES = 131072`) and CLI polls execute asynchronously on 15s to 60s TTLs.
+A fourth route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
 
-### 7.2 High-Water Outcome Ledger (`LedgerStore`) and `archive.jsonl` Ingestion
+To stay cheap, the board reads a file again only when its size or its time of change is different. Of a worker's transcript it reads only the last 128 KiB. Calls to the command-line tool run in the background, and each answer is kept for 15 to 60 seconds.
 
-Prior to `merged_retention_hours` filtering, `buildFullState` merges compacted `archive.jsonl` rows with live `transitions.jsonl` and `board.jsonl` entries and writes snapshots to `<repo>/.agents/coordinator/runtime/board_ledger.jsonl`. A row is saved at once when the ticket changes in a lasting way (gate, rounds, bounce causes, pull request number, changed files, title); step counts and timers that move on every poll are saved at most once a minute. `LedgerStore` retains monotonic high-water marks on `steps`, `quota429Count`, `testRounds`, `advRounds`, `bounceCycles`, `bounceOrigins`, 5-bucket `subPhaseMs`, `activeGateDurationsMs` as well as `humanWaitMs` (for Gate 5 approval time and Gate 4 `LOCAL_PRE_PR_READY` parent time).
+### 7.2 The board history
 
-### 7.3 Compact Quota Strip, Link Hardening, and Poll-Safe UX (`sidecars/board/app.js`)
+`buildFullState` joins the archived records with the live ones, then saves a row for each ticket to `runtime/board_ledger.jsonl`. This happens ahead of the step that hides old merged cards, so their history is saved first.
 
-Multiple quota reset buckets fold down to the ~28px vendor summary bar (`▾ N pools` expands reset cards as well as daemon pills) so that you have more vertical height in narrow side panes. Clicking `🎭 Demo Mode` switches between live boards and showcase fixtures (`?demo=1`) with no repo edits.
+- A row is saved at once when a ticket changes in a way that lasts: its gate, its rounds, the causes of a bounce, its pull request number, its files, its title.
+- Step counts and timers move on every refresh. Those are saved at most once a minute.
+- Counts never go down. The history store keeps the highest value it has seen for steps, quota errors, test rounds, review rounds, bounces, time in each step, working time in each gate, and time spent waiting for a person.
 
-Gate 5 as well as the 4 Scorecard panels stay collapsed by default until you expand them.
+### 7.3 Details of the page
 
-Outbound `href` links are validated by `safeHref()` (`http://` and `https://` allowlist) whereas `file://` Markdown ticket links call `window.sidecar.openFile`, paired with the `<body>`-mounted `#floating-tooltip` (`syncTooltipAtPointer`) so that hover hints don't flicker on 1 to 2.5 second DOM refreshes.
+- The quota line is about 28 pixels high, to leave room in a narrow pane. A click opens the reset times and the helper agents.
+- The Demo Mode switch changes between the live board and the sample data. It changes nothing in any repository.
+- The human review queue and the four Scorecard panels start closed.
+- Links are checked. Only `http://` and `https://` addresses are opened as links. A link to a Markdown ticket file is opened by the host's editor.
+- Hover hints are drawn in one place attached to the page body. A refresh every second or two would otherwise make them flicker.
 
-
-### 7.4 Which Project a Board Request Belongs To
+### 7.4 Which project a board request belongs to
 
 One board process serves every project on the machine, so each request is tied to one project before any file is read or written.
 
@@ -341,21 +490,24 @@ Text from outside becomes a folder path in these places only, each with its own 
 
 Nothing that comes from a message, a transcript, a ticket or a request is read against the folder the board runs in. The history store and the runtime folder accept a full path only, the history store refuses rows of another project, and operator state read for one project is not saved into another.
 
-## 8. Security, Safety, and Open-Source Hygiene
+## 8. Security and hygiene
 
-Playbooks, `verify-gate` as well as `prs` flags (`dry_run`, `auto_merge`) block production writes, history rewrites on PR branches as well as high-entropy test fixtures. Bot PR self-approval is restricted to `bot_logins` touching allowlisted manifests or lockfiles that are verified in a detached worktree.
+- **Guardrails.** The role guides, `verify-gate` and the hold settings of `prs` stop writes to production, rewrites of history on a pull request branch, and test data that looks like a secret.
+- **Bot pull requests.** A bot's pull request can be approved without a person only when the bot is in `bot_logins`, the change touches only allowed manifest or lock files, and it was checked in a separate checkout.
+- **No shell strings.** The tool and the board call `git`, `gh`, `agentapi` and `python3` with a list of arguments and a time limit. No command line is built by joining strings.
+- **No outside requests.** Neither the board page nor `docs/architecture.html` loads anything from another site.
+- **The hygiene check.** `scripts/oss_hygiene.py` runs in the commit hook, in `./scripts/check.sh` and in CI. It checks the license text, the contributor and disclaimer notices, the license header on source files, that no binary file is present other than doc screenshots, and that no private address, short link, email, code name or token has leaked.
+- **Screenshots.** A doc screenshot is a PNG placed directly in `docs/images/`, at most 1,000,000 bytes, holding picture data only. A PNG with text, camera data, a chunk of an unknown kind, or anything after the end of the image is refused.
 
-`coord_cli.py` as well as `main.mjs` call `git`, `gh`, `agentapi` and `python3` using argument arrays (`subprocess.run([...])`, `execFile(...)`) and bounded timeouts free of shell string interpolation (`shell=False`).
+## 9. Tests
 
-Neither `docs/architecture.html` nor the inlined board bundle sends outbound CDN requests.
+`./scripts/check.sh` runs three stages: the hygiene check, the Python tests, and the Node tests. None of them needs the network.
 
-`scripts/oss_hygiene.py` executes in `.githooks/pre-commit`, `./scripts/check.sh` as well as CI so that all the commits are checked for unmodified Apache-2.0 `LICENSE` text, CLA and disclaimer notices, Google LLC Apache-2.0 headers, no binary files other than doc screenshots and no leaked private domains, shortlinks, emails, codenames or tokens. A doc screenshot is a PNG file placed directly inside `docs/images/`, no larger than 1,000,000 bytes, that holds picture data only: a PNG with text, camera data, a chunk of an unknown kind or anything after the end of the image is refused.
+**No test may write into the checkout.** `scripts/checkout_guard.py` lists every file in the checkout ahead of the tests and again after them, ignored files included. If a test added, changed or removed a file, the run fails. This holds in `./scripts/check.sh` and in CI.
 
-## 9. Testing and Verification Architecture
+When the check runs from a linked Git worktree, the guard also lists `.agents/coordinator/` of the main checkout, and `tests/node/_isolate.mjs` does the same for each Node test file. The reason: for a linked worktree the board answers "which project is this folder" with the main checkout, so a stray write lands there and not in the folder the check runs in.
 
-The 3 verification stages in `./scripts/check.sh` set `PYTHONDONTWRITEBYTECODE=1`. `scripts/checkout_guard.py` lists every file in the checkout before the suites and again after, files that git ignores included, and fails the run in `./scripts/check.sh` and in CI when a test added, changed or removed one.
-
-When the check runs from a linked git worktree, the guard also lists `.agents/coordinator/` of the main checkout, and `tests/node/_isolate.mjs` does the same for each Node test file. The board answers "which project is this folder" for a linked worktree with the main checkout, so a stray write lands there and not in the folder the check runs in.
+**The board build time test.**
 
 The board build time test in `tests/node/board.test.mjs` guards one thing: a board build must cost work in step with the number of messages. It has four checks.
 
@@ -378,8 +530,10 @@ The limits come from measurements on 25 November 2026, on healthy code and on th
 
 The slope limit of 1.3 is 0.21 above the highest healthy slope and 0.17 below the lowest slope with a fault. The count limit of 1.25 is 0.26 above a healthy build and far below a fault. With sizes of 300 to 2,400 messages, which the test used in 0.5.3, the healthy and faulty slopes overlapped, because the fixed cost of a build hides the growth at small sizes.
 
-None of them need network access:
+**What the three stages cover.**
 
-* Repository hygiene (`scripts/oss_hygiene.py` + `tests/python/test_oss_hygiene.py`) validates Apache-2.0 headers, root `LICENSE` integrity as well as leak checks over all the tracked and non-ignored files.
-* Python lint and unit suites (`tests/python/test_*.py`) execute `ruff format --check` and `ruff check` followed by the `unittest` cases isolated with `GIT_ALLOW_PROTOCOL=file` for `init` and `info`, `coordinator.local.json` overrides, `github` / `local` / `command` backlog adapters (`active_edit_files` vs `settled_review_files` lock splitting and `bundle_candidates` grouping), YAML and body `ticket --set-state` edits, `prs` enrichment, opposite-vendor `models` and `spawn-reviewer`, `verify-gate` FIFO `gate_queue.json` scheduling, CPU worker caps, `scoped_gates`, `.installed_v2` `pre-push` hooks, `audit-ci-parity`, `ci-failures`, `flock` `transitions.jsonl` and `board.jsonl` (`LOCAL_PRE_PR_READY`), `archive.jsonl` compaction, `record-escape`, `pitfalls` (`--audit` and `--add`), `operator-action`, `best_of_plan_workflow.py`, `ui_variants_workflow.py` as well as approval safety safeguards: verdict parsing, Ready blockers, worktree prune guards, incomplete pull request data, pure merges of the main branch, repository root resolution, gate timeouts, review comment shapes (`tests/fixtures/review_comment_shapes.json`) and the `--version` line.
-* Node.js syntax and sidecar suites (`tests/node/*.test.mjs`, `tests/test_board_sidecar.mjs`) execute `node --check` on `main.mjs`, `demo_fixtures.mjs` and `app.js` followed by the `node:test` cases repeated for `TZ=UTC`, `TZ=America/Los_Angeles` and `TZ=Asia/Tokyo` for manifests (`v0.5.5`), inlined `buildBoardHtml()` bundling, `linkifyRepoRefs`, light/dark `--tone-*` contrast tokens, `realpathSync` workspace resolution, catalog quota mapping, `ERROR_MESSAGE`/503 surfacing, `parseEscalationContent`, 3-layer gate precedence, `LOCAL_PRE_PR_READY` Gate 4 `human_wait` staging, merged sub-PR ground truth, collapsible Gate 5 and Scorecard panels, working-time KPIs, stage clocks, `gate_queue.json` slot status, 5-bucket waterfalls, automatic API retries shown as working within 180 seconds as well as the Scorecard Operator Action Brief (per-PR repeat counting, inferred areas, Gate 2 churn, pitfalls budget, action states, post-fix effect checks and scoped-gate checks). The Node suite confirms CLI parity for board actions as well as matching git remote parsing (`tests/fixtures/remote_urls.json`) and the version footer. Test files load `tests/node/_isolate.mjs` at startup so that all test modules get a scratch home folder and stand-in CLI binary.
+- Hygiene: license headers, the license file and leaks, over every tracked file and every file Git does not ignore.
+- Python: `ruff format --check`, `ruff check`, then the `unittest` cases in `tests/python/`. They cover every command of the tool, and the safety checks around approval and merging in particular.
+- Node: a syntax check of the board's three script files, then the `node:test` cases in `tests/node/` and `tests/test_board_sidecar.mjs`. They run three times, with the time zone set to UTC, Los Angeles and Tokyo. They cover the board's state, its page, the Scorecard, and that the board and the tool agree.
+
+Each Node test file loads `tests/node/_isolate.mjs` first. It gives the test a scratch home folder and a stand-in `gh` that always fails, so that no test reads your real data or reaches the network. The Python tests use a stand-in `gh` in the same way.

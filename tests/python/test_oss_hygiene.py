@@ -226,6 +226,36 @@ class OssHygieneTests(unittest.TestCase):
             self.assertIn("internal-codename", rules)
             self.assertIn("credential-pattern", rules)
 
+    def test_an_employee_address_is_allowed_in_the_root_code_of_conduct_only(self) -> None:
+        # The code of conduct names who to write to. No other file may hold such an address.
+        email = "steward@" + "".join(("g", "o", "o", "g", "l", "e", ".com"))
+        line = f"Reports go to {email}.\n"
+        for rel, allowed in (
+            ("CODE_OF_CONDUCT.md", True),
+            ("docs/CODE_OF_CONDUCT.md", False),
+            ("code_of_conduct.md", False),
+            ("CODE_OF_CONDUCT.md.txt", False),
+            ("CONTRIBUTING.md", False),
+            ("SECURITY.md", False),
+        ):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                seed_minimal_clean_repo(root)
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                before = target.read_text(encoding="utf-8") if target.exists() else ""
+                target.write_text(before + line, encoding="utf-8")
+                rules = {f.rule for f in oss_hygiene.scan_repository(root)}
+                self.assertEqual("employee-email" not in rules, allowed, rules)
+
+    def test_the_other_rules_still_apply_inside_the_code_of_conduct(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_minimal_clean_repo(root)
+            domain = "host." + "".join(("c", "o", "r", "p", ".goog"))
+            (root / "CODE_OF_CONDUCT.md").write_text(f"See {domain}.\n", encoding="utf-8")
+            self.assertIn("internal-domain", {f.rule for f in oss_hygiene.scan_repository(root)})
+
     def _rules_for_line(self, line: str) -> set[str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1,0 +1,67 @@
+# Triage for maintainers
+
+This page is for the people who look after the issue list. If you want to contribute, read [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## The labels
+
+One label on each open issue says where it stands.
+
+| Label | Meaning |
+| --- | --- |
+| `needs-triage` | New. No maintainer has read it yet. The issue forms add this label. |
+| `needs-info` | A maintainer asked the reporter a question and is waiting for the answer. |
+| `ready-for-agent` | Ready. A coding agent may pick it up. |
+| `ready-for-human` | Ready. A person does the work, or has to decide something first. |
+| `wontfix` | Declined. Close the issue with a short reason. |
+
+An issue has a kind too (`bug`, `enhancement`, `documentation`). It has one area label, sometimes more.
+
+| Area | What it covers |
+| --- | --- |
+| `area:board` | The board page and the process that serves it. |
+| `area:scorecard` | The Scorecard and the figures on it. |
+| `area:cli` | The command-line tool, `coord_cli.py`. |
+| `area:skill` | The coordinator skill, its reference files and the role briefs. |
+| `area:backlog` | Reading tickets and choosing what to dispatch. |
+| `area:ci` | Tests, the check scripts, the workflows and the release tooling. |
+| `area:docs` | The README, the changelog and the pages under `docs/`. |
+
+The label `no-issue-needed` is for pull requests only. A pull request that has it passes the linked-issue check with no issue to close.
+
+## When an issue is ready
+
+Four things make an issue ready. All four have to hold.
+
+1. The problem is clear to someone who has not seen it.
+2. It has numbered acceptance checks. Each one can be tested.
+3. It has an area label.
+4. Each issue that has to be done first is named in a "Blocked by" line.
+
+Then pick the label. Use `ready-for-human` for an issue that still has open questions, one that needs a decision only a maintainer can make, one that touches a release, one that touches the repository's settings. The rest get `ready-for-agent`.
+
+## How an issue moves
+
+1. A new issue comes in with `needs-triage`.
+2. Something missing? Say what in a comment; swap the label for `needs-info`. Read the issue again when the reporter answers.
+3. Does it repeat another issue? Close it as a duplicate. Link the two.
+4. The project will not do it: add `wontfix`, give the reason, close it.
+5. It meets the four points above: add its kind, add its area, take `needs-triage` off, put on `ready-for-agent` or `ready-for-human`.
+
+A `needs-info` issue with no answer in four weeks gets closed. Tell the reporter in the closing comment that they can reopen it.
+
+## The weekly pass
+
+Do this each week. Pull up the issues that have `needs-triage`; take them one at a time down the steps above. The list is empty when you finish. Next comes the `needs-info` list. Any answers? Any issues past four weeks?
+
+## Pull requests
+
+The "Linked issue" check passes a pull request whose description closes an issue, if each issue it closes is open and marked ready. A pull request with `no-issue-needed` passes too. The rest fail.
+
+- Typo fixes and little docs fixes get `no-issue-needed`.
+- A good pull request has no issue. File the issue yourself from what the pull request says; mark it ready. The author then adds "Closes" with its number. The author does not start over.
+- A change to the pull request starts the check again. A change to a label on the issue does not. Did you just mark the issue ready? Start the check again by hand from the pull request's Checks tab.
+- The check is a reminder. It is no lock. A pull request can change the very file that checks it (look hard at what it does to `.github/`).
+
+## Issues and the Coordinator
+
+Today the Coordinator looks for no ready label. Any open issue with no open blocker is work it may dispatch; the exceptions are issues with a label listed under `human_only_labels` or `epic_labels`. Does your repository take issues from the public? Add `needs-triage` and `needs-info` to `human_only_labels` in `.agents/coordinator/coordinator.json`. The Coordinator then skips those issues.

@@ -1,0 +1,70 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Feature or change
+description: Something the plugin should do, or should do differently.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the proposal. A maintainer reads new issues about once a week. Work starts only after a maintainer marks the issue ready, so please wait for that before you open a pull request.
+
+        Use made-up names for projects, people and paths. Do not paste tokens, passwords or private data: an issue may be handed to a coding agent as it is written.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What goes wrong today, or what you cannot do, and who it affects. Describe the problem, not yet the fix.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: What you saw that shows the problem. Give output, counts, steps, or the place in the code or docs. Say what you measured and what you only read.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should change. Name the settings, commands or screens it touches, and what stays as it is for people who do nothing.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance checks
+      description: A numbered list. Each check is one thing a test or a person can confirm, with a clear pass or fail.
+      placeholder: |
+        1. Given ..., when ..., then ...
+        2. A project that does not set the new setting behaves as it did.
+        3. The README says ...
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: Open questions
+      description: Decisions a maintainer has to make first. Leave empty if there are none.
+    validations:
+      required: false
+  - type: textarea
+    id: related
+    attributes:
+      label: Related
+      description: Other issues this one depends on or touches. Write "Blocked by #N" on its own line for each issue that has to be done first.
+    validations:
+      required: false

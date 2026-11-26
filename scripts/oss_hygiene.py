@@ -73,6 +73,10 @@ def _join(*parts: str) -> str:
     return "".join(parts)
 
 
+# The code of conduct names the person reports go to. It is the one file, by exact path
+# from the repository root, that may hold an employee address.
+EMAIL_ALLOWED_FILE = "CODE_OF_CONDUCT.md"
+
 LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "internal-shortlink",
@@ -438,6 +442,8 @@ def scan_repository(root: Path) -> list[Finding]:
 
         for idx, line in enumerate(text.splitlines(), start=1):
             for rule_name, pattern in LEAK_RULES:
+                if rule_name == "employee-email" and rel == EMAIL_ALLOWED_FILE:
+                    continue
                 match = pattern.search(line)
                 if match:
                     token = match.group(0)

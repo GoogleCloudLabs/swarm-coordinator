@@ -465,6 +465,12 @@ span.issue-link.workstream-id {
   gap: 6px;
 }
 
+/* Gate 0 strip: how many open issues carry no ready label */
+.up-next-not-ready {
+  color: var(--muted-foreground, #94a3b8);
+  font-size: 12px;
+}
+
 /* Runtime-file warnings */
 .data-warnings {
   margin-top: 8px;
@@ -491,6 +497,45 @@ span.issue-link.workstream-id {
 .data-warnings-list {
   margin: 6px 0 0;
   padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* Notices: neutral, one line each, closable. Not the colours of a warning or a problem. */
+.data-notices {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.data-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--card, #1e293b);
+  border: 1px solid var(--border, #334155);
+  color: var(--muted-foreground, #94a3b8);
+  font-size: 12px;
+}
+
+.data-notice-close {
+  margin-left: auto;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.data-notice-details {
+  flex-basis: 100%;
   overflow-wrap: anywhere;
 }
 

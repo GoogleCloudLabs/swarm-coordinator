@@ -39,6 +39,27 @@ from unittest import mock
 os.environ["GIT_ALLOW_PROTOCOL"] = "file"
 os.environ["GIT_TERMINAL_PROMPT"] = "0"
 
+
+def _keep_the_code_host_tool_off_the_network() -> None:
+    """Put a stand-in `gh` that always fails first on PATH for the whole test run.
+
+    Some commands ask the code host a question on their own (`init` asks whether the
+    repository is public). A test that needs an answer replaces the function that asks.
+    """
+    import atexit
+    import shutil
+    import tempfile
+
+    bin_dir = Path(tempfile.mkdtemp(prefix="coord-test-bin-"))
+    atexit.register(shutil.rmtree, bin_dir, ignore_errors=True)
+    stand_in = bin_dir / "gh"
+    stand_in.write_text("#!/bin/sh\necho 'gh is not available in tests' >&2\nexit 1\n")
+    stand_in.chmod(0o755)
+    os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+
+_keep_the_code_host_tool_off_the_network()
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COORD_CLI_PATH = REPO_ROOT / "skills" / "coordinator" / "scripts" / "coord_cli.py"
 

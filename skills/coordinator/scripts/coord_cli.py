@@ -116,6 +116,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         ".agents/**",
     ],
     "nit_collector_issues": {"default": None},
+    "ready_labels": [],
     "human_only_labels": ["ready-for-human", "human-only"],
     "epic_labels": ["epic", "nit-collector"],
     "bot_logins": [
@@ -862,6 +863,26 @@ def load_coordinator_config(
 _load_config = load_coordinator_config
 
 
+def _read_config_layer(path: Path) -> dict[str, Any]:
+    """One config file as a dict. A file that is missing or cannot be read gives {}."""
+    try:
+        layer = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return layer if isinstance(layer, dict) else {}
+
+
+def load_config_layers_leniently(repo_root: Path) -> dict[str, Any]:
+    """The settings as `load_coordinator_config` gives them, but a file that cannot be read
+    is left out and the other one still counts. `init` uses this: it must not stop, or
+    warn about a setting that is in fact filled, because one of the two files is broken.
+    """
+    merged = json.loads(json.dumps(DEFAULT_CONFIG))
+    for path in (resolve_config_path(repo_root), resolve_local_config_path(repo_root)):
+        _merge_config_layer(merged, _read_config_layer(path))
+    return merged
+
+
 def resolve_gh_cli(explicit_cli: str | None, config: dict[str, Any]) -> str:
     """Resolve GitHub CLI executable with precedence: flag > env > config > 'gh'."""
     if explicit_cli and explicit_cli.strip():
@@ -906,6 +927,7 @@ def run_gh_cli(
     *,
     retries: int = 4,
     cwd: Path | None = None,
+    timeout: float | None = None,
 ) -> str:
     cmd = [gh_cli, *gh_args]
     env = _gh_env()
@@ -913,7 +935,15 @@ def run_gh_cli(
     is_gql_call = "graphql" in gh_args
     last_err = ""
     for attempt in range(retries):
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=run_cwd)
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, env=env, cwd=run_cwd, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            # A call with a time limit is one the caller can do without. It is not tried again.
+            raise RuntimeError(
+                f"{gh_cli} command timed out after {timeout}s ({' '.join(gh_args[:4])})"
+            ) from None
         out = proc.stdout.strip()
         if proc.returncode == 0 and not out.startswith("<!DOCTYPE html"):
             return proc.stdout
@@ -934,7 +964,8 @@ def run_gh_cli(
                 return proc.stdout
         if is_gql_call and _says_pull_request_is_gone(last_err):
             break
-        time.sleep(0.6 * (attempt + 1))
+        if attempt + 1 < retries:
+            time.sleep(0.6 * (attempt + 1))
     raise RuntimeError(f"{gh_cli} command failed ({' '.join(gh_args[:4])}): {last_err}")
 
 
@@ -944,13 +975,95 @@ def gh_rest_json(
     *,
     host: str = "github.com",
     retries: int = 2,
+    timeout: float | None = None,
 ) -> Any:
     api_args = ["api"]
     if host and host.lower() != "github.com":
         api_args += ["--hostname", host]
     api_args.append(endpoint)
-    raw = run_gh_cli(gh_cli, api_args, retries=retries)
+    raw = run_gh_cli(gh_cli, api_args, retries=retries, timeout=timeout)
     return json.loads(raw)
+
+
+# The label a new project in a public repository starts with, and the line to add by hand.
+DEFAULT_READY_LABEL = "ready-for-agent"
+READY_LABELS_LINE = f'"ready_labels": ["{DEFAULT_READY_LABEL}"]'
+REPO_VISIBILITY_TIMEOUT_SECONDS = 10.0
+
+
+def normalized_ready_labels(cfg: dict[str, Any]) -> list[str]:
+    """The `ready_labels` setting as lower-case names, each once. Empty means "off"."""
+    raw = cfg.get("ready_labels")
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    names: list[str] = []
+    for item in raw:
+        name = str(item).strip().lower() if isinstance(item, str) else ""
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def repo_visibility(
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+    *,
+    timeout: float = REPO_VISIBILITY_TIMEOUT_SECONDS,
+) -> str:
+    """Ask the code host once whether the repository is public.
+
+    Returns "public", "private" or "unknown". The question has a time limit and is not
+    asked again when it fails. Callers treat "unknown" as public: the warning is printed,
+    and a new project starts with a ready label.
+    """
+    if remote.host.lower() == "github.com" and remote.owner == "local":
+        # The stand-in for a project that has no remote yet: there is nobody to ask.
+        return "unknown"
+    try:
+        data = gh_rest_json(
+            gh_cli,
+            f"repos/{remote.owner}/{remote.name}",
+            host=remote.host,
+            retries=1,
+            timeout=timeout,
+        )
+    except Exception:  # noqa: BLE001 - no answer of any kind is "unknown"
+        return "unknown"
+    private = data.get("private") if isinstance(data, dict) else None
+    if private is True:
+        return "private"
+    if private is False:
+        return "public"
+    return "unknown"
+
+
+def ready_labels_warning(visibility: str) -> str | None:
+    """The one-line warning for a repository that is not known to be private."""
+    if visibility == "private":
+        return None
+    lead = (
+        "This repository is public"
+        if visibility == "public"
+        else "The code host did not say whether this repository is public, so it is treated "
+        "as public,"
+    )
+    return (
+        f"{lead} and ready_labels is empty: any open issue can be given to an agent. "
+        f"To take only issues marked ready, add {READY_LABELS_LINE} to "
+        f"{DEFAULT_CONFIG_REL.as_posix()}."
+    )
+
+
+def not_ready_note(count: int, ready_labels: list[str]) -> str:
+    """One line: how many open issues wait for a ready label, and which label that is."""
+    subject = "1 open issue is" if count == 1 else f"{count} open issues are"
+    if len(ready_labels) == 1:
+        how = f"the label: {ready_labels[0]}"
+    else:
+        how = f"one of the labels: {', '.join(ready_labels)}"
+    return f"{subject} not marked ready. An issue becomes ready with {how}."
 
 
 def gql(
@@ -2150,6 +2263,21 @@ def cmd_init(args: argparse.Namespace) -> int:
             created.append(tickets_dir.relative_to(repo_root).as_posix())
 
     cfg_path = repo_root / DEFAULT_CONFIG_REL
+    remote = discover_remote_repo(repo_root)
+    # A project that already has its config file was set up earlier. `ready_labels` is
+    # never changed there, not even by --force, which rewrites the rest of the file.
+    set_up_earlier = cfg_path.exists()
+    kept_ready_labels: Any = []
+    if set_up_earlier and args.force:
+        try:
+            old_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old_cfg = None
+        if isinstance(old_cfg, dict) and "ready_labels" in old_cfg:
+            kept_ready_labels = old_cfg["ready_labels"]
+    visibility: str | None = None
+    ready_labels_set = False
+    starter_cfg: dict[str, Any] | None = None
     if args.force or not cfg_path.exists():
         template_cfg_path = TEMPLATES_DIR / "coordinator.example.json"
         if template_cfg_path.is_file():
@@ -2158,6 +2286,19 @@ def cmd_init(args: argparse.Namespace) -> int:
             starter_cfg = json.loads(json.dumps(DEFAULT_CONFIG))
         starter_cfg["gate_command"] = detect_default_gate_command(repo_root)
         starter_cfg["base_branch"] = detect_default_branch(repo_root)
+        if set_up_earlier:
+            starter_cfg["ready_labels"] = kept_ready_labels
+        else:
+            # A new project: on a public repository anyone can file an issue, so only
+            # issues that carry the ready label are dispatched. No answer counts as public.
+            # The machine's own file may name the code host command to use.
+            local_layer = _read_config_layer(resolve_local_config_path(repo_root))
+            visibility = repo_visibility(
+                remote,
+                resolve_gh_cli(getattr(args, "gh_cli", None), {**starter_cfg, **local_layer}),
+            )
+            ready_labels_set = visibility != "private"
+            starter_cfg["ready_labels"] = [DEFAULT_READY_LABEL] if ready_labels_set else []
         cfg_path.write_text(json.dumps(starter_cfg, indent=2) + "\n", encoding="utf-8")
         created.append(cfg_path.relative_to(repo_root).as_posix())
     else:
@@ -2175,7 +2316,16 @@ def cmd_init(args: argparse.Namespace) -> int:
     else:
         skipped.append(pitfalls_path.relative_to(repo_root).as_posix())
 
-    remote = discover_remote_repo(repo_root)
+    # The setting as the commands will read it, the local file included. A file that
+    # cannot be read is left out; the other one still counts.
+    effective_cfg = load_config_layers_leniently(repo_root)
+    ready_labels = normalized_ready_labels(effective_cfg)
+    ready_warning: str | None = None
+    if set_up_earlier and not ready_labels:
+        visibility = repo_visibility(
+            remote, resolve_gh_cli(getattr(args, "gh_cli", None), effective_cfg)
+        )
+        ready_warning = ready_labels_warning(visibility)
 
     # A project with no merged pull requests on record has nothing to sweep for escapes:
     # every merge from now on is watched as it happens. Note that here, so the Scorecard
@@ -2197,7 +2347,13 @@ def cmd_init(args: argparse.Namespace) -> int:
         "web_base_url": remote.web_base_url,
         "created": created,
         "skipped": skipped,
+        "repo_visibility": visibility,
+        "ready_labels": ready_labels,
+        "ready_labels_set": ready_labels_set,
+        "ready_labels_warning": ready_warning,
     }
+    if ready_warning:
+        print(f"WARNING (ready_labels): {ready_warning}", file=sys.stderr)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -2206,6 +2362,17 @@ def cmd_init(args: argparse.Namespace) -> int:
             print(f"  created: {rel}")
         for rel in skipped:
             print(f"  kept existing: {rel}")
+        if ready_labels_set:
+            why = (
+                "the repository is public"
+                if visibility == "public"
+                else "the code host did not say whether the repository is public, so it is "
+                "treated as public"
+            )
+            print(
+                f"  set {READY_LABELS_LINE}: {why}. Only issues that carry this label are "
+                "dispatched."
+            )
     return 0
 
 
@@ -2578,6 +2745,11 @@ def cmd_backlog(args: argparse.Namespace) -> int:
     human_labels = {str(x) for x in (cfg.get("human_only_labels") or [])}
     teammate_logins = {str(x) for x in (cfg.get("teammate_logins") or [])}
     owner_login = str(cfg.get("owner_login") or "").strip()
+    # Only issues from the code host are tested for a ready label. Local ticket files and
+    # the command source are sorted as they always were.
+    ready_labels = normalized_ready_labels(cfg) if backlog_source == "github" else []
+    ready_label_set = set(ready_labels)
+    not_ready: list[dict[str, Any]] = []
 
     board_warning: str | None = None
     board_by_num: dict[int, dict[str, Any]] = {}
@@ -2918,6 +3090,9 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             classified["teammate_lane"].append(record)
         elif linked_prs:
             classified["in_flight_pr"].append(record)
+        elif ready_label_set and not ({str(lbl).lower() for lbl in labels} & ready_label_set):
+            # No ready label: not dispatched, not bundled, and not listed as blocked either.
+            not_ready.append(record)
         elif board_status == "Blocked" and not open_blockers:
             classified["blocked"].append(record)
         elif not open_blockers:
@@ -2982,6 +3157,21 @@ def cmd_backlog(args: argparse.Namespace) -> int:
 
     _compact_expired_runtime_records(repo_root, cfg)
 
+    # The new keys appear only when they have something to say, so that a project with the
+    # setting empty gets the output it always got.
+    if ready_labels:
+        classified["ready_labels"] = ready_labels
+        classified["not_ready"] = not_ready
+        if not_ready:
+            classified["not_ready_note"] = not_ready_note(len(not_ready), ready_labels)
+    elif backlog_source == "github":
+        # Setting empty: on a public repository any open issue can reach an agent. The code
+        # host is asked once; no answer counts as public.
+        warning = ready_labels_warning(repo_visibility(remote, gh_cli))
+        if warning:
+            classified["ready_labels_warning"] = warning
+            print(f"WARNING (ready_labels): {warning}", file=sys.stderr)
+
     if args.json:
         print(json.dumps(classified, indent=2))
         return 0
@@ -3009,6 +3199,13 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                 f"  #{r['number']:<4} [{status_col:<11}]{epic}{who}"
                 f" ({area or '-'}): {r['title']}{blk}{prs_str}"
             )
+
+    if not_ready:
+        print(f"\n=== NOT_READY ({len(not_ready)}) ===")
+        for r in not_ready:
+            area = ",".join(lbl for lbl in r["labels"] if lbl.startswith("area:"))
+            print(f"  #{r['number']:<4} ({area or '-'}): {r['title']}")
+        print(f"  {classified['not_ready_note']}")
 
     if classified["bundle_candidates"]:
         print(f"\n=== BUNDLE_CANDIDATES ({len(classified['bundle_candidates'])}) ===")
@@ -15312,6 +15509,20 @@ def cmd_label_areas(args: argparse.Namespace) -> int:
     return 0
 
 
+def data_warning_lines(warning: dict[str, Any]) -> list[str]:
+    """One board warning or notice as lines of plain text.
+
+    On the board a notice is one short line with the rest under a toggle. Here there is no
+    toggle, so the details are printed too: a conversion this command did itself is not
+    reported again by the board.
+    """
+    label = "Note" if warning.get("level") == "info" else "Warning"
+    lines = [f"{label}: {warning.get('message')}"]
+    if warning.get("details"):
+        lines.append(f"  {warning['details']}")
+    return lines
+
+
 def cmd_scorecard(args: argparse.Namespace) -> int:
     """Print the same Scorecard the board shows, by running the board's own calculation.
 
@@ -15391,8 +15602,8 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
     # Runtime files that could not be read, were skipped or could not be saved. A number
     # built without them is never printed without saying so.
     for warning in card.get("dataWarnings") or []:
-        label = "Note" if warning.get("level") == "info" else "Warning"
-        print(f"{label}: {warning.get('message')}")
+        for line in data_warning_lines(warning):
+            print(line)
     kpis = card.get("kpis") or {}
     esc = kpis.get("humanEscapes") or {}
     work = kpis.get("workingMinutes") or {}

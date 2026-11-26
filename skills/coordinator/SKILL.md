@@ -65,6 +65,7 @@ python3 <SKILL_DIR>/scripts/coord_cli.py worktrees --skip-sizes
 - Fix what `audit-ci-parity` reports (`missing_gaps`, `scoped_gate_blind_spots`) before you dispatch the wave.
 - Size the wave from `host_capacity.recommended_wave_lanes`, keep a model quota reserve of at least 15%, and give every active ticket a file list that overlaps no other.
 - `active_edit_files` from `coord_cli.py backlog --json` is a hard lock: never plan onto it or onto a sibling plan, and leave `teammate_lane` issues untouched. A file in `settled_review_files` may be built on only by pre-staging locally at depth 1.
+- Skip `not_ready` issues: they lack a label from `ready_labels`. Tell the user how many there are, and never add the label yourself; a maintainer marks an issue ready.
 - Bundle 2–3 small ready slices from `bundle_candidates` that overlap on code files into one compound worker (`dev-<A>-<B>`), branch and PR. Never bundle `spike`, `research` or docs-only tickets.
 - Reap `SAFE_TO_REMOVE` worktrees with `coord_cli.py worktrees --skip-sizes --prune-merged`. Never delete `HOLD_DIRTY` or `HOLD_UNMERGED` worktrees automatically; surface them once to the user.
 

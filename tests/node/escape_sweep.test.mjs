@@ -382,7 +382,7 @@ test('carrying old history over drops copy-number rows when the only swarm is ar
   assert.equal(header.rows, 5);
   // The notice counts what was saved, not what was read.
   const note = store.warnings.find((w) => w.kind === 'imported');
-  assert.match(note.message, /^Read 5 tickets/);
+  assert.match(note.details, /^Read 5 tickets/);
   // The old file is left as it was.
   assert.equal(fs.readFileSync(legacy, 'utf-8').split('\n').filter(Boolean).length, 7);
 });

@@ -2,7 +2,7 @@
 
 ## 1. Overview and Product Vision
 
-Swarm Coordinator is an experimental Apache-2.0 Antigravity plugin (v0.5.4). It takes a repository backlog from GitHub Issues, repo-committed Markdown tickets or an external tracker CLI (such as Jira, Linear or GitLab wrappers) and delivers human-ready pull requests or Git branches that are ready to merge.
+Swarm Coordinator is an experimental Apache-2.0 Antigravity plugin (v0.5.5). It takes a repository backlog from GitHub Issues, repo-committed Markdown tickets or an external tracker CLI (such as Jira, Linear or GitLab wrappers) and delivers human-ready pull requests or Git branches that are ready to merge.
 
 This is not an officially supported Google product. You get a 6-Gate orchestration skill paired with a dependency-free Python CLI as well as a Kanban and scorecard sidecar.
 
@@ -107,7 +107,7 @@ The command creates `.agents/coordinator/coordinator.json` as well as `.agents/c
 
 ### 5.2 Multi-Source Wave Triage and Pre-Gate Exploration
 
-At the top of the Kanban view, the collapsible Gate 0 Up Next bar displays the active backlog source (`github`, `local` or `command`), flags token-scope warnings, highlights `bundle_candidates` on overlapping same-area slices and separates disjoint ready tickets from soft-ready work gated on Gate 5 PRs (`settled_review_files`) or active edits (`active_edit_files`). Clicking `#<N>` opens tracker URLs in a new tab or opens `file://` Markdown tickets in the Antigravity editor.
+At the top of the Kanban view, the collapsible Gate 0 Up Next bar displays the active backlog source (`github`, `local` or `command`), flags token-scope warnings, highlights `bundle_candidates` on overlapping same-area slices and separates disjoint ready tickets from soft-ready work gated on Gate 5 PRs (`settled_review_files`) or active edits (`active_edit_files`). With `ready_labels` set, the bar also says in one line how many open issues carry no ready label; no card is drawn for them. Clicking `#<N>` opens tracker URLs in a new tab or opens `file://` Markdown tickets in the Antigravity editor.
 
 You are able to dispatch one ticket or launch a disjoint wave in one click.
 
@@ -195,7 +195,7 @@ The following 7 indicators measure health from `LedgerStore`, `archive.jsonl`, `
 
 ## 9. Release Scope and Future Roadmap
 
-### 9.1 Current Release Scope (v0.5.4)
+### 9.1 Current Release Scope (v0.5.5)
 
 `coord_cli.py` ships 28 dependency-free subcommands (`promote-ready` for guarded Draft-to-Ready flips, `watch` for REST-only PR waits, `scorecard` for JSON scorecards, `label-areas` for `area:*` proposals and `assess-bot-pr` for detached-worktree bot PR audits) including `init`, `info`, `backlog` (`active_edit_files` vs `settled_review_files` as well as `bundle_candidates`), `ticket` (body and YAML frontmatter edits), `prs` (`settle_seconds: 0`, `dry_run` and `auto_merge` flags, solo-repo `READY_TO_MERGE`, `head_gate_receipt`), `models`, `register-worker`, `spawn-reviewer` (`agentapi` opposite-vendor spawning), `verify-gate` (FIFO `gate_queue.json`, CPU caps, `gate_timeout_seconds`, `scoped_gates`, `path_gates`), `check-push-receipt`, `audit-ci-parity`, `worktrees` (`.installed_v2` `pre-push` hook and safe branch GC), `transition` (`LOCAL_PRE_PR_READY`), `board`, `record-escape` and `escapes`, `record-ci-failure` and `ci-failures`, `pitfalls`, `append-nits`, `sync-board`, `set-status` as well as `resolve-thread`.
 

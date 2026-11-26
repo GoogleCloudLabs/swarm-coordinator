@@ -152,9 +152,11 @@ test('each project gets only its own banners from the old shared file, and no Sc
     const notes = board.getDataWarnings(repoDir);
     assert.deepEqual(notes.map((n) => [n.kind, n.level]).sort(), [['old_state_not_carried', 'info'], ['paused_not_carried', 'info']]);
     const note = notes.find((n) => n.kind === 'old_state_not_carried');
-    assert.match(note.message, new RegExp(`${carried} dismissed banners? (was|were) carried over`));
-    assert.match(note.message, new RegExp(`${leftBanners} dismissed banners`));
-    assert.match(note.message, /4 Scorecard marks/);
+    // The line is short; the counts are in the details.
+    assert.doesNotMatch(note.message, /\d/);
+    assert.match(note.details, new RegExp(`${carried} dismissed banners? (was|were) carried over`));
+    assert.match(note.details, new RegExp(`${leftBanners} dismissed banners`));
+    assert.match(note.details, /4 Scorecard marks/);
     assert.match(notes.find((n) => n.kind === 'paused_not_carried').message, /#7, #12/);
   }
   // That it was done is on record beside the old file, for each project.
@@ -168,8 +170,9 @@ test('a project with nothing of its own in the old file gets no state file from 
   assert.deepEqual(board.loadOperatorState(empty), none);
   assert.equal(fs.existsSync(stateFile(empty)), false);
   assert.deepEqual(runtimeFiles(empty), before, 'the read made no file in the project');
-  const notes = board.getDataWarnings(empty);
-  assert.match(notes.find((n) => n.kind === 'old_state_not_carried').message, /7 dismissed banners/);
+  // It never had a swarm, so the banners and marks of other projects are not its concern:
+  // no notice about them. The paused tickets are still reported.
+  assert.deepEqual(board.getDataWarnings(empty).map((n) => n.kind), ['paused_not_carried']);
   // A board started afresh reads the same and stays quiet: the note was given once.
   const fresh = readInNewProcess(empty);
   assert.deepEqual(fresh.state, none);
@@ -294,7 +297,7 @@ test('the carry-over waits while a live swarm named in the old file has no known
   });
   assert.equal(fs.existsSync(stateFile(repoDir)), true);
   assert.deepEqual(Object.keys(record()), [repoDir]);
-  assert.match(board.getDataWarnings(repoDir).find((n) => n.kind === 'old_state_not_carried').message, /1 dismissed banner and/);
+  assert.match(board.getDataWarnings(repoDir).find((n) => n.kind === 'old_state_not_carried').details, /1 dismissed banner and/);
 });
 
 test('a project reached through a link is the same project as its real folder', () => {

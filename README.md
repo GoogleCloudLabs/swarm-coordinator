@@ -1,6 +1,6 @@
 # Swarm Coordinator
 
-Swarm Coordinator is an experimental Antigravity plugin (v0.5.4) for parallel multi-agent coding on a Git repository. This is not an officially supported Google product. You get a multi-gate coordinator skill paired with a Kanban board and a Scorecard. Work is reviewed by a model from a different family than the one that wrote it, when more than one is available, and each job goes to a model that suits it. All work starts from a ticket backlog in GitHub Issues, in Markdown files kept in your repo or in an external tracker.
+Swarm Coordinator is an experimental Antigravity plugin (v0.5.5) for parallel multi-agent coding on a Git repository. This is not an officially supported Google product. You get a multi-gate coordinator skill paired with a Kanban board and a Scorecard. Work is reviewed by a model from a different family than the one that wrote it, when more than one is available, and each job goes to a model that suits it. All work starts from a ticket backlog in GitHub Issues, in Markdown files kept in your repo or in an external tracker.
 
 ![The board in demo mode, with tickets in the six gate columns](docs/images/board.png)
 
@@ -138,7 +138,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 ```
 swarm-coordinator/
-├── plugin.json                # Antigravity plugin manifest (v0.5.4)
+├── plugin.json                # Antigravity plugin manifest (v0.5.5)
 ├── CHANGELOG.md               # What changed in each release
 ├── .github/                   # Issue forms, pull request template and workflows
 ├── assets/logo.svg            # Plugin icon
@@ -210,7 +210,15 @@ python3 skills/coordinator/scripts/coord_cli.py init --repo /path/to/your/repo
 
 This adds a folder named `.agents/coordinator/` to your repo. It holds a settings file, `coordinator.json`, and a lessons file, `review-pitfalls.md`. Both are meant to be committed. Settings that belong to one machine go in `coordinator.local.json` in the same folder, which Git ignores.
 
-The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.4 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
+**Public repositories.** Anyone can file an issue on a public repository, and an open issue can be given to a coding agent. To take only issues that a maintainer has marked, name the label in `coordinator.json`:
+
+```json
+"ready_labels": ["ready-for-agent"]
+```
+
+An open issue without that label is listed as `not_ready` and is never dispatched. `init` writes this line for a new project, unless the code host says the repository is private. A project that was set up earlier is left as it is. While its setting is empty and the repository is public, `init` and `backlog` print a warning.
+
+The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.5 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
 
 ### Updating
 
@@ -233,6 +241,7 @@ All of these go in `coordinator.json`, or in `coordinator.local.json` for one ma
 | Setting | What it does |
 | :--- | :--- |
 | `"backlog_source"` | Where tickets come from. Run `init` with `--local-tickets` to keep them as Markdown files in your repo. Set it to `"command"` and fill in `"backlog_command"` to read from Jira, Linear or another tracker. |
+| `"ready_labels"` | The labels that make a GitHub issue ready to be dispatched, for example `["ready-for-agent"]`. Empty means every open issue may be dispatched. Set it on a public repository. |
 | `"delivery_mode"` | Set to `"local_branch"` to land work as tested branches on disk, with no GitHub pull requests. |
 | `"ci"` | Set to `"none"` if your repo has no CI. The local check result then stands in for it. |
 | `"default_reviewers"` | People to ask for review before a merge, for example `["teammate"]`. Empty by default. |

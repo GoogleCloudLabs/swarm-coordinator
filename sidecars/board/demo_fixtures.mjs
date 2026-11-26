@@ -682,6 +682,20 @@ export const DEMO_CI_FAILURES = [
   },
 ];
 
+// One notice for the demo, so that the close control and the details toggle can be seen.
+// The names and the path are made up.
+export const DEMO_DATA_NOTICES = [
+  {
+    file: 'demo/payment-router/operator_state.json',
+    kind: 'old_state_not_carried',
+    level: 'info',
+    message:
+      'Some dismissed banners and Scorecard marks saved by an older version were not carried over to this project.',
+    details:
+      'Operator state saved by an older version was one file for every project. 3 dismissed banners were carried over to this project. Left out, because the old file does not tie them to this project: 12 dismissed banners and 5 Scorecard marks. Dismiss a banner again here if it comes back. Old file: /home/dev/.config/host-app/board/data/operator_state.json',
+  },
+];
+
 export function buildDemoState() {
   const now = Date.now();
   const base = DEMO_REPO_INFO.webBaseUrl;
@@ -1712,11 +1726,17 @@ export function buildDemoState() {
     },
     reviewQueue,
     reviewDigestMarkdown,
+    dataWarnings: DEMO_DATA_NOTICES.map((w) => ({ ...w })),
     upNext: {
       loaded: true,
       readyCount: 3,
       softReadyCount: 1,
       lockedFilesCount: 9,
+      notReady: {
+        count: 2,
+        labels: ['ready-for-agent'],
+        note: '2 open issues are not marked ready. An issue becomes ready with the label: ready-for-agent.',
+      },
       disjointReadyIds: [424, 425],
       items: [
         {

@@ -53,6 +53,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   DEMO_CI_FAILURES,
+  DEMO_DATA_NOTICES,
   DEMO_HUMAN_ESCAPES,
   DEMO_LEDGER_RECORDS,
   DEMO_REPO_INFO,
@@ -545,12 +546,78 @@ function formatBytes(n) {
 // Runtime files the board could not read, skipped for their size, or could not save. The
 // board state and the CLI Scorecard answer both carry them, so a number built from a
 // missing file is never shown without saying so.
+//
+// An entry is a problem (level "warning") or a notice (level "info"). A problem that is not
+// raised again is dropped after ten minutes and cannot be closed. A notice is one short
+// line, with anything longer in `details`. It has no time limit: it stays until the person
+// closes it or the board restarts.
 const dataWarnings = new Map();
 const DATA_WARNING_TTL_MS = 10 * 60 * 1000;
 
-function noteDataWarning(file, kind, message, { level = 'warning', key = file } = {}) {
-  dataWarnings.set(key, { file, kind, level, message, atMs: Date.now() });
+function noteDataWarning(file, kind, message, { level = 'warning', key = file, details = '' } = {}) {
+  dataWarnings.set(key, { file, kind, level, message, details, atMs: Date.now() });
 }
+
+// Notices the person closed, by id. Kept in memory only: nothing about a close is written
+// to any file, and a board that restarts starts with none closed.
+const closedNotices = new Set();
+
+// The id of an entry: the same for the same kind and file, so it holds from one state
+// answer to the next. The file is a path inside one project, so two projects never share
+// an id.
+function dataWarningId(w) {
+  return createHash('sha256')
+    .update(`${w?.kind || ''}\u0000${w?.file || ''}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+// What the page gets for each entry. Closed notices are left out. Every list of warnings
+// that reaches a state answer goes through here.
+export function shapeDataWarnings(list) {
+  const out = [];
+  for (const w of Array.isArray(list) ? list : []) {
+    if (!w || typeof w !== 'object') continue;
+    const level = w.level || 'warning';
+    const id = dataWarningId(w);
+    if (level === 'info' && closedNotices.has(id)) continue;
+    out.push({
+      id,
+      file: w.file,
+      kind: w.kind,
+      level,
+      message: w.message,
+      ...(w.details ? { details: w.details } : {}),
+      closable: level === 'info',
+    });
+  }
+  return out;
+}
+
+// Closes one notice for the life of this board process. Only a notice the board holds
+// right now can be closed: a data problem's id, or an id nobody has, is refused.
+export function closeDataNotice(id) {
+  const wanted = String(id || '');
+  if (!/^[0-9a-f]{16}$/.test(wanted)) return { ok: false, error: 'No such notice.' };
+  if (closedNotices.has(wanted)) return { ok: true };
+  const held = [...dataWarnings.values(), ...DEMO_DATA_NOTICES];
+  for (const store of ledgerStores.values()) held.push(...store.warnings);
+  for (const store of noticeStores) {
+    const live = store.deref();
+    if (live) held.push(...live.warnings);
+    else noticeStores.delete(store);
+  }
+  const found = held.find((w) => (w.level || 'warning') === 'info' && dataWarningId(w) === wanted);
+  if (!found) return { ok: false, error: 'No such notice.' };
+  closedNotices.add(wanted);
+  // A state answer kept for a moment must not bring the notice back.
+  invalidateStateSnapshotCache();
+  return { ok: true };
+}
+
+// History stores that raised a notice, held weakly, so that the notice of a store no
+// project registered can still be closed.
+const noticeStores = new Set();
 
 function clearDataWarning(file) {
   dataWarnings.delete(file);
@@ -570,7 +637,7 @@ export function getDataWarnings(repoRoot = '', store = null, { notSetUp = false 
     const id = `${w.kind}\u0000${w.file}`;
     if (seen.has(id)) return;
     seen.add(id);
-    out.push({ file: w.file, kind: w.kind, level: w.level || 'warning', message: w.message });
+    out.push(...shapeDataWarnings([w]));
   };
   // A project with no place to save to: said when the caller asks for it, and always
   // while this process holds state for it that a restart would lose.
@@ -586,7 +653,8 @@ export function getDataWarnings(repoRoot = '', store = null, { notSetUp = false 
     if (notSetUp || heldRows > 0 || heldKeys > 0) push(notSetUpWarning(repoRoot));
   }
   for (const [key, w] of dataWarnings) {
-    if (now - w.atMs > DATA_WARNING_TTL_MS) {
+    // The limit is for problems. A notice stays until it is closed.
+    if (w.level !== 'info' && now - w.atMs > DATA_WARNING_TTL_MS) {
       dataWarnings.delete(key);
       continue;
     }
@@ -684,11 +752,15 @@ export function splitOldOperatorState(old, { swarmIds = new Set(), localId = '' 
 function swarmsForOldState(root) {
   const ids = new Set();
   const unplacedLive = new Set();
+  const boardFiles = [];
   try {
     for (const s of withHostProjects(listSwarms(), activeConversationLookup)) {
       if (!s || s.isLocalBoard) continue;
       if (s.repoRoot) {
-        if (s.repoRoot === root) ids.add(s.id);
+        if (s.repoRoot === root) {
+          ids.add(s.id);
+          if (s.boardPath) boardFiles.push(s.boardPath);
+        }
       } else if (s.isLive !== false && !s.isArchived) {
         unplacedLive.add(s.id);
       }
@@ -696,7 +768,53 @@ function swarmsForOldState(root) {
   } catch {
     // With no list of swarms, no banner can be tied to one.
   }
-  return { ids, unplacedLive };
+  return { ids, unplacedLive, boardFiles };
+}
+
+// When the first record in a file of board messages was made, in milliseconds.
+//   null      the file is not there, or is empty: no records
+//   NaN       the file is there but no time can be read from it
+function firstRecordMs(file) {
+  let text;
+  try {
+    if (!existsSync(file)) return null;
+    text = readFileSync(file, 'utf-8');
+  } catch {
+    return Number.NaN;
+  }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line);
+      const at = parseBoardTimeMs(row?.ts || row?.at || row?.time || row?.timestamp || '');
+      if (at > 0) return at;
+    } catch {
+      // Try the next line.
+    }
+  }
+  return text.trim() ? Number.NaN : null;
+}
+
+// True when this project has swarm records from before the old shared file was last
+// written: one of its native swarms, or its own local board, was already there. Only then
+// can something the old file holds, and that could not be tied to a project, have been
+// this project's. A file that is there but cannot be dated counts as older: the notice is
+// then shown, not withheld.
+function hasSwarmRecordsOlderThan(root, oldFileMs, boardFiles) {
+  if (!(oldFileMs > 0)) return true;
+  const runtime = join(root, '.agents', 'coordinator', 'runtime');
+  const files = [
+    ...boardFiles,
+    join(runtime, 'board.jsonl'),
+    join(runtime, 'archive.jsonl'),
+    join(runtime, 'transitions.jsonl'),
+  ];
+  for (const file of files) {
+    const at = firstRecordMs(file);
+    if (at === null) continue;
+    if (Number.isNaN(at) || at < oldFileMs) return true;
+  }
+  return false;
 }
 
 // The carry-over happens once for each project. That it was done is kept beside the old
@@ -749,7 +867,7 @@ function carryOverOldOperatorState(repoRoot, p, cacheKey, stamp, { save = true }
   if (!legacy) return { state: null, waiting: false };
   const root = oldStateProjectKey(repoRoot);
   if (readOldStateRecord(legacy.from)[root]) return { state: null, waiting: false };
-  const { ids, unplacedLive } = swarmsForOldState(root);
+  const { ids, unplacedLive, boardFiles } = swarmsForOldState(root);
   const { carried, leftOut } = splitOldOperatorState(legacy.old, {
     swarmIds: ids,
     localId: `local-${basename(root)}`,
@@ -774,23 +892,45 @@ function carryOverOldOperatorState(repoRoot, p, cacheKey, stamp, { save = true }
     leftMarks,
     leftPauses: leftOut.pausedIssues.length,
   });
+  // Paused tickets are always reported, with their numbers: the person may need to pause
+  // them again.
   if (leftOut.pausedIssues.length > 0) {
     noteDataWarning(
       p,
       'paused_not_carried',
-      `Paused tickets saved by an older version were not carried over, because the old file does not say which project they belong to. Pause them again here if they should still be held: ${leftOut.pausedIssues
+      `Paused tickets saved by an older version were not carried over: ${leftOut.pausedIssues
         .map((n) => `#${n}`)
-        .join(', ')} (old file: ${legacy.from})`,
-      { level: 'info', key: `${p}#paused` }
+        .join(', ')}. Pause them again here if they should still be held.`,
+      {
+        level: 'info',
+        key: `${p}#paused`,
+        details: `The old file does not say which project a paused ticket belongs to. Old file: ${legacy.from}`,
+      }
     );
   }
-  if (leftBanners + leftMarks > 0) {
+  // Banners and marks that were left out are reported only where they may have been this
+  // project's: something of its own was carried over, or it had swarm records before the
+  // old file was last written. A project that came later has nothing to do about them.
+  let oldFileMs = 0;
+  try {
+    oldFileMs = statSync(legacy.from).mtimeMs;
+  } catch {
+    // Not datable: treated as newer than every record.
+  }
+  if (
+    leftBanners + leftMarks > 0 &&
+    (carriedBanners > 0 || hasSwarmRecordsOlderThan(root, oldFileMs, boardFiles))
+  ) {
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     noteDataWarning(
       p,
       'old_state_not_carried',
-      `Operator state saved by an older version was one file for every project. ${plural(carriedBanners, 'dismissed banner')} ${carriedBanners === 1 ? 'was' : 'were'} carried over to this project. Left out, because the old file does not tie them to this project: ${plural(leftBanners, 'dismissed banner')} and ${plural(leftMarks, 'Scorecard mark')}. Dismiss a banner again here if it comes back (old file: ${legacy.from})`,
-      { level: 'info', key: `${p}#old_state` }
+      'Some dismissed banners and Scorecard marks saved by an older version were not carried over to this project.',
+      {
+        level: 'info',
+        key: `${p}#old_state`,
+        details: `Operator state saved by an older version was one file for every project. ${plural(carriedBanners, 'dismissed banner')} ${carriedBanners === 1 ? 'was' : 'were'} carried over to this project. Left out, because the old file does not tie them to this project: ${plural(leftBanners, 'dismissed banner')} and ${plural(leftMarks, 'Scorecard mark')}. Dismiss a banner again here if it comes back. Old file: ${legacy.from}`,
+      }
     );
   }
   return { state: hasOwn ? carried : null, waiting: false };
@@ -805,6 +945,9 @@ export function resetDemoOperatorState() {
   demoOperatorState.dismissedEscalations = {};
   demoOperatorState.promotedPitfalls = {};
   demoOperatorState.scorecardActions = {};
+  // The demo's notice is open again as well.
+  for (const w of DEMO_DATA_NOTICES) closedNotices.delete(dataWarningId(w));
+  invalidateStateSnapshotCache();
 }
 
 // The operator state of one project: paused tickets, dismissed banners and Scorecard items
@@ -4092,6 +4235,7 @@ export async function refreshBacklog(
         'human_only',
         'teammate_lane',
         'epics_and_trackers',
+        'not_ready',
       ];
       let addedAny = false;
       for (const b of buckets) {
@@ -7356,6 +7500,29 @@ export function resolveRecommendedWaveLanes(repoInfo) {
   return Number.isFinite(lanes) && lanes > 0 ? Math.trunc(lanes) : 0;
 }
 
+// Open issues the backlog command left out because they carry no ready label: how many,
+// the labels that make one ready, and one line to show. No item is made for them, so the
+// board draws no card and counts none of them as ready.
+function shapeNotReady(backlogData) {
+  const rows = Array.isArray(backlogData?.not_ready) ? backlogData.not_ready : [];
+  const labels = Array.isArray(backlogData?.ready_labels)
+    ? backlogData.ready_labels.map((l) => String(l || '').trim()).filter(Boolean)
+    : [];
+  const count = rows.length;
+  if (count === 0) return { count: 0, labels, note: '' };
+  const given = typeof backlogData.not_ready_note === 'string' ? backlogData.not_ready_note.trim() : '';
+  const how =
+    labels.length === 1
+      ? `the label: ${labels[0]}`
+      : labels.length > 1
+      ? `one of the labels: ${labels.join(', ')}`
+      : 'a ready label';
+  const note =
+    given ||
+    `${count === 1 ? '1 open issue is' : `${count} open issues are`} not marked ready. An issue becomes ready with ${how}.`;
+  return { count, labels, note };
+}
+
 export function buildUpNextQueue(
   backlogData = null,
   tickets = [],
@@ -7382,6 +7549,7 @@ export function buildUpNextQueue(
       waveDispatchIds: [],
       waveDeferredIds: [],
       recommendedWaveLanes: laneCap,
+      notReady: shapeNotReady(null),
       items: [],
     };
   }
@@ -7541,6 +7709,7 @@ export function buildUpNextQueue(
     waveDispatchIds,
     waveDeferredIds,
     recommendedWaveLanes: laneCap,
+    notReady: shapeNotReady(backlogData),
     items: [...readyItems, ...softItems],
   };
 }
@@ -7662,7 +7831,6 @@ export function readCiFailures(repoRoot, repoSlug = '') {
 
 export const LEDGER_FORMAT = 2;
 const LEDGER_VOLATILE_FLUSH_MS = 60_000;
-const LEDGER_NOTICE_TTL_MS = 10 * 60 * 1000;
 
 // The board history: one row per ticket, kept in memory and saved as one file.
 //
@@ -7709,22 +7877,26 @@ export class LedgerStore {
   }
 
   // What went wrong, or what was converted, as plain objects for the board and the CLI.
-  // Notices about a finished conversion fade after ten minutes; problems stay.
+  // Neither kind has a time limit here: a problem stays, and a notice about a finished
+  // conversion stays until the person closes it on the board.
   get warnings() {
-    const now = Date.now();
     const out = [];
     for (const [kind, w] of this._notes) {
-      if (w.level === 'info' && now - w.atMs > LEDGER_NOTICE_TTL_MS) {
-        this._notes.delete(kind);
-        continue;
-      }
-      out.push({ file: w.file, kind, level: w.level, message: w.message });
+      out.push({
+        file: w.file,
+        kind,
+        level: w.level,
+        message: w.message,
+        ...(w.details ? { details: w.details } : {}),
+      });
     }
     return out;
   }
 
-  _note(kind, level, message, file = this.ledgerPath) {
-    this._notes.set(kind, { file, level, message, atMs: Date.now() });
+  // A notice (level "info") is one short line; counts and paths go in `details`.
+  _note(kind, level, message, file = this.ledgerPath, details = '') {
+    this._notes.set(kind, { file, level, message, details, atMs: Date.now() });
+    if (level === 'info') noticeStores.add(new WeakRef(this));
   }
 
   // Reads the file by streaming it. With `merge`, rows already in memory are kept unless
@@ -7869,6 +8041,8 @@ export class LedgerStore {
       this._note(
         'converted',
         'info',
+        'Board history was in an older shape and has been converted. The old file is kept.',
+        p,
         `Board history was in the old shape: ${stats.lines} lines for ${rows.size} tickets (${formatBytes(st.size)}). It now holds one row per ticket (${formatBytes(newSize)}).${skipped} The old file is kept as ${backup}`
       );
     }
@@ -7985,6 +8159,8 @@ export class LedgerStore {
       this._note(
         'imported',
         'info',
+        'Board history from where older versions kept it was read and saved in this project.',
+        this.ledgerPath,
         `Read ${added} tickets of board history for ${repoSlug} from where older versions kept it and saved them in this project. The old file is left as it is and is not read again: ${filesRead.join(', ')}`
       );
     }
@@ -12092,6 +12268,7 @@ function buildFullStateWithoutVersion(
 
   if (demo) {
     const demoData = buildDemoState();
+    demoData.dataWarnings = shapeDataWarnings(demoData.dataWarnings);
     if (canUseSnapshotCache && primaryCacheKey) {
       stateSnapshotCache.set(primaryCacheKey, { ts: cacheNowMs, data: demoData });
     }
@@ -12349,6 +12526,7 @@ function buildFullStateWithoutVersion(
       'human_only',
       'teammate_lane',
       'epics_and_trackers',
+      'not_ready',
     ]) {
       for (const it of Array.isArray(backlogData[b]) ? backlogData[b] : []) {
         const num = Number(it?.number || 0);
@@ -13691,7 +13869,7 @@ function buildFullStateWithoutVersion(
     integrityWarnings: integrityCheck.warnings,
     // A fixture state reports only what its own history store has to say.
     dataWarnings: fixture
-      ? activeLedgerStore?.warnings || []
+      ? shapeDataWarnings(activeLedgerStore?.warnings || [])
       : projectUnknown
       ? []
       : getDataWarnings(repoRoot, activeLedgerStore, { notSetUp: tickets.length > 0 }),
@@ -14171,6 +14349,9 @@ async function startSidecarServer() {
     },
     'GET'
   );
+
+  // Closing a notice. It is remembered in this process only and writes no file.
+  app.api('/api/notice/close', (body) => closeDataNotice(body?.id), 'POST');
 
   app.api(
     '/api/action',

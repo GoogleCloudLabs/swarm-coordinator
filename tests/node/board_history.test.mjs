@@ -247,9 +247,9 @@ test('a file in the old shape is converted once and the old file is kept', (t) =
   assert.equal(fs.readFileSync(path.join(dir, backups[0]), 'utf-8'), original, 'backup is the old file');
   const note = store.warnings.find((w) => w.kind === 'converted');
   assert.ok(note, 'the conversion is reported');
-  assert.match(note.message, /602 lines/);
-  assert.match(note.message, /3 tickets/);
-  assert.match(note.message, /2 lines could not be read/);
+  assert.match(note.details, /602 lines/);
+  assert.match(note.details, /3 tickets/);
+  assert.match(note.details, /2 lines could not be read/);
 
   // A second start finds the new shape and does nothing more.
   const again = new board.LedgerStore({ ledgerPath });
@@ -739,7 +739,7 @@ test('history saved in the old host folder is read once; the old file is left as
   assert.deepEqual(onDisk.slice(1).map((r) => r.repoSlug), [slug, slug], 'only this project is copied');
   assert.equal(fs.readFileSync(legacy, 'utf-8'), legacyBefore);
   assert.equal(fs.statSync(legacy).mtimeMs, legacyStat.mtimeMs);
-  assert.ok(store.warnings.some((w) => w.kind === 'imported' && /2 tickets/.test(w.message)));
+  assert.ok(store.warnings.some((w) => w.kind === 'imported' && /2 tickets/.test(w.details)));
 
   // The old file is not read a second time: a row added there later is not picked up.
   fs.appendFileSync(legacy, `${JSON.stringify(oldRow(slug, 3, { updatedAtMs: T0 + 99 }))}\n`);
@@ -766,7 +766,8 @@ test('operator state saved in the old host folder: paused tickets and keys that 
   assert.equal(fs.existsSync(path.join(runtimeDir, 'operator_state.json')), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(legacy, 'utf-8')), old, 'the old file is left alone');
   const notes = board.getDataWarnings(repoDir);
-  assert.deepEqual(notes.map((n) => n.kind).sort(), ['old_state_not_carried', 'paused_not_carried']);
+  // The project never had a swarm, so only the paused tickets are reported.
+  assert.deepEqual(notes.map((n) => n.kind).sort(), ['paused_not_carried']);
   assert.match(notes.find((n) => n.kind === 'paused_not_carried').message, /#7, #12/);
 
   // After the first read the old file is not looked at again for this project.

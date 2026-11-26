@@ -6,11 +6,13 @@ Swarm Coordinator is an experimental Antigravity plugin (v0.5.5) for parallel mu
 
 ## What It Does
 
-Two things go wrong when you run several coding agents at once. Agents that edit the same files collide and leave broken merges. And when an agent grades its own work, quality drops, because the grader has the same blind spots as the author.
+One coding agent is easy to supervise. Several at once are not. They need to be given work that does not overlap, their output has to be checked by someone other than the author, their review loops have to end, and their changes have to be merged in a safe order. If you do all of that by hand, you become the bottleneck.
+
+Swarm Coordinator runs that process for you, like a small software factory. Tickets go in at one end. Each one moves through the same fixed steps, with a check at every step. What comes out is work a person can review and trust.
 
 Swarm Coordinator puts one lead agent, the Coordinator, in charge. It takes tickets from your backlog and moves each one through a fixed set of gates. What comes out is a pull request ready for a person to look at, or a tested Git branch if you do not use pull requests.
 
-Think of it as a small software factory. You own the requirements, the architecture, the public contracts and the merge policy. You hand the coding and the reviewing to agents. The Coordinator picks a model for each job by how hard and how risky the job is, and it has a model from another family review the result when you have quota on more than one. When a ticket leaves a real product or design question open, the Coordinator stops that ticket and asks you. The other tickets keep moving.
+You own the requirements, the architecture, the public contracts and the merge policy. You hand the coding and the reviewing to agents. The Coordinator picks a model for each job by how hard and how risky the job is, and it has a model from another family review the result when you have quota on more than one. When a ticket leaves a real product or design question open, the Coordinator stops that ticket and asks you. The other tickets keep moving.
 
 Each ticket goes through six gates in order:
 
@@ -219,6 +221,53 @@ This adds a folder named `.agents/coordinator/` to your repo. It holds a setting
 An open issue without that label is listed as `not_ready` and is never dispatched. `init` writes this line for a new project, unless the code host says the repository is private. A project that was set up earlier is left as it is. While its setting is empty and the repository is public, `init` and `backlog` print a warning.
 
 The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.5 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
+
+### Using It
+
+You run Swarm Coordinator by talking to your Antigravity agent. Open a chat in your project and say what you want in your own words. The agent reads the skill and acts as the Coordinator. The prompts below are examples, not fixed commands.
+
+**See what could be worked on.**
+
+```
+Review the backlog and suggest a set of tickets to work on. Do not start anything yet.
+```
+
+The Coordinator reads the open tickets and comes back with a short list. It says which tickets are ready, which small ones could share one worker, and which have to wait and why.
+
+**Show the board.** The board does not open on its own. Open the side panel, choose **Plugins**, then choose **Swarm Coordinator**. The board shows each ticket, the gate it is in and how long it has been there. Keep it open while the work runs.
+
+**Start a wave.**
+
+```
+Start those tickets.
+```
+
+You can also name them: "Take issues 12, 15 and 18 through the gates." Each ticket gets its own developer and reviewers and moves through the six gates. Two tickets make a good first wave.
+
+**Answer when you are asked.** The Coordinator pauses a ticket and asks you in the chat when a spec is unclear, when the work would touch production, or when a review does not settle. A banner on the board tells you a decision is waiting.
+
+**Steer the work.** Say what you want changed. Some examples:
+
+* "Where does each ticket stand?"
+* "Pause ticket 15."
+* "Hold the next wave until pull request 57 is merged."
+* "Ask for a new review of pull request 57."
+
+The board has buttons for the common ones.
+
+**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. With `"auto_merge": false`, a clean pull request waits for you to merge it.
+
+**Keep going.** A merge can free tickets that were waiting on it. Ask again:
+
+```
+What is ready next?
+```
+
+**Learn from it.** After a few tickets, ask:
+
+```
+Show me the Scorecard and tell me what to fix first.
+```
 
 ### Updating
 

@@ -91,7 +91,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/runtime/archive.jsonl` | `fcntl.flock` JSONL | Compacted `MERGED` transition and board records aged past `merged_retention_hours`, read by the sidecar for `expiredMergedCount`, Gate 0 suppression, and `LedgerStore` backfill. |
 | `<repo>/.agents/coordinator/runtime/members.json` | JSON roster | Local worker roster populated by `register-worker` and `spawn-reviewer` so local boards track worker models and conversation IDs. |
 | `<repo>/.agents/coordinator/runtime/human_escapes.jsonl` | `fcntl.flock` JSONL | Deduplicated `(repo_slug, pr)` records of post-Gate-4 human review change requests. An escape or follow-up record names the commit that decided it (`fix_commit`, `fix_commit_at`, `fix_commit_checked`) and the adversarial approval on record before the review (`agent_approval`), so it can be checked without the code host. |
-| `<repo>/.agents/coordinator/runtime/escape_sweep.json` | Atomic JSON | Written by a finished `escapes --reclassify --all-merged`, also when it adds nothing, and by `init` for a project with no merged pull requests on record. The file from `init` counts only while no merge on record is older than it. Until it exists, or a record that the 0.5.0 sweep added does, the Scorecard shows no escape rate for a project with merged pull requests. |
+| `<repo>/.agents/coordinator/runtime/escape_sweep.json` | Atomic JSON | Written by a finished `escapes --reclassify --all-merged`, also when it adds nothing, and by `init` for a project with no merged pull requests on record. The file from `init` counts only while no merge on record is older than it. Until it exists, the Scorecard shows no escape rate for a project with merged pull requests. |
 | `<repo>/.agents/coordinator/runtime/watch_state.json` | Atomic JSON | Per-PR REST fingerprints persisted across `coord_cli.py watch` restarts so offline changes are reported. |
 | `<repo>/.agents/coordinator/runtime/board_ledger.jsonl` | Atomic JSONL, one row per ticket | Board history: the ticket outcome rows behind the Scorecard, with monotonic high-water marks and active vs human-wait durations. A first line names the format. Every save writes a temporary file and renames it. Read by the board and by `coord_cli.py scorecard`. |
 | `<repo>/.agents/coordinator/runtime/operator_state.json` | Atomic JSON | Persisted UI state (paused tickets, dismissed escalations, and `scorecardActions` records with their state and baseline measure), per project. Read by the board and by `coord_cli.py scorecard`. `coord_cli.py operator-action` updates action records under a lock file; the board reads the file again before each save and keeps the newer record of each action. |
@@ -126,28 +126,12 @@ Every file under `runtime/` is one of two kinds. Either it holds one JSON record
 {"key": "owner/repo#28", "repoSlug": "owner/repo", "issue": 28, "gate": 6, "merged": true, "devFamily": "Gemini", "advFamily": "Claude", "steps": 38, "quota429Count": 0, "workerMaxSteps": {"dev-28": 29, "adv-rev-28": 9}, "workerQuota429": {}, "testRounds": 0, "advRounds": 1, "bounceCycles": 0, "bounceOrigins": [], "humanEscape": false, "humanWait": false, "batonBucket": "merged", "gateEnteredAtMs": 1762664400000, "gateDurationsMs": {"1": 120000, "3": 240000}, "activeGateDurationsMs": {"1": 120000, "3": 240000}, "humanWaitMs": 600000, "subPhaseMs": {"devMs": 180000, "verifyGateMs": 60000, "reviewerMs": 90000, "ciSettleMs": 30000, "idleHandoffMs": 10000}, "updatedAtMs": 1762665000000}
 ```
 
-**Data from before 0.5.0.** Older versions kept the board history and the operator state in the host's data folder, one file for every project on the machine. They also added a history line for every change. Here is what happens to that data now.
+Two rules hold for the board's own two files, the board history and the operator state:
 
-Board history:
-
-- The first time a project is opened, the board reads that project's rows from the old file. It keeps the newest row for each ticket and saves them in the project.
-- The old file is left as it is. It is not read again.
-- A history file in the old shape at the new place is converted the same way. The old file stays beside it, with `.old-shape.bak` added to its name.
-
-Operator state:
-
-- Only what can be tied to a project is carried over: a dismissed banner whose key names one of the project's swarms, or its own local board.
-- Paused tickets are left out. The old file names them by number alone, so nothing says which project they belong to. A notice lists them by number.
-- Scorecard marks are left out. Their keys name no project.
-- A second notice, about banners and marks, is shown in two cases only: a banner was carried over, or the project had swarm records from before the old file was last written.
-- The carry-over happens once for each project. It is recorded in `operator_state_carried_over.json`, beside the old file. A project that already has a state file is recorded as done and left alone.
-- The carry-over waits while a live swarm named in the old file has no known project. The command-line Scorecard never does it; it leaves it to the board.
-
-Notices and saving:
-
-- A notice is one short line. Its counts and the old file's path are under a details toggle. It stays until you close it or the board restarts. A close is kept in memory only.
 - Reading never creates `operator_state.json`. The file is written when the project has something of its own to save.
 - Both files are written only in a project that has been set up, meaning a folder with `.agents/coordinator`. Anywhere else they stay in memory, and a warning says so.
+
+The board can also show a notice, for example when it has converted a file. A notice is one short line, with anything longer under a details toggle. It stays until you close it or the board restarts. A close is kept in memory only.
 
 ### 3.4 Settings
 
@@ -347,7 +331,7 @@ Listed, each worktree gets one of six labels: `SAFE_TO_REMOVE`, `HOLD_DIRTY`, `H
 
 Three events send work back: `TESTS_CHANGES_NEEDED`, `ADV_CHANGES_NEEDED` and `BOUNCE`. Each is refused without `--origin` and a `--reason` that names the finding. The two review events also need `--round`.
 
-The reason is checked by its shape. It needs at least four different words, or three when one of them names a file, a number or an identifier. The tool's own labels do not count, and neither does a round label at the start. Records written before 0.5.0 are read and counted as they are.
+The reason is checked by its shape. It needs at least four different words, or three when one of them names a file, a number or an identifier. The tool's own labels do not count, and neither does a round label at the start.
 
 ### 5.6 Human escapes
 
@@ -358,7 +342,7 @@ What counts:
 - A review that asks for changes is an escape.
 - Feedback followed by a new commit is an escape.
 - An approval is not. A commit after an approval is a follow-up.
-- A following commit is one on the pull request's own line of history that is not a merge. Commits that a merge brought in are left out when the answer from the code host gives the parent ids, and counted as before when it does not.
+- A following commit is one on the pull request's own line of history that is not a merge. Commits that a merge brought in are left out when the answer from the code host gives the parent ids, and counted when it does not.
 - A review by the pull request's own author, who is the project owner, whose first line says "ready to merge" and that asks for no work, is an approval.
 - On a project where workers post under the owner's login, the owner's feedback counts only when it is a review with text or the first comment of an inline thread. This is detected when the pull request was opened under that login; `workers_post_as_owner` overrides it.
 
@@ -528,7 +512,7 @@ The limits come from measurements on 25 November 2026, on healthy code and on th
 | Slope, developer machine | 0.83 to 1.03 | 1.64 to 1.74 | 1.47 to 1.63 |
 | Build time against plain work | 0.32 to 0.73 | not used to tell them apart | not used to tell them apart |
 
-The slope limit of 1.3 is 0.21 above the highest healthy slope and 0.17 below the lowest slope with a fault. The count limit of 1.25 is 0.26 above a healthy build and far below a fault. With sizes of 300 to 2,400 messages, which the test used in 0.5.3, the healthy and faulty slopes overlapped, because the fixed cost of a build hides the growth at small sizes.
+The slope limit of 1.3 is 0.21 above the highest healthy slope and 0.17 below the lowest slope with a fault. The count limit of 1.25 is 0.26 above a healthy build and far below a fault. Smaller sizes, 300 to 2,400 messages, are not used for timing: there the healthy and faulty slopes overlap, because the fixed cost of a build hides the growth.
 
 **What the three stages cover.**
 

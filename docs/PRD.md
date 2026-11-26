@@ -1,208 +1,200 @@
-# Product Requirements Document: Swarm Coordinator
+# Product Requirements: Swarm Coordinator
 
-## 1. Overview and Product Vision
+## 1. What it is
 
-Swarm Coordinator is an experimental Apache-2.0 Antigravity plugin (v0.5.5). It takes a repository backlog from GitHub Issues, repo-committed Markdown tickets or an external tracker CLI (such as Jira, Linear or GitLab wrappers) and delivers human-ready pull requests or Git branches that are ready to merge.
+Swarm Coordinator is a plugin for Antigravity. This is version 0.5.5. It is experimental, it is open source (Apache 2.0), it is not an officially supported Google product.
 
-This is not an officially supported Google product. You get a 6-Gate orchestration skill paired with a dependency-free Python CLI as well as a Kanban and scorecard sidecar.
+You bring a list of tickets. The plugin puts several coding agents to work on your Git repository at one time. Out come pull requests for a person to review. If you do not use GitHub, out come tested branches on disk.
 
-Developers using parallel coding agents don't get stuck on generating code.
+Three parts make it up:
 
-What slows you down are collisions on the same files, weak self-grading, endless grading loops, high host CPU load and mistimed merges.
+- A skill. One lead agent, called the Coordinator, reads it to learn how to take work through six gates.
+- A command-line tool, `coord_cli.py`. Python is all it needs.
+- A board. Each ticket is on it, with where it stands. A Scorecard beside it tells you how past tickets went.
 
-Swarm Coordinator puts one Coordinator agent in charge of wave selection, cohesive ticket bundling, file-lock isolation, opposite-vendor model selection, round circuit breakers and merge order. Human maintainers make the product calls, set public contracts and control merge policy. Day-to-day TDD loops, branch syncs, budgeted gate queues as well as post-CI gates execute unattended so that you are able to supervise from the sidecar board.
+Why a plugin for this? Writing code is not the slow part for a team of agents. The slow parts are these: agents editing the same files; agents grading their own work; review loops with no end; too many test runs on one machine; merges at the wrong moment.
 
-## 2. Problem Statement
+Those are the Coordinator's job. It picks the next tickets. It groups small ones that belong together. It holds agents off each other's files, sends each review to a different model family, stops loops, sets the merge order.
 
-Five recurring problems come up when parallel agents edit one Git repository.
+People still decide three things: what the product does, what its public interfaces are, when to merge. The daily round of tests, code, checks, review goes on by itself. You watch the board.
 
-### 2.1 Concurrent File Collisions
+## 2. The problems it solves
 
-Multiple workers take related tickets and edit the same source files, lockfiles or database schemas at the same time. All the parallel compute ends up creating merge conflicts and broken sibling branches.
+Put several agents on one repository; five things go wrong.
 
-### 2.2 Same-Model Blind Spots
+**Agents collide on files.** Two workers take related tickets. Both edit the same source file, the same lock file, the same database schema. You get merge conflicts. You get broken branches.
 
-Having one model vendor write the spec trace, write the assertions, write the code and grade the pull request it created leaves blind spots untouched. Inaccurate claims in pull request descriptions will also get past CI if no second vendor compares the diff to the prose.
+**One model has blind spots.** Say one model family writes the plan, then the tests, then the code. Then it grades its own pull request. It misses the same things each time. A wrong claim in the pull request text gets past CI too, if no second reader holds the text against the change.
 
-### 2.3 Endless Review Loops
+**Review loops do not end.** With no limit, author and reviewer burn model quota on points of style. By pass three the reviewer wants new things on lines that were never touched. Or it wants an edit from pass one undone.
 
-Unbounded loops between authors and graders burn model quota on style nits as well as shifting goalposts. Pass 3 invents new preferences on untouched lines or tells the author to undo an edit from the first pass.
+**Merges come too early, or in the wrong order.** Some review bots post their comments one to four minutes after CI is done. Merge seconds after CI goes green; you miss them. Order matters as well. Merge a shared file (a manifest, a schema) ahead of the small unrelated pull requests; the other branches get conflicts.
 
-### 2.4 Premature and Out-of-Order Merges
+**Lessons get lost.** A person finds a subtle bug after the automated checks have passed. The finding stays in a closed pull request thread. A later wave makes the same bug in another place.
 
-Merging a pull request seconds after CI goes green misses asynchronous bots that post inline comments 1 to 4 minutes after CI finishes. Merging common manifest or schema files prior to disjoint leaf pull requests also creates merge conflicts on sibling branches and triggers avoidable rebuilds.
+## 3. Who it is for
 
-### 2.5 Evaporating Review Lessons
-
-Human teammates find subtle bugs after automated gates are done and then those findings end up buried in closed pull request threads so that subsequent waves repeat the bug in other modules.
-
-## 3. Target Users and Personas
-
-| Persona | Context and Needs | Primary Touchpoints |
+| Who | Their situation | What they use most |
 | :--- | :--- | :--- |
-| Solo Maintainer or Tech Lead | Owns an active Git repository (with or without branch-protection review requirements) and wants parallel throughput, cross-model review rigor, and configurable auto-merge or manual-hold behavior. | Kanban Pipeline view, compact quota bar, `Cross-Model: ON / OFF` toggle, solo-repo `READY_TO_MERGE` or `auto_merge: false` hold. |
-| Team Engineer on a Shared Repo | Works alongside human teammates or enterprise trackers (Jira, Linear, GitHub Enterprise) and needs workers to respect teammate branches, review rules, and gitignored machine-local CLI overrides (`coordinator.local.json`). | Gate 0 Up Next queue, `active_edit_files` vs `settled_review_files` locks, Gate 5 Human Review Queue, `dry_run` and `settle_seconds` controls. |
-| Spec-First Builder or Evaluator | Runs offline waves from local Markdown tickets in `.agents/coordinator/tickets/*.md` (delivering to `local_branch` or GitHub PRs) or evaluates the UI prior to configuring a live repository. | `coord_cli.py init --local-tickets`, `file://` ticket links, Showcase Demo Mode (`?demo=1`). |
+| A solo maintainer or tech lead | Owns an active Git repository, with or without required reviews. Wants more work done in parallel, review by a second model family, and a choice between automatic merges and holding each one. | The pipeline view, the quota bar, the Cross-Model switch, and the settings that hold or allow merges. |
+| An engineer on a shared repository | Works beside teammates, or with a tracker such as Jira or Linear. Needs the agents to leave teammates' branches alone and follow the review rules. Needs settings that apply to one machine only. | The Up Next queue, the file locks, the human review queue, and the dry-run and wait settings. |
+| Someone who writes specs first, or is trying it out | Runs work from Markdown tickets kept in the repository, with no GitHub at all, or looks at the board before setting up a real project. | `coord_cli.py init --local-tickets`, ticket links that open in the editor, and demo mode. |
 
-## 4. Goals, Non-Goals, and Architectural Boundaries
+## 4. Goals and limits
 
 ### 4.1 Goals
 
-* Take ticket backlogs to pull requests (`github_pr`) or Git branches (`local_branch`) from Gate 1 to Gate 6.
-* Block sibling collisions up front using 2-tier file locks (`active_edit_files` vs `settled_review_files`), cohesive 2-to-3 ticket wave bundles (`bundle_candidates`) and depth-1 pre-PR staging (`LOCAL_PRE_PR_READY`).
-* Prevent host CPU overload via an automatic FIFO `verify-gate` slot queue (`gate_queue.json`), per-slot worker caps and optional `scoped_gates` path globs.
-* Find spec omissions, assertions that always pass and inaccurate pull request claims via read-only Test-Expert and opposite-vendor Adversarial graders (`swarm` or `coord_cli.py spawn-reviewer`) as well as a toolbar toggle if quota is low.
-* Bound token spend and wall-clock latency via round caps, delta-scoped re-audits, 1-second stage clocks, the 5-bucket Stage Wall-Clock Waterfall as well as the 15% opposite-vendor quota floor.
-* Age Gate 6 cards off Kanban columns after 24 hours (`merged_retention_hours`) into `archive.jsonl` and save all-time and last-20 history in the Scorecard.
-* Operate out of the box on Python 3.10+ and Node.js 20+ with no outside packages on GitHub.com, GitHub Enterprise Server, repo Markdown specs and JSON tracker CLIs.
+- Take tickets all the way to pull requests or to tested branches, through Gates 1 to 6.
+- Stop collisions before they happen. Files in open pull requests are locked. Two or three small tickets that touch the same files can be given to one worker. One ticket can be built on top of a pull request that is waiting for review.
+- Keep the machine usable. Local check runs wait in a queue, each run gets a share of the CPUs, and a change to a few folders can run a shorter set of checks.
+- Catch what the author missed. A read-only test reviewer checks the tests. A reviewer from a different model family checks the code and the claims in the pull request. A switch on the board turns the second family off when its quota is low.
+- Limit cost and waiting. Review rounds are capped. Later rounds look only at what changed. The board shows how long each step took. At least 15% of the other family's quota is kept back for reviews.
+- Move merged tickets off the board after 24 hours and keep their history in the Scorecard, for all time and for the last 20 tickets.
+- Work with nothing to install beyond Python 3.10 and Node.js 20. Work with GitHub.com, GitHub Enterprise Server, Markdown tickets in the repository, and trackers that can print their tickets as JSON.
 
-### 4.2 Non-Goals
+### 4.2 What it does not do
 
-* Operating from ad-hoc chat requests that don't have a ticket backlog or acceptance criteria.
-* Working with non-Git version control systems (Perforce, Mercurial, Subversion or virtual workspaces lacking `.git` worktrees and commit graphs).
-* Unattended production deployments, live database writes or cloud edits lacking user sign-off.
-* Guessing on ambiguous product specs, public API changes or design trade-offs.
-* Bypassing branch protection or resolving human teammate threads unless asked.
-* Depending on SaaS backends, hosted databases or outside packages.
+- Work from a chat request with no ticket behind it, or a ticket with no acceptance criteria.
+- Work with version control other than Git.
+- Deploy to production. Write to a live database. Change cloud resources. Not unless you sign off.
+- Guess. An unclear spec, a public API that would change, a design choice: each goes to a person.
+- Get round branch protection, or resolve a teammate's review thread (it will if asked).
+- Depend on a hosted service, a hosted database, outside packages.
 
-### 4.3 Backlog and Git Boundaries (Honest Trade-Offs)
+### 4.3 Three things to weigh first
 
-Swarm Coordinator separates **where tickets live** from **how branches get isolated and checked**.
+Where your tickets live is one choice. How branches get built is another. The design brings three limits with it.
 
-Look at the two trade-offs below to see if this suits your team.
+**You need tickets first.** A wave starts from numbered tickets, always. Swarm Coordinator does not write them. How do you get them? One way is a set of skills like [Matt Pocock's agent skills](https://github.com/mattpocock/skills). They interview you on the design, write the spec, cut the work into GitHub issues with blocking links, add triage labels.
 
-### Backlog-Driven Requirement and External Adapter Limits
+GitHub issues can be read; they can be updated. The same goes for Markdown files. A third source is some other tracker, read through a command you supply. That one is read-only today. Its keys are turned into numbers (`PROJ-142` is ticket 142), which means the numbers have to be unique in the repository. Closing such a ticket after the merge is up to your own tooling.
 
-All the waves start from discrete numbered tickets.
+**Git you need. GitHub you can do without.** Three things rest on Git: a separate checkout for each worker, the check on which files changed, the proof that local checks passed on a given commit. Only the pull request automation needs GitHub. Are you on GitLab, Bitbucket, Gitea, or a repository with no remote? Set the delivery mode to `local_branch`. Gates 1 to 4 still run, on disk. Pushing the branch is then yours to do. So is the merge request.
 
-Swarm Coordinator expects that backlog to exist upfront. An upstream toolset such as [Matt Pocock's agent skills](https://github.com/mattpocock/skills) (`grill-with-docs`, `to-spec`, `to-tickets` and `triage`) is one way to interview on design trade-offs, write specs, slice work into GitHub Issues with blocking links and apply triage labels for Gate 0.
+**It uses more tokens.** A wave of agents spends far more tokens (far more model quota, too) than one chat does. For each ticket several workers start: one codes, one reviews tests, one reviews code. Round limits cut the cost. Smaller later rounds cut it. Skipping the test gate for docs changes cuts it. None of them takes it away. Usage is your responsibility; quota is too. My advice is a small first wave, with dry run on or automatic merging off, until you trust what comes out on your own repository.
 
-GitHub Issues (`"github"`) and repo Markdown files (`"local"`) can be used to read tickets as well as status write-backs (`coord_cli.py ticket <N> --set-state`).
+## 5. How you use it
 
-External trackers wired via `"backlog_command"` (Jira, Linear, GitLab Issues, Shortcut or custom CLIs) are read-only today. They parse keys such as `PROJ-142` to integer `142` (`external_id: "PROJ-142"`), need unique integer IDs per repo and delegate post-merge ticket closure to your webhooks or CLI scripts.
+### 5.1 Set up a project
 
-### Hard Dependency on Git, Soft Dependency on GitHub
+Clone the plugin into Antigravity. Go to a Git repository; run `coord_cli.py init` there. If your tickets are Markdown files, add `--local-tickets`.
 
-Git worktrees, `git diff` scope checks, SHA-pinned `gate_receipts.jsonl` hooks and merge-tree comparisons are permanent parts of this design.
+What does `init` do? It finds the remote address, the main branch, the command that runs your checks. It makes a folder, `.agents/coordinator/`. Two files go in: a settings file, plus a file of review lessons. Commit both.
 
-GitHub pull request automation (`"delivery_mode": "github_pr"`) is optional.
+Some settings belong to one machine. Those go in a second file, `coordinator.local.json`; Git ignores it. The path of the GitHub command-line tool is an example. How many check runs may go at one time is another. Dry run is a third.
 
-Users on GitLab, Bitbucket, Gitea or offline repos are able to use `"delivery_mode": "local_branch"` to get Gate 1 to Gate 4 worktree isolation, TDD audits, FIFO `verify-gate` slots and opposite-vendor diff checks on disk and then push or create merge requests with their host CLI.
+### 5.2 Choose the work
 
-### Higher Token Consumption and Operator Vetting
+Look at the top of the pipeline view. The Up Next bar is there. It tells you:
 
-Multi-agent waves spend a lot more tokens and model quota than one chat thread.
+- where the tickets come from;
+- which tickets are ready, with no locked file in their way;
+- which ones wait on a pull request still in review;
+- which small tickets could share one worker;
+- how many open issues have no ready label, if the project asks for one (no card is drawn for those).
 
-Even with round caps, delta Round 2+ re-audits, 15% opposite-vendor quota kept as a floor, Gate 2 skips on docs edits and no-token `coord_cli.py watch` polling, each ticket spins up multiple workers over coding, assertion grading and code audit gates. Operators are responsible for managing usage and quota bounds as well as vetting quality and autonomy on their own repos first (starting with focused waves, `"dry_run": true` or `"auto_merge": false`).
+One click dispatches a ticket. One click dispatches a whole wave of tickets that do not overlap. Click a ticket number: the issue opens in the browser. For a Markdown ticket the file opens in the editor.
 
-## 5. User Journeys
+Hard work can take two optional steps ahead of the gates. In the first, three planners each write a plan; a judge picks the best parts. In the second, three versions of a screen are built on a throwaway branch for you to try.
 
-### 5.1 One-Command Bootstrap and Machine-Local Overrides
+### 5.3 The six gates
 
-Clone the plugin into Antigravity and call `coord_cli.py init` on a Git repository (`--local-tickets` if working on repo Markdown specs).
+A dispatched ticket goes through the gates in order.
 
-`init` detects the remote URL, base branch and gate command.
+| Gate | What happens |
+| :--- | :--- |
+| 1. Scope | The developer agent lists numbered acceptance criteria and the files it will change. None of those files may be locked by another ticket. A change to docs only may skip Gate 2. |
+| 2. Failing tests | The developer writes tests that fail for the right reason. A read-only test reviewer checks them one by one against the acceptance criteria. The reviewer does not see the developer's explanation. |
+| 3. Code and local checks | The developer writes the code in its own checkout and runs the project's checks through `verify-gate`. Runs wait in a queue. A run that passes leaves a receipt for that exact commit. The work then becomes a draft pull request, a local branch, or a branch staged on top of a pull request that is in review. |
+| 4. Independent review | A reviewer from a different model family reads the change and the claims made about it. Approval is a written verdict for one commit. A later review that does not approve cancels it. Each blocking finding names its cause. Small points go to a separate list. |
+| 5. Wait, then merge | The pull request is marked ready only when a full check passes: local checks, review, CI, open threads, conflicts and more. The pull request manager then waits for the review bots, asks the human reviewers, and merges in a safe order. Dry run and manual-merge settings hold it here. |
+| 6. Clean up | Merged checkouts are removed, tickets are closed, lessons are written down, and after 24 hours the card moves off the board into the archive. Its history stays in the Scorecard. |
 
-The command creates `.agents/coordinator/coordinator.json` as well as `.agents/coordinator/review-pitfalls.md` and configures `.agents/coordinator/.gitignore` to ignore `coordinator.local.json`, `nit-backlog.md` and `runtime/`. Per-machine settings go into `coordinator.local.json` so that committed files stay unchanged (such as enterprise GitHub CLI wrappers in `gh_cli`, `max_parallel_gates`, `settle_seconds: 0` on repos that don't have post-CI bots, `dry_run: true`, `auto_merge: false` or empty `default_reviewers`).
+The exact commands, settings and file names behind each gate are in the [design document](TDD.md).
 
-### 5.2 Multi-Source Wave Triage and Pre-Gate Exploration
+### 5.4 Watch the board
 
-At the top of the Kanban view, the collapsible Gate 0 Up Next bar displays the active backlog source (`github`, `local` or `command`), flags token-scope warnings, highlights `bundle_candidates` on overlapping same-area slices and separates disjoint ready tickets from soft-ready work gated on Gate 5 PRs (`settled_review_files`) or active edits (`active_edit_files`). With `ready_labels` set, the bar also says in one line how many open issues carry no ready label; no card is drawn for them. Clicking `#<N>` opens tracker URLs in a new tab or opens `file://` Markdown tickets in the Antigravity editor.
+The board opens in a side pane. It opens in the sidebar too. A single line at the top says how much quota each model family has left; click it to see reset times, plus the helper agents.
 
-You are able to dispatch one ticket or launch a disjoint wave in one click.
+The toolbar has two switches. One turns review by a second family on or off. The other is demo mode.
 
-On complex security, concurrency or UI work, you can also run the read-only 3-lens competition (`best_of_plan_workflow.py`) as well as the throwaway UI Prototype-of-3 branch script (`ui_variants_workflow.py`) from the CLI or Peek Drawer.
+A drawer opens for each ticket. In it: the transcript, the acceptance criteria, where the time went. On each card a clock runs for the current step. The card says if it is waiting for a check slot. It says if it is staged behind another pull request. Does the Coordinator need a decision from you? A banner tells you.
 
-### 5.3 Progression Through the 6-Gate Pipeline
+### 5.5 Learn from past tickets
 
-Dispatched tickets go from Gate 1 to Gate 6 in order:
+The Scorecard sets all tickets beside the last 20. It has four panels. Where does the time go? Which CI checks fail? Which changes did a human send back after the agents had approved them? Which lessons come up again and again? One click turns a repeated finding into a check, or into a written lesson.
 
-* Gate 1 (Scope and File Locks) has `dev-<N>` list numbered acceptance criteria (`AC1..ACk`) and `ASSIGNED_FILES` with no overlap against `active_edit_files`. Pure docs or metadata edits matching `fast_track_globs` bypass Gate 2 only.
-* Gate 2 (Red Tests and Blind Audit) has `dev-<N>` write red behavioral assertions at public interfaces, audited 1-for-1 against `AC1..ACk` by a read-only `test-rev-<N>` grader that doesn't see the author's prose pitch.
-* Gate 3 (Green Code and Budgeted Gate Queue) has `dev-<N>` write minimal production code in an isolated git worktree and call `coord_cli.py verify-gate`, queueing in FIFO order (`gate_queue.json`) with per-slot CPU caps as well as a 900-second default `gate_timeout_seconds` process-group limit, optional `scoped_gates` selection, secret scanning, scope checks and SHA-pinned pass receipts (`gate_receipts.jsonl`). Config loads from the main checkout, whereas `gate_command` executes in the worktree. From there the worker creates a Draft pull request (`github_pr`), commits a branch (`local_branch`) or enters depth-1 Gate 4 staging (`LOCAL_PRE_PR_READY`) on top of a Gate 5 parent branch.
-* Gate 4 (Independent Adversarial Audit) routes `adv-rev-<N>` to an opposite model vendor via `swarm` or `coord_cli.py spawn-reviewer` (`agentapi`) if `cross_family_review` is on and quota meets `min_cross_family_quota_pct` (15%) or to an isolated subagent thread otherwise. Approval takes a written commit-scoped `LGTM` (or `ADV_REVIEW_CLEAN`) verdict. Any newer non-approval audit on the PR clears prior approval. Blocking items include a 5-bucket `ORIGIN:` tag and non-blocking polish goes to the nit collector. Autonomous dependency or bot pull requests are checked in a detached worktree via `coord_cli.py assess-bot-pr`.
-* Gate 5 (Settle, Safety Pauses and Merge) merges `local_branch` work into `base_branch` (or pauses if `dry_run` is true or `auto_merge` is false). With `github_pr`, the Coordinator flips the PR Ready via `coord_cli.py promote-ready` (`promote-ready` and `TAKEOVER` execute the same live Ready check for head gate receipt, adversarial `LGTM`, green CI, unresolved threads, bot summary findings, merge conflicts or unknown mergeability, unanswered human change requests, `base_branch`, round cap and unread PR fields, showing `WAITING_COMPLETE_DATA` if data is missing). Then `pr-mgr` lets `settle_seconds` elapse from the later of CI finishing and the Ready flip (300s default, `0` if turned off), honors `DRY_RUN_NO_REVIEWER_PING`, `DRY_RUN_HOLD` as well as `READY_FOR_MANUAL_MERGE`, advances solo repos (`default_reviewers: []` with no GitHub approval requirement) to `READY_TO_MERGE` and drains `READY_TO_MERGE` PRs in leaf-first order. Carrying a prior `LGTM` past a base-branch merge takes an automatic merge with no manual conflict edits (`git 2.38+`).
-* Gate 6 (Cleanup, Retention Aging and Next Wave) prunes merged worktrees via `coord_cli.py worktrees --prune-merged` (leaving empty checkouts with no commits, checkouts younger than `worktree_prune_min_age_minutes` and dirty checkouts untouched, aborting if open PRs can't be listed unless `--offline` is passed), sets Markdown tickets to `done`, appends findings to `review-pitfalls.md` and ages cards past `merged_retention_hours` (default 24h) into `runtime/archive.jsonl` with all the Scorecard history preserved.
-
-### 5.4 Live Supervision in Compact Sidecar Views
-
-The sidecar renders in the AuxPane (`/`) and Sidebar (`/dashboard`) from an inlined HTML bundle authenticated with Antigravity's `X-Sidecar-Token` gateway. One 1-line vendor quota bar summarizes pool headroom and expands on click to show reset timers as well as helper daemons (`pr-mgr`, `monitor`).
-
-You are able to toggle `Cross-Model: ON / OFF` or `🎭 Demo Mode` (`?demo=1`) from the toolbar, read transcripts as well as acceptance criteria in the Peek Drawer and dismiss circuit-breaker escalations in one click. Kanban cards display 1-second stage clocks, FIFO gate-slot pills (`⏳ Queued for gate slot` and `⚙ Running local gate`) and depth-1 pre-stage pills (`⏸ Pre-staged on PR #<parent>`), paired with a 5-bucket Stage Wall-Clock Waterfall in the Peek Drawer.
-
-### 5.5 Continuous Improvement, CI, and Latency Flywheels
-
-The Scorecard compares `All Time` and `Last 20 Tickets` from live snapshots and compacted `archive.jsonl` rows in `LedgerStore`. There are 4 collapsible panels that highlight stage-latency bottlenecks (`SCOPED_VERIFY_GATE`, `IDLE_HANDOFF_QUEUE`, `MULTI_ROUND_GATE4_CHURN`), Draft and Ready CI logs (`ci_failures.jsonl`), post-Gate-4 human escapes (`human_escapes.jsonl`) and repeat area pitfalls so that you can graduate findings into checks in one click.
-
-## 6. Functional Requirements
+## 6. Requirements
 
 | ID | Area | Requirement | Priority |
 | :--- | :--- | :--- | :--- |
-| FR-01 | Bootstrap & Local Overrides | Initialize `coordinator.json`, `review-pitfalls.md`, and self-healing `.gitignore` entries covering `coordinator.local.json`, `nit-backlog.md`, and `runtime/`, union-merging `bot_logins` across config layers. | P0 |
-| FR-02 | Pluggable Backlogs & Bundling | Support `github`, `local` Markdown (`.agents/coordinator/tickets/*.md` with body or YAML frontmatter status), and read-only external JSON `command` adapters (`auto` checks `backlog_command` before `tickets_dir`), unified `coord_cli.py ticket <N> [--set-state ...]`, split `active_edit_files` vs `settled_review_files` locks, and `bundle_candidates` grouping. | P0 |
-| FR-03 | Delivery Modes & Worktrees | Support both `github_pr` and offline `local_branch` delivery inside isolated per-ticket git worktrees configured with `zdiff3`, `rerere`, and `.installed_v2` `pre-push` receipt hooks, pruning merged checkouts safely. | P0 |
-| FR-04 | Dual Board Runtime | Coordinate over native Antigravity `swarm` boards when present and fall back automatically to file-locked `.agents/coordinator/runtime/board.jsonl` and `members.json`. | P0 |
-| FR-05 | Typed Gate Transitions | Persist 21 schema-validated gate events (including `LOCAL_PRE_PR_READY`, bot PR assessment events, and `REOPENED`) in `runtime/transitions.jsonl` so multi-PR status summaries never mix up state between sibling tickets. | P0 |
-| FR-06 | Cross-Model Routing & Override | Discover real catalog model IDs and live quota pools (`coord_cli.py models`), spawn cross-vendor reviewers via `swarm` or `coord_cli.py spawn-reviewer` (`agentapi`) with a 15% reserve floor, and expose a live `Cross-Model: ON / OFF` toolbar override in `coordinator.local.json`. | P0 |
-| FR-07 | Gate 2 Blind Test Audit | Require failing behavioral tests mapped 1-for-1 to `AC1..ACk` and approved by an independent read-only Test-Expert Reviewer before implementation, except on `fast_track_globs`. | P0 |
-| FR-08 | FIFO Gate Queue & Drift Checks | Enforce `verify-gate` FIFO slot scheduling (`gate_queue.json`), per-slot CPU caps, optional `scoped_gates` and `path_gates`, secret scanning, SHA-pinned `gate_receipts.jsonl`, and zero unassigned or locked-file drift. | P0 |
-| FR-09 | Adversarial Review & Origins | Audit every Draft PR or local/pre-staged branch diff (plus PR body claims) with an independent Adversarial Reviewer, tagging change requests with `SPEC`, `PLAN`, `WEAK_TESTS`, `INFRA`, or `CODE_BUG`. | P0 |
-| FR-10 | Loop Circuit Breakers | Enforce delta-only Round 2+ re-reviews and hard caps of 2 Gate 2 rounds, 3 Draft Gate 4 rounds, and 2 post-Ready bounces (`LOOP_CAP_REACHED`, `REVIEW_CONFLICT`). | P0 |
-| FR-11 | Settle, Holds & Solo Merge | Support configurable `settle_seconds` (including `0`), `dry_run` (`DRY_RUN_NO_REVIEWER_PING`, `DRY_RUN_HOLD`) and `auto_merge: false` (`READY_FOR_MANUAL_MERGE`) holds, solo-repo `READY_TO_MERGE` when `default_reviewers` is `[]` and no branch-protection review is required, and leaf-first batch squash-merges. | P0 |
-| FR-12 | Pre-Gate Best-of-3 | Provide optional read-only Plan-of-3 and throwaway-branch UI Prototype-of-3 (`?variant=A\|B\|C`) workflows with `invoke_subagent` fallbacks. | P1 |
-| FR-13 | Token-Safe Inlined Sidecar | Inline CSS and JS into `buildBoardHtml()` so `X-Sidecar-Token` webviews render without unauthenticated subresource fetches, featuring a compact collapsible quota bar, live stage timers, `safeHref` external links, and host `openFile` handling for `file://` tickets. | P0 |
-| FR-14 | Live Operator Controls | Expose 34 UI actions including directives, `set_cross_family`, ticket pause/resume, model swaps, circuit-breaker overrides, re-reviews, Gate 0 wave and bundle dispatch, Scorecard brief/item analysis, pitfalls compaction, latency/CI distillation, bot PR checks, and fast-drain merges. | P1 |
-| FR-15 | 24h Gate 6 Aging & Archive | Age merged cards (including closed-issue fallbacks) off active Kanban columns after `merged_retention_hours` (default 24h), compact expired records into `runtime/archive.jsonl`, keep aged tickets out of Gate 0 Up Next, and preserve `"N aged >24h"` counts and Scorecard history. | P0 |
-| FR-16 | Scorecard, CI & Latency Flywheels | Track active working time separately from human review wait, capture CI failures (`ci_failures.jsonl`) and post-Gate-4 human review escapes (`human_escapes.jsonl`), surface stage-latency bottlenecks, and graduate repeat defects into checks or pitfalls. | P1 |
-| FR-17 | Showcase Demo Mode | Serve deterministic sample pipeline and scorecard state via `?demo=1` and a persistent `🎭 Demo Mode` toolbar toggle so operators can preview or demonstrate all 6 gates, structured escalations, and scorecard views at any time. | P1 |
+| FR-01 | Setup | `init` creates the settings file, the lessons file and the ignore rules. Settings for one machine live in a separate ignored file. | P0 |
+| FR-02 | Ticket sources | Read tickets from GitHub issues, from Markdown files in the repository, or from a command that prints JSON. One command reads or updates a ticket whatever the source. Report which files are locked and which tickets could be bundled. | P0 |
+| FR-03 | Delivery | Deliver as GitHub pull requests or as local branches. Each ticket gets its own Git worktree. Merged worktrees are removed safely. | P0 |
+| FR-04 | Message board | Use the host's swarm board when there is one. Otherwise use a message file in the project, with file locking. | P0 |
+| FR-05 | Recorded steps | Record each gate change as one of 21 checked event types, per ticket, so that a status message about one ticket never changes another. | P0 |
+| FR-06 | Model choice | Find the real model names and the quota left. Start reviewers on a different model family, keeping 15% of its quota in reserve. Offer a switch on the board to turn this off. | P0 |
+| FR-07 | Test review | Require failing tests, matched one to one with the acceptance criteria and approved by an independent read-only reviewer, before any code. Docs-only changes are exempt. | P0 |
+| FR-08 | Local checks | Run local checks through a first-come queue with a CPU share for each run. Support shorter checks for named folders and extra checks for named files. Scan for secrets. Write a receipt for the checked commit. Refuse changes to files outside the plan or under lock. | P0 |
+| FR-09 | Code review | Have an independent reviewer read every change and the claims in its description. Each finding names one of five causes: spec, plan, weak tests, infrastructure or code bug. | P0 |
+| FR-10 | Loop limits | Later review rounds look only at what changed. Stop after 2 rounds of test review, 3 rounds of code review on a draft, and 2 bounces after ready. Then ask a person. | P0 |
+| FR-11 | Merge control | Support a wait after CI, including none. Support dry run and manual merge. Merge without a human reviewer on a repository that asks for none. Merge unrelated pull requests first and shared files after. | P0 |
+| FR-12 | Optional planning | Offer a three-plan comparison and a three-version screen prototype ahead of the gates. | P1 |
+| FR-13 | Board page | Serve the board as one page with its styles and script inside, so that it loads in the host's protected web view. Show a short quota line and live step clocks. Open only safe links. | P0 |
+| FR-14 | Board actions | Offer the operator's actions on the board: send an instruction, pause or resume a ticket, change a model, break a loop, ask for a new review, dispatch tickets, act on Scorecard items, and merge what is ready. | P1 |
+| FR-15 | Archive | Move a merged card off the board after the set number of hours, 24 by default. Keep it out of the Up Next queue. Keep the count of archived cards and the Scorecard history. | P0 |
+| FR-16 | Scorecard | Report working time apart from time spent waiting for a person. Record CI failures and changes a human sent back. Show where time is lost. Turn repeated findings into checks or lessons. | P1 |
+| FR-17 | Demo mode | Show a fixed sample of the pipeline and the Scorecard at any time, from the address or from a toolbar switch. | P1 |
 
-## 7. Safety Guardrails and Human Escalation Contract
+## 7. Safety
 
-Workers do bounded coding, assertion-audit as well as gate-check tasks in isolated git worktrees.
+Agents get bounded jobs, each in a checkout of its own: write code, review tests, review code, run checks. Product scope is for people. Security is for people. Release policy is too.
 
-Human operators are in charge of product scope, security controls and release policy.
+### 7.1 When the Coordinator stops and asks
 
-### 7.1 Mandatory Escalation Triggers
+Four cases. In each it pauses the one ticket concerned, then asks you in chat.
 
-The Coordinator pauses only the affected ticket and asks you in chat on 4 triggers:
+- **The spec is unclear.** Neither the issue text nor the design records settle a question (about the product, an API, a schema, the user experience).
+- **Production is at risk, or a public contract is.** The work would write to a live database. Or change cloud resources. Or edit secrets. Or need an operator to do something after the merge. Steps like these are written down under a "Merge Danger" heading in the pull request; agents never carry them out.
+- **Git history is at risk, or a teammate's work is.** The work would force-push a pull request branch. Or overwrite commits a teammate made.
+- **A dispute does not settle.** A loop limit is hit, or two reviews disagree, over a design choice that matters. Small points that can wait go to a list of their own.
 
-* Ambiguous specs where issue text or ADRs don't settle a product, API, schema or UX question.
-* Production or public-contract risk involving live database writes, cloud mutations, secret edits or post-merge operator actions (documented under `## Merge Danger` in the PR body and never done by workers).
-* Destructive git or teammate impact that would force-push a PR branch or overwrite a teammate's commits.
-* Unconverged disputes if `LOOP_CAP_REACHED` or `REVIEW_CONFLICT` triggers on a design trade-off (deferrable nits go to `append-nits`).
+### 7.2 Rules with no exceptions
 
-### 7.2 Non-Negotiable Operational Invariants
+- Agents leave production databases alone. Cloud resources too. Release tags too.
+- A pull request is open? Then its branch gets new commits, plus merges from the main branch. That is all: no force-push, no amended commit, no rebase. There is one case where a rebase is fine. A staged branch has no pull request so far; the pull request under it gets merged.
+- Test data is made of plain placeholder strings. Secret scanners then pass over the history.
+- A person's review thread is never resolved automatically. It takes a fix, plus the Coordinator's sign-off.
+- Can a bot's pull request be approved with no person involved? Yes, if three things hold. The bot is on the project's list. The change touches allowed manifest or lock files, nothing else. It was checked in a separate checkout.
+- An approval can carry over a merge from the main branch. The merge has to be clean; it has to be automatic. Git 2.38 or newer is needed for that check.
 
-Workers won't touch production databases, cloud resources or release tags.
+## 8. How success is measured
 
-After a pull request has been created on GitHub, branches use new commits as well as `origin/<base_branch>` merges only (no `--force`, `--amend` or rebases on PR branches, with pre-PR `git rebase --onto` allowed only on un-opened `LOCAL_PRE_PR_READY` branches when their depth-1 parent squash-merges).
+Seven measures, all taken from the project's own history files.
 
-All the unit fixtures use low-entropy placeholder strings so that secret scanners pass over git history. Human threads won't be auto-resolved unless there is a patch and Coordinator sign-off. Bot PR self-approval is restricted to `bot_logins` touching allowlisted manifests or lockfiles verified with `assess-bot-pr` in a detached worktree. Carrying an adversarial `LGTM` past a base-branch merge takes a clean automatic merge (`git 2.38+`).
-
-## 8. Success Metrics
-
-The following 7 indicators measure health from `LedgerStore`, `archive.jsonl`, `ci_failures.jsonl` and `human_escapes.jsonl`:
-
-| Metric | Definition | Target Direction |
+| Measure | What it is | Which way it should go |
 | :--- | :--- | :--- |
-| Gate 4 First-Pass Rate | Share of Draft PRs or local branches earning independent Adversarial LGTM on Round 1 with zero bounce origins. | Upward across waves as pitfalls graduate into deterministic checks. |
-| Human Review Escape Rate | Share of Gate-4-approved PRs where a human reviewer subsequently requests changes. | Downward toward zero on repeat defect classes. |
-| Active Gate 1-5 Working Time | Median, 90th percentile and sample size of working time per gate, per step and per bucket (`dev`, `verify_gate`, `reviewer`, `ci_settle`), built from the transition records and gate receipts. Time with no sign of activity within the activity window is counted apart as paused or offline. Human PR review and `LOCAL_PRE_PR_READY` parent wait are excluded. | Downward via `scoped_gates`, FIFO slot caps, cohesive bundling, and direct `@adv-rev` wakeups. |
-| Bounce Origin Concentration | Distribution of Gate 4 and Gate 5 findings across `SPEC`, `PLAN`, `WEAK_TESTS`, `INFRA`, and `CODE_BUG`. | Away from repeatable `WEAK_TESTS` and `CODE_BUG` defects. |
-| Loop Cap Escalation Rate | Share of tickets hitting `LOOP_CAP_REACHED` or `REVIEW_CONFLICT` instead of converging within round caps. | Below 5% of dispatched tickets. |
-| Post-Approval Drain Latency | Elapsed time from human approval (or solo-repo readiness) and configured `settle_seconds` completion to base-branch merge. | Single-sweep leaf-first batch drain without redundant trial merges. |
-| Time to First Coordinated Wave | Setup time from cloning the plugin to initializing a repository and viewing live sidecar state. | Under 5 minutes with zero third-party package installs. |
+| First-pass rate at Gate 4 | Share of changes the independent reviewer approves in round 1 with nothing sent back. | Up, as lessons become checks. |
+| Human escape rate | Share of changes approved at Gate 4 that a human reviewer then sends back. | Down, towards zero for faults seen before. |
+| Working time in Gates 1 to 5 | Median, 90th percentile and sample size of working time for each gate and step. Time with no activity is counted apart as paused. Waiting for a human review, or for the pull request underneath, is left out. | Down. |
+| Causes of bounces | How findings at Gates 4 and 5 divide among the five causes. | Away from weak tests and code bugs, which can be prevented. |
+| Loop limit rate | Share of tickets that hit a loop limit or a review conflict. | Below 5% of dispatched tickets. |
+| Time from approval to merge | Time from human approval, and the end of the wait after CI, to the merge. | One pass over the ready pull requests, with no repeated trial merges. |
+| Time to first wave | Time from cloning the plugin to seeing a live board for a project. | Under 5 minutes, with nothing else to install. |
 
-## 9. Release Scope and Future Roadmap
+## 9. This release and later
 
-### 9.1 Current Release Scope (v0.5.5)
+### 9.1 What 0.5.5 contains
 
-`coord_cli.py` ships 28 dependency-free subcommands (`promote-ready` for guarded Draft-to-Ready flips, `watch` for REST-only PR waits, `scorecard` for JSON scorecards, `label-areas` for `area:*` proposals and `assess-bot-pr` for detached-worktree bot PR audits) including `init`, `info`, `backlog` (`active_edit_files` vs `settled_review_files` as well as `bundle_candidates`), `ticket` (body and YAML frontmatter edits), `prs` (`settle_seconds: 0`, `dry_run` and `auto_merge` flags, solo-repo `READY_TO_MERGE`, `head_gate_receipt`), `models`, `register-worker`, `spawn-reviewer` (`agentapi` opposite-vendor spawning), `verify-gate` (FIFO `gate_queue.json`, CPU caps, `gate_timeout_seconds`, `scoped_gates`, `path_gates`), `check-push-receipt`, `audit-ci-parity`, `worktrees` (`.installed_v2` `pre-push` hook and safe branch GC), `transition` (`LOCAL_PRE_PR_READY`), `board`, `record-escape` and `escapes`, `record-ci-failure` and `ci-failures`, `pitfalls`, `append-nits`, `sync-board`, `set-status` as well as `resolve-thread`.
+- **The command-line tool,** `coord_cli.py`, with 29 commands and no outside packages. They cover setup, tickets, pull requests, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
+- **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
+- **The board,** in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the 24-hour archive, the four Scorecard panels and demo mode.
 
-The 6-gate `SKILL.md` ships with 4 role briefs (`dev`, `test-rev`, `adv-rev`, `pr-mgr`), `github_pr` and `local_branch` delivery modes, depth-1 pre-PR staging, opposite-vendor selection and `best_of_plan_workflow.py` / `ui_variants_workflow.py` scripts.
+One script, `./scripts/check.sh`, runs the hygiene check and every test.
 
-The Node.js ESM sidecar delivers an `X-Sidecar-Token` inlined UI in AuxPane and Sidebar views with a 1-line quota bar, stage clocks, 5-bucket waterfalls, Gate 0 Up Next bar, collapsible Gate 5 queue, 24-hour Gate 6 aging, 4 collapsible Scorecard panels and Showcase Demo Mode, checked via `scripts/oss_hygiene.py` and `./scripts/check.sh`.
+### 9.2 What may come later
 
-### 9.2 Future Considerations
-
-Future work includes optional write-back hooks (`backlog_set_state_command`) so that `"backlog_source": "command"` adapters are able to close or set Jira, Linear and GitLab tickets at Gate 1 and Gate 6. Other items on the list are GitLab (`glab`) merge-request polling, HTML scorecard exports for release retros as well as lint-check scaffolding when graduating pitfalls from the Scorecard.
+- Writing status back to Jira, Linear or GitLab when tickets come from a command.
+- Watching GitLab merge requests.
+- Exporting the Scorecard as a page for a release review.
+- A starting point for a lint check when a lesson is turned into a check.

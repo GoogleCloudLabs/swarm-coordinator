@@ -40,7 +40,8 @@ _USES = re.compile(r"^(?P<indent>\s*)(?P<dash>-\s+)?uses:\s*(?P<value>.*)$")
 _RUNS_ON = re.compile(r"^\s*(?:-\s+)?runs-on:\s*(?P<value>.*)$")
 _PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 _VERSION_COMMENT = re.compile(r"^v\d+(?:\.\d+){0,2}$")
-_PLAIN_RUNNER = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
+# The names of the hosted runners all start with the operating system.
+_HOSTED_RUNNER = re.compile(r"^(?:ubuntu|macos|windows)-[a-z0-9][a-z0-9.-]*$")
 _NO_TOKEN = re.compile(r"^\s*persist-credentials:\s*false\s*$")
 
 
@@ -94,15 +95,16 @@ def workflow_problems(text: str) -> list[str]:
     lines = text.splitlines()
     for number, line in enumerate(lines, start=1):
         code, comment = _split_comment(line)
-        if "self-hosted" in code:
+        if "self-hosted" in code.lower():
             problems.append(f"line {number}: names a self-hosted runner")
 
         runs_on = _RUNS_ON.match(code)
         if runs_on:
             runner = _unquote(runs_on.group("value"))
-            if not _PLAIN_RUNNER.match(runner):
+            if not _HOSTED_RUNNER.match(runner):
+                shown = runner or "empty"
                 problems.append(
-                    f"line {number}: runs-on is not a plain runner name ({runner or 'empty'})"
+                    f"line {number}: runs-on is not the plain name of a hosted runner ({shown})"
                 )
 
         uses = _USES.match(code)
@@ -115,7 +117,7 @@ def workflow_problems(text: str) -> list[str]:
             problems.append(f"line {number}: {action} is not named by a full commit id")
         elif not _VERSION_COMMENT.match(comment):
             problems.append(f"line {number}: {action} has no version comment such as `# v1.2.3`")
-        if action.split("@", 1)[0] == "actions/checkout":
+        if action.split("@", 1)[0].lower() == "actions/checkout":
             if not any(_NO_TOKEN.match(step_line) for step_line in _step_lines(lines, number - 1)):
                 problems.append(
                     f"line {number}: the checkout does not set persist-credentials: false"
@@ -188,13 +190,30 @@ class WorkflowRuleTests(unittest.TestCase):
         )
         self.assertEqual(len(problems), 2)
         self.assertIn("names a self-hosted runner", problems[0])
-        self.assertIn("not a plain runner name", problems[1])
+        self.assertIn("not the plain name of a hosted runner", problems[1])
 
         hidden = workflow_problems(
             _GOOD.replace("runs-on: ubuntu-latest", "runs-on: ${{ vars.RUNNER }}")
         )
         self.assertEqual(len(hidden), 1)
-        self.assertIn("not a plain runner name", hidden[0])
+        self.assertIn("not the plain name of a hosted runner", hidden[0])
+
+    def test_a_runner_label_of_our_own_is_a_problem(self) -> None:
+        for runner in ("linux-arm-custom", "SELF-HOSTED", "[ubuntu-latest]", ""):
+            text = _GOOD.replace("runs-on: ubuntu-latest", f"runs-on: {runner}")
+            problems = workflow_problems(text)
+            self.assertTrue(any("hosted runner" in p for p in problems), runner)
+        for runner in ("ubuntu-24.04", "macos-latest", "windows-2025"):
+            text = _GOOD.replace("runs-on: ubuntu-latest", f"runs-on: {runner}")
+            self.assertEqual(workflow_problems(text), [], runner)
+
+    def test_the_checkout_rule_does_not_depend_on_letter_case(self) -> None:
+        kept = _GOOD.replace("        with:\n          persist-credentials: false\n", "", 1)
+        kept = kept.replace("actions/checkout@", "Actions/Checkout@")
+        self.assertEqual(
+            workflow_problems(kept),
+            ["line 9: the checkout does not set persist-credentials: false"],
+        )
 
     def test_a_checkout_that_keeps_its_token_is_a_problem(self) -> None:
         kept = _GOOD.replace("        with:\n          persist-credentials: false\n", "", 1)
@@ -248,17 +267,27 @@ class RepositoryWorkflowTests(unittest.TestCase):
     def test_the_ci_job_sets_up_its_runtimes_every_time(self) -> None:
         text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
         lines = text.splitlines()
+        checked = 0
         for number, line in enumerate(lines):
             code = _split_comment(line)[0]
             uses = _USES.match(code)
             if not uses or "/setup-" not in uses.group("value"):
                 continue
+            checked += 1
             step = _step_lines(lines, number)
             self.assertFalse(
                 any(re.match(r"^\s*(?:-\s+)?if:", step_line) for step_line in step),
                 f"line {number + 1}: a setup step is skipped under some condition",
             )
+        self.assertEqual(checked, 2, "expected one setup step for Python and one for Node")
         self.assertNotIn("preinstalled", text.lower())
+
+    def test_the_jobs_keep_the_names_the_rule_on_main_asks_for(self) -> None:
+        # The rule that protects main names its two required checks by job id.
+        ci = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        linked = (WORKFLOWS_DIR / "pr-issue-link.yml").read_text(encoding="utf-8")
+        self.assertRegex(ci, r"(?m)^  verify:\s*$")
+        self.assertRegex(linked, r"(?m)^  linked-issue:\s*$")
 
 
 if __name__ == "__main__":

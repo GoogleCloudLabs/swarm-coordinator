@@ -83,7 +83,15 @@ def push(work: Path) -> subprocess.CompletedProcess[str]:
 
 
 def remote_main(remote: Path) -> str:
-    return git(remote, "rev-parse", "--verify", "-q", "refs/heads/main", check=False)
+    """The commit the remote's main points at, or "" when it has none."""
+    # Name the bare repository with --git-dir: some machines refuse to find one on their own.
+    proc = subprocess.run(
+        ["git", "--git-dir", str(remote), "rev-parse", "--verify", "-q", "refs/heads/main"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.stdout.strip()
 
 
 def add_file_without_a_licence_header(work: Path) -> None:
@@ -114,6 +122,7 @@ class PrePushHookTests(unittest.TestCase):
         work, remote = make_clone(self.root, hooks_on=True)
         self.assertEqual(push(work).returncode, 0)
         pushed = remote_main(remote)
+        self.assertEqual(pushed, git(work, "rev-parse", "HEAD"))
 
         add_file_without_a_licence_header(work)
         result = push(work)

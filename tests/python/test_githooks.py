@@ -57,7 +57,8 @@ def make_clone(root: Path, *, hooks_on: bool) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     (work / "CONTRIBUTING.md").write_text(
-        "# Contributing\n\nSign the CLA at https://cla.developers.google.com/ before sending a PR.\n",
+        "# Contributing\n\n"
+        "Sign the CLA at https://cla.developers.google.com/ before sending a PR.\n",
         encoding="utf-8",
     )
     (work / "README.md").write_text(
@@ -94,7 +95,7 @@ def remote_main(remote: Path) -> str:
     return proc.stdout.strip()
 
 
-def add_file_without_a_licence_header(work: Path) -> None:
+def add_file_without_a_license_header(work: Path) -> None:
     (work / "tool.py").write_text("print('no header here')\n", encoding="utf-8")
     git(work, "add", "-A")
     git(work, "commit", "-q", "--no-verify", "-m", "add a file with no header")
@@ -124,7 +125,7 @@ class PrePushHookTests(unittest.TestCase):
         pushed = remote_main(remote)
         self.assertEqual(pushed, git(work, "rev-parse", "HEAD"))
 
-        add_file_without_a_licence_header(work)
+        add_file_without_a_license_header(work)
         result = push(work)
 
         self.assertNotEqual(result.returncode, 0)
@@ -136,7 +137,7 @@ class PrePushHookTests(unittest.TestCase):
 
     def test_the_push_goes_through_once_the_finding_is_fixed(self) -> None:
         work, remote = make_clone(self.root, hooks_on=True)
-        add_file_without_a_licence_header(work)
+        add_file_without_a_license_header(work)
         self.assertNotEqual(push(work).returncode, 0)
         self.assertEqual(remote_main(remote), "")
 
@@ -148,7 +149,7 @@ class PrePushHookTests(unittest.TestCase):
 
     def test_a_clone_with_the_hooks_off_pushes_as_before(self) -> None:
         work, remote = make_clone(self.root, hooks_on=False)
-        add_file_without_a_licence_header(work)
+        add_file_without_a_license_header(work)
         result = push(work)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(remote_main(remote), git(work, "rev-parse", "HEAD"))

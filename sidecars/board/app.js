@@ -68,6 +68,9 @@ const ui = {
   workspaceUri: '',
   workspaceUris: [],
   upNextExpanded: false,
+  // Notices this page closed, and what the notices box shows now.
+  closedNoticeIds: new Set(),
+  noticesShown: '',
   reviewQueueExpanded: false,
   quotaExpanded: false,
   scorePanelsExpanded: {
@@ -1282,31 +1285,90 @@ function renderPluginUpdateNotice(data) {
 
 function renderDataWarnings(data) {
   const banner = document.getElementById('data-warnings-banner');
-  if (!banner) return;
+  const noticeBox = document.getElementById('data-notices-banner');
   const warnings = Array.isArray(data?.dataWarnings) ? data.dataWarnings : [];
-  if (data?.demo || warnings.length === 0) {
-    banner.classList.add('hidden');
-    banner.innerHTML = '';
-    return;
-  }
-  const problems = warnings.filter((w) => w.level !== 'info');
-  banner.classList.remove('hidden');
-  banner.classList.toggle('is-info', problems.length === 0);
-  banner.innerHTML = `
+  // Data problems: the red box. They cannot be closed. The demo shows none.
+  const problems = data?.demo ? [] : warnings.filter((w) => w.level !== 'info');
+  if (banner) {
+    banner.classList.remove('is-info');
+    if (problems.length === 0) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+    } else {
+      banner.classList.remove('hidden');
+      banner.innerHTML = `
     <div class="data-warnings-title">
-      <span class="pill ${problems.length ? 'pill-red' : 'pill-amber'}">${
-        problems.length ? 'Data problem' : 'Data notice'
-      }</span>
-      <span>${
-        problems.length
-          ? 'Some runtime files could not be used. Figures on this page may be missing what they hold.'
-          : 'Saved board data was updated.'
-      }</span>
+      <span class="pill pill-red">Data problem</span>
+      <span>Some runtime files could not be used. Figures on this page may be missing what they hold.</span>
     </div>
     <ul class="data-warnings-list">
-      ${warnings.map((w) => `<li>${esc(w.message || '')}</li>`).join('')}
+      ${problems.map((w) => `<li>${esc(w.message || '')}</li>`).join('')}
     </ul>
   `;
+    }
+  }
+  // Notices: one short line each in a neutral box, the rest behind a toggle, and a close
+  // control. A notice this page closed is not drawn again, whatever a late answer says.
+  if (!noticeBox) return;
+  const notices = warnings.filter(
+    (w) => w.level === 'info' && !ui.closedNoticeIds.has(String(w.id || ''))
+  );
+  if (notices.length === 0) {
+    noticeBox.classList.add('hidden');
+    noticeBox.innerHTML = '';
+    ui.noticesShown = '';
+    return;
+  }
+  // Drawn again only when the list changed, so an opened toggle stays open between polls.
+  const shown = JSON.stringify(notices.map((w) => [w.id, w.message, w.details || '']));
+  noticeBox.classList.remove('hidden');
+  if (shown === ui.noticesShown) return;
+  ui.noticesShown = shown;
+  noticeBox.innerHTML = notices
+    .map(
+      (w) => `
+    <div class="data-notice">
+      <span class="pill">Notice</span>
+      <span class="data-notice-text">${esc(w.message || '')}</span>
+      ${
+        w.closable && w.id
+          ? `<button type="button" class="data-notice-close" data-close-notice="${esc(
+              w.id
+            )}" aria-label="Close this notice" title="Close">×</button>`
+          : ''
+      }
+      ${
+        w.details
+          ? `<details class="data-notice-details"><summary>Details</summary><div>${esc(
+              w.details
+            )}</div></details>`
+          : ''
+      }
+    </div>`
+    )
+    .join('');
+  noticeBox.querySelectorAll('[data-close-notice]').forEach((btn) => {
+    btn.addEventListener('click', () => closeDataNotice(btn.getAttribute('data-close-notice')));
+  });
+}
+
+// Closes one notice. The board remembers it until it restarts; nothing is saved.
+async function closeDataNotice(id) {
+  if (!id) return;
+  ui.closedNoticeIds.add(String(id));
+  renderDataWarnings(ui.lastData);
+  try {
+    const res = await apiFetch('/api/notice/close', {
+      method: 'POST',
+      body: JSON.stringify({ id: String(id), demo: ui.demoMode }),
+    });
+    const out = await res.json();
+    if (!res.ok || out.ok === false) throw new Error(out.error || `Request failed (${res.status})`);
+  } catch (err) {
+    ui.closedNoticeIds.delete(String(id));
+    renderDataWarnings(ui.lastData);
+    showToast(`The notice could not be closed: ${err?.message || err}`, true);
+  }
 }
 
 function renderArchivedSwarmBanner(data) {
@@ -1778,7 +1840,8 @@ function renderUpNextBar() {
     (!upNext.boardWarning &&
       upNext.readyCount === 0 &&
       upNext.softReadyCount === 0 &&
-      upNext.lockedFilesCount === 0)
+      upNext.lockedFilesCount === 0 &&
+      !(upNext.notReady?.count > 0))
   ) {
     bar.classList.add('hidden');
     bar.innerHTML = '';
@@ -1916,6 +1979,11 @@ function renderUpNextBar() {
       </div>
     `
     : '';
+  // Open issues with no ready label: one line, and no row or card for any of them.
+  const notReadyHtml =
+    upNext.notReady?.count > 0 && upNext.notReady.note
+      ? `<span class="up-next-not-ready">${esc(upNext.notReady.note)}</span>`
+      : '';
 
   bar.classList.remove('hidden');
   bar.innerHTML = `
@@ -1939,6 +2007,7 @@ function renderUpNextBar() {
       </button>
       <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
         ${warningHtml}
+        ${notReadyHtml}
         ${
           disjointIds.length > 0
             ? `<button

@@ -57,6 +57,7 @@
   "nit_collector_issues": {
     "default": null
   },
+  "ready_labels": [],
   "human_only_labels": [
     "ready-for-human",
     "human-only"

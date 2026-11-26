@@ -1,0 +1,249 @@
+{
+ "json": {
+  "active_edit_files": {
+   "src/auth.py": [
+    50
+   ],
+   "src/router.py": [
+    50,
+    51
+   ]
+  },
+  "backlog_source": "github",
+  "blocked": [
+   {
+    "assignees": [],
+    "board_status": null,
+    "epic": null,
+    "labels": [],
+    "linked_open_prs": [],
+    "milestone": null,
+    "number": 14,
+    "open_blockers": [
+     12
+    ],
+    "title": "Hard blocked on #12",
+    "url": "https://github.com/acme-org/widget-api/issues/14"
+   }
+  ],
+  "board_warning": null,
+  "bundle_candidates": [
+   {
+    "active_edit_overlaps": [],
+    "all_mentioned_files": [
+     "app.contract",
+     "app.test.contract"
+    ],
+    "area": "shared-app",
+    "branch_slug": "dev-17-18",
+    "closes_clause": "Closes #17, Closes #18",
+    "inferred_issues": [],
+    "inferred_shared_files": [],
+    "issues": [
+     17,
+     18
+    ],
+    "overlap_group": 1,
+    "overlap_source": "explicit",
+    "shared_files": [
+     "app.contract"
+    ]
+   }
+  ],
+  "dispatchable_ready": [
+   {
+    "assignees": [],
+    "blocker_open_prs": [],
+    "board_status": null,
+    "code_overlap_files": [],
+    "depends_on_refs": [],
+    "doc_overlap_files": [],
+    "epic": null,
+    "labels": [
+     "area:api"
+    ],
+    "linked_open_prs": [],
+    "mentioned_active_edit_files": [],
+    "mentioned_files": [],
+    "mentioned_locked_files": [],
+    "mentioned_settled_review_files": [],
+    "milestone": null,
+    "non_code_ticket": false,
+    "number": 12,
+    "open_blockers": [],
+    "title": "Ready slice with no blockers",
+    "url": "https://github.com/acme-org/widget-api/issues/12"
+   },
+   {
+    "assignees": [],
+    "blocker_open_prs": [],
+    "board_status": null,
+    "code_overlap_files": [
+     "app.contract",
+     "app.test.contract"
+    ],
+    "depends_on_refs": [],
+    "doc_overlap_files": [],
+    "epic": null,
+    "labels": [],
+    "linked_open_prs": [],
+    "mentioned_active_edit_files": [],
+    "mentioned_files": [
+     "app.contract",
+     "app.test.contract"
+    ],
+    "mentioned_locked_files": [],
+    "mentioned_settled_review_files": [],
+    "milestone": null,
+    "non_code_ticket": false,
+    "number": 17,
+    "open_blockers": [],
+    "title": "Session rename",
+    "url": "https://github.com/acme-org/widget-api/issues/17"
+   },
+   {
+    "assignees": [],
+    "blocker_open_prs": [],
+    "board_status": null,
+    "code_overlap_files": [
+     "app.contract"
+    ],
+    "depends_on_refs": [],
+    "doc_overlap_files": [],
+    "epic": null,
+    "labels": [],
+    "linked_open_prs": [],
+    "mentioned_active_edit_files": [],
+    "mentioned_files": [
+     "app.contract"
+    ],
+    "mentioned_locked_files": [],
+    "mentioned_settled_review_files": [],
+    "milestone": null,
+    "non_code_ticket": false,
+    "number": 18,
+    "open_blockers": [],
+    "title": "Session search",
+    "url": "https://github.com/acme-org/widget-api/issues/18"
+   }
+  ],
+  "epics_and_trackers": [
+   {
+    "assignees": [],
+    "board_status": null,
+    "epic": null,
+    "labels": [
+     "epic"
+    ],
+    "linked_open_prs": [],
+    "milestone": null,
+    "number": 99,
+    "open_blockers": [],
+    "title": "Epic 1 Nit Collector",
+    "url": "https://github.com/acme-org/widget-api/issues/99"
+   }
+  ],
+  "human_only": [
+   {
+    "assignees": [],
+    "board_status": null,
+    "epic": null,
+    "labels": [
+     "ready-for-human"
+    ],
+    "linked_open_prs": [],
+    "milestone": null,
+    "number": 15,
+    "open_blockers": [],
+    "title": "Manual IAM provisioning",
+    "url": "https://github.com/acme-org/widget-api/issues/15"
+   }
+  ],
+  "in_flight_files": {
+   "src/auth.py": [
+    50
+   ],
+   "src/router.py": [
+    50,
+    51
+   ]
+  },
+  "in_flight_pr": [
+   {
+    "assignees": [
+     "leaddev"
+    ],
+    "board_status": null,
+    "epic": null,
+    "labels": [
+     "area:auth"
+    ],
+    "linked_open_prs": [
+     50
+    ],
+    "milestone": null,
+    "number": 10,
+    "open_blockers": [],
+    "title": "Add auth middleware",
+    "url": "https://github.com/acme-org/widget-api/issues/10"
+   },
+   {
+    "assignees": [],
+    "board_status": null,
+    "epic": null,
+    "labels": [],
+    "linked_open_prs": [
+     51
+    ],
+    "milestone": null,
+    "number": 11,
+    "open_blockers": [],
+    "title": "Add rate limiter",
+    "url": "https://github.com/acme-org/widget-api/issues/11"
+   }
+  ],
+  "repo_slug": "acme-org/widget-api",
+  "settled_review_files": {},
+  "soft_ready": [
+   {
+    "assignees": [],
+    "blocker_open_prs": [
+     50
+    ],
+    "board_status": null,
+    "epic": null,
+    "labels": [],
+    "linked_open_prs": [],
+    "mentioned_active_edit_files": [],
+    "mentioned_files": [],
+    "mentioned_locked_files": [],
+    "mentioned_settled_review_files": [],
+    "milestone": null,
+    "number": 13,
+    "open_blockers": [
+     10
+    ],
+    "title": "Soft ready stacked on #10",
+    "url": "https://github.com/acme-org/widget-api/issues/13"
+   }
+  ],
+  "teammate_lane": [
+   {
+    "assignees": [
+     "alice"
+    ],
+    "board_status": null,
+    "epic": null,
+    "labels": [],
+    "linked_open_prs": [],
+    "milestone": null,
+    "number": 16,
+    "open_blockers": [],
+    "title": "Teammate slice",
+    "url": "https://github.com/acme-org/widget-api/issues/16"
+   }
+  ],
+  "web_base_url": "https://github.com/acme-org/widget-api"
+ },
+ "text": "\n=== DISPATCHABLE_READY (3) ===\n  #12   [-          ] (area:api): Ready slice with no blockers\n  #17   [-          ] (-): Session rename\n  #18   [-          ] (-): Session search\n\n=== SOFT_READY (1) ===\n  #13   [-          ] (-): Soft ready stacked on #10 blockers=[10]\n\n=== IN_FLIGHT_PR (2) ===\n  #10   [-          ] @leaddev (area:auth): Add auth middleware prs=[50]\n  #11   [-          ] (-): Add rate limiter prs=[51]\n\n=== BLOCKED (1) ===\n  #14   [-          ] (-): Hard blocked on #12 blockers=[12]\n\n=== HUMAN_ONLY (1) ===\n  #15   [-          ] (-): Manual IAM provisioning\n\n=== TEAMMATE_LANE (1) ===\n  #16   [-          ] @alice (-): Teammate slice\n\n=== BUNDLE_CANDIDATES (1) ===\n  [shared-app] dev-17-18 (Closes #17, Closes #18) -> shared=['app.contract']\n\n=== ACTIVE_EDIT_FILE_LOCKS (2 files \u2014 hard lock) ===\n  src/router.py -> PRs [50, 51] [OVERLAP!]\n  src/auth.py -> PRs [50]\n"
+}

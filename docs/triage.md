@@ -64,4 +64,4 @@ The "Linked issue" check passes a pull request whose description closes an issue
 
 ## Issues and the Coordinator
 
-Today the Coordinator looks for no ready label. Any open issue with no open blocker is work it may dispatch; the exceptions are issues with a label listed under `human_only_labels` or `epic_labels`. Does your repository take issues from the public? Add `needs-triage` and `needs-info` to `human_only_labels` in `.agents/coordinator/coordinator.json`. The Coordinator then skips those issues.
+The Coordinator can be told to take only issues that are marked ready. Set `ready_labels` in `.agents/coordinator/coordinator.json`, for example to `["ready-for-agent"]`. An open issue with none of the named labels is then listed as `not_ready`; it is never dispatched. With the setting empty, any open issue with no open blocker is work the Coordinator may dispatch; the exceptions are issues with a label listed under `human_only_labels` or `epic_labels`. Does your repository take issues from the public? Then set `ready_labels`.

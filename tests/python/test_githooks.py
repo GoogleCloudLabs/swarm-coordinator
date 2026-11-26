@@ -129,7 +129,12 @@ class Sandbox:
         # Name the bare repository with --git-dir: some machines refuse to find one on
         # their own.
         proc = self.run(
-            "--git-dir", str(self.remote), "rev-parse", "--verify", "-q", "refs/heads/main",
+            "--git-dir",
+            str(self.remote),
+            "rev-parse",
+            "--verify",
+            "-q",
+            "refs/heads/main",
             cwd=self.remote.parent,
         )
         return proc.stdout.strip()
@@ -203,8 +208,11 @@ class PrePushHookTests(unittest.TestCase):
 
     def test_the_developers_git_settings_are_not_read(self) -> None:
         box = Sandbox(self.root, hooks_on=False)
-        self.assertEqual(box.run("config", "--global", "--list", cwd=box.work).stdout, "")
-        self.assertEqual(box.run("config", "--system", "--list", cwd=box.work).stdout, "")
+        # Every setting git sees comes from the test repository's own config file.
+        settings = box.git("config", "--list", "--show-origin").splitlines()
+        self.assertTrue(settings)
+        for line in settings:
+            self.assertTrue(line.startswith("file:.git/config\t"), line)
         self.assertEqual(sorted(p.name for p in (box.work / ".git" / "hooks").glob("*")), [])
 
 

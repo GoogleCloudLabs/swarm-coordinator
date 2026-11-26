@@ -508,7 +508,7 @@ The limits come from measurements on 25 November 2026, on healthy code and on th
 | --- | --- | --- | --- |
 | Counted reads for each message, growth from 300 to 2,400 messages | 0.99 on every machine | 7.86 on every machine | 0.99 on every machine |
 | Slope, hosted CI machine | 0.66 to 1.09 | 1.74 to 1.87 | 1.55 to 1.75 |
-| Slope, self-hosted CI machine | 0.96 to 0.99 | 1.85 to 1.88 | 1.81 to 1.82 |
+| Slope, a second CI machine | 0.96 to 0.99 | 1.85 to 1.88 | 1.81 to 1.82 |
 | Slope, developer machine | 0.83 to 1.03 | 1.64 to 1.74 | 1.47 to 1.63 |
 | Build time against plain work | 0.32 to 0.73 | not used to tell them apart | not used to tell them apart |
 

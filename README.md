@@ -1,16 +1,16 @@
 # Swarm Coordinator
 
-Swarm Coordinator is an experimental Antigravity plugin (v0.5.5) for parallel multi-agent coding on a Git repository. This is not an officially supported Google product. You get a multi-gate coordinator skill paired with a Kanban board and a Scorecard. Work is reviewed by a model from a different family than the one that wrote it, when more than one is available, and each job goes to a model that suits it. All work starts from a ticket backlog in GitHub Issues, in Markdown files kept in your repo or in an external tracker.
+Swarm Coordinator is a process layer for running several AI coding agents on one Git repository at once. It is an experimental Antigravity plugin (v0.5.5) with three parts: a skill that turns your main chat agent into the Coordinator, a Python command-line tool that enforces the rules, and a Kanban board with a Scorecard. This is not an officially supported Google product.
+
+Tickets come in from GitHub Issues, Markdown files kept in your repo or an external tracker. Each one passes through six gates: a plan with locked files, failing tests first, the build, review by a different model family, the merge, then cleanup. What comes out is a pull request, or a tested branch, ready for a person to review.
 
 ![The board in demo mode, with tickets in the six gate columns](docs/images/board.png)
 
 ## What It Does
 
-One coding agent is easy to supervise. Several at once are not. They need to be given work that does not overlap, their output has to be checked by someone other than the author, their review loops have to end, and their changes have to be merged in a safe order. If you do all of that by hand, you become the bottleneck.
+Writing code is not the hard part. Any agent tool does that now. The hard part is running several agents at once, and Swarm Coordinator takes that on, like a small software factory. It keeps agents out of each other's files, stops an agent from grading its own work, caps review loops and merges changes in a safe order. Without it you do all of that by hand, and you become the bottleneck.
 
-Swarm Coordinator runs that process for you, like a small software factory. Tickets go in at one end. Each one moves through the same fixed steps, with a check at every step. What comes out is work a person can review and trust.
-
-Swarm Coordinator puts one lead agent, the Coordinator, in charge. It takes tickets from your backlog and moves each one through a fixed set of gates. What comes out is a pull request ready for a person to look at, or a tested Git branch if you do not use pull requests.
+The most unusual part is the improvement loop. Swarm Coordinator records where each defect started: the spec, the plan, weak tests, the setup or the code. It also records which bugs a person caught after an agent reviewer approved. It then recommends specific fixes, and it prefers a check a script can run over a written lesson. [Getting Better Over Time](#getting-better-over-time) has the details.
 
 You own the requirements, the architecture, the public contracts and the merge policy. You hand the coding and the reviewing to agents. The Coordinator picks a model for each job by how hard and how risky the job is, and it has a model from another family review the result when you have quota on more than one. When a ticket leaves a real product or design question open, the Coordinator stops that ticket and asks you. The other tickets keep moving.
 

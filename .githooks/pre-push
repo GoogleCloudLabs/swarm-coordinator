@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Runs the hygiene check on the files in this checkout before a push. Git stops the push
+# when this script exits with an error. Turn the hooks on with:
+#
+#     git config core.hooksPath .githooks
+
+set -uo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)" || exit 1
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "pre-push: python3 was not found, so the hygiene check could not run." >&2
+  echo "pre-push: the push was refused." >&2
+  exit 1
+fi
+# Git writes the list of pushed refs to this script's input. The check does not need it.
+if ! python3 "${REPO_ROOT}/scripts/oss_hygiene.py" --root "${REPO_ROOT}" </dev/null; then
+  echo "pre-push: the hygiene check failed, so the push was refused." >&2
+  echo "pre-push: fix the findings listed above, commit, and push again." >&2
+  exit 1
+fi

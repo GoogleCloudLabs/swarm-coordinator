@@ -14,10 +14,11 @@ After your signed CLA is on file, maintainers can check and merge your pull requ
 ## Submitting a Change
 
 * File an issue first for anything beyond a typo or a small docs fix, and wait for a maintainer to mark it ready. The issue forms ask for what a maintainer needs. See [What "ready" means](#what-ready-means) below.
-* Enable the repository pre-commit hook in your local clone:
+* Turn on the Git hooks in your clone:
   ```bash
   git config core.hooksPath .githooks
   ```
+  There are two hooks, and both run the hygiene check (`scripts/oss_hygiene.py`) on the files in your checkout. The pre-commit hook runs it before each commit. The pre-push hook runs it again before each push and refuses the push when it fails. The check looks for missing license headers, missing required files, and names or addresses that must not be published. Fix what it lists, commit, and push again.
 * Execute the verification script locally:
   ```bash
   ./scripts/check.sh
@@ -25,6 +26,19 @@ After your signed CLA is on file, maintainers can check and merge your pull requ
 * Make sure new source files include the Apache 2.0 header (`python3 scripts/oss_hygiene.py`).
 * Take screenshots for the docs from the board's demo mode only, so that no real project data gets into an image.
 * Open a pull request that follows the template: a "Closes #N" line naming the ready issue, what changed, how you tested it, and a line confirming you ran the full check.
+
+## How a Change Reaches `main`
+
+Every change goes through a pull request. This holds for maintainers too.
+
+1. **Work on a branch.** Use a fork if you do not have write access. Nobody pushes straight to `main`: the repository refuses it.
+2. **Sign your commits.** GitHub's guide to [signing commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) shows how to set this up.
+3. **Open a pull request.** Its description has a "Closes #N" line that names a ready issue. For a typo or a small docs fix, leave the line out and ask a maintainer for the label `no-issue-needed`. Only a maintainer adds that label.
+4. **Wait for two checks.** `verify` runs the hygiene check, the Python tests, and the Node tests in each of three time zones. `linked-issue` confirms that the pull request closes a ready issue or carries `no-issue-needed`. Both have to pass.
+5. **Get one approval** from a maintainer.
+6. **A maintainer merges it** as a squash merge. Your commits become one commit on `main`, and the branch is deleted.
+
+Maintainers make releases from `main`: a signed tag, release notes, and a tarball built from the tagged commit.
 
 ## What "ready" means
 

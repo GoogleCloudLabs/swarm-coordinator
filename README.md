@@ -311,11 +311,13 @@ The [design document](docs/TDD.md) lists every setting and file.
 
 The plugin uses no packages beyond Python and Node.js themselves, so there is nothing more to install before you run the checks. [What You Need](#what-you-need) lists the versions.
 
-Turn on the Git pre-commit hook:
+Turn on the Git hooks:
 
 ```bash
 git config core.hooksPath .githooks
 ```
+
+The pre-commit hook runs the hygiene check before each commit. The pre-push hook runs it again before each push and refuses the push when it fails. [CONTRIBUTING.md](CONTRIBUTING.md) describes how a change gets from a branch to `main`.
 
 Run every check with one command. It runs the hygiene check, the linter if `ruff` is installed, the Python tests, and the Node tests in each of three time zones. Everything runs offline. At the end it confirms that no test wrote into the checkout.
 

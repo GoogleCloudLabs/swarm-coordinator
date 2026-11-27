@@ -209,7 +209,7 @@ test('AC3: card hover text, drawer time bar, and Scorecard share the same four w
   assert.deepEqual(legendLabels, ['Dev', 'verify-gate', 'Reviewer', 'CI/Settle']);
   assert.equal(legendLabels.length, WORK_BUCKETS.length);
 
-  // Scorecard page renders the same 4 buckets with no idle bucket.
+  // Scorecard page renders the same 4 parts in the same order with no idle bucket.
   const scHtml = renderScorecardHtml(
     computeScorecard(
       [{ key: 'acme-org/widget-api#701', repoSlug: 'acme-org/widget-api', issue: 701, gate: 6, merged: true, updatedAtMs: nowMs }],
@@ -220,10 +220,22 @@ test('AC3: card hover text, drawer time bar, and Scorecard share the same four w
       }
     )
   );
-  assert.match(scHtml, /Dev Coding &amp; Tests/);
-  assert.match(scHtml, /Local verify-gate/);
-  assert.match(scHtml, /Test &amp; Adv Review/);
-  assert.match(scHtml, /Remote CI &amp; Settle/);
+  const scLabels = [
+    'Dev Coding &amp; Tests',
+    'Local verify-gate',
+    'Test &amp; Adv Review',
+    'Remote CI &amp; Settle',
+  ];
+  const scPositions = scLabels.map((lbl) => scHtml.indexOf(lbl));
+  for (let i = 0; i < scLabels.length; i++) {
+    assert.ok(scPositions[i] >= 0, `Expected Scorecard label "${scLabels[i]}"`);
+    if (i > 0) {
+      assert.ok(
+        scPositions[i] > scPositions[i - 1],
+        `Expected "${scLabels[i]}" after "${scLabels[i - 1]}" in Scorecard HTML`
+      );
+    }
+  }
   assert.doesNotMatch(scHtml, /Idle/i);
 });
 
@@ -313,19 +325,48 @@ test('AC6: old ledger rows holding idleHandoffMs still load without rewriting, a
     ciSettleMs: 0,
   });
 
-  // Saving an updated row omits idleHandoffMs and does not move idle_handoff time into other parts.
+  // Saving an updated row omits idleHandoffMs in the raw ledger file and does not move idle time.
   store.recordSnapshot({
     repoSlug: 'acme-org/widget-api',
     nowMs: nowMs + 60_000,
     tickets: [{ ...t701, gate: 5, batonBucket: 'human_wait' }],
   });
-  const savedStore = new LedgerStore({ ledgerPath });
-  const savedRow = savedStore.getTicketRecords({ repoSlug: 'acme-org/widget-api' })[0];
-  assert.deepEqual(savedRow.subPhaseMs, {
+  const rawUpdatedLines = fs
+    .readFileSync(ledgerPath, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.key);
+  assert.equal(rawUpdatedLines.length, 1);
+  for (const row of rawUpdatedLines) {
+    assert.equal('idleHandoffMs' in (row.subPhaseMs || {}), false, 'updated row on disk must drop idleHandoffMs');
+  }
+  assert.deepEqual(rawUpdatedLines[0].subPhaseMs, {
     devMs: 35 * 60_000,
     verifyGateMs: 7 * 60_000,
     reviewerMs: 14 * 60_000,
     ciSettleMs: 0,
   });
-  assert.equal('idleHandoffMs' in savedRow.subPhaseMs, false);
+
+  // Saving a brand-new row in an empty folder through buildFullState omits idleHandoffMs on disk too.
+  const freshDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-new-split-'));
+  t.after(() => fs.rmSync(freshDir, { recursive: true, force: true }));
+  const freshLedgerPath = path.join(freshDir, 'board_ledger.jsonl');
+  const freshStore = new LedgerStore({ ledgerPath: freshLedgerPath });
+  buildFullState({}, fixture, { nowMs, ledgerStore: freshStore });
+  const rawFreshLines = fs
+    .readFileSync(freshLedgerPath, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .filter((row) => row.key);
+  assert.equal(rawFreshLines.length, 1);
+  assert.equal(rawFreshLines[0].issue, 701);
+  assert.equal('idleHandoffMs' in (rawFreshLines[0].subPhaseMs || {}), false, 'new row on disk must omit idleHandoffMs');
+  assert.deepEqual(rawFreshLines[0].subPhaseMs, {
+    devMs: 35 * 60_000,
+    verifyGateMs: 7 * 60_000,
+    reviewerMs: 14 * 60_000,
+    ciSettleMs: 0,
+  });
 });

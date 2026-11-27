@@ -1,8 +1,8 @@
 # Swarm Coordinator
 
-Swarm Coordinator is a process layer for running several AI coding agents on one Git repository at once. It is an experimental Antigravity plugin (v0.5.5) with three parts: a skill that turns your main chat agent into the Coordinator, a Python command-line tool that enforces the rules, and a Kanban board with a Scorecard. This is not an officially supported Google product.
+Swarm Coordinator is an experimental Antigravity plugin that runs software development like a small factory. At its core is a skill that turns your main chat into the Coordinator. The Coordinator uses Antigravity's swarm feature to pull tickets from a backlog and run each one through a series of automated gates, ending in a pull request ready for a person to review. A Kanban board lets you watch and manage the work as it moves through the factory, and a Scorecard helps you turn what you learn into changes that improve it. This is not an officially supported Google product.
 
-Tickets come in from GitHub Issues, Markdown files kept in your repo or an external tracker. Each one passes through six gates: a plan with locked files, failing tests first, the build, review by a different model family, the merge, then cleanup. What comes out is a pull request, or a tested branch, ready for a person to review.
+Tickets come in from GitHub Issues, Markdown files kept in your repo or an external tracker. Each one passes through six gates: a plan with locked files, failing tests first, the build, an independent review, the merge, then cleanup. If you do not use pull requests, the result is a tested branch instead.
 
 ![One ticket moving through the six gate columns on the demo board](docs/images/board.gif)
 

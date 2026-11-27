@@ -10631,16 +10631,13 @@ export function computeScorecard(
   // A pull request marked Ready more than once counts as forced if any TAKEOVER was forced.
   const minReadyRatePrs =
     Number(effectCheckMinPrs) > 0 ? Number(effectCheckMinPrs) : EFFECT_CHECK_MIN_MERGED_PRS;
-  const mergedPrByIssue = new Map();
-  const anyPrByIssue = new Map();
+  const prsByIssue = new Map();
   for (const tr of transitionList) {
     const iss = Number(tr.issue);
     const prNum = Number(tr.pr);
     if (!(iss > 0) || !(prNum > 0)) continue;
-    anyPrByIssue.set(iss, prNum);
-    if (String(tr.event).trim().toUpperCase() === 'MERGED') {
-      mergedPrByIssue.set(iss, prNum);
-    }
+    if (!prsByIssue.has(iss)) prsByIssue.set(iss, new Set());
+    prsByIssue.get(iss).add(prNum);
   }
   const rowPrByIssue = new Map();
   for (const r of list) {
@@ -10664,10 +10661,29 @@ export function computeScorecard(
     }`;
     if (seenTakeoverKeys.has(trKey)) continue;
     seenTakeoverKeys.add(trKey);
-    const pr =
-      rawPr > 0
-        ? rawPr
-        : mergedPrByIssue.get(issue) || anyPrByIssue.get(issue) || rowPrByIssue.get(issue) || 0;
+
+    let unit = '';
+    let pr = rawPr > 0 ? rawPr : 0;
+    if (pr > 0) {
+      unit = `pr:${pr}`;
+    } else if (issue > 0) {
+      const mergedSet = mergedKeysByIssue.get(issue);
+      if (mergedSet && mergedSet.size === 1) {
+        unit = [...mergedSet][0];
+        if (unit.startsWith('pr:')) pr = Number(unit.slice(3)) || 0;
+      } else if (!mergedSet || mergedSet.size === 0) {
+        const trPrs = prsByIssue.get(issue);
+        const rowPr = rowPrByIssue.get(issue) || 0;
+        if (trPrs && trPrs.size === 1) {
+          pr = [...trPrs][0];
+          unit = `pr:${pr}`;
+        } else if ((!trPrs || trPrs.size === 0) && rowPr > 0) {
+          pr = rowPr;
+          unit = `pr:${pr}`;
+        }
+      }
+    }
+
     if (
       windowIssues &&
       !windowIssues.has(issue) &&
@@ -10688,11 +10704,10 @@ export function computeScorecard(
         _idx: idx,
       });
     }
-    if (!(pr > 0)) {
+    if (!unit) {
       unmatchedReadyCount += 1;
       continue;
     }
-    const unit = `pr:${pr}`;
     if (tr.forced === true) {
       forcedReadyPrKeys.add(unit);
     } else {

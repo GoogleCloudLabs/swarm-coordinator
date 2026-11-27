@@ -547,3 +547,76 @@ test('B4: forced, checked, and noReadyRecord groups add up to overall escape tot
   const text = visibleText(renderScorecardHtml(sc, { slug: SLUG }));
   assert.match(text, /no Ready record: 1 of 1/);
 });
+
+test('B6: TAKEOVER without --pr matches MERGED issue key before row prNumber or unmatched', () => {
+  // Probe D: forced TAKEOVER (no pr), MERGED (no pr), ledger row has prNumber 1031, escape on issue 31.
+  const probeD = computeScorecard([ledgerRow(31, { pr: 1031 })], {
+    repoSlug: SLUG,
+    transitions: [
+      { seq: 1, ts: '2026-11-05T10:00:00Z', issue: 31, pr: null, event: 'TAKEOVER', forced: true, reason: 'probe D' },
+      { seq: 2, ts: '2026-11-05T10:15:00Z', issue: 31, pr: null, event: 'MERGED' },
+    ],
+    humanEscapes: [escapeRow(0, 'escape', { issue: 31 })],
+  });
+  assert.equal(probeD.kpis.forcedReady.forcedPrs, 1);
+  assert.equal(probeD.kpis.forcedReady.unmatchedCount, 0);
+  assert.deepEqual(probeD.kpis.forcedReady.forcedEscapes, { escapes: 1, mergedPrs: 1, ratePct: null });
+  assert.deepEqual(probeD.kpis.forcedReady.checkedEscapes, { escapes: 0, mergedPrs: 0, ratePct: null });
+  assert.deepEqual(probeD.kpis.forcedReady.noReadyRecord, { escapes: 0, mergedPrs: 0 });
+  assert.equal(
+    probeD.kpis.forcedReady.forcedEscapes.mergedPrs +
+      probeD.kpis.forcedReady.checkedEscapes.mergedPrs +
+      probeD.kpis.forcedReady.noReadyRecord.mergedPrs,
+    probeD.kpis.humanEscapes.mergedPrs
+  );
+  assert.equal(
+    probeD.kpis.forcedReady.forcedEscapes.escapes +
+      probeD.kpis.forcedReady.checkedEscapes.escapes +
+      probeD.kpis.forcedReady.noReadyRecord.escapes,
+    probeD.kpis.humanEscapes.escapes
+  );
+
+  // Probe E: forced TAKEOVER (no pr), MERGED (no pr), ledger row has NO prNumber, escape on issue 32.
+  const probeE = computeScorecard([ledgerRow(32, { pr: 0 })], {
+    repoSlug: SLUG,
+    transitions: [
+      { seq: 1, ts: '2026-11-05T10:00:00Z', issue: 32, pr: null, event: 'TAKEOVER', forced: true, reason: 'probe E' },
+      { seq: 2, ts: '2026-11-05T10:15:00Z', issue: 32, pr: null, event: 'MERGED' },
+    ],
+    humanEscapes: [escapeRow(0, 'escape', { issue: 32 })],
+  });
+  assert.equal(probeE.kpis.forcedReady.forcedPrs, 1);
+  assert.equal(probeE.kpis.forcedReady.unmatchedCount, 0);
+  assert.deepEqual(probeE.kpis.forcedReady.forcedEscapes, { escapes: 1, mergedPrs: 1, ratePct: null });
+  assert.deepEqual(probeE.kpis.forcedReady.noReadyRecord, { escapes: 0, mergedPrs: 0 });
+  assert.equal(
+    probeE.kpis.forcedReady.forcedEscapes.mergedPrs +
+      probeE.kpis.forcedReady.checkedEscapes.mergedPrs +
+      probeE.kpis.forcedReady.noReadyRecord.mergedPrs,
+    probeE.kpis.humanEscapes.mergedPrs
+  );
+  assert.equal(
+    probeE.kpis.forcedReady.forcedEscapes.escapes +
+      probeE.kpis.forcedReady.checkedEscapes.escapes +
+      probeE.kpis.forcedReady.noReadyRecord.escapes,
+    probeE.kpis.humanEscapes.escapes
+  );
+
+  // Ambiguous multi-PR ticket: TAKEOVER without pr stays unmatched when ticket has 2 PRs.
+  const multiPr = computeScorecard([ledgerRow(33, { pr: 1034 })], {
+    repoSlug: SLUG,
+    transitions: [
+      { seq: 1, ts: '2026-11-05T10:00:00Z', issue: 33, pr: 1033, event: 'TAKEOVER', forced: true, reason: 'pr 1033' },
+      { seq: 2, ts: '2026-11-05T10:10:00Z', issue: 33, pr: 1033, event: 'MERGED' },
+      { seq: 3, ts: '2026-11-05T10:20:00Z', issue: 33, pr: 1034, event: 'TAKEOVER' },
+      { seq: 4, ts: '2026-11-05T10:30:00Z', issue: 33, pr: 1034, event: 'MERGED' },
+      { seq: 5, ts: '2026-11-05T10:40:00Z', issue: 33, pr: null, event: 'TAKEOVER', forced: true, reason: 'ambiguous' },
+    ],
+  });
+  assert.equal(multiPr.kpis.forcedReady.forcedPrs, 1);
+  assert.equal(multiPr.kpis.forcedReady.checkedPrs, 1);
+  assert.equal(multiPr.kpis.forcedReady.unmatchedCount, 1);
+  assert.deepEqual(multiPr.kpis.forcedReady.forcedEscapes, { escapes: 0, mergedPrs: 1, ratePct: null });
+  assert.deepEqual(multiPr.kpis.forcedReady.checkedEscapes, { escapes: 0, mergedPrs: 1, ratePct: null });
+  assert.deepEqual(multiPr.kpis.forcedReady.noReadyRecord, { escapes: 0, mergedPrs: 0 });
+});

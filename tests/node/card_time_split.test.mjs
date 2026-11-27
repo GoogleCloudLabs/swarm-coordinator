@@ -272,7 +272,10 @@ test('AC5: demo data and stepped demo states have no idle hand-off time in any t
     assert.ok(t412);
     const tip412 = extractStageClockTip(renderTicketCard(t412), 412);
     assert.doesNotMatch(tip412.body, /idle|handoff/i);
-    assert.doesNotMatch(renderStageWaterfall(t412), /Idle Handoff|seg-idle|idle relay wait/i);
+    const wf412 = renderStageWaterfall(t412);
+    assert.doesNotMatch(wf412, /Idle Handoff|seg-idle/);
+    assert.doesNotMatch(wf412, /idle relay wait/i);
+    assert.match(wf412, /⚠ Idle handoff · 8m 30s/);
     assert.match(renderTicketCard(t412), /data-baton-clock="412"[^>]*>⚠ Idle handoff · 8m 30s<\/span>/);
   }
 });

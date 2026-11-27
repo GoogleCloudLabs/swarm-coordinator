@@ -10816,24 +10816,25 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
                 + " with no later commit or reply.",
             }
         )
-    wanted_base = str(row.get("configured_base_branch") or "").strip() or "main"
+    wanted_base = str(row.get("configured_base_branch") or "").strip()
     actual_base = str(row.get("base_branch") or "").strip()
-    if not actual_base:
-        blockers.append(
-            {
-                "code": "BASE_BRANCH_UNKNOWN",
-                "detail": "The pull request's base branch is missing and could not be "
-                "read from the code host. Retry.",
-            }
-        )
-    elif actual_base != wanted_base:
-        blockers.append(
-            {
-                "code": "BASE_NOT_MAIN",
-                "detail": f"The pull request targets '{actual_base}', not the configured main "
-                f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
-            }
-        )
+    if wanted_base:
+        if not actual_base:
+            blockers.append(
+                {
+                    "code": "BASE_BRANCH_UNKNOWN",
+                    "detail": "The pull request's base branch is missing and could not be "
+                    "read from the code host. Retry.",
+                }
+            )
+        elif actual_base != wanted_base:
+            blockers.append(
+                {
+                    "code": "BASE_NOT_MAIN",
+                    "detail": f"The pull request targets '{actual_base}', not the configured main "
+                    f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
+                }
+            )
     if row.get("adv_loop_cap_exceeded"):
         blockers.append(
             {

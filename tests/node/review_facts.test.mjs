@@ -477,7 +477,13 @@ test('the review-churn action sends the median, the p90 and the sample size', as
         issues: [201, 202],
       },
       {
-        snap: { repo: { repoRoot: repoDir, ghCli: 'gh', slug: SLUG }, tickets: [], daemons: [], workers: [] },
+        snap: {
+          swarm: { id: '11111111-2222-3333-4444-555555555555', mode: 'swarm' },
+          repo: { repoRoot: repoDir, ghCli: 'gh', slug: SLUG },
+          tickets: [],
+          daemons: [],
+          workers: [],
+        },
         sendToConversation: async (_cid, msg) => sent.push(String(msg)),
       }
     );

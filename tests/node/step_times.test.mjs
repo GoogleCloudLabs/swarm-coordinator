@@ -1297,7 +1297,13 @@ test('operator actions send the median, the p90 and the sample size', async () =
       board.executeOperatorAction(
         { conversationId: '11111111-2222-3333-4444-555555555555', repoDir, ...body },
         {
-          snap: { repo: { repoRoot: repoDir, ghCli: 'gh', slug: SLUG }, tickets: [], daemons: [], workers: [] },
+          snap: {
+            swarm: { id: '11111111-2222-3333-4444-555555555555', mode: 'swarm' },
+            repo: { repoRoot: repoDir, ghCli: 'gh', slug: SLUG },
+            tickets: [],
+            daemons: [],
+            workers: [],
+          },
           sendToConversation: async (_cid, msg) => sent.push(String(msg)),
         }
       );

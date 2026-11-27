@@ -1088,8 +1088,12 @@ class MissingBaseBranchTests(ReadyCheckBase):
         nodes: list[dict],
         *,
         rest_effect: Any = None,
+        cfg: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        write_config(self.repo, settle_seconds=0, default_reviewers=[])
+        if cfg is not None:
+            write_config(self.repo, **cfg)
+        else:
+            write_config(self.repo, settle_seconds=0, default_reviewers=[])
 
         def fake_rest(_gh_cli: str, endpoint: str, **_kwargs: Any) -> Any:
             if callable(rest_effect):
@@ -1176,10 +1180,11 @@ class MissingBaseBranchTests(ReadyCheckBase):
         )
 
     def test_project_without_configured_main_branch_uses_default_and_docs_state_it(self) -> None:
-        # With no base_branch in coordinator.json (or empty string), "main" is used as today.
+        # With no base_branch in coordinator.json (or empty/whitespace), "main" is used as today.
         for cfg in (
             {"settle_seconds": 0, "default_reviewers": []},
             {"base_branch": "", "settle_seconds": 0, "default_reviewers": []},
+            {"base_branch": "   ", "settle_seconds": 0, "default_reviewers": []},
         ):
             with self.subTest(cfg=cfg):
                 code, out, _ = self._run_promote([self.clean_node(base="main")], cfg=cfg)
@@ -1188,6 +1193,9 @@ class MissingBaseBranchTests(ReadyCheckBase):
                 code_bad, out_bad, _ = self._run_promote([self.clean_node(base="develop")], cfg=cfg)
                 self.assertEqual(code_bad, 1)
                 self.assertEqual([b["code"] for b in out_bad["blockers"]], ["BASE_NOT_MAIN"])
+                rows = self._run_prs([self.clean_node(base="main", is_draft=False)], cfg=cfg)
+                self.assertEqual(rows[0]["configured_base_branch"], "main")
+                self.assertEqual(rows[0]["next_action"], "READY_TO_MERGE")
 
         tdd_lines = (REPO_ROOT / "docs" / "TDD.md").read_text(encoding="utf-8").splitlines()
         self.assertTrue(

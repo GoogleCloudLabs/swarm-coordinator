@@ -819,6 +819,11 @@ def _resolve_max_parallel_gates(
     ]
 
 
+def _configured_base_branch(cfg: dict[str, Any]) -> str:
+    """Configured main branch name, defaulting to 'main' when unset or blank."""
+    return str(cfg.get("base_branch") or "").strip() or "main"
+
+
 def _merge_config_layer(merged: dict[str, Any], layer: dict[str, Any]) -> None:
     for key, val in layer.items():
         if key == "bot_logins" and isinstance(val, list):
@@ -855,8 +860,7 @@ def load_coordinator_config(
 
     if not merged.get("gate_command"):
         merged["gate_command"] = detect_default_gate_command(repo_root)
-    if not merged.get("base_branch"):
-        merged["base_branch"] = "main"
+    merged["base_branch"] = _configured_base_branch(merged)
     return merged
 
 
@@ -2746,7 +2750,7 @@ def collect_local_worktree_locks(
 def cmd_backlog(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, project_id = _runtime_context(args)
     backlog_source = resolve_backlog_source(repo_root, cfg)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     nit_nums = _nit_tracker_numbers(cfg)
     epic_labels = set(normalized_label_names(cfg, "epic_labels"))
     human_labels = set(normalized_label_names(cfg, "human_only_labels"))
@@ -7295,7 +7299,7 @@ def _compute_pr_rows(
     ignored_checks = {str(x) for x in (cfg.get("ignored_check_names") or [])}
     shared_patterns = [str(x) for x in (cfg.get("shared_contract_patterns") or [])]
     nit_nums = _nit_tracker_numbers(cfg)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     dry_run = bool(cfg.get("dry_run", False))
     auto_merge = bool(cfg.get("auto_merge", True))
     settle_target = (
@@ -7969,7 +7973,7 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
     fast_track_globs = [str(x) for x in (cfg.get("fast_track_globs") or [])]
     nit_nums = _nit_tracker_numbers(cfg)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     dry_run = bool(cfg.get("dry_run", False))
     auto_merge = bool(cfg.get("auto_merge", True))
     settle_target = _resolve_settle_seconds(cfg)
@@ -9086,7 +9090,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
     # linked worktree would be taken for the main one and the real main checkout would be
     # judged like any other worktree.
     repo_dir = repo_root
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
 
     if args.create:
         issue_str, raw_slug = args.create
@@ -9934,7 +9938,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         _install_worktree_push_guard(target_wt, repo_root)
     if not args.skip_command:
         _prune_dead_gate_queue_entries(repo_root)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     base_ref = args.base or _resolve_git_base_ref(target_wt, base_branch)
 
     test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
@@ -10812,25 +10816,24 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
                 + " with no later commit or reply.",
             }
         )
-    wanted_base = str(row.get("configured_base_branch") or "").strip()
+    wanted_base = str(row.get("configured_base_branch") or "").strip() or "main"
     actual_base = str(row.get("base_branch") or "").strip()
-    if wanted_base:
-        if not actual_base:
-            blockers.append(
-                {
-                    "code": "BASE_BRANCH_UNKNOWN",
-                    "detail": "The pull request's base branch is missing and could not be "
-                    "read from the code host. Retry.",
-                }
-            )
-        elif actual_base != wanted_base:
-            blockers.append(
-                {
-                    "code": "BASE_NOT_MAIN",
-                    "detail": f"The pull request targets '{actual_base}', not the configured main "
-                    f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
-                }
-            )
+    if not actual_base:
+        blockers.append(
+            {
+                "code": "BASE_BRANCH_UNKNOWN",
+                "detail": "The pull request's base branch is missing and could not be "
+                "read from the code host. Retry.",
+            }
+        )
+    elif actual_base != wanted_base:
+        blockers.append(
+            {
+                "code": "BASE_NOT_MAIN",
+                "detail": f"The pull request targets '{actual_base}', not the configured main "
+                f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
+            }
+        )
     if row.get("adv_loop_cap_exceeded"):
         blockers.append(
             {

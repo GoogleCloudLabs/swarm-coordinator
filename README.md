@@ -4,6 +4,8 @@ Swarm Coordinator is a process layer for running several AI coding agents on one
 
 Tickets come in from GitHub Issues, Markdown files kept in your repo or an external tracker. Each one passes through six gates: a plan with locked files, failing tests first, the build, review by a different model family, the merge, then cleanup. What comes out is a pull request, or a tested branch, ready for a person to review.
 
+![One ticket moving through the six gate columns on the demo board](docs/images/board.gif)
+
 ![The board in demo mode, with tickets in the six gate columns](docs/images/board.png)
 
 ## Who It Is For
@@ -162,7 +164,7 @@ swarm-coordinator/
 ├── docs/code-map.md           # Where each area starts in the CLI and board
 ├── docs/architecture.html     # Offline interactive 6-Gate pipeline diagram
 ├── docs/triage.md             # How maintainers label and sort issues
-├── docs/images/               # Screenshots of the board in demo mode
+├── docs/images/               # Screenshots and demo GIF of the board in demo mode
 ├── scripts/oss_hygiene.py     # License header and leak verification gate
 ├── scripts/check.sh           # One-command offline test runner
 ├── scripts/checkout_guard.py  # Fails the run when a test writes into the checkout

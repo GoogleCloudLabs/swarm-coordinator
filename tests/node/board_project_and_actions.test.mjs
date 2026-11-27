@@ -627,33 +627,50 @@ test('#6 AC10, AC11, AC12, AC13, AC14, AC16, AC17, AC19: ticket and no-swarm act
       { action: 'break_loop', issue: 999 },
       { action: 'flip_ready', issue: 999, prNumber: 888 },
       { action: 'assess_bot_pr', issue: 999, prNumber: 999 },
+      { action: 'assess_bot_pr', issue: 7, prNumber: 9999 },
       { action: 'approve_merge_bot_pr', issue: 999, prNumber: 999 },
+      { action: 'approve_merge_bot_pr', issue: 7, prNumber: 9999 },
       { action: 'directive', issue: 999, text: 'hello' },
+      { action: 'directive', issue: 25, text: 'hello', escalationKey: 'spoofed:key' },
+      { action: 'resume_ticket', pauseKey: 'constructor' },
+      { action: 'resume_ticket', pauseKey: 'toString' },
+      { action: 'resume_ticket', pauseKey: 'hasOwnProperty' },
+      { action: 'resume_ticket', pauseKey: '__proto__' },
+      { action: 'resume_ticket', pauseKey: 'missing-key' },
     ]) {
       const res = await executeOperatorAction(
         { ...body, conversationId: coordId, workspaceUri: `file://${projectA}` },
         { ...opts, sendToConversation: send }
       );
-      assert.equal(res.ok, false, `AC17: ${body.action} on missing #999 must refuse`);
+      assert.equal(res.ok, false, `AC17: ${body.action} (${JSON.stringify(body)}) must refuse`);
       assert.equal(sent.length, 0, `AC17: ${body.action} must send nothing`);
       assert.deepEqual(hashTree(projectA), hashesABefore, `AC17: projectA unchanged after ${body.action}`);
     }
 
     const hashesBBefore = hashTree(projectB);
-    const noSwarmResume = await executeOperatorAction(
-      { action: 'resume_ticket', issue: 604, conversationId: outsider, workspaceUri: `file://${projectB}` },
-      { ...opts, sendToConversation: send }
-    );
-    assert.equal(noSwarmResume.ok, false, 'AC17: unpaused missing #604 resume in no-swarm project must refuse');
-    assert.doesNotMatch(JSON.stringify(noSwarmResume), /notified Coordinator/i, 'AC17/AC12: no-swarm refusal');
-    assert.equal(sent.length, 0, 'AC17: no-swarm resume sends nothing');
-    assert.deepEqual(hashTree(projectB), hashesBBefore, 'AC17: projectB unchanged');
+    for (const body of [
+      { action: 'resume_ticket', issue: 604 },
+      { action: 'resume_ticket', pauseKey: 'constructor' },
+      { action: 'resume_ticket', pauseKey: 'toString' },
+      { action: 'resume_ticket', pauseKey: '__proto__' },
+      { action: 'resume_ticket', pauseKey: 'missing-key' },
+    ]) {
+      const noSwarmResume = await executeOperatorAction(
+        { ...body, conversationId: outsider, workspaceUri: `file://${projectB}` },
+        { ...opts, sendToConversation: send }
+      );
+      assert.equal(noSwarmResume.ok, false, `AC17: no-swarm ${JSON.stringify(body)} must refuse`);
+      assert.doesNotMatch(JSON.stringify(noSwarmResume), /notified Coordinator/i, 'AC17/AC12: no-swarm refusal');
+      assert.equal(sent.length, 0, 'AC17: no-swarm resume sends nothing');
+      assert.deepEqual(hashTree(projectB), hashesBBefore, 'AC17: projectB unchanged');
+    }
   });
 
   await t.test('AC16 & AC19: clearing an existing paused entry with no card removes it from saved state; no swarm never says notified Coordinator', async () => {
     const stateB = loadOperatorState(projectB);
     stateB.pausedIssues['602'] = true;
     stateB.pausedIssues['603'] = true;
+    stateB.pausedIssues['lane-a'] = true;
     assert.equal(saveOperatorState(projectB, stateB), true);
 
     sent.length = 0;
@@ -668,7 +685,20 @@ test('#6 AC10, AC11, AC12, AC13, AC14, AC16, AC17, AC19: ticket and no-swarm act
       'AC19: clearing stale entry with no swarm must never say notified Coordinator'
     );
     assert.equal(sent.length, 0, 'AC19: no message sent when clearing stale entry with no swarm');
-    assert.deepEqual(loadOperatorState(projectB).pausedIssues, { 603: true }, 'AC16/AC19: only #602 removed');
+    assert.deepEqual(loadOperatorState(projectB).pausedIssues, { 603: true, 'lane-a': true }, 'AC16/AC19: only #602 removed');
+
+    const clearNonNumeric = await executeOperatorAction(
+      { action: 'resume_ticket', pauseKey: 'lane-a', conversationId: outsider, workspaceUri: `file://${projectB}` },
+      { ...opts, sendToConversation: send }
+    );
+    assert.equal(clearNonNumeric.ok, true, 'AC16/AC19: clearing non-numeric pauseKey in projectB must succeed');
+    assert.doesNotMatch(
+      JSON.stringify(clearNonNumeric),
+      /notified Coordinator/i,
+      'AC19: clearing non-numeric pauseKey with no swarm must never say notified Coordinator'
+    );
+    assert.equal(sent.length, 0, 'AC19: non-numeric pauseKey clear sends nothing');
+    assert.deepEqual(loadOperatorState(projectB).pausedIssues, { 603: true }, 'AC16/AC19: lane-a removed');
 
     const stateA = loadOperatorState(projectA);
     stateA.pausedIssues['888'] = true;
@@ -892,5 +922,48 @@ test('local-board mode is not "no swarm": pause on an active card works via rout
     boardText,
     /Hold\/pause any further gate dispatches or transitions on #77/,
     'local-board: pause directive appended to local board.jsonl'
+  );
+});
+
+test('B1: replying to an escalation banner whose parsed number has no card delivers the reply and dismisses the banner', async (t) => {
+  const { projectA, appData } = makeEnv(t, 'b1-esc');
+  const coordId = makeId('b1', 1);
+  const workerId = makeId('b1', 2);
+
+  createSwarmDir(appData, coordId, {
+    workers: { 'dev-7': { conversation_id: workerId, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [
+      { text: `[#7] @dev-7 Work in ${projectA}` },
+      { text: '[#7] @dev-7 PLAN_APPROVED' },
+      { text: '@operator [NEEDS_DECISION] PR #25 has a merge conflict with main. Rebase now, or wait?' },
+    ],
+  });
+
+  const opts = { appDataDirs: [appData], convLookup: await primedLookup({}), noRefresh: true };
+  const snap = buildFullState({ currentConvId: coordId, explicitRepoDir: projectA }, null, opts);
+  assert.deepEqual(snap.tickets.map((x) => x.issue), [7]);
+  assert.ok(snap.escalation?.key, 'B1: expected escalation banner');
+  assert.equal(snap.escalation.issue, 25, 'B1: escalation parsed PR #25 as issue');
+
+  const sent = [];
+  const reply = await executeOperatorAction(
+    {
+      action: 'directive',
+      issue: 25,
+      text: 'Rebase now.',
+      escalationKey: snap.escalation.key,
+      conversationId: coordId,
+      workspaceUri: `file://${projectA}`,
+    },
+    { ...opts, sendToConversation: (id, msg) => sent.push([id, msg]) }
+  );
+  assert.equal(reply.ok, true, 'B1: escalation reply must succeed even when #25 has no card');
+  assert.equal(sent.length, 1, 'B1: escalation reply must be delivered');
+  assert.equal(sent[0][0], coordId, 'B1: delivered to coordinator');
+  assert.equal(sent[0][1], '[Operator UI] Rebase now.', 'B1: drops non-card #25 prefix');
+  assert.equal(
+    loadOperatorState(projectA).dismissedEscalations[snap.escalation.key],
+    true,
+    'B1: banner dismissed after reply'
   );
 });

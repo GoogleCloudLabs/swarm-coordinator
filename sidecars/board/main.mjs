@@ -14998,25 +14998,32 @@ async function executeOperatorActionInner(
   const targetConvId =
     swarmConvId || (isLocalBoard && ID_RE.test(currentConvId) ? currentConvId : '');
 
+  const hasOwnPause = (k) =>
+    Boolean(
+      k &&
+        operatorState.pausedIssues &&
+        typeof operatorState.pausedIssues === 'object' &&
+        Object.hasOwn(operatorState.pausedIssues, k) &&
+        operatorState.pausedIssues[k]
+    );
   const rawPauseKey =
     body?.pauseKey !== undefined ? String(body.pauseKey) : issue ? String(issue) : '';
   const matchedPauseKey =
-    issue && operatorState.pausedIssues?.[String(issue)]
+    issue && hasOwnPause(String(issue))
       ? String(issue)
-      : rawPauseKey && operatorState.pausedIssues?.[rawPauseKey]
+      : rawPauseKey && hasOwnPause(rawPauseKey)
       ? rawPauseKey
       : '';
 
-  const ticketCardSet = new Set(
-    (Array.isArray(snap.tickets) ? snap.tickets : [])
-      .map((t) => Number(t?.issue))
-      .filter((n) => Number.isInteger(n) && n > 0)
-  );
-  const ticketPrSet = new Set(
-    (Array.isArray(snap.tickets) ? snap.tickets : [])
-      .map((t) => Number(t?.pr?.number))
-      .filter((n) => Number.isInteger(n) && n > 0)
-  );
+  const cardByIssue = new Map();
+  const cardByPr = new Map();
+  for (const t of Array.isArray(snap.tickets) ? snap.tickets : []) {
+    const issNum = Number(t?.issue || 0);
+    const prNum = Number(t?.pr?.number || 0);
+    if (Number.isInteger(issNum) && issNum > 0) cardByIssue.set(issNum, t);
+    if (Number.isInteger(prNum) && prNum > 0) cardByPr.set(prNum, t);
+  }
+  const ticketCardSet = new Set(cardByIssue.keys());
   const backlogSet = new Set();
   for (const it of Array.isArray(snap.upNext?.items) ? snap.upNext.items : []) {
     const n = Number(it?.issue || 0);
@@ -15109,11 +15116,14 @@ async function executeOperatorActionInner(
     saveOperatorState(repoRoot, operatorState, { ownActions: [id] });
   };
 
-  async function deliverCoordinatorMessage(msg, { directConvId = '' } = {}) {
+  async function deliverCoordinatorMessage(
+    msg,
+    { directConvId = '', boardIssue = issue } = {}
+  ) {
     let posted = false;
     if (isLocalBoard) {
       posted = Boolean(
-        await appendLocalBoardDirective(repoRoot, { issue, text: msg, kind: 'directive' })
+        await appendLocalBoardDirective(repoRoot, { issue: boardIssue, text: msg, kind: 'directive' })
       );
     }
     const dest = directConvId && ID_RE.test(directConvId) ? directConvId : targetConvId;
@@ -15297,21 +15307,28 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'directive') {
-    if (issue > 0 && !ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    const escKey = String(body?.escalationKey || '').trim();
+    const isActiveEscalationReply = Boolean(escKey && snap.escalation?.key === escKey);
+    if (issue > 0 && !ticketCardSet.has(issue) && !isActiveEscalationReply) {
+      return refuseMissingTicket(issue);
+    }
     const text = String(body?.text || '').trim();
     if (!text) return { ok: false, error: 'Directive text cannot be empty' };
-    const prefix = issue ? `[Operator UI · #${issue}]` : '[Operator UI]';
-    const { wokeConversation } = await deliverCoordinatorMessage(`${prefix} ${text}`);
+    const directiveIssue = issue > 0 && ticketCardSet.has(issue) ? issue : 0;
+    const prefix = directiveIssue ? `[Operator UI · #${directiveIssue}]` : '[Operator UI]';
+    const { wokeConversation } = await deliverCoordinatorMessage(`${prefix} ${text}`, {
+      boardIssue: directiveIssue || null,
+    });
     // The banner is dismissed only once the reply has left.
-    if (body?.escalationKey) {
-      operatorState.dismissedEscalations[String(body.escalationKey)] = true;
+    if (escKey) {
+      operatorState.dismissedEscalations[escKey] = true;
       saveOperatorState(repoRoot, operatorState);
     }
     return {
       ok: true,
       message: wokeConversation
-        ? `Sent directive to Coordinator${issue ? ` for #${issue}` : ''}.`
-        : `Recorded directive on local board${issue ? ` for #${issue}` : ''}.`,
+        ? `Sent directive to Coordinator${directiveIssue ? ` for #${directiveIssue}` : ''}.`
+        : `Recorded directive on local board${directiveIssue ? ` for #${directiveIssue}` : ''}.`,
     };
   }
 
@@ -15325,7 +15342,7 @@ async function executeOperatorActionInner(
     return { ok: true, message: `Paused #${issue} and notified Coordinator.` };
   }
 
-  if (action === 'resume_ticket' && (issue || matchedPauseKey)) {
+  if (action === 'resume_ticket') {
     if ((!issue || !ticketCardSet.has(issue)) && !matchedPauseKey) {
       return refuseMissingTicket(issue);
     }
@@ -15334,7 +15351,8 @@ async function executeOperatorActionInner(
     saveOperatorState(repoRoot, operatorState);
     const label = issue ? `#${issue}` : keyToClear;
     await deliverCoordinatorMessage(
-      `[Operator UI · ${label}] Resume normal gate progression on ${label}.`
+      `[Operator UI · ${label}] Resume normal gate progression on ${label}.`,
+      { boardIssue: issue > 0 ? issue : null }
     );
     return { ok: true, message: `Resumed ${label} and notified Coordinator.` };
   }
@@ -15452,13 +15470,18 @@ async function executeOperatorActionInner(
     };
   }
 
+  const botCardMatches = (issNum, prNum) => {
+    const targetCard = issNum > 0 ? cardByIssue.get(issNum) : cardByPr.get(prNum);
+    if (!targetCard) return false;
+    const cardPr = Number(targetCard?.pr?.number || 0);
+    const cardIssue = Number(targetCard?.issue || 0);
+    return cardPr > 0 ? cardPr === prNum : cardIssue === prNum;
+  };
+
   if (action === 'assess_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for assess_bot_pr' };
-    const matchesBotCard =
-      (issue > 0 && ticketCardSet.has(issue)) ||
-      (prNumber > 0 && ticketPrSet.has(prNumber) && (!issue || issue === prNumber));
-    if (!matchesBotCard) return refuseMissingTicket(issue || prNumber);
+    if (!botCardMatches(issue, prNumber)) return refuseMissingTicket(issue || prNumber);
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
       `[Operator UI · PR #${prNumber} · Bot PR Assessment] Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM), approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI & the 5m settle window are green, then record MERGED.`
@@ -15472,10 +15495,7 @@ async function executeOperatorActionInner(
   if (action === 'approve_merge_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for approve_merge_bot_pr' };
-    const matchesBotCard =
-      (issue > 0 && ticketCardSet.has(issue)) ||
-      (prNumber > 0 && ticketPrSet.has(prNumber) && (!issue || issue === prNumber));
-    if (!matchesBotCard) return refuseMissingTicket(issue || prNumber);
+    if (!botCardMatches(issue, prNumber)) return refuseMissingTicket(issue || prNumber);
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
       `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI checks pass, and record \`MERGED\`.`

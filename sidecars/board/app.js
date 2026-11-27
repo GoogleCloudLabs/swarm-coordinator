@@ -1706,12 +1706,17 @@ function renderHeader(data) {
         document.getElementById('btn-dismiss-esc'),
         document.getElementById('esc-reply-form')?.querySelector?.('button[type="submit"], button'),
       ].filter(Boolean);
+    const bannerIssue =
+      escData.issue &&
+      (data.tickets || []).some((t) => Number(t?.issue) === Number(escData.issue))
+        ? escData.issue
+        : undefined;
     approveBtnEl?.addEventListener('click', async () => {
       if (!recApproveReply) return;
       const ok = await postOperatorAction(
         {
           action: 'directive',
-          issue: escData.issue || undefined,
+          issue: bannerIssue,
           text: recApproveReply,
           escalationKey: escKey,
         },
@@ -1751,7 +1756,7 @@ function renderHeader(data) {
       const ok = await postOperatorAction(
         {
           action: 'directive',
-          issue: escData.issue || undefined,
+          issue: bannerIssue,
           text: val,
           escalationKey: escKey,
         },

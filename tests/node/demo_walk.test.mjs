@@ -168,55 +168,120 @@ test('snapshot cache keeps plain demo and each demo step isolated', () => {
   );
 });
 
-test('page URL keeps walk=1 only when walk=1 was already present in demo mode', () => {
+test('page startup, syncUrlQuery, pollState, and walk timer obey ?demo=1 vs ?demo=1&walk=1', async () => {
   const appSrc = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
-  const start = appSrc.indexOf('function syncUrlQuery()');
-  assert.ok(start >= 0);
-  const end = appSrc.indexOf('\n}\n', start);
-  assert.ok(end > start);
-  const syncFnSrc = appSrc.slice(start, end + 2);
+  const sliceBetween = (startMarker, endMarker) => {
+    const start = appSrc.indexOf(startMarker);
+    assert.ok(start >= 0, `missing marker: ${startMarker}`);
+    const end = appSrc.indexOf(endMarker, start);
+    assert.ok(end > start, `missing end marker: ${endMarker}`);
+    return appSrc.slice(start, end);
+  };
 
-  const runSync = (initialUrl, patchUi = {}) => {
-    let replaced = initialUrl;
-    const initialParams = new URL(initialUrl).searchParams;
-    const ui = {
-      demoMode: initialParams.get('demo') === '1' || initialParams.get('demo') === 'true',
-      demoWalk:
-        (initialParams.get('demo') === '1' || initialParams.get('demo') === 'true') &&
-        initialParams.get('walk') === '1',
-      activeView: 'pipeline',
-      scorecardWindow: 'all',
-      selectedSwarmId: '',
-      ...patchUi,
-    };
+  const uiBlock = sliceBetween('const initialParams =', 'const apiFetch =');
+  const syncFnSrc = sliceBetween('function syncUrlQuery()', '\nfunction linkifyRepoRefs');
+  const pollFnSrc = sliceBetween('async function pollState()', '\nasync function pollScorecard');
+  const timerBlock = sliceBetween(
+    'setInterval(() => {\n  // A redraw would replace',
+    '// Smooth 1s local tick'
+  );
+
+  const bootPage = (initialUrl) => {
+    const u = new URL(initialUrl);
+    let currentHref = initialUrl;
+    const fetched = [];
+    const intervals = [];
+    const noop = () => {};
     const ctx = {
-      ui,
       URL,
+      URLSearchParams,
+      Set,
       window: {
-        location: { href: initialUrl },
+        innerWidth: 1400,
+        location: { href: initialUrl, search: u.search },
         history: {
           replaceState: (_s, _t, next) => {
-            replaced = next;
+            currentHref = next;
           },
         },
       },
+      document: { getElementById: () => ({ className: '', textContent: '' }) },
+      apiFetch: async (reqUrl) => {
+        fetched.push(reqUrl);
+        return { ok: true, json: async () => ({ tickets: [] }) };
+      },
+      setInterval: (fn, ms) => {
+        intervals.push({ fn, ms });
+      },
+      renderPluginVersion: noop,
+      renderHeader: noop,
+      renderUpNextBar: noop,
+      renderReviewQueueBar: noop,
+      renderKanban: noop,
+      renderDrawer: noop,
+      pollScorecard: async () => {},
     };
-    vm.runInNewContext(`${syncFnSrc}\nsyncUrlQuery();`, ctx);
-    return new URL(replaced);
+    vm.runInNewContext(
+      `${uiBlock}\n${syncFnSrc}\n${pollFnSrc}\n${timerBlock}\nthis.__page = { ui, syncUrlQuery, pollState };`,
+      ctx
+    );
+    return { ...ctx.__page, fetched, intervals, getHref: () => new URL(currentHref) };
   };
 
-  const plainDemoUrl = runSync('http://localhost:4321/?demo=1');
-  assert.equal(plainDemoUrl.searchParams.get('demo'), '1');
-  assert.equal(plainDemoUrl.searchParams.has('walk'), false);
+  // Plain ?demo=1: no walk timer, no demoStep query param, URL does not gain walk=1.
+  const plain = bootPage('http://localhost:4321/?demo=1');
+  assert.equal(plain.ui.demoMode, true);
+  assert.equal(plain.ui.demoWalk, false);
+  assert.equal(plain.intervals.length, 1);
+  assert.equal(plain.intervals[0].ms, 2500);
+  await plain.pollState();
+  plain.intervals[0].fn();
+  await Promise.resolve();
+  assert.equal(plain.ui.demoStep, 0);
+  assert.deepEqual(plain.fetched, ['/api/state?demo=1', '/api/state?demo=1']);
+  plain.syncUrlQuery();
+  assert.equal(plain.getHref().searchParams.get('demo'), '1');
+  assert.equal(plain.getHref().searchParams.has('walk'), false);
 
-  const walkUrl = runSync('http://localhost:4321/?demo=1&walk=1');
-  assert.equal(walkUrl.searchParams.get('demo'), '1');
-  assert.equal(walkUrl.searchParams.get('walk'), '1');
+  // Lone ?walk=1 without demo=1: does not walk, sends no demoStep, drops walk=1 on sync.
+  const loneWalk = bootPage('http://localhost:4321/?walk=1');
+  assert.equal(loneWalk.ui.demoMode, false);
+  assert.equal(loneWalk.ui.demoWalk, false);
+  assert.equal(loneWalk.intervals.length, 1);
+  await loneWalk.pollState();
+  assert.equal(loneWalk.fetched[0], '/api/state?');
+  loneWalk.syncUrlQuery();
+  assert.equal(loneWalk.getHref().searchParams.has('walk'), false);
 
-  const exitedWalkUrl = runSync('http://localhost:4321/?demo=1&walk=1', {
-    demoMode: false,
-    demoWalk: false,
-  });
-  assert.equal(exitedWalkUrl.searchParams.has('walk'), false);
-  assert.equal(exitedWalkUrl.searchParams.has('demo'), false);
+  // ?demo=1&walk=1: creates the 1600ms walk timer, steps 0..5..0, sends demoStep, keeps walk=1.
+  const walk = bootPage('http://localhost:4321/?demo=1&walk=1');
+  assert.equal(walk.ui.demoMode, true);
+  assert.equal(walk.ui.demoWalk, true);
+  assert.equal(walk.ui.demoStep, 0);
+  assert.equal(walk.intervals.length, 2);
+  assert.equal(walk.intervals[1].ms, 1600);
+  await walk.pollState();
+  for (let i = 0; i < 6; i++) {
+    walk.intervals[1].fn();
+    await Promise.resolve();
+  }
+  assert.deepEqual(walk.fetched, [
+    '/api/state?demo=1&demoStep=0',
+    '/api/state?demo=1&demoStep=1',
+    '/api/state?demo=1&demoStep=2',
+    '/api/state?demo=1&demoStep=3',
+    '/api/state?demo=1&demoStep=4',
+    '/api/state?demo=1&demoStep=5',
+    '/api/state?demo=1&demoStep=0',
+  ]);
+  walk.syncUrlQuery();
+  assert.equal(walk.getHref().searchParams.get('demo'), '1');
+  assert.equal(walk.getHref().searchParams.get('walk'), '1');
+
+  // Exiting demo mode clears both demo and walk from the address.
+  walk.ui.demoMode = false;
+  walk.ui.demoWalk = false;
+  walk.syncUrlQuery();
+  assert.equal(walk.getHref().searchParams.has('demo'), false);
+  assert.equal(walk.getHref().searchParams.has('walk'), false);
 });

@@ -30,12 +30,22 @@ const BOARD_DIR = path.join(REPO_ROOT, 'sidecars', 'board');
 const board = await import(path.join(BOARD_DIR, 'main.mjs'));
 const demo = await import(path.join(BOARD_DIR, 'demo_fixtures.mjs'));
 const { renderScorecardHtml } = await import('./_scorecard_page.mjs');
-const { computeScorecard, buildRepoScorecard, runScorecardCli } = board;
+const { computeScorecard, runScorecardCli, buildFullState } = board;
 
 const SLUG = 'acme-org/widget-api';
 const T0 = Date.parse('2026-11-05T09:00:00Z');
 
-function ledgerRow(issue, { pr = issue + 1000, merged = true, gate = merged ? 6 : 5 } = {}) {
+function visibleText(html) {
+  return String(html || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ledgerRow(
+  issue,
+  { pr = issue + 1000, merged = true, gate = merged ? 6 : 5, updatedAtMs = T0 + issue * 60_000 } = {}
+) {
   return {
     key: `${SLUG}#${issue}`,
     repoSlug: SLUG,
@@ -46,7 +56,7 @@ function ledgerRow(issue, { pr = issue + 1000, merged = true, gate = merged ? 6 
     gate,
     merged,
     advRounds: 1,
-    updatedAtMs: T0 + issue * 60_000,
+    updatedAtMs,
   };
 }
 
@@ -87,13 +97,19 @@ function makeTempProject(t) {
   return { dir, runtimeDir };
 }
 
-test('AC1: forced Ready counts distinct PRs, handles mixed bounces, unmerged PRs, and last20 window', (t) => {
+test('AC1: forced Ready counts distinct PRs, handles mixed/repeated bounces, unmerged PRs, and ledger-ordered last20 window', (t) => {
   const { dir, runtimeDir } = makeTempProject(t);
-  // 22 tickets total so last20 drops issues 1 and 2 and keeps issues 3..22.
+  // 22 tickets total. Give issue #1 the newest updatedAtMs and issues #2 and #3 the oldest
+  // updatedAtMs so last20 (ordered by updatedAtMs, not issue number or transition ts) keeps
+  // #1 and drops #2 and #3.
   const ledger = Array.from({ length: 22 }, (_, idx) => {
     const issue = idx + 1;
+    let updatedAtMs = T0 + issue * 60_000;
+    if (issue === 1) updatedAtMs = T0 + 100 * 60_000;
+    if (issue === 2) updatedAtMs = T0 + 1 * 60_000;
+    if (issue === 3) updatedAtMs = T0 + 2 * 60_000;
     // Issue 20 stays unmerged in Gate 5.
-    return ledgerRow(issue, { merged: issue !== 20, gate: issue !== 20 ? 6 : 5 });
+    return ledgerRow(issue, { merged: issue !== 20, gate: issue !== 20 ? 6 : 5, updatedAtMs });
   });
   fs.writeFileSync(
     path.join(runtimeDir, 'board_ledger.jsonl'),
@@ -101,28 +117,33 @@ test('AC1: forced Ready counts distinct PRs, handles mixed bounces, unmerged PRs
   );
 
   const transitions = [
-    // Issue 1 (outside last20): forced and merged.
-    { seq: 1, ts: '2026-11-05T09:05:00Z', issue: 1, pr: 1001, event: 'TAKEOVER', forced: true, reason: 'early host outage' },
+    // Issue 1 (earliest ts & lowest issue #, but newest updatedAtMs -> INSIDE last20): forced & merged.
+    { seq: 1, ts: '2026-11-05T09:05:00Z', issue: 1, pr: 1001, event: 'TAKEOVER', forced: true, reason: 'newest ledger row override' },
     { seq: 2, ts: '2026-11-05T09:10:00Z', issue: 1, pr: 1001, event: 'MERGED' },
-    // Issue 2 (outside last20): checked and merged.
+    // Issue 2 (oldest updatedAtMs -> OUTSIDE last20): checked & merged.
     { seq: 3, ts: '2026-11-05T09:15:00Z', issue: 2, pr: 1002, event: 'TAKEOVER' },
     { seq: 4, ts: '2026-11-05T09:20:00Z', issue: 2, pr: 1002, event: 'MERGED' },
-    // Issue 3 (inside last20): checked first, bounced, then forced on 2nd TAKEOVER -> 1 forced PR.
+    // Issue 3 (2nd oldest updatedAtMs -> OUTSIDE last20, even though ts is later): checked then forced, merged.
     { seq: 5, ts: '2026-11-05T10:00:00Z', issue: 3, pr: 1003, event: 'TAKEOVER' },
     { seq: 6, ts: '2026-11-05T10:05:00Z', issue: 3, pr: 1003, event: 'BOUNCE', origin: 'CODE_BUG', reason: 'Fix edge case' },
     { seq: 7, ts: '2026-11-05T10:10:00Z', issue: 3, pr: 1003, event: 'TAKEOVER', forced: true, reason: 're-ready after CI queue jam' },
     { seq: 8, ts: '2026-11-05T10:15:00Z', issue: 3, pr: 1003, event: 'MERGED' },
-    // Issue 4 (inside last20): forced first, bounced, then checked on 2nd TAKEOVER -> still 1 forced PR.
+    // Issue 4 (inside last20): forced first, bounced, then checked on 2nd TAKEOVER -> 1 forced PR, 1 forced event.
     { seq: 9, ts: '2026-11-05T10:20:00Z', issue: 4, pr: 1004, event: 'TAKEOVER', forced: true, reason: 'initial manual override' },
     { seq: 10, ts: '2026-11-05T10:25:00Z', issue: 4, pr: 1004, event: 'BOUNCE', origin: 'SPEC', reason: 'Adjust output key' },
     { seq: 11, ts: '2026-11-05T10:30:00Z', issue: 4, pr: 1004, event: 'TAKEOVER' },
     { seq: 12, ts: '2026-11-05T10:35:00Z', issue: 4, pr: 1004, event: 'MERGED' },
+    // Issue 5 (inside last20): forced TWICE (bounce in between) -> 1 forced PR, 2 forced events.
+    { seq: 13, ts: '2026-11-05T10:40:00Z', issue: 5, pr: 1005, event: 'TAKEOVER', forced: true, reason: 'first forced takeover on 1005' },
+    { seq: 14, ts: '2026-11-05T10:45:00Z', issue: 5, pr: 1005, event: 'BOUNCE', origin: 'CODE_BUG', reason: 'Fix second finding' },
+    { seq: 15, ts: '2026-11-05T10:50:00Z', issue: 5, pr: 1005, event: 'TAKEOVER', forced: true, reason: 'second forced takeover on 1005' },
+    { seq: 16, ts: '2026-11-05T10:55:00Z', issue: 5, pr: 1005, event: 'MERGED' },
     // Issue 20 (inside last20): forced TAKEOVER on unmerged PR -> counts in Ready, not merged escapes.
-    { seq: 13, ts: '2026-11-05T11:00:00Z', issue: 20, pr: 1020, event: 'TAKEOVER', forced: true, reason: 'unmerged ready override' },
+    { seq: 17, ts: '2026-11-05T11:00:00Z', issue: 20, pr: 1020, event: 'TAKEOVER', forced: true, reason: 'unmerged ready override' },
     // Issue 21 (inside last20): checked twice, merged.
-    { seq: 14, ts: '2026-11-05T11:10:00Z', issue: 21, pr: 1021, event: 'TAKEOVER' },
-    { seq: 15, ts: '2026-11-05T11:15:00Z', issue: 21, pr: 1021, event: 'TAKEOVER' },
-    { seq: 16, ts: '2026-11-05T11:20:00Z', issue: 21, pr: 1021, event: 'MERGED' },
+    { seq: 18, ts: '2026-11-05T11:10:00Z', issue: 21, pr: 1021, event: 'TAKEOVER' },
+    { seq: 19, ts: '2026-11-05T11:15:00Z', issue: 21, pr: 1021, event: 'TAKEOVER' },
+    { seq: 20, ts: '2026-11-05T11:20:00Z', issue: 21, pr: 1021, event: 'MERGED' },
   ];
   fs.writeFileSync(
     path.join(runtimeDir, 'transitions.jsonl'),
@@ -130,42 +151,47 @@ test('AC1: forced Ready counts distinct PRs, handles mixed bounces, unmerged PRs
   );
 
   const allCard = runScorecardCli({ repoDir: dir, window: 'all', full: true });
+  assert.equal(allCard.kpis.trackedTickets, 22);
   assert.deepEqual(allCard.kpis.forcedReady, {
-    forcedPrs: 4,
+    forcedPrs: 5,
     checkedPrs: 2,
-    readyPrs: 6,
-    forcedEvents: 4,
+    readyPrs: 7,
+    forcedEvents: 6,
     minMergedPrs: 5,
-    forcedEscapes: { escapes: 0, mergedPrs: 3, ratePct: null },
+    forcedEscapes: { escapes: 0, mergedPrs: 4, ratePct: null },
     checkedEscapes: { escapes: 0, mergedPrs: 2, ratePct: null },
   });
   assert.deepEqual(
     allCard.forcedReadyEvents.map((e) => e.pr).sort((a, b) => a - b),
-    [1001, 1003, 1004, 1020]
+    [1001, 1003, 1004, 1005, 1005, 1020]
   );
 
   const last20Card = runScorecardCli({ repoDir: dir, window: 'last20', full: true });
+  assert.equal(last20Card.kpis.trackedTickets, 20);
   assert.deepEqual(last20Card.kpis.forcedReady, {
-    forcedPrs: 3,
+    forcedPrs: 4,
     checkedPrs: 1,
-    readyPrs: 4,
-    forcedEvents: 3,
+    readyPrs: 5,
+    forcedEvents: 5,
     minMergedPrs: 5,
-    forcedEscapes: { escapes: 0, mergedPrs: 2, ratePct: null },
+    forcedEscapes: { escapes: 0, mergedPrs: 3, ratePct: null },
     checkedEscapes: { escapes: 0, mergedPrs: 1, ratePct: null },
   });
+  // PR 1001 stays in last20 (newest updatedAtMs), PR 1003 drops out, PR 1005 appears twice.
   assert.deepEqual(
     last20Card.forcedReadyEvents.map((e) => e.pr).sort((a, b) => a - b),
-    [1003, 1004, 1020]
+    [1001, 1004, 1005, 1005, 1020]
   );
 
   const html = renderScorecardHtml(last20Card, { slug: SLUG, expanded: { forcedReady: true } });
-  assert.match(html, /3 of 4 PRs/);
+  assert.match(visibleText(html), /4 of 5 PRs/);
 });
 
 test('AC2: forced event list includes PR, time, and HTML-escaped long reason on the page', () => {
   const longReason =
-    'CI runner <img src=x onerror=alert(1)> & "status" hung because ' + 'extra detail '.repeat(25);
+    'CI runner <img src=x onerror=alert(1)> & "status" hung because ' +
+    'extra detail '.repeat(25) +
+    'END-OF-REASON-MARKER';
   const transitions = [
     {
       seq: 1,
@@ -184,6 +210,7 @@ test('AC2: forced event list includes PR, time, and HTML-escaped long reason on 
     repoSlug: SLUG,
     transitions,
   });
+  assert.ok(Array.isArray(sc.forcedReadyEvents), 'forcedReadyEvents must be an array');
   assert.equal(sc.forcedReadyEvents.length, 1);
   assert.deepEqual(
     {
@@ -195,14 +222,15 @@ test('AC2: forced event list includes PR, time, and HTML-escaped long reason on 
   );
 
   const html = renderScorecardHtml(sc, { slug: SLUG, expanded: { forcedReady: true } });
-  assert.match(html, /PR #1401/);
-  assert.match(html, /2026-11-06T12:34:56Z/);
+  const text = visibleText(html);
+  assert.match(text, /PR #1401/);
+  assert.match(text, /2026-11-06T12:34:56Z/);
   assert.ok(!html.includes('<img src=x onerror=alert(1)>'), 'HTML in reason must be escaped');
   assert.ok(
     html.includes('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;status&quot;'),
     'escaped reason text must appear on the page'
   );
-  assert.ok(html.includes('extra detail extra detail'), 'long reason must be rendered');
+  assert.ok(text.includes('END-OF-REASON-MARKER'), 'full long reason must reach the page');
 });
 
 test('AC3: forced vs checked escape rates show apart with counts and omit rate below 5 merged PRs', () => {
@@ -241,6 +269,7 @@ test('AC3: forced vs checked escape rates show apart with counts and omit rate b
 
   // Both below 5 (4 forced with 2 escapes, 4 checked with 1 escape): rates omitted, counts shown.
   const bothSmall = buildScenario([true, true, false, false], [true, false, false, false]);
+  assert.ok(bothSmall.kpis.forcedReady, 'forcedReady KPI must be present');
   assert.deepEqual(bothSmall.kpis.forcedReady.forcedEscapes, {
     escapes: 2,
     mergedPrs: 4,
@@ -251,11 +280,11 @@ test('AC3: forced vs checked escape rates show apart with counts and omit rate b
     mergedPrs: 4,
     ratePct: null,
   });
-  const bothSmallHtml = renderScorecardHtml(bothSmall, { slug: SLUG });
-  assert.match(bothSmallHtml, /2 of 4/);
-  assert.match(bothSmallHtml, /1 of 4/);
-  assert.doesNotMatch(bothSmallHtml, /forced[^<]*50%/i);
-  assert.doesNotMatch(bothSmallHtml, /checked[^<]*25%/i);
+  const bothSmallText = visibleText(renderScorecardHtml(bothSmall, { slug: SLUG }));
+  assert.match(bothSmallText, /2 of 4/);
+  assert.match(bothSmallText, /1 of 4/);
+  assert.doesNotMatch(bothSmallText, /forced[^.;]*50%/i);
+  assert.doesNotMatch(bothSmallText, /checked[^.;]*25%/i);
 
   // Forced < 5 (3 merged, 1 escape -> null), Checked == 5 (5 merged, 1 escape -> 20%).
   const forcedSmall = buildScenario([true, false, false], [true, false, false, false, false]);
@@ -269,9 +298,10 @@ test('AC3: forced vs checked escape rates show apart with counts and omit rate b
     mergedPrs: 5,
     ratePct: 20,
   });
-  const forcedSmallHtml = renderScorecardHtml(forcedSmall, { slug: SLUG });
-  assert.match(forcedSmallHtml, /1 of 3/);
-  assert.match(forcedSmallHtml, /20%\s*\(1 of 5\)/);
+  const forcedSmallText = visibleText(renderScorecardHtml(forcedSmall, { slug: SLUG }));
+  assert.match(forcedSmallText, /1 of 3/);
+  assert.doesNotMatch(forcedSmallText, /forced[^.;]*33%/i);
+  assert.match(forcedSmallText, /checked\s+20%\s*\(1 of 5\)/i);
 
   // Forced == 5 (5 merged, 3 escapes -> 60%), Checked < 5 (4 merged, 1 escape -> null).
   const checkedSmall = buildScenario(
@@ -288,9 +318,10 @@ test('AC3: forced vs checked escape rates show apart with counts and omit rate b
     mergedPrs: 4,
     ratePct: null,
   });
-  const checkedSmallHtml = renderScorecardHtml(checkedSmall, { slug: SLUG });
-  assert.match(checkedSmallHtml, /60%\s*\(3 of 5\)/);
-  assert.match(checkedSmallHtml, /1 of 4/);
+  const checkedSmallText = visibleText(renderScorecardHtml(checkedSmall, { slug: SLUG }));
+  assert.match(checkedSmallText, /forced\s+60%\s*\(3 of 5\)/i);
+  assert.match(checkedSmallText, /1 of 4/);
+  assert.doesNotMatch(checkedSmallText, /checked[^.;]*25%/i);
 
   // Both >= 5 (5 forced with 2 escapes -> 40%, 10 checked with 1 escape -> 10%).
   const bothEnough = buildScenario(
@@ -309,7 +340,7 @@ test('AC3: forced vs checked escape rates show apart with counts and omit rate b
   });
 });
 
-test('AC5: with zero forced events, Scorecard says none and keeps the line visible', () => {
+test('AC5: with zero forced events or no transitions at all, Scorecard says none visibly', () => {
   const records = [ledgerRow(1), ledgerRow(2)];
   const transitions = [
     { seq: 1, ts: '2026-11-05T10:00:00Z', issue: 1, pr: 1001, event: 'TAKEOVER' },
@@ -318,15 +349,28 @@ test('AC5: with zero forced events, Scorecard says none and keeps the line visib
     { seq: 4, ts: '2026-11-05T10:30:00Z', issue: 2, pr: 1002, event: 'MERGED' },
   ];
   const sc = computeScorecard(records, { repoSlug: SLUG, transitions });
+  assert.ok(sc.kpis.forcedReady, 'forcedReady KPI must be present');
   assert.equal(sc.kpis.forcedReady.forcedPrs, 0);
   assert.equal(sc.kpis.forcedReady.checkedPrs, 2);
   assert.equal(sc.kpis.forcedReady.readyPrs, 2);
   assert.equal(sc.kpis.forcedReady.forcedEvents, 0);
   assert.deepEqual(sc.forcedReadyEvents, []);
 
-  const html = renderScorecardHtml(sc, { slug: SLUG, expanded: { forcedReady: false } });
-  assert.match(html, /Forced Ready:\s*none/i);
-  assert.match(html, /id="score-panel-forcedReady"/);
+  const text = visibleText(
+    renderScorecardHtml(sc, { slug: SLUG, expanded: { forcedReady: false } })
+  );
+  assert.match(text, /Forced Ready:\s*none/i);
+
+  // Old project with ledger rows and no transitions on record at all.
+  const noTransitions = computeScorecard(records, { repoSlug: SLUG, transitions: [] });
+  assert.ok(noTransitions.kpis.forcedReady, 'forcedReady KPI must be present with no transitions');
+  assert.equal(noTransitions.kpis.forcedReady.forcedPrs, 0);
+  assert.equal(noTransitions.kpis.forcedReady.readyPrs, 0);
+  assert.deepEqual(noTransitions.forcedReadyEvents, []);
+  const noTrText = visibleText(
+    renderScorecardHtml(noTransitions, { slug: SLUG, expanded: { forcedReady: false } })
+  );
+  assert.match(noTrText, /Forced Ready:\s*none/i);
 });
 
 test('AC6: old records without forced and non-boolean forced values count as checked', () => {
@@ -350,6 +394,7 @@ test('AC6: old records without forced and non-boolean forced values count as che
     transitions,
     humanEscapes: [escapeRow(1003, 'escape')],
   });
+  assert.ok(sc.kpis.forcedReady, 'forcedReady KPI must be present');
   assert.equal(sc.kpis.forcedReady.forcedPrs, 0);
   assert.equal(sc.kpis.forcedReady.checkedPrs, 6);
   assert.equal(sc.kpis.forcedReady.readyPrs, 6);
@@ -368,10 +413,15 @@ test('Demo Mode Scorecard shows sample forced Ready figures while plain demo sta
     ciFailures: demo.DEMO_CI_FAILURES,
     ...demo.DEMO_SCORECARD_EXTRAS,
   });
+  assert.ok(sc.kpis.forcedReady, 'forcedReady KPI must be present');
   assert.ok(sc.kpis.forcedReady.forcedPrs >= 1, 'demo Scorecard includes a forced Ready sample');
   assert.ok(sc.forcedReadyEvents.length >= 1, 'demo Scorecard lists the forced Ready event');
   assert.ok(
     demo.DEMO_TRANSITIONS.every((tr) => tr.forced !== true),
     'plain demo state transitions stay unchanged'
   );
+  const demoState = buildFullState({ demo: true });
+  for (const t of demoState.tickets || []) {
+    assert.equal('forced' in t, false, 'plain demo board ticket should not carry forced');
+  }
 });

@@ -19,19 +19,27 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from _support import load_cli, make_repo, write_config
+from _support import REPO_ROOT, load_cli, make_repo, write_config
 
+BOARD_MAIN = REPO_ROOT / "sidecars" / "board" / "main.mjs"
 SLUG = "acme-org/widget-api"
 T0 = 1_800_000_000_000
 
 
-def _ledger_row(issue: int, *, pr: int | None = None, merged: bool = True) -> dict:
+def _ledger_row(
+    issue: int,
+    *,
+    pr: int | None = None,
+    merged: bool = True,
+    updated_at_ms: int | None = None,
+) -> dict:
     return {
         "key": f"{SLUG}#{issue}",
         "repoSlug": SLUG,
@@ -42,7 +50,7 @@ def _ledger_row(issue: int, *, pr: int | None = None, merged: bool = True) -> di
         "gate": 6 if merged else 5,
         "merged": merged,
         "advRounds": 1,
-        "updatedAtMs": T0 + issue * 60_000,
+        "updatedAtMs": updated_at_ms if updated_at_ms is not None else T0 + issue * 60_000,
     }
 
 
@@ -98,6 +106,16 @@ class ScorecardForcedReadyCliTests(unittest.TestCase):
         self.assertEqual(rc, 0, buf.getvalue())
         return buf.getvalue()
 
+    def _run_board_scorecard(self, repo: Path, window: str = "all") -> dict:
+        proc = subprocess.run(
+            ["node", str(BOARD_MAIN), "--scorecard", "--repo-dir", str(repo), "--window", window],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
     def test_json_and_text_report_forced_counts_window_and_multiline_reason(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo, runtime = self._setup_repo(tmp)
@@ -148,14 +166,31 @@ class ScorecardForcedReadyCliTests(unittest.TestCase):
             )
 
             all_card = json.loads(self._run_scorecard(repo, "--json"))
+            board_all = self._run_board_scorecard(repo, "all")
+            self.assertIn("forcedReady", all_card["kpis"])
+            self.assertEqual(all_card["kpis"]["forcedReady"], board_all["kpis"]["forcedReady"])
+            self.assertEqual(all_card["forcedReadyEvents"], board_all["forcedReadyEvents"])
             self.assertEqual(all_card["kpis"]["forcedReady"]["forcedPrs"], 2)
+            self.assertEqual(all_card["kpis"]["forcedReady"]["checkedPrs"], 1)
             self.assertEqual(all_card["kpis"]["forcedReady"]["readyPrs"], 3)
+            self.assertEqual(all_card["kpis"]["forcedReady"]["forcedEvents"], 2)
+            self.assertEqual(all_card["kpis"]["forcedReady"]["minMergedPrs"], 5)
             self.assertEqual(len(all_card["forcedReadyEvents"]), 2)
 
             last20_card = json.loads(self._run_scorecard(repo, "--window", "last20", "--json"))
+            board_last20 = self._run_board_scorecard(repo, "last20")
+            self.assertEqual(
+                last20_card["kpis"]["forcedReady"], board_last20["kpis"]["forcedReady"]
+            )
+            self.assertEqual(last20_card["forcedReadyEvents"], board_last20["forcedReadyEvents"])
             self.assertEqual(last20_card["kpis"]["forcedReady"]["forcedPrs"], 1)
+            self.assertEqual(last20_card["kpis"]["forcedReady"]["checkedPrs"], 1)
             self.assertEqual(last20_card["kpis"]["forcedReady"]["readyPrs"], 2)
-            self.assertEqual([e["pr"] for e in last20_card["forcedReadyEvents"]], [1021])
+            self.assertEqual(last20_card["kpis"]["forcedReady"]["forcedEvents"], 1)
+            self.assertEqual(
+                [(e["pr"], e["ts"], e["reason"]) for e in last20_card["forcedReadyEvents"]],
+                [(1021, "2026-11-05T11:30:00Z", "line one\nline two\r\nline three")],
+            )
 
             plain = self._run_scorecard(repo, "--window", "last20")
             self.assertIn("1 of 2 PRs marked Ready", plain)
@@ -227,6 +262,7 @@ class ScorecardForcedReadyCliTests(unittest.TestCase):
             )
 
             card = json.loads(self._run_scorecard(repo, "--json"))
+            self.assertIn("forcedReady", card["kpis"])
             fr = card["kpis"]["forcedReady"]
             self.assertEqual(fr["forcedEscapes"], {"escapes": 2, "mergedPrs": 5, "ratePct": 40})
             self.assertEqual(fr["checkedEscapes"], {"escapes": 1, "mergedPrs": 4, "ratePct": None})
@@ -285,6 +321,7 @@ class ScorecardForcedReadyCliTests(unittest.TestCase):
             )
 
             card = json.loads(self._run_scorecard(repo, "--json"))
+            self.assertIn("forcedReady", card["kpis"])
             fr = card["kpis"]["forcedReady"]
             self.assertEqual(fr["forcedPrs"], 0)
             self.assertEqual(fr["checkedPrs"], 4)

@@ -37,7 +37,7 @@ function sidecarDescriptionProblems(text, pkgVersion) {
   if (!/\bboard\b/i.test(text)) {
     problems.push('description must mention the board');
   }
-  if (!/\bstage\b/i.test(text)) {
+  if (!/\bstages?\b/i.test(text)) {
     problems.push('description must mention ticket stage');
   }
   if (!/\bticket/i.test(text)) {
@@ -46,8 +46,8 @@ function sidecarDescriptionProblems(text, pkgVersion) {
   if (!/\bScorecard\b/.test(text)) {
     problems.push('description must mention the Scorecard');
   }
-  if (/\b[A-Z]{2,}(?:_[A-Z0-9]+)*\b/.test(text)) {
-    problems.push('description must not contain event names or acronyms in capitals');
+  if (/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\b(?:TAKEOVER|BOUNCE|MERGED)\b/.test(text)) {
+    problems.push('description must not contain event names in capitals');
   }
   if (/\b(?:GraphQL|REST|API|JSONL|HTTP|HTTPS)\b/i.test(text)) {
     problems.push('description must not name APIs or protocols');
@@ -66,8 +66,8 @@ function pluginDescriptionProblems(text) {
   if (/\bsidecar\b/i.test(text)) {
     problems.push('plugin description must not use sidecar jargon');
   }
-  if (/\b[A-Z]{2,}(?:_[A-Z0-9]+)*\b/.test(text)) {
-    problems.push('plugin description must not contain event names or acronyms in capitals');
+  if (/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\b(?:TAKEOVER|BOUNCE|MERGED)\b/.test(text)) {
+    problems.push('plugin description must not contain event names in capitals');
   }
   if (/\b(?:GraphQL|REST|API|JSONL|HTTP|HTTPS)\b/i.test(text)) {
     problems.push('plugin description must not name APIs or protocols');

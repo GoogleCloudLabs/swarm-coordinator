@@ -20,11 +20,18 @@ Reads open tickets from GitHub Issues, local Markdown files, or a custom command
 - Commands: `backlog`, `ticket`
 - Tests: `tests/python/test_ready_labels.py`, `tests/python/test_coord_cli.py`
 
-### Pull Request Enrichment and Review Parsing
+### Plan File Locks and Bundles
 
-Fetches open pull requests, parses reviewer verdicts, inspects bot pull requests, syncs project boards, and records nits.
+Matches ticket edit targets against locked or settled files, groups bundle candidates, and checks main-branch history.
 
 - Starts at: `edit_intent_text`
+- Tests: `tests/python/test_coord_cli.py`
+
+### Pull Request Enrichment and Review Parsing
+
+Fetches open issues and pull requests, parses reviewer verdicts, inspects bot pull requests, syncs project boards, and records nits.
+
+- Starts at: `_rest_issue_has_open_blockers`
 - Commands: `prs`, `assess-bot-pr`, `sync-board`, `set-status`, `resolve-thread`, `append-nits`
 - Tests: `tests/python/test_adversarial_verdict.py`, `tests/python/test_coord_cli.py`
 
@@ -34,7 +41,14 @@ Creates and prunes Git worktrees, runs queued local checks, verifies push receip
 
 - Starts at: `cmd_worktrees`
 - Commands: `worktrees`, `verify-gate`, `check-push-receipt`, `audit-ci-parity`
-- Tests: `tests/python/test_worktree_prune.py`, `tests/python/test_gate_timeout.py`, `tests/python/test_githooks.py`
+- Tests: `tests/python/test_worktree_prune.py`, `tests/python/test_gate_timeout.py`, `tests/python/test_coord_cli.py`
+
+### Transition Reason Validation
+
+Validates change-request reasons, review round numbers, and appends locked records to `transitions.jsonl`.
+
+- Starts at: `names_a_finding`
+- Tests: `tests/python/test_transition_reasons.py`
 
 ### Ready Check and GitHub Watch
 
@@ -143,17 +157,17 @@ Classifies script-checkable findings, infers area slugs, and checks `review-pitf
 
 ### Step Times, Review Facts, and Scorecard Aggregation
 
-Computes stage timings, review pass rates, and the full Scorecard summary from recorded history.
+Computes stage timings, review pass rates, pitfalls promotion checks, and the full Scorecard summary from recorded history.
 
 - Starts at: `medianP90`
-- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`
+- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`
 
 ### Board State Assembly and Validation
 
 Builds and caches the full board snapshot, validates state invariants, and merges `board_ledger.jsonl` records.
 
-- Starts at: `pitfallSectionHeading`
-- Tests: `tests/node/board_states.test.mjs`, `tests/test_board_sidecar.mjs`
+- Starts at: `getLedgerStore`
+- Tests: `tests/test_board_sidecar.mjs`
 
 ### Scorecard Command Output and HTTP Sidecar Server
 

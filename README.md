@@ -15,7 +15,7 @@ Swarm Coordinator fits teams and solo builders who want several agents working o
 * **A Git repository with checks that mean something.** Agents work in separate checkouts and rely on tests and linters to catch mistakes before review.
 * **Quota for three or more agents at the same time.** One ticket uses a developer, a test reviewer and a code reviewer. A reviewer from another model family is used only when you have quota on two model families.
 
-It is a poor fit if you use another agent host, because the board and plugin hooks are built for Antigravity. It is also a poor fit if you work one ticket at a time, where one chat session is simpler and uses far fewer tokens.
+It is a poor fit if you use another agent host, because the skill and the board run inside Antigravity. It is also a poor fit if you work one ticket at a time, where one chat session is simpler and uses far fewer tokens.
 
 To try it safely, open the board and turn on demo mode first. When you try it on a real repo, start with two tickets and `"dry_run": true`.
 
@@ -132,7 +132,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 | Delivery Mode | What Happens on Disk (Gates 1-4) | How Work Lands (Gates 5-6) |
 | :--- | :--- | :--- |
-| `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and local staging one change deep when waiting on another pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges independent changes before overlapping ones. |
+| `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and waiting on a local branch when building on an unmerged pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges independent changes before overlapping ones. |
 | `"local_branch"` | Separate worktrees, failing tests before the fix, file-overlap checks across worktrees, queued local checks and review on a ticket branch. | Makes no GitHub calls. Merges tested ticket branches into `base_branch` on disk, or leaves them ready to inspect when `auto_merge: false` or `dry_run: true`. |
 
 ### Good to Know Before You Start
@@ -238,7 +238,7 @@ An open issue without that label is listed as `not_ready` and is never dispatche
 
 The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.5 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
 
-With the default settings, a clean pull request merges on its own when no human reviewer is named. To stop automatic merges while you try things out, set `"dry_run": true` in `coordinator.local.json`, or set `"auto_merge": false` so clean pull requests wait for you to merge them.
+With the default settings, a clean pull request on a repo that requires no reviews merges on its own. To stop automatic merges while you try things out, set `"dry_run": true` in `coordinator.local.json`, or set `"auto_merge": false` so clean pull requests wait for you to merge them.
 
 ### Using It
 

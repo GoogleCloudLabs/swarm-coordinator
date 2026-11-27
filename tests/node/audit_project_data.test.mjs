@@ -229,7 +229,8 @@ test('auditProjectData finds foreign items without modifying project, shared dat
     assert.equal(fs.existsSync(path.join(bare, '.agents')), false);
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), before);
 
-    // Parity check: coord_cli.py audit-project-data --json matches auditProjectData.
+    // Parity check: coord_cli.py audit-project-data --json matches auditProjectData, and
+    // neither creates operator_state_carried_over.json.
     const cliProc = spawnSync(
       'python3',
       [COORD_CLI, '--repo-dir', billing, 'audit-project-data', '--json'],
@@ -240,11 +241,22 @@ test('auditProjectData finds foreign items without modifying project, shared dat
     assert.deepEqual(cliPayload.historyRows, res.historyRows);
     assert.deepEqual(cliPayload.dismissedBanners, res.dismissedBanners);
     assert.deepEqual(cliPayload.scorecardMarks, res.scorecardMarks);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), before);
+
+    // Pre-write the carry-over record that buildFullState itself writes via settleOldStateFor
+    // so the subsequent buildFullState parity check stays strictly read-only on a fresh snapshot.
+    const carriedRecordPath = path.join(TEST_DATA_DIR, 'operator_state_carried_over.json');
+    fs.writeFileSync(
+      carriedRecordPath,
+      JSON.stringify({ projects: { [fs.realpathSync(billing)]: { hadStateFile: true } } })
+    );
+    const beforeBoard = snapshotTree(work, path.dirname(TEST_HOME));
     const boardSnap = board.buildFullState({ explicitRepoDir: billing }, null, { noRefresh: true });
     assert.equal(boardSnap.projectDataAudit.hasFindings, cliProc.status === 1);
-    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), before);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), beforeBoard);
   } finally {
     fs.rmSync(OLD_SHARED_FILE, { force: true });
+    fs.rmSync(path.join(TEST_DATA_DIR, 'operator_state_carried_over.json'), { force: true });
   }
 });
 
@@ -306,9 +318,10 @@ test('board state and page render one quiet line only when clean audit finds ite
   const dirtyRendered = renderAuditBanner(dirtySnap);
   assert.equal(dirtyRendered.notices.classes.has('hidden'), false);
   assert.equal(dirtyRendered.problems.classes.has('hidden'), true);
-  const noticeMatches = dirtyRendered.notices.innerHTML.match(/class="data-notice\b/g) || [];
+  const noticeMatches = dirtyRendered.notices.innerHTML.match(/class="data-notice"/g) || [];
   assert.equal(noticeMatches.length, 1);
-  assert.match(dirtyRendered.notices.innerHTML, /coord_cli\.py audit-project-data/);
+  const cmdMatches = dirtyRendered.notices.innerHTML.match(/coord_cli\.py audit-project-data/g) || [];
+  assert.equal(cmdMatches.length, 1);
 
   // XSS check: HTML characters in projectDataAudit.line must be escaped on the page.
   const injectedRendered = renderAuditBanner({

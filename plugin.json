@@ -2,7 +2,7 @@
   "name": "swarm-coordinator",
   "displayName": "Swarm Coordinator",
   "version": "0.5.5",
-  "description": "Portable 6-Gate multi-agent backlog coordinator, cross-family review pipeline, and live continuous-improvement scorecard sidecar.",
+  "description": "Run multiple coding agents on one Git repository with separate checkouts, independent reviews, and a live board with a Scorecard.",
   "category": "Multi-Agent Collaboration",
   "license": "Apache-2.0",
   "logo": "assets/logo.svg",

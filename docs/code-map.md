@@ -1,0 +1,177 @@
+# Code Map
+
+Where things live inside the two largest source files, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
+
+## `skills/coordinator/scripts/coord_cli.py`
+
+### Repository Discovery, Settings, and Project Setup
+
+Finds the Git repository and remote host, reads settings files, and scaffolds `.agents/coordinator/`.
+
+- Starts at: `discover_worktree_root`
+- Commands: `init`, `info`
+- Tests: `tests/python/test_repo_location.py`, `tests/python/test_coord_cli.py`
+
+### Backlog and Ticket Adapters
+
+Reads open tickets from GitHub Issues, local Markdown files, or a custom command, and updates ticket state.
+
+- Starts at: `parse_markdown_ticket_file`
+- Commands: `backlog`, `ticket`
+- Tests: `tests/python/test_ready_labels.py`, `tests/python/test_coord_cli.py`
+
+### Plan File Locks and Bundles
+
+Matches ticket edit targets against locked or settled files, groups bundle candidates, and checks main-branch history.
+
+- Starts at: `edit_intent_text`
+- Tests: `tests/python/test_coord_cli.py`
+
+### Pull Request Enrichment and Review Parsing
+
+Fetches open issues and pull requests, parses reviewer verdicts, inspects bot pull requests, syncs project boards, and records nits.
+
+- Starts at: `_rest_issue_has_open_blockers`
+- Commands: `prs`, `assess-bot-pr`, `sync-board`, `set-status`, `resolve-thread`, `append-nits`
+- Tests: `tests/python/test_adversarial_verdict.py`, `tests/python/test_coord_cli.py`
+
+### Worktrees and Local Check Gates
+
+Creates and prunes Git worktrees, runs queued local checks, verifies push receipts, and compares CI workflows.
+
+- Starts at: `cmd_worktrees`
+- Commands: `worktrees`, `verify-gate`, `check-push-receipt`, `audit-ci-parity`
+- Tests: `tests/python/test_worktree_prune.py`, `tests/python/test_gate_timeout.py`, `tests/python/test_coord_cli.py`
+
+### Transition Reason Validation
+
+Validates change-request reasons, review round numbers, and appends locked records to `transitions.jsonl`.
+
+- Starts at: `names_a_finding`
+- Tests: `tests/python/test_transition_reasons.py`
+
+### Ready Check and GitHub Watch
+
+Checks whether a draft pull request meets every Ready rule, promotes it to Ready, and polls GitHub over REST.
+
+- Starts at: `promote_ready_blockers`
+- Commands: `promote-ready`, `watch`
+- Tests: `tests/python/test_ready_check.py`, `tests/python/test_coord_cli.py`
+
+### Local Board and Gate Transitions
+
+Appends validated gate events to `transitions.jsonl` and posts or reads messages on `board.jsonl`.
+
+- Starts at: `cmd_transition`
+- Commands: `transition`, `board`
+- Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_coord_cli.py`
+
+### Human Escapes and CI Failure Tracking
+
+Records, reclassifies, and resolves post-review human escapes and failing pull request checks.
+
+- Starts at: `cmd_record_escape`
+- Commands: `record-escape`, `escapes`, `record-ci-failure`, `ci-failures`
+- Tests: `tests/python/test_human_escapes.py`, `tests/python/test_coord_cli.py`
+
+### Scorecard, Area Labels, and Lessons File
+
+Tracks operator actions from the Scorecard, proposes area labels, prints the Scorecard, and audits `review-pitfalls.md`.
+
+- Starts at: `cmd_operator_action`
+- Commands: `operator-action`, `label-areas`, `scorecard`, `pitfalls`
+- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`
+
+### Model Quota Routing and Reviewer Spawning
+
+Reads live model quota pools, picks a reviewer from another model family, tracks workers, and starts reviewer sessions.
+
+- Starts at: `classify_quota_window_kind`
+- Commands: `models`, `register-worker`, `spawn-reviewer`
+- Tests: `tests/python/test_coord_cli.py`
+
+### Version Info and Argument Parser
+
+Reads the plugin version and commit id, builds the subcommand parser, and runs the chosen command.
+
+- Starts at: `plugin_version_info`
+- Tests: `tests/python/test_plugin_version.py`, `tests/python/test_code_map.py`
+
+## `sidecars/board/main.mjs`
+
+### Plugin Version and Update Check
+
+Reads the plugin version from `plugin.json` and detects when plugin files change on disk.
+
+- Starts at: `readPluginVersion`
+- Tests: `tests/node/plugin_version.test.mjs`
+
+### Runtime Paths, Data Warnings, and Operator State
+
+Finds runtime files, reads JSON lines safely, surfaces file warnings, and loads or saves operator actions.
+
+- Starts at: `findAppDataDirs`
+- Tests: `tests/node/data_notices.test.mjs`, `tests/node/old_state_import.test.mjs`
+
+### Model Families and Quota Pools
+
+Maps model names to families, groups five-hour and weekly quota windows, and computes cross-family reserve headroom.
+
+- Starts at: `classifyModelFamily`
+- Tests: `tests/node/model_families.test.mjs`
+
+### Git Repository Discovery and Cached Transcript Readers
+
+Discovers the Git repository and config, parses remote URLs, and summarizes worker transcript steps.
+
+- Starts at: `parseGitRemoteUrl`
+- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`
+
+### Swarm Discovery and Active Selection
+
+Lists active and archived swarms, drops shadowed local boards, and selects the swarm for the active project.
+
+- Starts at: `classifySwarmLiveness`
+- Tests: `tests/node/project_isolation.test.mjs`
+
+### Background Pollers and GitHub REST Cache
+
+Caches GitHub issues and merged pull requests on disk and builds REST requests for background polling.
+
+- Starts at: `isRealTicketTitle`
+- Tests: `tests/node/board.test.mjs`
+
+### Ticket Gate Inference and Up Next Queue
+
+Infers each ticket's gate, sub-phases, bounce state, and review queue from board signals, worktrees, and receipts.
+
+- Starts at: `parseWorkerNameIssues`
+- Tests: `tests/node/board.test.mjs`, `tests/node/ready_labels.test.mjs`
+
+### Scorecard Insights and Pitfalls Budget
+
+Classifies script-checkable findings, infers area slugs, and checks `review-pitfalls.md` against its size budget.
+
+- Starts at: `scriptCheckableKind`
+- Tests: `tests/node/pattern_cards.test.mjs`, `tests/node/board_history.test.mjs`
+
+### Step Times, Review Facts, and Scorecard Aggregation
+
+Computes stage timings, review pass rates, pitfalls promotion checks, and the full Scorecard summary from recorded history.
+
+- Starts at: `medianP90`
+- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`
+
+### Board State Assembly and Validation
+
+Builds and caches the full board snapshot, validates state invariants, and merges `board_ledger.jsonl` records.
+
+- Starts at: `getLedgerStore`
+- Tests: `tests/test_board_sidecar.mjs`
+
+### Scorecard Command Output and HTTP Sidecar Server
+
+Runs the `scorecard` command-line output, serves the board HTML and JSON routes, and runs operator actions.
+
+- Starts at: `summarizeScorecard`
+- Tests: `tests/node/operator_commands.test.mjs`, `tests/test_board_sidecar.mjs`

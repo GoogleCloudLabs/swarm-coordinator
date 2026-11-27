@@ -377,7 +377,7 @@ For each pull request at Gate 5, `prs` works out four things.
 
 **Is a trial merge needed?** `needs_trial_merge_gate` is false when the head already contains the main branch, or when the pull request touches no file changed on the main branch since it split off.
 
-**In what order?** Ready pull requests are merged in one pass. Unrelated ones go first. Ones that touch shared files go second. Ones that overlap another open pull request go last. Each merge is pinned to the head commit that was checked.
+**In what order?** Ready pull requests are merged in one pass using leaf-first `gh pr merge --squash`. Unrelated ones go first. Ones that touch shared files go second. Ones that overlap another open pull request go last. Each merge is pinned to the head commit that was checked. Depth-1 stacked branches stage at `LOCAL_PRE_PR_READY` until the parent pull request merges.
 
 ### 5.9 Ticket sources and Git hosts
 
@@ -385,9 +385,9 @@ Where tickets come from (`backlog_source`) and how work is delivered (`delivery_
 
 | Dimension | `github` + `github_pr` | `local` Markdown + `local_branch` (or `github_pr`) | `command` (Jira / Linear / GitLab CLI) + `github_pr` or `local_branch` |
 | :--- | :--- | :--- | :--- |
-| Ticket Ingestion | GraphQL Issues + optional Projects V2 (`board_warning` fallback if `read:project` missing). | Offline `.agents/coordinator/tickets/*.md` (`# NN: Title`, YAML or `**Status:**`). | Runs `backlog_command` (30s timeout) expecting JSON list or `{"tickets": [...]}`. |
+| Ticket Ingestion | GraphQL Issues + optional Projects V2 (`board_warning` fallback if `read:project` missing). | Offline `.agents/coordinator/tickets/*.md` created with `init --local-tickets` (`# NN: Title`, YAML or `**Status:**`). | Runs `backlog_command` (30s timeout) expecting JSON list `[{"number", "title", "body", "state", "labels", "blocked_by", "url"}]` or `{"tickets": [...]}`. |
 | Ticket ID Contract | Native GitHub Issue integer `#<N>`. | Integer prefix in `# NN:` heading, `id:` frontmatter, or `NN-slug.md` filename. | `_coerce_ticket_int` extracts trailing digits (`PROJ-142` -> `142`, saving `external_id: "PROJ-142"`). UUID-only trackers must emit an integer `number` field; multi-project setups must avoid colliding numeric suffixes. |
-| Status Write-Back | Full (`gh issue close/reopen` + Projects V2 `cmd_set_status`). | Full atomic file update (`set_local_ticket_state` rewrites `**Status:**` or frontmatter `status:`). | **Read-only.** `ticket --set-state` exits non-zero; external ticket closure requires webhooks or external CLI hooks. |
+| Status Write-Back | Full (`ticket --set-state`, `gh issue close/reopen`, Projects V2 `sync-board` / `cmd_set_status`, and `append-nits` to collector issues). | Full atomic file update (`ticket <N> --set-state open\|in-progress\|done` via `set_local_ticket_state` rewrites `**Status:**` or frontmatter `status:`). | **Read-only.** `ticket --set-state` exits non-zero; external ticket closure requires webhooks or external CLI hooks. |
 | File-Lock Source | Open GitHub PR diffs split into `active_edit_files` vs `settled_review_files`. | Active local `git worktree` diffs (`collect_local_worktree_locks`) in `local_branch` mode, or open GitHub PRs in `github_pr` mode. | Open GitHub PRs in `github_pr` mode (branches/PRs must include `#<N>`), or local `git worktree` diffs in `local_branch` mode. |
 | Remote PR & CI Polling | Full (`coord_cli.py prs`, `ci_failures.jsonl`, bot settle, `human_escapes.jsonl`, `gh pr merge`). | Local-only in `local_branch` mode (no remote CI/MR API); full in `github_pr` mode. | Full when paired with GitHub (`github_pr`); local Gates 1-4 only (`local_branch`) when paired with GitLab, Bitbucket, Gitea, or Gerrit. |
 | VCS Requirement | Standard Git repository with `git worktree` support (non-Git VCS is unsupported). | Standard Git repository with `git worktree` support. | Standard Git repository with `git worktree` support. |

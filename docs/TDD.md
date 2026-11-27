@@ -145,7 +145,7 @@ Tickets and delivery:
 | `tickets_dir` | `".agents/coordinator/tickets"` | The folder of Markdown tickets. A path from the repository root, a full path, or one that starts with `~`. |
 | `backlog_command` | `null` | A command that prints tickets from another tracker as JSON. Each ticket has `number`, `title`, `state`, `url`, `labels` and `blocked_by`. |
 | `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. |
-| `base_branch` | `"main"` | The branch work is merged into. `init` finds it. |
+| `base_branch` | `"main"` | The branch work is merged into. `init` finds it. When unset or empty, `"main"` is used. |
 | `ready_labels` | `[]` | Labels a GitHub issue must carry to be dispatched. Letter case does not matter. An open issue with none of them is listed as `not_ready`. This test comes after the epic, human-only, teammate and open pull request tests, and ahead of the blocked test. Empty turns it off. Local and command sources ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host says the repository is private. It never changes a project that already has a settings file. If the setting is empty and the repository is public, or the code host gives no answer in 10 seconds, `backlog` and `init` print a warning. |
 | `human_only_labels` | `["ready-for-human", "human-only"]` | An issue with one of these labels is held for a person. |
 | `epic_labels` | `["epic", "nit-collector"]` | An issue with one of these labels is a tracker, not work to dispatch. |
@@ -294,7 +294,7 @@ It also refuses when:
 - a bot left findings in a review summary;
 - there is a merge conflict;
 - a person asked for changes and there is no later commit or reply;
-- the base branch is not the project's `base_branch`;
+- the base branch is not the project's `base_branch` (`BASE_NOT_MAIN`), or could not be read (`BASE_BRANCH_UNKNOWN`);
 - the limit on fix rounds is reached;
 - the code host has not yet worked out whether the pull request can be merged;
 - the pull request data could not be read in full.

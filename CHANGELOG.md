@@ -2,6 +2,16 @@
 
 Newest release first. This file starts at 0.5.5.
 
+## Unreleased
+
+### Changed
+
+- `human_only_labels` and `epic_labels` now match label names regardless of letter case and ignore leading or trailing spaces, matching `ready_labels`. Issues keep their original label spelling in the output. If your project relied on letter case to tell two labels apart, rename one of those labels or remove it from `human_only_labels` or `epic_labels` in `coordinator.json`.
+
+### Fixed
+
+- The Ready check (`promote-ready`, `transition --event TAKEOVER`, and `board --post --event TAKEOVER`) no longer assumes `base_branch` when a pull request has no base branch on record. It reads the base branch from the code host first, and refuses with `BASE_BRANCH_UNKNOWN` when it still cannot be read.
+
 ## 0.5.5
 
 Two changes. A project can take only the issues a maintainer has marked ready. The notices on the board are lighter. You can close them now.

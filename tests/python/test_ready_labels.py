@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -666,6 +667,202 @@ class DefaultsAndTextTests(unittest.TestCase):
         for part in ("skip", "how many", "never add", "label"):
             self.assertIn(part, line)
         self.assertLess(len(text.encode("utf-8")), 24_000)
+
+
+class HumanAndEpicLabelCaseTests(unittest.TestCase):
+    """human_only_labels and epic_labels ignore letter case and surrounding spaces."""
+
+    def setUp(self) -> None:
+        self.cli = load_cli()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.root = self.tmp / "repo"
+
+    def _run_backlog(self, config: dict[str, Any], issues: list[dict[str, Any]]) -> dict[str, Any]:
+        if not self.root.exists():
+            make_project(self.root, config)
+        else:
+            cfg = self.root / ".agents" / "coordinator" / "coordinator.json"
+            cfg.write_text(json.dumps(config), encoding="utf-8")
+        res = run_cli(
+            self.cli,
+            ["--repo-dir", str(self.root), "backlog", "--no-cache", "--json"],
+            issues=issues,
+        )
+        self.assertEqual(res.rc, 0, res.err)
+        return res.json
+
+    def test_default_settings_match_human_only_and_epic_labels_ignoring_case(self) -> None:
+        issues = [
+            node(21, "Human step", labels=("Ready-For-Human",)),
+            node(22, "Epic tracker", labels=("EPIC",)),
+            node(23, "Manual task", labels=("Human-Only",)),
+            node(24, "Nits bucket", labels=("Nit-Collector",)),
+        ]
+        out = self._run_backlog(BASE_CONFIG, issues)
+        self.assertEqual(
+            groups(out),
+            {"human_only": [21, 23], "epics_and_trackers": [22, 24]},
+        )
+        self.assertEqual(
+            [r["labels"] for r in out["human_only"]],
+            [["Ready-For-Human"], ["Human-Only"]],
+        )
+        self.assertEqual(
+            [r["labels"] for r in out["epics_and_trackers"]], [["EPIC"], ["Nit-Collector"]]
+        )
+
+    def test_mixed_case_and_trimmed_settings_match_lowercase_and_uppercase_labels(self) -> None:
+        config = {
+            **BASE_CONFIG,
+            "human_only_labels": [" Human-Only "],
+            "epic_labels": [" Epic-Tracker "],
+        }
+        issues = [
+            node(21, "Human work", labels=("human-only",)),
+            node(22, "Tracker one", labels=("epic-tracker",)),
+            node(23, "Tracker two", labels=("EPIC-TRACKER",)),
+            node(24, "Normal work", labels=("bug",)),
+        ]
+        out = self._run_backlog(config, issues)
+        self.assertEqual(
+            groups(out),
+            {"human_only": [21], "epics_and_trackers": [22, 23], "dispatchable_ready": [24]},
+        )
+        self.assertEqual(out["human_only"][0]["labels"], ["human-only"])
+        self.assertEqual(
+            [r["labels"] for r in out["epics_and_trackers"]], [["epic-tracker"], ["EPIC-TRACKER"]]
+        )
+
+    def test_mixed_case_human_only_plus_ready_label_stays_in_human_only(self) -> None:
+        config = {**BASE_CONFIG, "ready_labels": [READY]}
+        issues = [
+            node(21, "Manual", labels=("Ready-For-Human", READY)),
+            node(22, "Agent", labels=(READY,)),
+        ]
+        out = self._run_backlog(config, issues)
+        self.assertEqual(groups(out), {"human_only": [21], "dispatchable_ready": [22]})
+        self.assertEqual(out["human_only"][0]["labels"], ["Ready-For-Human", READY])
+
+    def test_exact_case_labels_still_land_in_existing_groups(self) -> None:
+        config = {**BASE_CONFIG, "ready_labels": [READY]}
+        issues = [
+            node(21, "Human", labels=("ready-for-human", READY)),
+            node(22, "Human two", labels=("human-only", READY)),
+            node(23, "Epic", labels=("epic",)),
+            node(24, "Nits", labels=("nit-collector",)),
+            node(25, "Ready", labels=(READY,)),
+        ]
+        out = self._run_backlog(config, issues)
+        self.assertEqual(
+            groups(out),
+            {
+                "human_only": [21, 22],
+                "epics_and_trackers": [23, 24],
+                "dispatchable_ready": [25],
+            },
+        )
+
+    def test_local_tickets_and_command_source_match_human_and_epic_labels(self) -> None:
+        # Local Markdown ticket files.
+        local_root = self.tmp / "local_repo"
+        make_project(
+            local_root,
+            {
+                "backlog_source": "local",
+                "human_only_labels": ["ready-for-human", " Human-Only "],
+                "epic_labels": ["epic", " Tracker "],
+            },
+        )
+        tickets_dir = local_root / ".agents" / "coordinator" / "tickets"
+        tickets_dir.mkdir()
+        (tickets_dir / "101-manual.md").write_text(
+            "---\nnumber: 101\ntitle: Manual\nstatus: open\n"
+            "labels: [Ready-For-Human]\n---\nBody.\n",
+            encoding="utf-8",
+        )
+        (tickets_dir / "102-epic.md").write_text(
+            "---\nnumber: 102\ntitle: Epic\nstatus: open\nlabels: [EPIC]\n---\nBody.\n",
+            encoding="utf-8",
+        )
+        (tickets_dir / "103-human-only.md").write_text(
+            "---\nnumber: 103\ntitle: Human Only\nstatus: open\nlabels: [human-only]\n---\nBody.\n",
+            encoding="utf-8",
+        )
+        (tickets_dir / "104-agent.md").write_text(
+            "---\nnumber: 104\ntitle: Agent\nstatus: open\nlabels: [bug]\n---\nBody.\n",
+            encoding="utf-8",
+        )
+        local_res = run_cli(self.cli, ["--repo-dir", str(local_root), "backlog", "--json"])
+        self.assertEqual(local_res.rc, 0, local_res.err)
+        self.assertEqual(
+            groups(local_res.json),
+            {
+                "human_only": [101, 103],
+                "epics_and_trackers": [102],
+                "dispatchable_ready": [104],
+            },
+        )
+        self.assertEqual(
+            [r["labels"] for r in local_res.json["human_only"]],
+            [["Ready-For-Human"], ["human-only"]],
+        )
+        self.assertEqual(local_res.json["epics_and_trackers"][0]["labels"], ["EPIC"])
+
+        # Command backlog source.
+        cmd_root = self.tmp / "cmd_repo"
+        script = self.tmp / "export.py"
+        tickets = [
+            {"number": 201, "title": "Manual", "status": "open", "labels": ["Ready-For-Human"]},
+            {"number": 202, "title": "Epic", "status": "open", "labels": ["EPIC"]},
+            {"number": 203, "title": "Human Only", "status": "open", "labels": ["human-only"]},
+            {"number": 204, "title": "Agent", "status": "open", "labels": ["bug"]},
+        ]
+        script.write_text(f"print({json.dumps(json.dumps(tickets))})\n", encoding="utf-8")
+        make_project(
+            cmd_root,
+            {
+                "backlog_source": "command",
+                "backlog_command": [sys.executable, str(script)],
+                "human_only_labels": ["ready-for-human", " Human-Only "],
+                "epic_labels": ["epic"],
+            },
+        )
+        cmd_res = run_cli(self.cli, ["--repo-dir", str(cmd_root), "backlog", "--json"])
+        self.assertEqual(cmd_res.rc, 0, cmd_res.err)
+        self.assertEqual(
+            groups(cmd_res.json),
+            {
+                "human_only": [201, 203],
+                "epics_and_trackers": [202],
+                "dispatchable_ready": [204],
+            },
+        )
+        self.assertEqual(
+            [r["labels"] for r in cmd_res.json["human_only"]],
+            [["Ready-For-Human"], ["human-only"]],
+        )
+        self.assertEqual(cmd_res.json["epics_and_trackers"][0]["labels"], ["EPIC"])
+
+    def test_changelog_mentions_case_insensitive_matching_and_what_to_change(self) -> None:
+        text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^## [^\n]+\n.*?(?=^## |\Z)", text)
+        self.assertIsNotNone(match, "CHANGELOG.md must have a release/unreleased section")
+        newest = match.group(0)
+        paragraphs = [p.strip() for p in re.split(r"(?m)\n\s*\n|^-\s+", newest) if p.strip()]
+        self.assertTrue(
+            any(
+                "human_only_labels" in p and "epic_labels" in p and re.search(r"(?i)\bcase\b", p)
+                for p in paragraphs
+            ),
+            "newest CHANGELOG section must cover human_only_labels, epic_labels, and case",
+        )
+        self.assertRegex(
+            newest,
+            r"(?i)\b(rename|remove|relabel|change|upgrade)\b",
+            "newest CHANGELOG section must tell projects what to change",
+        )
 
 
 if __name__ == "__main__":

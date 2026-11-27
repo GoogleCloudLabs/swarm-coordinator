@@ -84,7 +84,7 @@ class ScorecardForcedReadyCliTests(unittest.TestCase):
         runtime = repo / ".agents" / "coordinator" / "runtime"
         runtime.mkdir(parents=True, exist_ok=True)
         (runtime / "escape_sweep.json").write_text(
-            json.dumps({"ts": "2026-11-05T15:00:00Z", "swept": True}) + "\n",
+            json.dumps({"swept_at": "2026-11-05T15:00:00Z", "repo_slug": SLUG}) + "\n",
             encoding="utf-8",
         )
         (Path(tmp) / "home").mkdir(exist_ok=True)

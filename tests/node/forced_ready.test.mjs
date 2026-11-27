@@ -83,16 +83,22 @@ function escapeRow(pr, classification = 'escape', extra = {}) {
 function makeTempProject(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-forced-ready-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const gitDir = path.join(dir, '.git');
   const cfgDir = path.join(dir, '.agents', 'coordinator');
   const runtimeDir = path.join(cfgDir, 'runtime');
+  fs.mkdirSync(gitDir, { recursive: true });
   fs.mkdirSync(runtimeDir, { recursive: true });
   fs.writeFileSync(
+    path.join(gitDir, 'config'),
+    `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/${SLUG}.git\n`
+  );
+  fs.writeFileSync(
     path.join(cfgDir, 'coordinator.json'),
-    JSON.stringify({ repo_slug: SLUG, base_branch: 'main' })
+    JSON.stringify({ base_branch: 'main' })
   );
   fs.writeFileSync(
     path.join(runtimeDir, 'escape_sweep.json'),
-    JSON.stringify({ ts: '2026-11-05T15:00:00Z', swept: true })
+    JSON.stringify({ swept_at: '2026-11-05T15:00:00Z', repo_slug: SLUG })
   );
   return { dir, runtimeDir };
 }

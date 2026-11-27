@@ -10626,6 +10626,69 @@ export function computeScorecard(
     .filter(Boolean)
     .join(' ');
 
+  // Ready checks (TAKEOVER transitions in the chosen window): forced vs checked.
+  // Old records without `forced` (or with any non-boolean value) count as checked.
+  // A pull request marked Ready more than once counts as forced if any TAKEOVER was forced.
+  const minReadyRatePrs =
+    Number(effectCheckMinPrs) > 0 ? Number(effectCheckMinPrs) : EFFECT_CHECK_MIN_MERGED_PRS;
+  const forcedReadyPrKeys = new Set();
+  const checkedReadyPrKeys = new Set();
+  const forcedReadyEventsRaw = [];
+  for (let idx = 0; idx < transitionList.length; idx += 1) {
+    const tr = transitionList[idx];
+    if (String(tr.event).trim().toUpperCase() !== 'TAKEOVER') continue;
+    const issue = Number(tr.issue);
+    const pr = Number(tr.pr);
+    if (!(issue > 0) && !(pr > 0)) continue;
+    if (windowIssues && !windowIssues.has(issue) && !(pr > 0 && windowPrs.has(pr))) continue;
+    const unit = pr > 0 ? `pr:${pr}` : `issue:${issue}`;
+    if (tr.forced === true) {
+      forcedReadyPrKeys.add(unit);
+      forcedReadyEventsRaw.push({
+        pr: pr > 0 ? pr : 0,
+        issue: issue > 0 ? issue : 0,
+        ts: String(tr.ts || ''),
+        reason: String(tr.reason || ''),
+        agent: String(tr.agent || ''),
+        headOid: String(tr.head_oid || ''),
+        seq: Number(tr.seq || 0),
+        _ms: parseBoardTimeMs(tr.ts || '') || 0,
+        _idx: idx,
+      });
+    } else {
+      checkedReadyPrKeys.add(unit);
+    }
+  }
+  for (const unit of forcedReadyPrKeys) checkedReadyPrKeys.delete(unit);
+  forcedReadyEventsRaw.sort((a, b) => b._ms - a._ms || b.seq - a.seq || b._idx - a._idx);
+  const forcedReadyEvents = forcedReadyEventsRaw.map(({ _ms, _idx, ...ev }) => ev);
+  const summarizeReadyEscapes = (unitSet) => {
+    let mergedCount = 0;
+    let escapeHits = 0;
+    for (const unit of unitSet) {
+      if (!mergedPrKeys.has(unit)) continue;
+      mergedCount += 1;
+      if (escapedMergedKeys.has(unit)) escapeHits += 1;
+    }
+    return {
+      escapes: escapeHits,
+      mergedPrs: mergedCount,
+      ratePct:
+        escapeRateUnknown || mergedCount < minReadyRatePrs
+          ? null
+          : Math.round((100 * escapeHits) / mergedCount),
+    };
+  };
+  const forcedReady = {
+    forcedPrs: forcedReadyPrKeys.size,
+    checkedPrs: checkedReadyPrKeys.size,
+    readyPrs: forcedReadyPrKeys.size + checkedReadyPrKeys.size,
+    forcedEvents: forcedReadyEvents.length,
+    minMergedPrs: minReadyRatePrs,
+    forcedEscapes: summarizeReadyEscapes(forcedReadyPrKeys),
+    checkedEscapes: summarizeReadyEscapes(checkedReadyPrKeys),
+  };
+
   // Per-ticket totals, for merged tickets only. A ticket counts as merged when its
   // history row says so or when its records hold a MERGED event.
   const mergedRowIssues = new Set(
@@ -11592,6 +11655,7 @@ export function computeScorecard(
       bounceRatePct,
       humanEscapeRatePct,
       humanEscapes: humanEscapeCounts,
+      forcedReady,
       gate2CleanPct: reviewHeadline.gate2Clean.pct,
       workingMinutes,
       pausedOrOfflineMinutes,
@@ -11612,6 +11676,7 @@ export function computeScorecard(
     pitfallCandidates: sortedCandidates,
     humanEscapes: sortedEscapes,
     humanEscapeNote,
+    forcedReadyEvents,
     ciFailures: sortedCi,
     latencySummary,
     latencyBottlenecks: sortedBottlenecks,
@@ -14072,6 +14137,7 @@ const SCORECARD_SUMMARY_LIST_LIMITS = {
   latencyResolved: 5,
   singlePrBlips: 5,
   humanEscapes: 3,
+  forcedReadyEvents: 20,
   ciFailures: 3,
   scopedGateBlindSpots: 5,
   byArea: 10,

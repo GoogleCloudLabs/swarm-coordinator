@@ -82,6 +82,7 @@ const ui = {
     ciFailures: false,
     humanEscapes: false,
     pitfalls: false,
+    forcedReady: false,
   },
   showAllMerged: false,
   demoCrossFamily: true,
@@ -3856,6 +3857,107 @@ function renderScorecard() {
     `
     : '';
 
+  const forcedReady = k.forcedReady || {};
+  const forcedReadyEvents = Array.isArray(sc.forcedReadyEvents) ? sc.forcedReadyEvents : [];
+  const forcedPrs = Number(forcedReady.forcedPrs || 0);
+  const readyPrs = Number(forcedReady.readyPrs || 0);
+  const forcedEventsCount = Number(forcedReady.forcedEvents ?? forcedReadyEvents.length);
+  const minForcedMerged = Number(forcedReady.minMergedPrs || 5);
+  const forcedEsc = forcedReady.forcedEscapes || { escapes: 0, mergedPrs: 0, ratePct: null };
+  const checkedEsc = forcedReady.checkedEscapes || { escapes: 0, mergedPrs: 0, ratePct: null };
+  const readyGroupText = (label, grp) => {
+    const eCount = Number(grp?.escapes || 0);
+    const mCount = Number(grp?.mergedPrs || 0);
+    if (typeof grp?.ratePct === 'number') {
+      return `${label} ${grp.ratePct}% (${eCount} of ${mCount})`;
+    }
+    if (!escapeRateKnown) {
+      return `${label} — (${eCount} of ${mCount})`;
+    }
+    return `${label} — (${eCount} of ${mCount}; too few for rate)`;
+  };
+  const forcedExpanded = Boolean(ui.scorePanelsExpanded?.forcedReady);
+  const forcedReadyHtml = `
+    <section id="score-panel-forcedReady" class="score-panel ${forcedExpanded ? '' : 'is-collapsed'}">
+      <div class="review-queue-head">
+        <button
+          type="button"
+          class="up-next-toggle-btn"
+          data-toggle-score-panel="forcedReady"
+          aria-expanded="${String(forcedExpanded)}"
+          ${tipAttr(
+            'Forced Ready Checks (Click to Expand / Collapse)',
+            `Pull requests marked Ready with --force in this window (skipping the Ready check), with their time and reason. Escape rates are shown once a group reaches ${minForcedMerged} merged PRs.`
+          )}
+        >
+          <span class="mono">${forcedExpanded ? '▾' : '▸'}</span>
+          <strong>⚠ Forced Ready Checks (${
+            forcedReadyEvents.length
+              ? `${forcedPrs} of ${readyPrs} PRs · ${forcedReadyEvents.length} event${
+                  forcedReadyEvents.length === 1 ? '' : 's'
+                }`
+              : 'none'
+          })</strong>
+        </button>
+        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+          <span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">${
+            forcedReadyEvents.length
+              ? `${forcedEventsCount} forced TAKEOVER event(s) in this window`
+              : `0 of ${readyPrs} PRs forced in this window`
+          }</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-xs"
+            data-toggle-score-panel="forcedReady"
+            ${tipAttr(
+              'Toggle Forced Ready Checks',
+              forcedExpanded ? 'Collapse forced Ready events.' : 'Expand forced Ready events.'
+            )}
+          >${forcedExpanded ? 'Hide' : 'Expand'}</button>
+        </div>
+      </div>
+      ${
+        forcedExpanded
+          ? forcedReadyEvents.length
+            ? forcedReadyEvents
+                .map((ev) => {
+                  const prNum = Number(ev.pr || 0);
+                  const issNum = Number(ev.issue || 0);
+                  const prLink = prNum
+                    ? `<a href="${esc(
+                        safeHref(`${webBase}/pull/${prNum}`)
+                      )}" target="_blank" rel="noopener noreferrer" class="pill mono inline-gh-link" data-stop-card="1">PR #${prNum} ↗</a>`
+                    : '';
+                  const issLink = issNum
+                    ? renderIssueRefLink({
+                        issue: issNum,
+                        url: `${webBase}/issues/${issNum}`,
+                        title: '',
+                      })
+                    : '';
+                  return `
+                    <div class="escape-card">
+                      <div class="review-queue-head">
+                        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+                          ${prLink}
+                          ${issLink}
+                          <span class="pill mono">${esc(ev.ts || '—')}</span>
+                          ${ev.agent ? `<span class="pill mono">${esc(ev.agent)}</span>` : ''}
+                        </div>
+                      </div>
+                      <div class="escape-comment" style="overflow-wrap:anywhere; white-space:pre-wrap;">${esc(
+                        ev.reason || 'No reason recorded.'
+                      )}</div>
+                    </div>
+                  `;
+                })
+                .join('')
+            : `<div style="font-size:12px; color:var(--muted-foreground,#94a3b8); margin-top:6px;">No forced Ready checks in this window.</div>`
+          : ''
+      }
+    </section>
+  `;
+
   const latSummary = sc.latencySummary || null;
   const latBottlenecks = Array.isArray(sc.latencyBottlenecks) ? sc.latencyBottlenecks : [];
   const latExpanded = Boolean(ui.scorePanelsExpanded?.latency);
@@ -4223,6 +4325,17 @@ function renderScorecard() {
             : `<div class="kpi-sub">Target: &lt;= 10% escape rate</div>`
         }`
         }
+        <div class="kpi-sub" data-forced-ready-summary="1">${
+          forcedPrs === 0
+            ? `Forced Ready: none (0 of ${readyPrs} PRs)`
+            : `Forced Ready: ${forcedPrs} of ${readyPrs} PRs (${forcedEventsCount} event${
+                forcedEventsCount === 1 ? '' : 's'
+              })`
+        }</div>
+        <div class="kpi-sub" data-forced-escape-split="1">By Ready check: ${readyGroupText(
+          'forced',
+          forcedEsc
+        )}; ${readyGroupText('checked', checkedEsc)}</div>
       </div>
 
       <div class="kpi-card" ${tipAttr(
@@ -4272,6 +4385,7 @@ function renderScorecard() {
     ${latencyHtml}
     ${ciFailuresHtml}
     ${escapesHtml}
+    ${forcedReadyHtml}
     ${pitfallHtml}
     ${pairingHtml}
 
@@ -4478,6 +4592,7 @@ function renderScorecard() {
           ciFailures: false,
           humanEscapes: false,
           pitfalls: false,
+          forcedReady: false,
         };
       }
       // The brief starts open, so an unset value counts as expanded.

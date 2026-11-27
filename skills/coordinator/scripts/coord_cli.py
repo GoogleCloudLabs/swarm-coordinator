@@ -15686,6 +15686,42 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
             f"{esc.get('unclassified')} escape records from an older version are not in the "
             "rate yet. Run: coord_cli.py escapes --reclassify"
         )
+    forced = kpis.get("forcedReady") or {}
+    forced_events = card.get("forcedReadyEvents") or []
+    forced_prs = int(forced.get("forcedPrs") or 0)
+    ready_prs = int(forced.get("readyPrs") or 0)
+    forced_evt_count = int(forced.get("forcedEvents") or len(forced_events))
+    min_merged = int(forced.get("minMergedPrs") or 5)
+    if forced_prs == 0:
+        print(f"Forced Ready checks: none (0 of {ready_prs} PRs marked Ready).")
+    else:
+        print(
+            f"Forced Ready checks: {forced_prs} of {ready_prs} PRs marked Ready "
+            f"({forced_evt_count} event(s))."
+        )
+
+    def _ready_escape_text(grp: dict[str, Any] | None) -> str:
+        g = grp or {}
+        e_cnt = int(g.get("escapes") or 0)
+        m_cnt = int(g.get("mergedPrs") or 0)
+        rate_val = g.get("ratePct")
+        if rate_val is not None:
+            return f"{rate_val}% ({e_cnt} of {m_cnt} merged PRs)"
+        if esc.get("ratePct") is None and "ratePct" in esc:
+            return f"— ({e_cnt} of {m_cnt} merged PRs)"
+        return f"— ({e_cnt} of {m_cnt} merged PRs; too few for rate, need {min_merged})"
+
+    print(
+        f"Escapes by Ready check: forced {_ready_escape_text(forced.get('forcedEscapes'))}; "
+        f"checked {_ready_escape_text(forced.get('checkedEscapes'))}."
+    )
+    for ev in forced_events:
+        pr_num = int(ev.get("pr") or 0)
+        iss_num = int(ev.get("issue") or 0)
+        ref = f"PR #{pr_num}" if pr_num > 0 else f"#{iss_num}"
+        ts_txt = str(ev.get("ts") or "—")
+        reason_txt = re.sub(r"\s+", " ", str(ev.get("reason") or "")).strip()
+        print(f"  - {ref} ({ts_txt}): {reason_txt}")
     health = card.get("pitfallHealth") or {}
     if health:
         print(

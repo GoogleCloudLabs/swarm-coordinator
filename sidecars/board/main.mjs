@@ -3403,6 +3403,16 @@ export const PROJECT_CLONE_NAME_MESSAGE =
 export const PROJECT_UNKNOWN_MESSAGE =
   'The board does not know which project this is, so it shows nothing and saves nothing. Open it from a chat in a project, or pick a swarm from the list.';
 
+export function parseDemoStep(raw, { allowString = false } = {}) {
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 0 && raw <= 5 ? raw : null;
+  }
+  if (allowString && typeof raw === 'string' && /^[0-5]$/.test(raw)) {
+    return Number(raw);
+  }
+  return null;
+}
+
 // The key a finished answer is kept under for a moment. It holds the conversation, so two
 // chats in different projects never get each other's answer.
 export function stateCacheKey({
@@ -3410,8 +3420,11 @@ export function stateCacheKey({
   convProjectRoot = '',
   currentConvId = '',
   demo = false,
+  demoStep = null,
 } = {}) {
-  return demo ? 'demo' : `${requestedSwarmId}::${convProjectRoot}::${currentConvId}`;
+  if (!demo) return `${requestedSwarmId}::${convProjectRoot}::${currentConvId}`;
+  const validStep = parseDemoStep(demoStep);
+  return validStep === null ? 'demo' : `demo::step:${validStep}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -12282,10 +12295,12 @@ function buildFullStateWithoutVersion(
     explicitRepoDir = '',
     explicitMultiProject = false,
     demo = false,
+    demoStep = null,
   } = {},
   fixture = null,
   runtimeOpts = {}
 ) {
+  const validDemoStep = demo ? parseDemoStep(demoStep) : null;
   const hasRuntimeOpts = Boolean(runtimeOpts && Object.keys(runtimeOpts).length > 0);
   const canUseSnapshotCache = !fixture && !hasRuntimeOpts;
   let resolvedExplicitRepo = explicitRepoDir
@@ -12314,7 +12329,7 @@ function buildFullStateWithoutVersion(
   let noProjectReason = multiProject ? PROJECT_MULTI_MESSAGE : '';
   const primaryCacheKey =
     demo || requestedSwarmId || convProjectRoot || currentConvId
-      ? `${stateCacheKey({ requestedSwarmId, convProjectRoot, currentConvId, demo })}${multiProject ? '::multi' : ''}`
+      ? `${stateCacheKey({ requestedSwarmId, convProjectRoot, currentConvId, demo, demoStep: validDemoStep })}${multiProject ? '::multi' : ''}`
       : '';
   const cacheNowMs = Date.now();
   if (canUseSnapshotCache && primaryCacheKey) {
@@ -12325,7 +12340,7 @@ function buildFullStateWithoutVersion(
   }
 
   if (demo) {
-    const demoData = buildDemoState();
+    const demoData = buildDemoState({ step: validDemoStep });
     demoData.dataWarnings = shapeDataWarnings(demoData.dataWarnings);
     if (canUseSnapshotCache && primaryCacheKey) {
       stateSnapshotCache.set(primaryCacheKey, { ts: cacheNowMs, data: demoData });
@@ -14395,13 +14410,21 @@ async function startSidecarServer() {
     '/api/state',
     (query) => {
       const demo = query?.demo === '1' || query?.demo === 'true' || query?.demo === true;
+      const demoStep = demo ? parseDemoStep(query?.demoStep, { allowString: true }) : null;
       const requestedSwarmId = typeof query?.swarmId === 'string' ? query.swarmId : '';
       const currentConvId =
         typeof query?.conversationId === 'string'
           ? query.conversationId
           : app.config.conversationId || '';
       const { dir: explicitRepoDir, multiProject: explicitMultiProject } = workspaceOfRequest(query);
-      return buildFullState({ requestedSwarmId, currentConvId, explicitRepoDir, explicitMultiProject, demo });
+      return buildFullState({
+        requestedSwarmId,
+        currentConvId,
+        explicitRepoDir,
+        explicitMultiProject,
+        demo,
+        demoStep,
+      });
     },
     'GET'
   );

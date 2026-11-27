@@ -2706,11 +2706,65 @@ function renderKanban() {
   const root = document.getElementById('kanban-root');
   if (!root || ui.activeView !== 'pipeline') return;
   const data = ui.lastData;
+  const stalePaused =
+    data && !data.demo && !data.projectUnknown && Array.isArray(data.stalePausedIssues)
+      ? data.stalePausedIssues
+      : [];
+  const stalePausedHtml =
+    stalePaused.length > 0
+      ? `
+    <div class="review-queue-bar" data-stale-paused-bar="1">
+      <div class="review-queue-head">
+        <strong>Stale Paused Tickets (${stalePaused.length})</strong>
+        <span style="color:var(--muted-foreground,#94a3b8); font-size:12px;">These paused entries have no card on the board. Clear them when no longer needed.</span>
+      </div>
+      <div class="up-next-list">
+        ${stalePaused
+          .map((item) => {
+            const rawKey = String(item?.key ?? item?.issue ?? '');
+            const label = String(item?.label || (item?.issue ? `#${item.issue}` : rawKey));
+            const detail = item?.detail ? ` · ${String(item.detail)}` : '';
+            return `
+          <div class="up-next-row">
+            <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+              <span class="pill pill-amber">Stale pause</span>
+              <span class="mono" style="font-weight:600">${esc(label)}</span>
+              <span style="color:var(--muted-foreground,#94a3b8)">${esc(`No ticket on board (stale)${detail}`)}</span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              data-clear-stale-pause="${esc(rawKey)}"
+              ${tipAttr(`Clear stale pause ${label}`, `Remove ${label} from this project's saved paused list.`)}
+            >Clear</button>
+          </div>
+        `;
+          })
+          .join('')}
+      </div>
+    </div>
+  `
+      : '';
+  const bindStaleClearButtons = () => {
+    root.querySelectorAll('[data-clear-stale-pause]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const rawKey = btn.getAttribute('data-clear-stale-pause') || '';
+        const issueNum = Number(rawKey);
+        const payload =
+          Number.isInteger(issueNum) && issueNum > 0 && String(issueNum) === rawKey.trim()
+            ? { action: 'resume_ticket', issue: issueNum }
+            : { action: 'resume_ticket', pauseKey: rawKey };
+        postOperatorAction(payload, btn);
+      });
+    });
+  };
   if (!data || !data.swarm) {
-    root.innerHTML = `<div class="empty-gate">No active Coordinator swarm found yet. Run <strong>/coordinator</strong> in chat, or <button type="button" class="btn btn-secondary btn-xs" data-enter-demo="1">🎭 Preview Showcase Wave</button></div>`;
+    root.innerHTML = `${stalePausedHtml}<div class="empty-gate">No active Coordinator swarm found yet. Run <strong>/coordinator</strong> in chat, or <button type="button" class="btn btn-secondary btn-xs" data-enter-demo="1">🎭 Preview Showcase Wave</button></div>`;
     root.querySelector('[data-enter-demo]')?.addEventListener('click', () => {
       document.getElementById('btn-demo-toggle')?.click();
     });
+    bindStaleClearButtons();
     syncTooltipAtPointer();
     return;
   }
@@ -2739,6 +2793,7 @@ function renderKanban() {
   }
 
   root.innerHTML = `
+    ${stalePausedHtml}
     <div class="kanban-grid">
       ${cols
         .map((col) => {
@@ -2881,6 +2936,8 @@ function renderKanban() {
       openFileInHost(btn.getAttribute('data-open-file'));
     });
   });
+
+  bindStaleClearButtons();
 
   syncTooltipAtPointer();
 }

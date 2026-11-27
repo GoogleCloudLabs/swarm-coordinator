@@ -111,8 +111,13 @@ async function sendAction(body) {
       { conversationId: '11111111-2222-3333-4444-555555555555', repoDir, ...body },
       {
         snap: {
+          swarm: { id: '11111111-2222-3333-4444-555555555555', mode: 'swarm' },
           repo: { repoRoot: repoDir, ghCli: 'gh', slug: 'acme-org/widget-api' },
-          tickets: [],
+          tickets: [
+            { issue: 7, pr: { number: 12 } },
+            { issue: 31, pr: { number: 31 } },
+          ],
+          upNext: { items: [{ issue: 7 }, { issue: 8 }] },
           daemons: [],
           workers: [],
         },

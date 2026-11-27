@@ -2901,23 +2901,48 @@ function inferRepoRootFromSwarm(swarm, boardMsgs, enrichedMembers = {}) {
   return '';
 }
 
+// Project folders learned in memory from a swarm's coordinator chat or a confirmed
+// worker chat when messages, transcripts, and the host answer name none. Held for the
+// life of this board process only and never written to disk.
+const learnedSwarmRepoRoots = new Map();
+
 // Fills in the project of a swarm whose messages and transcripts name none, from what the
-// host knows about its coordinator's conversation (the swarm's id). Only live swarms, the
-// swarm asked for and the swarm of the conversation are looked up, so other ended swarms
-// cost no host calls.
+// host knows about its coordinator's conversation (the swarm's id) or, failing that, a
+// folder learned in memory for that swarm. Only live swarms, the swarm asked for and the
+// swarm of the conversation are looked up, so other ended swarms cost no host calls.
 function withHostProjects(swarms, lookup, alsoIds = []) {
-  if (!lookup || !Array.isArray(swarms)) return swarms;
+  if (!Array.isArray(swarms)) return swarms;
   const placed = swarms.map((s) => {
-    if (!s || s.repoRoot || s.isLocalBoard) return s;
+    if (!s || s.isLocalBoard) return s;
+    if (s.repoRoot) {
+      // A project named in messages or transcripts beats any previously learned folder.
+      learnedSwarmRepoRoots.delete(s.id);
+      return s;
+    }
     const wanted = alsoIds.includes(s.id) || (s.isLive !== false && !s.isArchived);
-    if (!wanted) return s;
-    const info = lookup.get(s.id);
-    if (!info?.known) return s;
-    return {
-      ...s,
-      repoRoot: info.folderRoot,
-      repoSlug: readLocalRepoMetadataSync(info.folderRoot).repoSlug || info.slug || '',
-    };
+    if (lookup && wanted) {
+      const info = lookup.get(s.id);
+      if (info?.known) {
+        learnedSwarmRepoRoots.delete(s.id);
+        return {
+          ...s,
+          repoRoot: info.folderRoot,
+          repoSlug: readLocalRepoMetadataSync(info.folderRoot).repoSlug || info.slug || '',
+        };
+      }
+    }
+    const learned = learnedSwarmRepoRoots.get(s.id) || '';
+    const validLearned = learned ? projectRootOfFolder(learned) : '';
+    if (validLearned) {
+      return {
+        ...s,
+        repoRoot: validLearned,
+        repoSlug: readLocalRepoMetadataSync(validLearned).repoSlug || '',
+        _learnedRepoRoot: true,
+      };
+    }
+    if (learned) learnedSwarmRepoRoots.delete(s.id);
+    return s;
   });
   return dropShadowedLocalBoards(placed);
 }
@@ -12198,6 +12223,39 @@ export function validateBoardState(
   };
 }
 
+function computeStalePausedIssues(pausedIssues = {}, tickets = []) {
+  if (!pausedIssues || typeof pausedIssues !== 'object' || Array.isArray(pausedIssues)) return [];
+  const onBoard = new Set(
+    (Array.isArray(tickets) ? tickets : []).map((t) => Number(t?.issue)).filter((n) => n > 0)
+  );
+  const stale = [];
+  for (const [rawKey, val] of Object.entries(pausedIssues)) {
+    if (!val) continue;
+    const key = String(rawKey);
+    const num = Number(key);
+    const isIssueNum = Number.isInteger(num) && num > 0 && String(num) === key.trim();
+    if (isIssueNum && onBoard.has(num)) continue;
+    const detail =
+      val && typeof val === 'object' && !Array.isArray(val)
+        ? String(val.reason || val.title || val.note || '').trim()
+        : '';
+    stale.push({
+      key,
+      issue: isIssueNum ? num : null,
+      label: isIssueNum ? `#${num}` : key,
+      detail,
+      stale: true,
+    });
+  }
+  stale.sort((a, b) => {
+    if (a.issue !== null && b.issue !== null) return a.issue - b.issue;
+    if (a.issue !== null) return -1;
+    if (b.issue !== null) return 1;
+    return a.key.localeCompare(b.key);
+  });
+  return stale;
+}
+
 /**
  * The board's state answer. Every answer, demo and cached ones included, carries the
  * plugin version so that the page and `coord_cli.py --version` agree.
@@ -12324,6 +12382,7 @@ function buildFullStateWithoutVersion(
       kickRepoRefresh(fallbackRepoRoot, false);
     }
     const projectUnknown = !fallbackRepoRoot;
+    const noSwarmOpState = !fixture && !projectUnknown ? loadOperatorState(fallbackRepoRoot) : null;
     return {
       demo: false,
       nowUtc: new Date().toISOString(),
@@ -12345,6 +12404,7 @@ function buildFullStateWithoutVersion(
       // Swarms of other projects stay in the list, marked as such, so they can be picked.
       swarms: swarmsForPage(swarms, fallbackRepoRoot, projectUnknown ? '' : rc.info.data?.repoSlug || ''),
       swarm: null,
+      stalePausedIssues: computeStalePausedIssues(noSwarmOpState?.pausedIssues, []),
       quotaPools: quotaCache.pools,
       availableModels: quotaCache.models,
       crossFamilyStatus: computeCrossFamilyStatus({
@@ -12456,9 +12516,44 @@ function buildFullStateWithoutVersion(
   // another project, picked by hand or joined as a member, reads and writes only its own
   // project. When the swarm's project cannot be told it is '' and no project file is
   // touched.
-  const repoRoot = fixture
+  let repoRoot = fixture
     ? fixture.repoRoot || activeSwarm.repoRoot || ''
+    : activeSwarm._learnedRepoRoot
+    ? inferRepoRootFromSwarm({ ...activeSwarm, repoRoot: '' }, boardMsgs, enrichedMembers) ||
+      activeSwarm.repoRoot ||
+      ''
     : inferRepoRootFromSwarm(activeSwarm, boardMsgs, enrichedMembers);
+  if (!fixture && activeSwarm._learnedRepoRoot && repoRoot && repoRoot !== activeSwarm.repoRoot) {
+    // A message or transcript later named another folder; it beats the learned one.
+    learnedSwarmRepoRoots.delete(swarmId);
+    activeSwarm.repoRoot = repoRoot;
+    activeSwarm.repoSlug = readLocalRepoMetadataSync(repoRoot).repoSlug || '';
+    delete activeSwarm._learnedRepoRoot;
+  }
+  if (!fixture && !repoRoot && !isLocalBoard && !multiProject && !noProjectReason && convProjectRoot) {
+    const isCoordinatorChat = Boolean(currentConvId && currentConvId === swarmId);
+    const isListedWorker = Boolean(
+      currentConvId &&
+        Object.values(rawMembers || {}).some((m) => m?.conversation_id === currentConvId)
+    );
+    const folderSlug = readLocalRepoMetadataSync(convProjectRoot).repoSlug;
+    const hostConfirmsProject = Boolean(
+      isListedWorker &&
+        placedInfo?.known &&
+        placedInfo.folderRoot === convProjectRoot &&
+        placedInfo.slug &&
+        placedInfo.slug === folderSlug
+    );
+    if (isCoordinatorChat || hostConfirmsProject) {
+      repoRoot = convProjectRoot;
+      learnedSwarmRepoRoots.set(swarmId, repoRoot);
+      activeSwarm.repoRoot = repoRoot;
+      activeSwarm.repoSlug = folderSlug || '';
+      activeSwarm._learnedRepoRoot = true;
+      invalidateStateSnapshotCache();
+      listSwarmsCache.clear();
+    }
+  }
   const projectUnknown = !fixture && !repoRoot;
   const rc = getRepoCache(repoRoot);
   if (repoRoot && !fixture) rc.viewOnly = false;
@@ -13856,7 +13951,7 @@ function buildFullStateWithoutVersion(
     activeRepoRoot: repoRoot,
     conversationRepoRoot: convProjectRoot,
     projectUnknown,
-    projectUnknownReason: projectUnknown ? PROJECT_UNKNOWN_MESSAGE : '',
+    projectUnknownReason: projectUnknown ? noProjectReason || PROJECT_UNKNOWN_MESSAGE : '',
     selection,
     requestedSwarmMissing,
     repo: repoInfo,
@@ -13911,6 +14006,10 @@ function buildFullStateWithoutVersion(
     reviewDigestMarkdown,
     upNext,
     tickets: visibleTickets,
+    stalePausedIssues:
+      fixture || projectUnknown
+        ? []
+        : computeStalePausedIssues(operatorState.pausedIssues, visibleTickets),
   };
   if (canUseSnapshotCache) {
     const storeTs = Date.now();
@@ -14820,7 +14919,7 @@ async function executeOperatorActionInner(
     const targetConv =
       snap.swarm?.mode === 'swarm' && ID_RE.test(snap.swarm.id)
         ? snap.swarm.id
-        : ID_RE.test(currentConvId)
+        : snap.swarm?.mode === 'local-board' && ID_RE.test(currentConvId)
         ? currentConvId
         : '';
     if (targetConv && typeof sendToConversation === 'function') {
@@ -14869,24 +14968,6 @@ async function executeOperatorActionInner(
     return { ok: true, message: 'Escalation banner dismissed.' };
   }
 
-  let pitfallPrecheck = null;
-  if (action === 'promote_pitfall') {
-    const area = String(body?.area || 'repo-wide');
-    const origin = String(body?.origin || 'CODE_BUG');
-    const ruleText = String(body?.ruleText || '').trim();
-    const issues = Array.isArray(body?.issues) ? body.issues.map((n) => Number(n)).filter(Boolean) : [];
-    pitfallPrecheck = promotePitfallRule({
-      repoRoot,
-      pitfallsPath: repoInfo.pitfallsPath || '',
-      area,
-      origin,
-      ruleText,
-      issues,
-    });
-    // An over-budget file refuses new rules immediately; the board never edits the file.
-    if (!pitfallPrecheck.ok) return pitfallPrecheck;
-  }
-
   if (action === 'sync_board') {
     if (!existsSync(BUNDLED_COORD_CLI)) return { ok: false, error: 'coord_cli.py not found' };
     return await new Promise((resolvePromise) => {
@@ -14908,6 +14989,95 @@ async function executeOperatorActionInner(
     });
   }
 
+  const isLocalBoard = snap.swarm?.mode === 'local-board';
+  const swarmConvId =
+    snap.swarm && !isLocalBoard && ID_RE.test(String(snap.swarm.id || ''))
+      ? String(snap.swarm.id)
+      : '';
+  const hasSwarm = Boolean(isLocalBoard || swarmConvId);
+  const targetConvId =
+    swarmConvId || (isLocalBoard && ID_RE.test(currentConvId) ? currentConvId : '');
+
+  const rawPauseKey =
+    body?.pauseKey !== undefined ? String(body.pauseKey) : issue ? String(issue) : '';
+  const matchedPauseKey =
+    issue && operatorState.pausedIssues?.[String(issue)]
+      ? String(issue)
+      : rawPauseKey && operatorState.pausedIssues?.[rawPauseKey]
+      ? rawPauseKey
+      : '';
+
+  const ticketCardSet = new Set(
+    (Array.isArray(snap.tickets) ? snap.tickets : [])
+      .map((t) => Number(t?.issue))
+      .filter((n) => Number.isInteger(n) && n > 0)
+  );
+  const ticketPrSet = new Set(
+    (Array.isArray(snap.tickets) ? snap.tickets : [])
+      .map((t) => Number(t?.pr?.number))
+      .filter((n) => Number.isInteger(n) && n > 0)
+  );
+  const backlogSet = new Set();
+  for (const it of Array.isArray(snap.upNext?.items) ? snap.upNext.items : []) {
+    const n = Number(it?.issue || 0);
+    if (n > 0) backlogSet.add(n);
+  }
+  for (const n of Array.isArray(snap.upNext?.disjointReadyIds) ? snap.upNext.disjointReadyIds : []) {
+    if (Number(n) > 0) backlogSet.add(Number(n));
+  }
+  for (const n of Array.isArray(snap.upNext?.waveDispatchIds) ? snap.upNext.waveDispatchIds : []) {
+    if (Number(n) > 0) backlogSet.add(Number(n));
+  }
+  for (const bc of Array.isArray(snap.upNext?.bundleCandidates) ? snap.upNext.bundleCandidates : []) {
+    for (const n of Array.isArray(bc?.issues) ? bc.issues : []) {
+      if (Number(n) > 0) backlogSet.add(Number(n));
+    }
+  }
+
+  const refuseMissingTicket = (issNum) => {
+    const msg = issNum
+      ? `Ticket #${issNum} is not on this project's board. Nothing was changed and nothing was sent.`
+      : "That ticket is not on this project's board. Nothing was changed and nothing was sent.";
+    return { ok: false, missingTicket: true, error: msg, message: msg };
+  };
+
+  if (action === 'resume_ticket' && !hasSwarm) {
+    if (!matchedPauseKey) {
+      return refuseMissingTicket(issue);
+    }
+    delete operatorState.pausedIssues[matchedPauseKey];
+    saveOperatorState(repoRoot, operatorState);
+    const label = issue ? `#${issue}` : matchedPauseKey;
+    return {
+      ok: true,
+      message: `Cleared pause for ${label} (no active swarm to notify).`,
+    };
+  }
+
+  if (!hasSwarm) {
+    const noSwarmMsg =
+      'There is no active swarm for this project, so there is no Coordinator to notify. Nothing was changed and nothing was sent.';
+    return { ok: false, noSwarm: true, error: noSwarmMsg, message: noSwarmMsg };
+  }
+
+  let pitfallPrecheck = null;
+  if (action === 'promote_pitfall') {
+    const area = String(body?.area || 'repo-wide');
+    const origin = String(body?.origin || 'CODE_BUG');
+    const ruleText = String(body?.ruleText || '').trim();
+    const issues = Array.isArray(body?.issues) ? body.issues.map((n) => Number(n)).filter(Boolean) : [];
+    pitfallPrecheck = promotePitfallRule({
+      repoRoot,
+      pitfallsPath: repoInfo.pitfallsPath || '',
+      area,
+      origin,
+      ruleText,
+      issues,
+    });
+    // An over-budget file refuses new rules immediately; the board never edits the file.
+    if (!pitfallPrecheck.ok) return pitfallPrecheck;
+  }
+
   if (action === 'nudge_worker') {
     const workerConvId = String(body?.workerConvId || '');
     const text = String(body?.text || '').trim();
@@ -14919,15 +15089,6 @@ async function executeOperatorActionInner(
     }
     return { ok: true, message: 'Sent message directly to worker conversation.' };
   }
-
-  const effectiveSwarmId = swarmId || snap.swarm?.id || '';
-  const isLocalBoard =
-    snap.swarm?.mode === 'local-board' || effectiveSwarmId.startsWith('local-');
-  const targetConvId = ID_RE.test(effectiveSwarmId)
-    ? effectiveSwarmId
-    : ID_RE.test(currentConvId)
-    ? currentConvId
-    : '';
 
   if (!isLocalBoard && !targetConvId) {
     return {
@@ -15136,6 +15297,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'directive') {
+    if (issue > 0 && !ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     const text = String(body?.text || '').trim();
     if (!text) return { ok: false, error: 'Directive text cannot be empty' };
     const prefix = issue ? `[Operator UI · #${issue}]` : '[Operator UI]';
@@ -15154,6 +15316,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'pause_ticket' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     operatorState.pausedIssues[String(issue)] = true;
     saveOperatorState(repoRoot, operatorState);
     await deliverCoordinatorMessage(
@@ -15162,16 +15325,22 @@ async function executeOperatorActionInner(
     return { ok: true, message: `Paused #${issue} and notified Coordinator.` };
   }
 
-  if (action === 'resume_ticket' && issue) {
-    delete operatorState.pausedIssues[String(issue)];
+  if (action === 'resume_ticket' && (issue || matchedPauseKey)) {
+    if ((!issue || !ticketCardSet.has(issue)) && !matchedPauseKey) {
+      return refuseMissingTicket(issue);
+    }
+    const keyToClear = matchedPauseKey || String(issue);
+    delete operatorState.pausedIssues[keyToClear];
     saveOperatorState(repoRoot, operatorState);
+    const label = issue ? `#${issue}` : keyToClear;
     await deliverCoordinatorMessage(
-      `[Operator UI · #${issue}] Resume normal gate progression on #${issue}.`
+      `[Operator UI · ${label}] Resume normal gate progression on ${label}.`
     );
-    return { ok: true, message: `Resumed #${issue} and notified Coordinator.` };
+    return { ok: true, message: `Resumed ${label} and notified Coordinator.` };
   }
 
   if (action === 'rerun_adversarial' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     const prNum = body?.prNumber ? ` (PR #${Number(body.prNumber)})` : '';
     const headInfo = body?.headOid ? ` on current head ${String(body.headOid)}` : '';
     await deliverCoordinatorMessage(
@@ -15182,6 +15351,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'bounce_to_dev' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     const prNum = body?.prNumber ? `PR #${Number(body.prNumber)}` : `issue #${issue}`;
     const headInfo = body?.headOid ? ` (head ${String(body.headOid)})` : '';
     await deliverCoordinatorMessage(
@@ -15191,6 +15361,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'plan_of_3' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     await deliverCoordinatorMessage(
       `[Operator UI · #${issue} · Plan-of-3] Run Gate 1 read-only Best-of-3 architecture planning on #${issue}: if run_workflow is available, call run_workflow(ScriptPath="${BEST_OF_PLAN_WORKFLOW}", Args={"issue": ${issue}, "repo_dir": "${repoRoot}", "model": "pro"}, Description="Gate 1 Plan-of-3 for #${issue}"); otherwise dispatch 3 parallel read-only invoke_subagent planners (minimal-diff, concurrency/security, testability) and synthesize the winning AC1..ACk plan for dev-${issue}.`
     );
@@ -15198,6 +15369,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'ui_variants' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     await deliverCoordinatorMessage(
       `[Operator UI · #${issue} · UI Prototype-of-3] Run the 3-variant UI prototype flow on #${issue}: if run_workflow is available, call run_workflow(ScriptPath="${UI_VARIANTS_WORKFLOW}", Args={"issue": ${issue}, "repo_dir": "${repoRoot}", "model": "pro"}, Description="3-Variant UI Prototype for #${issue}"); otherwise use invoke_subagent in an isolated worktree to push ?variant=A|B|C onto throwaway branch prototype/${issue}-variants and show me the 3 options before full TDD.`
     );
@@ -15205,6 +15377,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'break_loop' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     const prNum = body?.prNumber ? ` (PR #${Number(body.prNumber)})` : '';
     await deliverCoordinatorMessage(
       `[Operator UI · #${issue} · Break Review Loop] Stop any further worker-to-worker review rounds on #${issue}${prNum}. Inspect the current diff once yourself: log any non-P0/stylistic residual items via coord_cli.py append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance #${issue}${prNum} cleanly (or ask me in chat only if a true P0/spec blocker remains).`
@@ -15252,6 +15425,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'swap_model') {
+    if (issue > 0 && !ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     const worker = String(body?.worker || '').trim();
     const model = String(body?.model || '').trim();
     if (!worker || !model) return { ok: false, error: 'Select both worker and target model' };
@@ -15264,6 +15438,7 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'flip_ready' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
     const prNumber = Number(body?.prNumber || 0);
     if (!prNumber) return { ok: false, error: 'No PR number linked yet' };
     // The board never asks for a direct flip. `promote-ready` re-reads live state, refuses
@@ -15280,6 +15455,10 @@ async function executeOperatorActionInner(
   if (action === 'assess_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for assess_bot_pr' };
+    const matchesBotCard =
+      (issue > 0 && ticketCardSet.has(issue)) ||
+      (prNumber > 0 && ticketPrSet.has(prNumber) && (!issue || issue === prNumber));
+    if (!matchesBotCard) return refuseMissingTicket(issue || prNumber);
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
       `[Operator UI · PR #${prNumber} · Bot PR Assessment] Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM), approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI & the 5m settle window are green, then record MERGED.`
@@ -15293,6 +15472,10 @@ async function executeOperatorActionInner(
   if (action === 'approve_merge_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for approve_merge_bot_pr' };
+    const matchesBotCard =
+      (issue > 0 && ticketCardSet.has(issue)) ||
+      (prNumber > 0 && ticketPrSet.has(prNumber) && (!issue || issue === prNumber));
+    if (!matchesBotCard) return refuseMissingTicket(issue || prNumber);
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
       `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI checks pass, and record \`MERGED\`.`
@@ -15430,6 +15613,10 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'dispatch_issue' && issue) {
+    if (!backlogSet.has(issue) && !ticketCardSet.has(issue)) {
+      const msg = `Ticket #${issue} is not in this project's backlog or board. Nothing was sent.`;
+      return { ok: false, missingTicket: true, error: msg, message: msg };
+    }
     await deliverCoordinatorMessage(
       `[Operator UI · #${issue} · Gate 0 Dispatch] Dispatch issue #${issue} into Gate 1 now: verify zero file-lock overlap against open PRs via coord_cli.py backlog --json, route onto a healthy model pool, and spawn dev-${issue}.`
     );
@@ -15446,6 +15633,11 @@ async function executeOperatorActionInner(
     ].sort((a, b) => a - b);
     if (ids.length < 2 || ids.length > 3) {
       return { ok: false, error: 'A bundle dispatch needs 2 or 3 issue numbers.' };
+    }
+    const missingIds = ids.filter((id) => !backlogSet.has(id) && !ticketCardSet.has(id));
+    if (missingIds.length > 0) {
+      const msg = `Ticket(s) ${missingIds.map((n) => `#${n}`).join(', ')} are not in this project's backlog or board. Nothing was sent.`;
+      return { ok: false, missingTicket: true, error: msg, message: msg };
     }
     // The worker handle is always rebuilt from the issue numbers.
     const branchSlug = `dev-${ids.join('-')}`;
@@ -15474,6 +15666,13 @@ async function executeOperatorActionInner(
     const rawIds = Array.isArray(body?.issues)
       ? body.issues.map((n) => Number(n)).filter(Boolean)
       : snap.upNext?.waveDispatchIds || snap.upNext?.disjointReadyIds || [];
+    if (Array.isArray(body?.issues)) {
+      const missingIds = rawIds.filter((id) => !backlogSet.has(id) && !ticketCardSet.has(id));
+      if (missingIds.length > 0) {
+        const msg = `Ticket(s) ${missingIds.map((n) => `#${n}`).join(', ')} are not in this project's backlog or board. Nothing was sent.`;
+        return { ok: false, missingTicket: true, error: msg, message: msg };
+      }
+    }
     if (!rawIds.length) {
       return { ok: true, message: 'No disjoint ready issues currently queued in Gate 0.' };
     }

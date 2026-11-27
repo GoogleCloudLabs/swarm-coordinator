@@ -448,7 +448,7 @@ To stay cheap, the board reads a file again only when its size or its time of ch
 One board process serves every project on the machine, so each request is tied to one project before any file is read or written.
 
 1. A swarm asked for by id is shown, and its own project is used.
-2. Otherwise, a conversation that is the coordinator or a member of a live swarm gets that swarm. Membership comes from the swarm's member list first. The host's "started from" id counts second, and only when it names a known swarm.
+2. Otherwise, a conversation that is the coordinator or a member of a live swarm gets that swarm. Membership comes from the swarm's member list first. The host's "started from" id counts second, and only when it names a known swarm. If a swarm's messages, transcripts and host answer name no folder yet, the board learns a single valid project folder in memory when the swarm's own coordinator chat opens it, or when a listed worker opens it in the swarm's project folder and the host confirms the matching project name. That learned folder stays in memory for that one swarm only, is never written to disk, and is overridden if a message or host answer later names another folder.
 3. Otherwise, the conversation's project decides: the folder the page sends, or the folder the host reports. Only a swarm of that project is selected.
 4. A conversation with no project, and the sidebar dashboard, get the one live swarm on the machine when there is exactly one.
 5. In every other case there is no swarm. With a known project the board is empty; with none it shows the unknown-project state and touches no project's files.
@@ -458,6 +458,8 @@ The host is asked with `agentapi get-conversation-metadata <id>` under a 2 secon
 Folders in more than one project, reported by the page or by the host, give no project. A conversation that a swarm started, that is not on its member list and whose own folder carries another project's name, has no project either.
 
 A project with no swarm selected, or one that is not set up, is view-only: the board saves nothing in its folder and runs `coord_cli.py` with `COORD_VIEW_ONLY=1`, under which the tool writes no cache file, makes no runtime folder, records no CI failure, fetches nothing and installs no push guard in a worktree. Whether a refresh is view-only is decided when it starts.
+
+Operator actions follow the same boundary. An action from a project with no swarm never sends a stand-in message to the asking chat or claims it notified the Coordinator: actions that need a Coordinator are refused, while view-safe actions (`refresh`, `dismiss_escalation`, `sync_board`, `set_cross_family`) and clearing a stale paused entry still succeed. Any action naming a ticket requires a card on the board, except dispatching a backlog ticket or clearing an entry already in the project's paused list; paused entries for missing tickets are never dropped by a save and are shown as stale so the operator can clear them.
 
 Text from outside becomes a folder path in these places only, each with its own check:
 

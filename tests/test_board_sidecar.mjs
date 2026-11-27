@@ -887,6 +887,13 @@ test('Scorecard surfaces ci_failures.jsonl flywheel and dispatches distill_ci_fa
     assert.equal(sc.ciFailures.length, 2);
     assert.equal(sc.kpis.unresolvedCiFailures, 2);
 
+    const ciActionSnap = {
+      swarm: { id: '11111111-1111-1111-1111-111111111111', mode: 'swarm' },
+      repo: { repoRoot: tmpDir, repoSlug: 'acme-org/widget-api', ghCli: 'gh' },
+      tickets: [],
+      daemons: [],
+      workers: [],
+    };
     const sent = [];
     const rDistill = await executeOperatorAction(
       {
@@ -900,6 +907,7 @@ test('Scorecard surfaces ci_failures.jsonl flywheel and dispatches distill_ci_fa
         workspaceUri: `file://${tmpDir}`,
       },
       {
+        snap: ciActionSnap,
         fallbackConvId: '11111111-1111-1111-1111-111111111111',
         sendToConversation: (convId, msg) => sent.push({ convId, msg }),
       }
@@ -920,6 +928,7 @@ test('Scorecard surfaces ci_failures.jsonl flywheel and dispatches distill_ci_fa
         workspaceUri: `file://${tmpDir}`,
       },
       {
+        snap: ciActionSnap,
         fallbackConvId: '11111111-1111-1111-1111-111111111111',
         sendToConversation: (convId, msg) => sent.push({ convId, msg }),
       }

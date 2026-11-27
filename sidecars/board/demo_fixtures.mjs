@@ -696,7 +696,262 @@ export const DEMO_DATA_NOTICES = [
   },
 ];
 
-export function buildDemoState() {
+function applyDemoWalkStep(tickets, demoLatencyByIssue, step, base) {
+  if (!(typeof step === 'number' && Number.isInteger(step) && step >= 1 && step <= 5)) {
+    return;
+  }
+  const ticket = tickets.find((t) => t.issue === 418);
+  if (!ticket) return;
+
+  const makePr = (isDraft, ready) => ({
+    number: 518,
+    url: `${base}/pull/518`,
+    isDraft,
+    branch: 'feat/418-region-failover',
+    headOid: 'a4c91e2',
+    containsMain: true,
+    mergeFastPath: true,
+    needsTrialMergeGate: false,
+    touchesSharedContract: false,
+    overlappingOpenPrs: [],
+    passingCount: ready ? 8 : 6,
+    pendingCount: ready ? 0 : 2,
+    failingCount: 0,
+    failingChecks: [],
+    settleRemaining: 0,
+    ciSettled5m: ready,
+    reviewDecision: ready ? 'APPROVED' : '',
+    requestedReviewers: [],
+    approvedBy: ready ? ['sramirez'] : [],
+    changesRequestedBy: [],
+    reviewersNeedingRerequest: [],
+    waitingRerequestedReviewers: [],
+    hadPriorAdvReview: ready,
+    lastAdvReviewOid: ready ? 'a4c91e2' : '',
+    lastAdvReviewVerdict: ready ? 'LGTM' : '',
+    advLgtmOnHead: ready,
+    pureMainMergeSinceAdvLgtm: false,
+    needsAdvRereview: false,
+    humanEscape: false,
+    bounceOrigins: [],
+    unresolvedBotThreads: 0,
+    unresolvedHumanThreads: 0,
+    unresolvedHumanThreadItems: [],
+    unresolvedBotThreadItems: [],
+    botBodyInlineReviews: [],
+    nextAction: ready ? 'READY_TO_MERGE' : 'AWAITING_ADV_REVIEW',
+  });
+
+  if (step === 1) {
+    ticket.gate = 2;
+    ticket.subPhase = 'Auditing red tests (AC1..AC4)';
+    ticket.activeWorker = {
+      name: 'test-rev-418',
+      conversationId: 'demo-conv-tr-418',
+      model: 'claude-sonnet-4-6',
+      state: 'working',
+      steps: 7,
+      activity: '$ pytest tests/test_region_failover.py',
+      quotaError: false,
+    };
+    ticket.workers = [
+      {
+        name: 'dev-418',
+        kind: 'dev',
+        conversationId: 'demo-conv-418',
+        model: 'gemini-2.5-pro',
+        state: 'waiting',
+        killed: false,
+        steps: 10,
+        activity: 'Waiting on swarm board',
+        quotaError: false,
+        tail: [],
+      },
+      {
+        name: 'test-rev-418',
+        kind: 'test-rev',
+        conversationId: 'demo-conv-tr-418',
+        model: 'claude-sonnet-4-6',
+        state: 'working',
+        killed: false,
+        steps: 7,
+        activity: '$ pytest tests/test_region_failover.py',
+        quotaError: false,
+        tail: [],
+      },
+    ];
+    ticket.events.push({
+      seq: 46,
+      time: '14:11:20',
+      agent: 'dev-418',
+      kind: 'post',
+      text: 'RED_TESTS_READY — 4 failing tests for token vault failover.',
+    });
+    demoLatencyByIssue[418] = {
+      stageElapsedSec: 215,
+      stageTone: 'normal',
+      batonBucket: 'reviewer',
+      batonLabel: '🧪 test-rev working',
+      batonElapsedSec: 120,
+      subPhaseMs: { devMs: 360_000, verifyGateMs: 0, reviewerMs: 120_000, ciSettleMs: 0, idleHandoffMs: 45_000 },
+      gateDurationsMin: { 1: 6.0, 2: 3.6 },
+    };
+  } else if (step === 2) {
+    ticket.gate = 3;
+    ticket.subPhase = 'Running verify-gate · Draft PR #518';
+    ticket.pr = makePr(true, false);
+    ticket.activeWorker = {
+      name: 'dev-418',
+      conversationId: 'demo-conv-418',
+      model: 'gemini-2.5-pro',
+      state: 'working',
+      steps: 14,
+      activity: '$ python3 skills/coordinator/scripts/coord_cli.py verify-gate --issue 418',
+      quotaError: false,
+    };
+    ticket.events.push({
+      seq: 47,
+      time: '14:14:05',
+      agent: 'test-rev-418',
+      kind: 'post',
+      text: 'TESTS_APPROVED — AC1..AC4 covered at public entrypoint.',
+    });
+    demoLatencyByIssue[418] = {
+      stageElapsedSec: 140,
+      stageTone: 'normal',
+      batonBucket: 'verify_gate',
+      batonLabel: '⚙ verify-gate',
+      batonElapsedSec: 45,
+      subPhaseMs: { devMs: 540_000, verifyGateMs: 45_000, reviewerMs: 180_000, ciSettleMs: 0, idleHandoffMs: 60_000 },
+      gateDurationsMin: { 1: 6.0, 2: 4.5, 3: 2.3 },
+    };
+  } else if (step === 3) {
+    ticket.gate = 4;
+    ticket.advRound = 1;
+    ticket.subPhase = 'Independent cross-family review';
+    ticket.pr = makePr(true, false);
+    ticket.activeWorker = {
+      name: 'adv-rev-418',
+      conversationId: 'demo-conv-adv-418',
+      model: 'claude-opus-4-6',
+      state: 'working',
+      steps: 9,
+      activity: 'Auditing git diff origin/main...HEAD',
+      quotaError: false,
+    };
+    ticket.workers = [
+      {
+        name: 'dev-418',
+        kind: 'dev',
+        conversationId: 'demo-conv-418',
+        model: 'gemini-2.5-pro',
+        state: 'waiting',
+        killed: false,
+        steps: 16,
+        activity: 'Waiting on swarm board',
+        quotaError: false,
+        tail: [],
+      },
+      {
+        name: 'adv-rev-418',
+        kind: 'adv-rev',
+        conversationId: 'demo-conv-adv-418',
+        model: 'claude-opus-4-6',
+        state: 'working',
+        killed: false,
+        steps: 9,
+        activity: 'Auditing git diff origin/main...HEAD',
+        quotaError: false,
+        tail: [],
+      },
+    ];
+    ticket.events.push({
+      seq: 48,
+      time: '14:17:30',
+      agent: 'dev-418',
+      kind: 'post',
+      text: 'DRAFT_PR_OPEN #518 — verify-gate green on a4c91e2.',
+    });
+    demoLatencyByIssue[418] = {
+      stageElapsedSec: 260,
+      stageTone: 'normal',
+      batonBucket: 'reviewer',
+      batonLabel: '🔍 adv-rev working',
+      batonElapsedSec: 180,
+      subPhaseMs: { devMs: 600_000, verifyGateMs: 90_000, reviewerMs: 360_000, ciSettleMs: 0, idleHandoffMs: 75_000 },
+      gateDurationsMin: { 1: 6.0, 2: 4.5, 3: 5.5, 4: 4.3 },
+    };
+  } else if (step === 4) {
+    ticket.gate = 5;
+    ticket.advRound = 1;
+    ticket.subPhase = 'READY_TO_MERGE';
+    ticket.pr = makePr(false, true);
+    ticket.activeWorker = {
+      name: 'pr-mgr',
+      conversationId: 'demo-conv-prmgr',
+      model: 'gemini-2.5-flash',
+      state: 'waiting',
+      steps: 32,
+      activity: 'Queued PR #518 in Fast-Drain leaf batch',
+      quotaError: false,
+    };
+    ticket.events.push({
+      seq: 49,
+      time: '14:22:10',
+      agent: 'coordinator',
+      kind: 'post',
+      text: 'TAKEOVER PR #518 — Adv LGTM verified on a4c91e2.',
+    });
+    demoLatencyByIssue[418] = {
+      stageElapsedSec: 310,
+      stageTone: 'normal',
+      batonBucket: 'idle_handoff',
+      batonLabel: '⚡ Ready to merge',
+      batonElapsedSec: 30,
+      subPhaseMs: { devMs: 600_000, verifyGateMs: 90_000, reviewerMs: 420_000, ciSettleMs: 300_000, idleHandoffMs: 90_000 },
+      gateDurationsMin: { 1: 6.0, 2: 4.5, 3: 5.5, 4: 5.0, 5: 5.2 },
+    };
+  } else if (step === 5) {
+    ticket.gate = 6;
+    ticket.advRound = 1;
+    ticket.subPhase = 'Squash-merged · Clone reaped';
+    ticket.pr = null;
+    ticket.worktree = null;
+    ticket.activeWorker = {
+      name: 'dev-418',
+      conversationId: 'demo-conv-418',
+      model: 'gemini-2.5-pro',
+      state: 'killed',
+      steps: 16,
+      activity: 'Reaped after gate completion',
+      quotaError: false,
+    };
+    ticket.workers = [
+      {
+        name: 'dev-418',
+        kind: 'dev',
+        conversationId: 'demo-conv-418',
+        model: 'gemini-2.5-pro',
+        state: 'killed',
+        killed: true,
+        steps: 16,
+        activity: 'Reaped after gate completion',
+        quotaError: false,
+        tail: [],
+      },
+    ];
+    ticket.events.push({
+      seq: 50,
+      time: '14:24:00',
+      agent: 'pr-mgr',
+      kind: 'post',
+      text: 'MERGED PR #518 via Fast-Drain and pruned .coord-worktrees/payment-router-418.',
+    });
+    delete demoLatencyByIssue[418];
+  }
+}
+
+export function buildDemoState({ step = null } = {}) {
   const now = Date.now();
   const base = DEMO_REPO_INFO.webBaseUrl;
   const resetClaude = new Date(now + 138 * 60 * 1000).toISOString();
@@ -1500,6 +1755,7 @@ export function buildDemoState() {
       gateDurationsMin: { 1: 5.5, 2: 9.0, 3: 11.5, 4: 7.5, 5: 2.3 },
     },
   };
+  applyDemoWalkStep(tickets, demoLatencyByIssue, step, base);
   for (const t of tickets) {
     const lat = demoLatencyByIssue[t.issue];
     if (lat) {

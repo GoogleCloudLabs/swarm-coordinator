@@ -170,6 +170,23 @@ class BuildTarballWiringTests(unittest.TestCase):
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("scripts/build_tarball.py", readme)
 
+    def test_the_release_tarball_includes_the_doc_gif(self) -> None:
+        doc_gif = REPO_ROOT / "docs" / "images" / "board.gif"
+        self.assertTrue(doc_gif.is_file(), "docs/images/board.gif is missing")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), "--repo", str(REPO_ROOT), "--out", str(out)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            tarball = next(out.iterdir())
+            with tarfile.open(tarball) as tar:
+                names = {m.name for m in tar.getmembers() if m.isfile()}
+            self.assertIn("swarm-coordinator/docs/images/board.gif", names)
+
 
 if __name__ == "__main__":
     unittest.main()

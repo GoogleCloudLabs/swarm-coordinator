@@ -63,6 +63,10 @@ const ui = {
   userPinnedSwarm: Boolean(initialParams.get('swarmId')),
   showAllSwarms: false,
   demoMode: initialParams.get('demo') === '1' || initialParams.get('demo') === 'true',
+  demoWalk:
+    (initialParams.get('demo') === '1' || initialParams.get('demo') === 'true') &&
+    initialParams.get('walk') === '1',
+  demoStep: 0,
   activeView: initialParams.get('view') === 'scorecard' ? 'scorecard' : 'pipeline',
   scorecardWindow: initialParams.get('window') === 'last20' ? 'last20' : 'all',
   workspaceUri: '',
@@ -187,6 +191,8 @@ function syncUrlQuery() {
     const url = new URL(window.location.href);
     if (ui.demoMode) url.searchParams.set('demo', '1');
     else url.searchParams.delete('demo');
+    if (ui.demoMode && ui.demoWalk) url.searchParams.set('walk', '1');
+    else url.searchParams.delete('walk');
     if (ui.activeView === 'scorecard') url.searchParams.set('view', 'scorecard');
     else url.searchParams.delete('view');
     if (ui.scorecardWindow === 'last20') url.searchParams.set('window', 'last20');
@@ -1041,6 +1047,10 @@ document.getElementById('tab-scorecard').addEventListener('click', () => {
 
 document.getElementById('btn-demo-toggle').addEventListener('click', async () => {
   ui.demoMode = !ui.demoMode;
+  if (!ui.demoMode) {
+    ui.demoWalk = false;
+    ui.demoStep = 0;
+  }
   ui.drawerIssue = null;
   closeDrawer();
   syncDemoButtonState();
@@ -5399,8 +5409,10 @@ function renderPluginVersion(data) {
 async function pollState() {
   try {
     const qs = new URLSearchParams();
-    if (ui.demoMode) qs.set('demo', '1');
-    else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
+    if (ui.demoMode) {
+      qs.set('demo', '1');
+      if (ui.demoWalk) qs.set('demoStep', String(ui.demoStep));
+    } else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
     if (window.sidecar?.conversationId) qs.set('conversationId', window.sidecar.conversationId);
     if (ui.workspaceUri) qs.set('workspaceUri', ui.workspaceUri);
     if (ui.workspaceUris.length > 1) qs.set('workspaceUris', JSON.stringify(ui.workspaceUris));
@@ -5432,8 +5444,10 @@ async function pollState() {
 async function pollScorecard() {
   try {
     const qs = new URLSearchParams();
-    if (ui.demoMode) qs.set('demo', '1');
-    else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
+    if (ui.demoMode) {
+      qs.set('demo', '1');
+      if (ui.demoWalk) qs.set('demoStep', String(ui.demoStep));
+    } else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
     if (ui.scorecardWindow === 'last20') qs.set('window', 'last20');
     if (window.sidecar?.conversationId) qs.set('conversationId', window.sidecar.conversationId);
     if (ui.workspaceUri) qs.set('workspaceUri', ui.workspaceUri);
@@ -5458,11 +5472,19 @@ async function pollAll() {
 setInterval(() => {
   // A redraw would replace the buttons held for an action that is still in flight.
   if (ui.inFlightActions?.size > 0) return;
-  void pollState();
+  if (!(ui.demoMode && ui.demoWalk)) void pollState();
   if (ui.activeView === 'scorecard') {
     void pollScorecard();
   }
 }, 2500);
+
+if (ui.demoWalk) {
+  setInterval(() => {
+    if (!ui.demoMode || !ui.demoWalk || ui.inFlightActions?.size > 0) return;
+    ui.demoStep = (ui.demoStep + 1) % 6;
+    void pollState();
+  }, 1600);
+}
 
 // Smooth 1s local tick on active Gate 1-5 stage clocks and Gate 5 bot-settle countdowns
 setInterval(() => {

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -139,7 +140,7 @@ class OssHygieneTests(unittest.TestCase):
                 self.assertEqual(rules, {"binary-artifact"})
 
     def test_other_binary_types_stay_blocked_in_the_docs_images_folder(self) -> None:
-        for name in ("board.jpg", "board.gif", "board.webp", "board.pdf"):
+        for name in ("board.jpg", "board.webp", "board.pdf"):
             with self.subTest(name=name):
                 rules = {f.rule for f in self._findings_with_file(f"docs/images/{name}", b"x")}
                 self.assertEqual(rules, {"binary-artifact"})
@@ -203,6 +204,323 @@ class OssHygieneTests(unittest.TestCase):
         for image in images:
             with self.subTest(image=image.name):
                 self.assertIsNone(oss_hygiene.png_problem(image.read_bytes()))
+
+    @staticmethod
+    def _gif_subblocks(payload: bytes) -> bytes:
+        out = bytearray()
+        for i in range(0, len(payload), 255):
+            chunk = payload[i : i + 255]
+            out.append(len(chunk))
+            out.extend(chunk)
+        out.append(0)
+        return bytes(out)
+
+    @classmethod
+    def _gif_frame(cls, *, lct: bytes = b"", image_data: bytes = b"\x44\x01") -> bytes:
+        img_packed = 0x80 if lct else 0x00
+        if lct:
+            entries = len(lct) // 3
+            n = (entries.bit_length() - 1) - 1
+            img_packed = 0x80 | max(0, n)
+        return (
+            b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00"
+            + bytes([img_packed])
+            + lct
+            + bytes([2])
+            + cls._gif_subblocks(image_data)
+        )
+
+    @classmethod
+    def _gif(
+        cls,
+        *,
+        header: bytes = b"GIF89a",
+        gct: bytes = b"\x00\x00\x00\xff\xff\xff",
+        blocks: tuple[bytes, ...] | None = None,
+        lct: bytes = b"",
+        image_data: bytes = b"\x44\x01",
+        include_image: bool = True,
+        trailer: bytes = b"\x3b",
+        tail: bytes = b"",
+    ) -> bytes:
+        """Build a synthetic GIF byte stream from blocks for hygiene tests."""
+        packed = 0x80 if gct else 0x00
+        if gct:
+            # Find power-of-two table size (2..256 entries -> 3 * 2^(n+1) bytes).
+            entries = len(gct) // 3
+            n = (entries.bit_length() - 1) - 1
+            packed = 0x80 | max(0, n)
+        lsd = b"\x01\x00\x01\x00" + bytes([packed, 0, 0])
+        out = bytearray(header + lsd + gct)
+        if blocks is not None:
+            for blk in blocks:
+                out.extend(blk)
+        if include_image:
+            out.extend(cls._gif_frame(lct=lct, image_data=image_data))
+        out.extend(trailer)
+        out.extend(tail)
+        return bytes(out)
+
+    _GIF_LOOP_BLOCK = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
+    _GIF_GCE_BLOCK = b"\x21\xf9\x04\x00\x0a\x00\x00\x00"
+
+    def test_allows_a_gif_in_the_docs_images_folder(self) -> None:
+        marker_bytes = b"\x21\xfe\x3b\x21\xff\x2c"
+        loop_nonzero = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x3b\x21\x00"
+        gce_marker_delay = b"\x21\xf9\x04\x00\x3b\x2c\x00\x00"
+        animated_3_frames = (
+            self._GIF_LOOP_BLOCK,
+            self._GIF_GCE_BLOCK,
+            self._gif_frame(),
+            self._GIF_GCE_BLOCK,
+            self._gif_frame(),
+            self._GIF_GCE_BLOCK,
+        )
+        for name, data in (
+            ("gif87a_minimal", self._gif(header=b"GIF87a")),
+            (
+                "gif89a_with_gce_and_loop",
+                self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK)),
+            ),
+            (
+                "gif89a_with_4_entry_gct_and_8_entry_lct",
+                self._gif(
+                    gct=b"\x01\x02\x03" * 4,
+                    blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK),
+                    lct=b"\x11\x22\x33" * 8,
+                ),
+            ),
+            (
+                "gif89a_with_256_entry_gct",
+                self._gif(
+                    gct=b"\x00\x01\x02" * 256,
+                    blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK),
+                ),
+            ),
+            ("gif89a_no_global_color_table", self._gif(gct=b"", lct=b"\x00\x00\x00\xff\xff\xff")),
+            ("gif89a_animated_three_frames", self._gif(blocks=animated_3_frames)),
+            (
+                "gif89a_marker_like_bytes_in_data",
+                self._gif(
+                    gct=marker_bytes,
+                    blocks=(loop_nonzero, gce_marker_delay),
+                    image_data=marker_bytes,
+                ),
+            ),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(self._findings_with_file("docs/images/board.gif", data), [])
+
+    def test_a_gif_outside_the_docs_images_folder_is_a_binary_artifact(self) -> None:
+        gif_bytes = self._gif(blocks=(self._GIF_LOOP_BLOCK,))
+        for rel in (
+            "board.gif",
+            "docs/board.gif",
+            "assets/images/board.gif",
+            "docs/images/more/board.gif",
+        ):
+            with self.subTest(rel=rel):
+                rules = {f.rule for f in self._findings_with_file(rel, gif_bytes)}
+                self.assertEqual(rules, {"binary-artifact"})
+
+    def test_a_gif_over_the_size_limit_is_refused_before_parsing(self) -> None:
+        limit = 3_000_000
+        base = self._gif(blocks=(self._GIF_LOOP_BLOCK,), image_data=b"")
+
+        def sized_gif(total: int) -> bytes:
+            pad = total - len(base)
+            # Each 255-byte sub-block adds 256 bytes (1 length byte + 255 payload bytes).
+            chunks: list[bytes] = []
+            while pad > 257:
+                chunks.append(b"\xff" + b"\x00" * 255)
+                pad -= 256
+            if pad == 257:
+                chunks.append(b"\xfe" + b"\x00" * 254)
+                chunks.append(b"\x01\x00")
+            elif pad >= 2:
+                chunks.append(bytes([pad - 1]) + b"\x00" * (pad - 1))
+            elif pad != 0:
+                raise AssertionError(f"unexpected remainder {pad}")
+            # Splice padded sub-blocks right before the sub-block terminator and trailer.
+            return base[:-2] + b"".join(chunks) + base[-2:]
+
+        at_limit = sized_gif(limit)
+        over_limit = sized_gif(limit + 1)
+        self.assertEqual(len(at_limit), limit)
+        self.assertEqual(len(over_limit), limit + 1)
+        self.assertEqual(self._findings_with_file("docs/images/board.gif", at_limit), [])
+
+        findings = self._findings_with_file("docs/images/board.gif", over_limit)
+        self.assertEqual([f.rule for f in findings], ["image-too-large"])
+        self.assertEqual(findings[0].path, "docs/images/board.gif")
+
+        # Limit is checked before parsing: even unparseable bytes > 3 MB report image-too-large.
+        corrupt_over_limit = b"not-a-gif" + (b"\x00" * (limit + 1 - 9))
+        self.assertEqual(len(corrupt_over_limit), limit + 1)
+        corrupt_findings = self._findings_with_file("docs/images/board.gif", corrupt_over_limit)
+        self.assertEqual([f.rule for f in corrupt_findings], ["image-too-large"])
+
+    def test_png_and_gif_keep_their_separate_size_limits(self) -> None:
+        # Literal 1,000,001 bytes: PNG is refused at 1 MB while GIF passes under 3 MB.
+        png_base = self._PNG_BYTES
+        png_over = self._png(
+            self._IHDR,
+            (b"IDAT", b"\x00" * (1_000_001 - len(png_base) + 16)),
+            self._IEND,
+        )
+        self.assertEqual(len(png_over), 1_000_001)
+        png_rules = [f.rule for f in self._findings_with_file("docs/images/board.png", png_over)]
+        self.assertEqual(png_rules, ["image-too-large"])
+
+        gif_base = self._gif(blocks=(self._GIF_LOOP_BLOCK,), image_data=b"")
+        pad = 1_000_001 - len(gif_base)
+        chunks: list[bytes] = []
+        while pad > 257:
+            chunks.append(b"\xff" + b"\x00" * 255)
+            pad -= 256
+        chunks.append(bytes([pad - 1]) + b"\x00" * (pad - 1))
+        gif_1mb_plus_1 = gif_base[:-2] + b"".join(chunks) + gif_base[-2:]
+        self.assertEqual(len(gif_1mb_plus_1), 1_000_001)
+        self.assertEqual(self._findings_with_file("docs/images/board.gif", gif_1mb_plus_1), [])
+
+    def test_a_gif_with_disallowed_blocks_or_trailing_bytes_is_refused(self) -> None:
+        comment_ext = b"\x21\xfe" + self._gif_subblocks(b"made by internal tool")
+        plain_text_ext = b"\x21\x01" + b"\x0c" + (b"\x00" * 12) + self._gif_subblocks(b"hello")
+        other_app_ext = b"\x21\xff\x0bXMP DataXMP" + self._gif_subblocks(b"<xmp/>")
+        unknown_ext = b"\x21\x42" + self._gif_subblocks(b"secret")
+        gce_extra_subblock = b"\x21\xf9\x04\x00\x0a\x00\x00\x06secret\x00"
+        bad_loop_len = b"\x21\xff\x0aNETSCAPE2." + b"\x03\x01\x00\x00\x00"
+        bad_loop_sublen = b"\x21\xff\x0bNETSCAPE2.0\x04\x01\x00\x00\x00\x00"
+        bad_loop_subidx = b"\x21\xff\x0bNETSCAPE2.0\x03\x02\x00\x00\x00"
+        bad_loop_extra_sub = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x01\x00\x00"
+
+        cases = {
+            "comment block": self._gif(blocks=(comment_ext,)),
+            "plain-text block": self._gif(blocks=(plain_text_ext,)),
+            "unknown application block": self._gif(blocks=(other_app_ext,)),
+            "unknown extension block": self._gif(blocks=(unknown_ext,)),
+            "gce with extra sub-block": self._gif(blocks=(gce_extra_subblock,)),
+            "malformed loop app length": self._gif(blocks=(bad_loop_len,)),
+            "malformed loop sub-block length": self._gif(blocks=(bad_loop_sublen,)),
+            "malformed loop sub-block index": self._gif(blocks=(bad_loop_subidx,)),
+            "loop block with extra sub-block": self._gif(blocks=(bad_loop_extra_sub,)),
+            "second loop block": self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_LOOP_BLOCK)),
+            "bytes after end marker": self._gif(tail=b"private-note"),
+            "second end marker after end": self._gif(tail=b"\x3b"),
+            "trailing bytes ending in 0x3b": self._gif(tail=b"note;"),
+            "gif87a comment block": self._gif(header=b"GIF87a", blocks=(comment_ext,)),
+            "gif87a unknown app block": self._gif(header=b"GIF87a", blocks=(other_app_ext,)),
+            "gif87a trailing bytes": self._gif(header=b"GIF87a", tail=b"note;"),
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                rules = [f.rule for f in self._findings_with_file("docs/images/board.gif", data)]
+                self.assertEqual(rules, ["image-metadata"])
+
+    def test_a_file_named_gif_that_is_not_a_valid_gif_is_refused(self) -> None:
+        valid = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
+        valid87 = self._gif(header=b"GIF87a")
+        bad_img_subblock = (
+            self._gif(include_image=False, trailer=b"")
+            + b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x50\x00\x3b"
+        )
+        bad_gce_subblock = self._gif(
+            blocks=(b"\x21\xf9\x04\x00",), include_image=False, trailer=b""
+        )
+        bad_gce_size = self._gif(blocks=(b"\x21\xf9\x05\x00\x00\x00\x00\x00\x00",))
+        bad_loop_subblock_eof = (
+            self._gif(include_image=False, trailer=b"") + b"\x21\xff\x0bNETSCAPE2.0\x50\x00\x3b"
+        )
+        # Lying GCT sizes: packed says 8 entries (24 bytes) with only 6 bytes present,
+        # and packed says 2 entries (6 bytes) with 12 bytes present (extra 6 bytes hit parser).
+        gct_claims_more = b"GIF89a\x01\x00\x01\x00\x82\x00\x00" + (b"\x00" * 6) + b"\x3b"
+        gct_claims_fewer = (
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00"
+            + (b"\x00" * 6)
+            + b"\x11\x22\x33\x44\x55\x66"
+            + self._gif_frame()
+            + b"\x3b"
+        )
+        lct_claims_more = (
+            self._gif(include_image=False, trailer=b"")
+            + b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x82"
+            + (b"\x00" * 6)
+            + b"\x02\x02\x44\x01\x00\x3b"
+        )
+        lct_claims_fewer = (
+            self._gif(include_image=False, trailer=b"")
+            + b"\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x80"
+            + (b"\x00" * 6)
+            + b"\x11\x22\x33\x44\x55\x66"
+            + b"\x02\x02\x44\x01\x00\x3b"
+        )
+        cases = {
+            "not a gif (png)": self._PNG_BYTES,
+            "not a gif (text)": b"x",
+            "empty": b"",
+            "bad version": b"GIF99a" + valid[6:],
+            "gif87a truncated": valid87[:-1],
+            "no end mark": self._gif(trailer=b""),
+            "unknown block introducer": self._gif(blocks=(b"\x99",)),
+            "image sub-block past EOF": bad_img_subblock,
+            "extension truncated": bad_gce_subblock,
+            "gce wrong block size": bad_gce_size,
+            "loop sub-block past EOF": bad_loop_subblock_eof,
+            "gct claims more entries than present": gct_claims_more,
+            "gct claims fewer entries than present": gct_claims_fewer,
+            "lct claims more entries than present": lct_claims_more,
+            "lct claims fewer entries than present": lct_claims_fewer,
+            "no image frames": self._gif(blocks=(self._GIF_LOOP_BLOCK,), include_image=False),
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                rules = [f.rule for f in self._findings_with_file("docs/images/board.gif", data)]
+                self.assertEqual(rules, ["image-unreadable"])
+
+        # Every strict prefix of a full multi-frame GIF (with loop, GCE, and LCT) is refused.
+        full = self._gif(
+            blocks=(
+                self._GIF_LOOP_BLOCK,
+                self._GIF_GCE_BLOCK,
+                self._gif_frame(lct=b"\x11\x22\x33" * 8),
+                self._GIF_GCE_BLOCK,
+            ),
+        )
+        for cut in range(len(full)):
+            with self.subTest(cut=cut):
+                rules = [
+                    f.rule for f in self._findings_with_file("docs/images/board.gif", full[:cut])
+                ]
+                self.assertEqual(rules, ["image-unreadable"])
+
+    def test_cli_exit_code_and_output_for_valid_and_refused_gif(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_minimal_clean_repo(root)
+            gif_path = root / "docs" / "images" / "board.gif"
+            gif_path.parent.mkdir(parents=True, exist_ok=True)
+            gif_path.write_bytes(self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK)))
+
+            ok_proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertIn("oss_hygiene: OK", ok_proc.stdout)
+
+            comment_ext = b"\x21\xfe" + self._gif_subblocks(b"comment")
+            gif_path.write_bytes(self._gif(blocks=(comment_ext,)))
+            bad_proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--root", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_proc.returncode, 1)
+            self.assertIn("docs/images/board.gif", bad_proc.stderr)
+            self.assertIn("image-metadata", bad_proc.stderr)
 
     def test_catches_internal_leaks_and_tokens(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

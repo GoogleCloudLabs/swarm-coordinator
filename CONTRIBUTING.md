@@ -24,7 +24,12 @@ After your signed CLA is on file, maintainers can check and merge your pull requ
   ./scripts/check.sh
   ```
 * Make sure new source files include the Apache 2.0 header (`python3 scripts/oss_hygiene.py`).
-* Take screenshots for the docs from the board's demo mode only, so that no real project data gets into an image.
+* Take screenshots and recordings for the docs from the board's demo mode only, so that no real project data gets into an image. Place PNGs (at most 1,000,000 bytes) and GIFs (at most 3,000,000 bytes) directly in `docs/images/`, with no text, comments, or extra metadata blocks (`python3 scripts/oss_hygiene.py`). To record the board GIF (`docs/images/board.gif`) again:
+  1. Copy `plugin.json` and `sidecars/board/` to a temporary folder outside the repository so no live workspace or project data can be read.
+  2. Serve `buildBoardHtml()` at `/`, `buildFullState({ demo: true, demoStep: parseDemoStep(q.demoStep, { allowString: true }) })` at `/api/state`, and `{"ok": true}` at `POST /api/notice/close` from that copy over `127.0.0.1`, then open `http://127.0.0.1:<port>/?demo=1&walk=1` in a browser (for example `google-chrome --headless=new --window-size=1840,1104`).
+  3. Dismiss the demo notice banner (click `.data-notice-close`), wait for ticket `#418` to enter Gate 1, and capture 12 frames (two per gate across Gates 1 to 6, ~800 ms apart, ~9.6 seconds total).
+  4. Encode the frames with `ffmpeg` using `palettegen`/`paletteuse` (`-framerate 1.25 -vf "scale=1400:-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" -loop 0`) and strip any comment or extra application block if your encoder writes one.
+  5. Inspect the frames to confirm only demo names appear, then copy the GIF to `docs/images/board.gif` and check it with `python3 scripts/oss_hygiene.py`.
 * Open a pull request that follows the template: a "Closes #N" line naming the ready issue, what changed, how you tested it, and a line confirming you ran the full check.
 
 ## How a Change Reaches `main`

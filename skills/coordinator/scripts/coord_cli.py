@@ -15692,12 +15692,14 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
     ready_prs = int(forced.get("readyPrs") or 0)
     forced_evt_count = int(forced.get("forcedEvents") or len(forced_events))
     min_merged = int(forced.get("minMergedPrs") or 5)
+    unmatched_count = int(forced.get("unmatchedCount") or 0)
+    unmatched_suffix = f"; {unmatched_count} could not be matched" if unmatched_count > 0 else ""
     if forced_prs == 0:
-        print(f"Forced Ready checks: none (0 of {ready_prs} PRs marked Ready).")
+        print(f"Forced Ready checks: none (0 of {ready_prs} PRs marked Ready{unmatched_suffix}).")
     else:
         print(
             f"Forced Ready checks: {forced_prs} of {ready_prs} PRs marked Ready "
-            f"({forced_evt_count} event(s))."
+            f"({forced_evt_count} event(s){unmatched_suffix})."
         )
 
     def _ready_escape_text(grp: dict[str, Any] | None) -> str:
@@ -15711,17 +15713,41 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
             return f"— ({e_cnt} of {m_cnt} merged PRs)"
         return f"— ({e_cnt} of {m_cnt} merged PRs; too few for rate, need {min_merged})"
 
+    def _clean_scorecard_text(raw: Any) -> str:
+        out_chars: list[str] = []
+        for ch in str(raw or ""):
+            if ch in ("\n", "\r", "\t"):
+                out_chars.append(" ")
+            elif unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"}:
+                out_chars.append("?")
+            else:
+                out_chars.append(ch)
+        return re.sub(r"\s+", " ", "".join(out_chars)).strip()
+
+    no_ready = forced.get("noReadyRecord") or {}
+    no_ready_merged = int(no_ready.get("mergedPrs") or 0)
+    no_ready_note = (
+        f"; no Ready record: {int(no_ready.get('escapes') or 0)} of {no_ready_merged} merged PRs"
+        if no_ready_merged > 0
+        else ""
+    )
     print(
         f"Escapes by Ready check: forced {_ready_escape_text(forced.get('forcedEscapes'))}; "
-        f"checked {_ready_escape_text(forced.get('checkedEscapes'))}."
+        f"checked {_ready_escape_text(forced.get('checkedEscapes'))}{no_ready_note}."
     )
     for ev in forced_events:
         pr_num = int(ev.get("pr") or 0)
         iss_num = int(ev.get("issue") or 0)
         ref = f"PR #{pr_num}" if pr_num > 0 else f"#{iss_num}"
-        ts_txt = str(ev.get("ts") or "—")
-        reason_txt = re.sub(r"\s+", " ", str(ev.get("reason") or "")).strip()
+        ts_txt = _clean_scorecard_text(ev.get("ts")) or "—"
+        reason_txt = _clean_scorecard_text(ev.get("reason"))
         print(f"  - {ref} ({ts_txt}): {reason_txt}")
+    omitted_forced = int((card.get("omitted") or {}).get("forcedReadyEvents") or 0)
+    if omitted_forced > 0:
+        print(
+            f"  … showing {len(forced_events)} of {forced_evt_count} forced events; "
+            f"run with --full to list all {forced_evt_count}."
+        )
     health = card.get("pitfallHealth") or {}
     if health:
         print(

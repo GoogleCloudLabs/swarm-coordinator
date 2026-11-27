@@ -366,7 +366,7 @@ How the sweep copes with errors:
 - `dataWarnings` names files that could not be read, were over their read limit, or could not be saved.
 - The answer starts with `operatorBrief`: up to five ranked cards. Each has the evidence, the action, the expected effect, and why not the alternative.
 - Every listed item has a recommendation (`rec`) with a verdict, a reason and an action key. `recommendationSummary` counts the verdicts for each panel.
-- Forced Ready checks (`TAKEOVER` records with `forced: true`, vs checked records without it) are counted per pull request and listed with pull request, time and reason; human escape rates for forced and checked pull requests are shown apart once each group reaches 5 merged pull requests.
+- Forced Ready checks (`TAKEOVER` records with `forced: true`, vs checked records without it) are counted per pull request and listed with pull request, time and reason; human escape rates for forced and checked pull requests are shown apart once each group reaches 5 merged pull requests, alongside merged pull requests with no Ready record so the counts add up to the window totals.
 
 ### 5.8 Merge order and avoiding conflicts
 

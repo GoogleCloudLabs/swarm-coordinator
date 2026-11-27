@@ -330,3 +330,128 @@ class ScorecardForcedReadyCliTests(unittest.TestCase):
 
             plain = self._run_scorecard(repo)
             self.assertRegex(plain, r"Forced Ready.*none")
+
+    def test_ansi_and_control_characters_in_reason_are_neutralized(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, runtime = self._setup_repo(tmp)
+            (runtime / "board_ledger.jsonl").write_text(
+                json.dumps(_ledger_row(1)) + "\n", encoding="utf-8"
+            )
+            transitions = [
+                {
+                    "seq": 1,
+                    "ts": "2026-11-05T10:00:00Z\x1b[31m",
+                    "issue": 1,
+                    "pr": 1001,
+                    "event": "TAKEOVER",
+                    "forced": True,
+                    "reason": (
+                        "ok\x1b[1A\x1b[2K\x08\x07\x00\u2028"
+                        "  - PR #999 (2026-01-01T00:00:00Z): fake line"
+                    ),
+                },
+                {"seq": 2, "ts": "2026-11-05T10:15:00Z", "issue": 1, "pr": 1001, "event": "MERGED"},
+            ]
+            (runtime / "transitions.jsonl").write_text(
+                "".join(json.dumps(tr) + "\n" for tr in transitions), encoding="utf-8"
+            )
+
+            plain = self._run_scorecard(repo)
+            for ctrl in ("\x1b", "\x08", "\x07", "\x00", "\u2028"):
+                self.assertNotIn(ctrl, plain)
+            event_lines = [ln for ln in plain.splitlines() if ln.strip().startswith("- PR #")]
+            self.assertEqual(len(event_lines), 1, plain)
+            self.assertIn("PR #1001", event_lines[0])
+            self.assertIn("ok?[1A?[2K????", event_lines[0])
+            self.assertIn("fake line", event_lines[0])
+            raw_json = json.loads(self._run_scorecard(repo, "--json"))
+            self.assertIn("\x1b", raw_json["forcedReadyEvents"][0]["reason"])
+
+    def test_omitted_forced_events_prints_note_without_full_and_lists_all_with_full(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, runtime = self._setup_repo(tmp)
+            rows = [_ledger_row(i) for i in range(1, 26)]
+            (runtime / "board_ledger.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"
+            )
+            transitions = []
+            seq = 0
+            for i in range(1, 26):
+                seq += 1
+                transitions.append(
+                    {
+                        "seq": seq,
+                        "ts": f"2026-11-05T10:{i:02d}:00Z",
+                        "issue": i,
+                        "pr": 1000 + i,
+                        "event": "TAKEOVER",
+                        "forced": True,
+                        "reason": f"override {i}",
+                    }
+                )
+                seq += 1
+                transitions.append(
+                    {
+                        "seq": seq,
+                        "ts": f"2026-11-05T11:{i:02d}:00Z",
+                        "issue": i,
+                        "pr": 1000 + i,
+                        "event": "MERGED",
+                    }
+                )
+            (runtime / "transitions.jsonl").write_text(
+                "".join(json.dumps(tr) + "\n" for tr in transitions), encoding="utf-8"
+            )
+
+            summary_plain = self._run_scorecard(repo)
+            self.assertIn("25 of 25 PRs marked Ready (25 event(s))", summary_plain)
+            self.assertEqual(
+                len([ln for ln in summary_plain.splitlines() if ln.strip().startswith("- PR #")]),
+                20,
+            )
+            self.assertIn("showing 20 of 25", summary_plain)
+            self.assertIn("--full", summary_plain)
+
+            full_plain = self._run_scorecard(repo, "--full")
+            self.assertEqual(
+                len([ln for ln in full_plain.splitlines() if ln.strip().startswith("- PR #")]),
+                25,
+            )
+            self.assertNotIn("showing 20 of 25", full_plain)
+
+    def test_no_ready_record_remainder_is_shown_in_plain_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, runtime = self._setup_repo(tmp)
+            rows = [_ledger_row(i) for i in range(1, 4)]
+            (runtime / "board_ledger.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"
+            )
+            transitions = [
+                {
+                    "seq": 1,
+                    "ts": "2026-11-05T10:00:00Z",
+                    "issue": 1,
+                    "pr": 1001,
+                    "event": "TAKEOVER",
+                    "forced": True,
+                    "reason": "f1",
+                },
+                {"seq": 2, "ts": "2026-11-05T10:05:00Z", "issue": 1, "pr": 1001, "event": "MERGED"},
+                {
+                    "seq": 3,
+                    "ts": "2026-11-05T10:10:00Z",
+                    "issue": 2,
+                    "pr": 1002,
+                    "event": "TAKEOVER",
+                },
+                {"seq": 4, "ts": "2026-11-05T10:15:00Z", "issue": 2, "pr": 1002, "event": "MERGED"},
+                {"seq": 5, "ts": "2026-11-05T10:20:00Z", "issue": 3, "pr": 1003, "event": "MERGED"},
+            ]
+            (runtime / "transitions.jsonl").write_text(
+                "".join(json.dumps(tr) + "\n" for tr in transitions), encoding="utf-8"
+            )
+            (runtime / "human_escapes.jsonl").write_text(
+                json.dumps(_escape_row(1003)) + "\n", encoding="utf-8"
+            )
+            plain = self._run_scorecard(repo)
+            self.assertIn("no Ready record: 1 of 1 merged PRs", plain)

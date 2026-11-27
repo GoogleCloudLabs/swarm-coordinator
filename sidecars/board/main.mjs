@@ -10631,19 +10631,51 @@ export function computeScorecard(
   // A pull request marked Ready more than once counts as forced if any TAKEOVER was forced.
   const minReadyRatePrs =
     Number(effectCheckMinPrs) > 0 ? Number(effectCheckMinPrs) : EFFECT_CHECK_MIN_MERGED_PRS;
+  const mergedPrByIssue = new Map();
+  const anyPrByIssue = new Map();
+  for (const tr of transitionList) {
+    const iss = Number(tr.issue);
+    const prNum = Number(tr.pr);
+    if (!(iss > 0) || !(prNum > 0)) continue;
+    anyPrByIssue.set(iss, prNum);
+    if (String(tr.event).trim().toUpperCase() === 'MERGED') {
+      mergedPrByIssue.set(iss, prNum);
+    }
+  }
+  const rowPrByIssue = new Map();
+  for (const r of list) {
+    const iss = Number(r.issue);
+    const prNum = Number(r.prNumber);
+    if (iss > 0 && prNum > 0) rowPrByIssue.set(iss, prNum);
+  }
+  const seenTakeoverKeys = new Set();
   const forcedReadyPrKeys = new Set();
   const checkedReadyPrKeys = new Set();
   const forcedReadyEventsRaw = [];
+  let unmatchedReadyCount = 0;
   for (let idx = 0; idx < transitionList.length; idx += 1) {
     const tr = transitionList[idx];
     if (String(tr.event).trim().toUpperCase() !== 'TAKEOVER') continue;
     const issue = Number(tr.issue);
-    const pr = Number(tr.pr);
-    if (!(issue > 0) && !(pr > 0)) continue;
-    if (windowIssues && !windowIssues.has(issue) && !(pr > 0 && windowPrs.has(pr))) continue;
-    const unit = pr > 0 ? `pr:${pr}` : `issue:${issue}`;
+    const rawPr = Number(tr.pr);
+    if (!(issue > 0) && !(rawPr > 0)) continue;
+    const trKey = `${issue > 0 ? issue : 0}:${tr.seq ?? ''}:TAKEOVER:${tr.ts || ''}:${
+      rawPr > 0 ? rawPr : ''
+    }`;
+    if (seenTakeoverKeys.has(trKey)) continue;
+    seenTakeoverKeys.add(trKey);
+    const pr =
+      rawPr > 0
+        ? rawPr
+        : mergedPrByIssue.get(issue) || anyPrByIssue.get(issue) || rowPrByIssue.get(issue) || 0;
+    if (
+      windowIssues &&
+      !windowIssues.has(issue) &&
+      !(pr > 0 && windowPrs.has(pr))
+    ) {
+      continue;
+    }
     if (tr.forced === true) {
-      forcedReadyPrKeys.add(unit);
       forcedReadyEventsRaw.push({
         pr: pr > 0 ? pr : 0,
         issue: issue > 0 ? issue : 0,
@@ -10655,6 +10687,14 @@ export function computeScorecard(
         _ms: parseBoardTimeMs(tr.ts || '') || 0,
         _idx: idx,
       });
+    }
+    if (!(pr > 0)) {
+      unmatchedReadyCount += 1;
+      continue;
+    }
+    const unit = `pr:${pr}`;
+    if (tr.forced === true) {
+      forcedReadyPrKeys.add(unit);
     } else {
       checkedReadyPrKeys.add(unit);
     }
@@ -10662,13 +10702,22 @@ export function computeScorecard(
   for (const unit of forcedReadyPrKeys) checkedReadyPrKeys.delete(unit);
   forcedReadyEventsRaw.sort((a, b) => b._ms - a._ms || b.seq - a.seq || b._idx - a._idx);
   const forcedReadyEvents = forcedReadyEventsRaw.map(({ _ms, _idx, ...ev }) => ev);
-  const summarizeReadyEscapes = (unitSet) => {
+  const noReadyRecordKeys = new Set();
+  for (const unit of mergedPrKeys) {
+    if (!forcedReadyPrKeys.has(unit) && !checkedReadyPrKeys.has(unit)) {
+      noReadyRecordKeys.add(unit);
+    }
+  }
+  const summarizeReadyEscapes = (unitSet, { includeRate = true } = {}) => {
     let mergedCount = 0;
     let escapeHits = 0;
     for (const unit of unitSet) {
       if (!mergedPrKeys.has(unit)) continue;
       mergedCount += 1;
       if (escapedMergedKeys.has(unit)) escapeHits += 1;
+    }
+    if (!includeRate) {
+      return { escapes: escapeHits, mergedPrs: mergedCount };
     }
     return {
       escapes: escapeHits,
@@ -10684,9 +10733,11 @@ export function computeScorecard(
     checkedPrs: checkedReadyPrKeys.size,
     readyPrs: forcedReadyPrKeys.size + checkedReadyPrKeys.size,
     forcedEvents: forcedReadyEvents.length,
+    unmatchedCount: unmatchedReadyCount,
     minMergedPrs: minReadyRatePrs,
     forcedEscapes: summarizeReadyEscapes(forcedReadyPrKeys),
     checkedEscapes: summarizeReadyEscapes(checkedReadyPrKeys),
+    noReadyRecord: summarizeReadyEscapes(noReadyRecordKeys, { includeRate: false }),
   };
 
   // Per-ticket totals, for merged tickets only. A ticket counts as merged when its

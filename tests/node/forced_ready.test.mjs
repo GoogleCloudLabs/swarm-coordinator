@@ -163,9 +163,11 @@ test('AC1: forced Ready counts distinct PRs, handles mixed/repeated bounces, unm
     checkedPrs: 2,
     readyPrs: 7,
     forcedEvents: 6,
+    unmatchedCount: 0,
     minMergedPrs: 5,
     forcedEscapes: { escapes: 0, mergedPrs: 4, ratePct: null },
     checkedEscapes: { escapes: 0, mergedPrs: 2, ratePct: null },
+    noReadyRecord: { escapes: 0, mergedPrs: 0 },
   });
   assert.deepEqual(
     allCard.forcedReadyEvents.map((e) => e.pr).sort((a, b) => a - b),
@@ -179,9 +181,11 @@ test('AC1: forced Ready counts distinct PRs, handles mixed/repeated bounces, unm
     checkedPrs: 1,
     readyPrs: 5,
     forcedEvents: 5,
+    unmatchedCount: 0,
     minMergedPrs: 5,
     forcedEscapes: { escapes: 0, mergedPrs: 3, ratePct: null },
     checkedEscapes: { escapes: 0, mergedPrs: 1, ratePct: null },
+    noReadyRecord: { escapes: 0, mergedPrs: 0 },
   });
   // PR 1001 stays in last20 (newest updatedAtMs), PR 1003 drops out, PR 1005 appears twice.
   assert.deepEqual(
@@ -430,4 +434,116 @@ test('Demo Mode Scorecard shows sample forced Ready figures while plain demo sta
   for (const t of demoState.tickets || []) {
     assert.equal('forced' in t, false, 'plain demo board ticket should not carry forced');
   }
+});
+
+test('B2: forced TAKEOVER without --pr resolves to its ticket PR and keeps unmatched separate', () => {
+  const records = [
+    ledgerRow(7, { pr: 1007 }),
+    ledgerRow(8, { pr: 1008, merged: false, gate: 5 }),
+    ledgerRow(9, { pr: 0, merged: false, gate: 5 }),
+  ];
+  const transitions = [
+    // Ticket 7: forced TAKEOVER with no pr, then checked TAKEOVER with pr 1007, then MERGED pr 1007.
+    { seq: 1, ts: '2026-11-05T10:00:00Z', issue: 7, pr: null, event: 'TAKEOVER', forced: true, reason: 'manual override without pr' },
+    { seq: 2, ts: '2026-11-05T10:05:00Z', issue: 7, pr: 1007, event: 'TAKEOVER' },
+    { seq: 3, ts: '2026-11-05T10:10:00Z', issue: 7, pr: 1007, event: 'MERGED' },
+    // Ticket 8: forced TAKEOVER without pr on unmerged ticket whose ledger row carries prNumber 1008.
+    { seq: 4, ts: '2026-11-05T10:20:00Z', issue: 8, pr: null, event: 'TAKEOVER', forced: true, reason: 'uses ledger prNumber' },
+    // Ticket 9: forced TAKEOVER without pr and no PR anywhere -> counted in unmatchedCount, outside the 3 groups.
+    { seq: 5, ts: '2026-11-05T10:30:00Z', issue: 9, pr: null, event: 'TAKEOVER', forced: true, reason: 'unmatched local event' },
+  ];
+  const sc = computeScorecard(records, {
+    repoSlug: SLUG,
+    transitions,
+    humanEscapes: [escapeRow(1007, 'escape')],
+  });
+  assert.equal(sc.kpis.forcedReady.forcedPrs, 2);
+  assert.equal(sc.kpis.forcedReady.checkedPrs, 0);
+  assert.equal(sc.kpis.forcedReady.readyPrs, 2);
+  assert.equal(sc.kpis.forcedReady.unmatchedCount, 1);
+  assert.deepEqual(sc.kpis.forcedReady.forcedEscapes, { escapes: 1, mergedPrs: 1, ratePct: null });
+  assert.deepEqual(sc.kpis.forcedReady.checkedEscapes, { escapes: 0, mergedPrs: 0, ratePct: null });
+  assert.deepEqual(sc.kpis.forcedReady.noReadyRecord, { escapes: 0, mergedPrs: 0 });
+  assert.deepEqual(
+    sc.forcedReadyEvents.map((e) => [e.issue, e.pr]).sort((a, b) => a[0] - b[0]),
+    [
+      [7, 1007],
+      [8, 1008],
+      [9, 0],
+    ]
+  );
+  const text = visibleText(renderScorecardHtml(sc, { slug: SLUG }));
+  assert.match(text, /1 could not be matched/);
+});
+
+test('B3: duplicate TAKEOVER in both archive.jsonl and transitions.jsonl is counted and listed once', (t) => {
+  const { dir, runtimeDir } = makeTempProject(t);
+  fs.writeFileSync(
+    path.join(runtimeDir, 'board_ledger.jsonl'),
+    JSON.stringify(ledgerRow(1, { pr: 1001 })) + '\n'
+  );
+  const dup = {
+    seq: 1,
+    ts: '2026-11-05T10:00:00Z',
+    issue: 1,
+    pr: 1001,
+    event: 'TAKEOVER',
+    forced: true,
+    reason: 'archived and live copy',
+  };
+  const merged = { seq: 2, ts: '2026-11-05T10:15:00Z', issue: 1, pr: 1001, event: 'MERGED' };
+  fs.writeFileSync(
+    path.join(runtimeDir, 'archive.jsonl'),
+    [
+      JSON.stringify({ archive_kind: 'transition', archived_at: '2026-11-06T00:00:00Z', ...dup }),
+      JSON.stringify({ archive_kind: 'transition', archived_at: '2026-11-06T00:00:00Z', ...merged }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(runtimeDir, 'transitions.jsonl'),
+    [JSON.stringify(dup), JSON.stringify(merged)].join('\n') + '\n'
+  );
+  const card = runScorecardCli({ repoDir: dir, full: true });
+  assert.equal(card.kpis.forcedReady.forcedPrs, 1);
+  assert.equal(card.kpis.forcedReady.forcedEvents, 1);
+  assert.equal(card.forcedReadyEvents.length, 1);
+});
+
+test('B4: forced, checked, and noReadyRecord groups add up to overall escape totals', () => {
+  const records = [1, 2, 3, 4, 5, 6, 7].map((i) => ledgerRow(i));
+  const transitions = [
+    { seq: 1, ts: '2026-11-05T10:00:00Z', issue: 1, pr: 1001, event: 'TAKEOVER', forced: true, reason: 'f1' },
+    { seq: 2, ts: '2026-11-05T10:05:00Z', issue: 1, pr: 1001, event: 'MERGED' },
+    { seq: 3, ts: '2026-11-05T10:10:00Z', issue: 2, pr: 1002, event: 'TAKEOVER', forced: true, reason: 'f2' },
+    { seq: 4, ts: '2026-11-05T10:15:00Z', issue: 2, pr: 1002, event: 'MERGED' },
+    { seq: 5, ts: '2026-11-05T10:20:00Z', issue: 3, pr: 1003, event: 'TAKEOVER', forced: true, reason: 'f3' },
+    { seq: 6, ts: '2026-11-05T10:25:00Z', issue: 3, pr: 1003, event: 'MERGED' },
+    { seq: 7, ts: '2026-11-05T10:30:00Z', issue: 4, pr: 1004, event: 'TAKEOVER' },
+    { seq: 8, ts: '2026-11-05T10:35:00Z', issue: 4, pr: 1004, event: 'MERGED' },
+    { seq: 9, ts: '2026-11-05T10:40:00Z', issue: 5, pr: 1005, event: 'TAKEOVER' },
+    { seq: 10, ts: '2026-11-05T10:45:00Z', issue: 5, pr: 1005, event: 'MERGED' },
+    { seq: 11, ts: '2026-11-05T10:50:00Z', issue: 6, pr: 1006, event: 'TAKEOVER' },
+    { seq: 12, ts: '2026-11-05T10:55:00Z', issue: 6, pr: 1006, event: 'MERGED' },
+    // Issue 7 merged with no TAKEOVER on record.
+    { seq: 13, ts: '2026-11-05T11:00:00Z', issue: 7, pr: 1007, event: 'MERGED' },
+  ];
+  const sc = computeScorecard(records, {
+    repoSlug: SLUG,
+    transitions,
+    humanEscapes: [escapeRow(1001, 'escape'), escapeRow(1004, 'escape'), escapeRow(1007, 'escape')],
+  });
+  const fr = sc.kpis.forcedReady;
+  assert.deepEqual(fr.forcedEscapes, { escapes: 1, mergedPrs: 3, ratePct: null });
+  assert.deepEqual(fr.checkedEscapes, { escapes: 1, mergedPrs: 3, ratePct: null });
+  assert.deepEqual(fr.noReadyRecord, { escapes: 1, mergedPrs: 1 });
+  assert.equal(
+    fr.forcedEscapes.mergedPrs + fr.checkedEscapes.mergedPrs + fr.noReadyRecord.mergedPrs,
+    sc.kpis.humanEscapes.mergedPrs
+  );
+  assert.equal(
+    fr.forcedEscapes.escapes + fr.checkedEscapes.escapes + fr.noReadyRecord.escapes,
+    sc.kpis.humanEscapes.escapes
+  );
+  const text = visibleText(renderScorecardHtml(sc, { slug: SLUG }));
+  assert.match(text, /no Ready record: 1 of 1/);
 });

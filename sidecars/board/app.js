@@ -3865,6 +3865,14 @@ function renderScorecard() {
   const minForcedMerged = Number(forcedReady.minMergedPrs || 5);
   const forcedEsc = forcedReady.forcedEscapes || { escapes: 0, mergedPrs: 0, ratePct: null };
   const checkedEsc = forcedReady.checkedEscapes || { escapes: 0, mergedPrs: 0, ratePct: null };
+  const noReadyRec = forcedReady.noReadyRecord || { escapes: 0, mergedPrs: 0 };
+  const unmatchedCount = Number(forcedReady.unmatchedCount || 0);
+  const noReadyNote =
+    Number(noReadyRec.mergedPrs || 0) > 0
+      ? `; no Ready record: ${Number(noReadyRec.escapes || 0)} of ${Number(noReadyRec.mergedPrs)}`
+      : '';
+  const unmatchedNote =
+    unmatchedCount > 0 ? ` · ${unmatchedCount} could not be matched` : '';
   const readyGroupText = (label, grp) => {
     const eCount = Number(grp?.escapes || 0);
     const mCount = Number(grp?.mergedPrs || 0);
@@ -4327,15 +4335,15 @@ function renderScorecard() {
         }
         <div class="kpi-sub" data-forced-ready-summary="1">${
           forcedPrs === 0
-            ? `Forced Ready: none (0 of ${readyPrs} PRs)`
+            ? `Forced Ready: none (0 of ${readyPrs} PRs)${unmatchedNote}`
             : `Forced Ready: ${forcedPrs} of ${readyPrs} PRs (${forcedEventsCount} event${
                 forcedEventsCount === 1 ? '' : 's'
-              })`
+              })${unmatchedNote}`
         }</div>
         <div class="kpi-sub" data-forced-escape-split="1">By Ready check: ${readyGroupText(
           'forced',
           forcedEsc
-        )}; ${readyGroupText('checked', checkedEsc)}</div>
+        )}; ${readyGroupText('checked', checkedEsc)}${noReadyNote}</div>
       </div>
 
       <div class="kpi-card" ${tipAttr(

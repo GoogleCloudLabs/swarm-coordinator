@@ -16087,23 +16087,37 @@ def cmd_audit_project_data(args: argparse.Namespace) -> int:
             f"{_clean_audit_text(skip.get('file'))}"
         )
 
+    def _format_row_line(row: dict[str, Any]) -> str:
+        iss_num = int(row.get("issue") or 0)
+        row_slug = _clean_audit_text(row.get("repoSlug")) or slug_txt
+        title_txt = _clean_audit_text(row.get("title"))
+        reason_txt = _clean_audit_text(row.get("reason"))
+        if row.get("isWorkLane"):
+            ws_slug = _clean_audit_text(row.get("workstreamSlug")) or "unknown"
+            label_txt = f"lane {ws_slug} (#{iss_num}, {row_slug})"
+        else:
+            label_txt = f"#{iss_num} ({row_slug})"
+        title_part = f" [{title_txt}]" if title_txt else ""
+        return f"  - {label_txt}{title_part} — {reason_txt}"
+
     rows = report.get("historyRows") or []
     if not rows:
         print("History rows with no evidence: none")
     else:
         print(f"History rows with no evidence ({len(rows)}):")
         for row in rows:
-            iss_num = int(row.get("issue") or 0)
-            row_slug = _clean_audit_text(row.get("repoSlug")) or slug_txt
-            title_txt = _clean_audit_text(row.get("title"))
-            reason_txt = _clean_audit_text(row.get("reason"))
-            if row.get("isWorkLane"):
-                ws_slug = _clean_audit_text(row.get("workstreamSlug")) or "unknown"
-                label_txt = f"lane {ws_slug} (#{iss_num}, {row_slug})"
-            else:
-                label_txt = f"#{iss_num} ({row_slug})"
-            title_part = f" [{title_txt}]" if title_txt else ""
-            print(f"  - {label_txt}{title_part} — {reason_txt}")
+            print(_format_row_line(row))
+
+    diff_rows = report.get("nameDiffersWithEvidence") or []
+    if not diff_rows:
+        print("Rows whose project name differs with evidence here: none")
+    else:
+        print(
+            "Rows whose project name differs with evidence here (check by hand) "
+            f"({len(diff_rows)}):"
+        )
+        for row in diff_rows:
+            print(_format_row_line(row))
 
     banners = report.get("dismissedBanners") or []
     if not banners:

@@ -441,7 +441,8 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertEqual(rows[23]["reasonCode"], "no_evidence")
         self.assertEqual(rows[24]["reasonCode"], "no_evidence")
 
-        # (c) No origin remote -> ownSlug is local/<dirname>; matching or empty repoSlug is own
+        # (c) No origin remote: when rows carry multiple slugs, ownSlug is unknown so no row is
+        # listed by name (row #33 without evidence is still listed as no_evidence).
         no_origin = make_repo(self.base / "no-origin-proj", remote_url="")
         nrt = no_origin / ".agents" / "coordinator" / "runtime"
         nrt.mkdir(parents=True, exist_ok=True)
@@ -462,10 +463,12 @@ class AuditProjectDataTests(unittest.TestCase):
         )
         code_no, out_no, err_no = self._run_audit("--json", repo=no_origin)
         self.assertEqual(code_no, 1, err_no)
-        rows_no = {r["issue"]: r for r in json.loads(out_no)["historyRows"]}
+        pn = json.loads(out_no)
+        self.assertEqual(pn["repo"]["repoSlug"], "")
+        rows_no = {r["issue"]: r for r in pn["historyRows"]}
         self.assertEqual(set(rows_no.keys()), {32, 33})
         self.assertEqual(rows_no[32]["reasonCode"], "no_evidence")
-        self.assertEqual(rows_no[33]["reasonCode"], "another_project")
+        self.assertEqual(rows_no[33]["reasonCode"], "no_evidence")
 
     def test_missing_cache_and_distinct_reasons_in_plain_text_and_json(self) -> None:
         # Project has its own row #102 (no evidence, no cache), foreign row #101 (orders-api),
@@ -959,6 +962,170 @@ class AuditProjectDataTests(unittest.TestCase):
         )
         for bad_flag in ("--fix", "--delete", "--clean", "--remove", "--write", "--apply"):
             self.assertNotIn(bad_flag, help_res.stdout)
+
+    def test_b1_unreadable_settings_git_config_and_runtime_dir_exit_2(self) -> None:
+        # (a) tickets_dir override in coordinator.json protects #5; corrupt or chmod-000
+        # coordinator.json -> exit 2, ok: false, no lists, file named.
+        backlog_dir = self.billing / "docs" / "backlog"
+        backlog_dir.mkdir(parents=True, exist_ok=True)
+        (backlog_dir / "5-custom-ticket.md").write_text("# 5: Custom ticket\n", encoding="utf-8")
+        cfg_path = self.billing / ".agents" / "coordinator" / "coordinator.json"
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps({"tickets_dir": "docs/backlog"}), encoding="utf-8")
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 5)])
+
+        code0, out0, err0 = self._run_audit("--json")
+        self.assertEqual(code0, 0, f"{out0} {err0}")
+
+        cfg_path.write_text("{corrupt config", encoding="utf-8")
+        code_bad, out_bad, err_bad = self._run_audit("--json")
+        self.assertEqual(code_bad, 2)
+        p_bad = json.loads(out_bad)
+        self.assertFalse(p_bad["ok"])
+        self.assertEqual(p_bad["historyRows"], [])
+        self.assertEqual(p_bad["nameDiffersWithEvidence"], [])
+        self.assertIn(str(cfg_path), out_bad + err_bad)
+
+        if os.geteuid() != 0:
+            cfg_path.write_text(json.dumps({"tickets_dir": "docs/backlog"}), encoding="utf-8")
+            cfg_path.chmod(0o000)
+            try:
+                code_p, out_p, err_p = self._run_audit("--json")
+                self.assertEqual(code_p, 2)
+                pp = json.loads(out_p)
+                self.assertFalse(pp["ok"])
+                self.assertEqual(pp["historyRows"], [])
+                self.assertIn(str(cfg_path), out_p + err_p)
+            finally:
+                cfg_path.chmod(0o644)
+
+        # (b) Own rows #5 and #6 with transitions on file; chmod 000 .git/config -> exit 2
+        cfg_path.write_text("{}", encoding="utf-8")
+        rt = self.billing / ".agents" / "coordinator" / "runtime"
+        (rt / "transitions.jsonl").write_text(
+            json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 5, "event": "PLAN_APPROVED"}
+            )
+            + "\n"
+            + json.dumps(
+                {"seq": 2, "ts": "2026-11-01T10:05:00Z", "issue": 6, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _write_ledger(
+            self.billing,
+            [
+                _ledger_row("acme-org/billing-web", 5),
+                _ledger_row("acme-org/billing-web", 6),
+            ],
+        )
+        self.assertEqual(self._run_audit("--json")[0], 0)
+        git_cfg = self.billing / ".git" / "config"
+        if os.geteuid() != 0:
+            git_cfg.chmod(0o000)
+            try:
+                code_g, out_g, err_g = self._run_audit("--json")
+                self.assertEqual(code_g, 2)
+                pg = json.loads(out_g)
+                self.assertFalse(pg["ok"])
+                self.assertEqual(pg["historyRows"], [])
+                self.assertEqual(pg["nameDiffersWithEvidence"], [])
+                self.assertIn(str(git_cfg), out_g + err_g)
+            finally:
+                git_cfg.chmod(0o644)
+
+        # (c) chmod 000 .agents/coordinator/runtime -> exit 2, ok: false, no lists
+        if os.geteuid() != 0:
+            rt.chmod(0o000)
+            try:
+                code_r, out_r, err_r = self._run_audit("--json")
+                self.assertEqual(code_r, 2)
+                pr = json.loads(out_r)
+                self.assertFalse(pr["ok"])
+                self.assertEqual(pr["historyRows"], [])
+                self.assertIn(str(rt), out_r + err_r)
+            finally:
+                rt.chmod(0o755)
+
+    def test_b2_renamed_repo_no_origin_and_evidenced_foreign_name_groups(self) -> None:
+        # 1. Renamed repository + true foreign with evidence + plain foreign row:
+        # origin is acme-org/billing-site, rows #5/#6 saved as acme-org/billing-web (with
+        # transitions), #7 saved as acme-org/orders-api (also has transition #7 here),
+        # #101 saved as acme-org/orders-api (no evidence here).
+        renamed = make_repo(
+            self.base / "billing-site",
+            remote_url="https://github.com/acme-org/billing-site.git",
+        )
+        rrt = renamed / ".agents" / "coordinator" / "runtime"
+        rrt.mkdir(parents=True, exist_ok=True)
+        (rrt / "transitions.jsonl").write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "seq": idx,
+                        "ts": "2026-11-01T10:00:00Z",
+                        "issue": iss,
+                        "event": "PLAN_APPROVED",
+                    }
+                )
+                for idx, iss in enumerate((5, 6, 7), start=1)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _write_ledger(
+            renamed,
+            [
+                _ledger_row("acme-org/billing-web", 5),
+                _ledger_row("acme-org/billing-web", 6),
+                _ledger_row("acme-org/orders-api", 7),
+                _ledger_row("acme-org/orders-api", 101),
+            ],
+        )
+        code, out, err = self._run_audit("--json", repo=renamed)
+        self.assertEqual(code, 1, err)
+        p = json.loads(out)
+        self.assertEqual([r["issue"] for r in p["historyRows"]], [101])
+        self.assertEqual(p["historyRows"][0]["reasonCode"], "another_project")
+        diff = {r["issue"]: r for r in p["nameDiffersWithEvidence"]}
+        self.assertEqual(set(diff.keys()), {5, 6, 7})
+        for iss in (5, 6, 7):
+            self.assertEqual(diff[iss]["reasonCode"], "name_differs_with_evidence")
+            self.assertIn("check by hand", diff[iss]["reason"])
+
+        code_txt, out_txt, _ = self._run_audit(repo=renamed)
+        self.assertEqual(code_txt, 1)
+        self.assertIn("check by hand", out_txt)
+
+        # 2. No origin, folder renamed: rows carry local/old-folder, transitions on file -> exit 0.
+        no_origin = make_repo(self.base / "new-folder", remote_url="")
+        nrt = no_origin / ".agents" / "coordinator" / "runtime"
+        nrt.mkdir(parents=True, exist_ok=True)
+        (nrt / "transitions.jsonl").write_text(
+            json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 5, "event": "PLAN_APPROVED"}
+            )
+            + "\n"
+            + json.dumps(
+                {"seq": 2, "ts": "2026-11-01T10:05:00Z", "issue": 6, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _write_ledger(
+            no_origin,
+            [
+                _ledger_row("local/old-folder", 5),
+                _ledger_row("local/old-folder", 6),
+            ],
+        )
+        code_n0, out_n0, err_n0 = self._run_audit("--json", repo=no_origin)
+        self.assertEqual(code_n0, 0, f"{out_n0} {err_n0}")
+        pn0 = json.loads(out_n0)
+        self.assertEqual(pn0["repo"]["repoSlug"], "local/old-folder")
+        self.assertEqual(pn0["historyRows"], [])
+        self.assertEqual(pn0["nameDiffersWithEvidence"], [])
 
 
 if __name__ == "__main__":

@@ -396,13 +396,14 @@ Where tickets come from (`backlog_source`) and how work is delivered (`delivery_
 
 ### 5.10 Auditing saved project data
 
-`audit-project-data [--repo-dir <dir>] [--json]` runs the board's read-only audit (`auditProjectData`) against one project (such as `acme-org/billing-web`) without creating folders, converting files, or calling the network. It names the evidence sources it read and those absent on disk, skips and counts any malformed line in a line-per-record file, and reports three lists:
+`audit-project-data [--repo-dir <dir>] [--json]` runs the board's read-only audit (`auditProjectData`) against one project (such as `acme-org/billing-web`) without creating folders, converting files, or calling the network. It names the evidence sources it read and those absent on disk, skips and counts any malformed line in a line-per-record file, and reports:
 
-- **History rows with no evidence**: rows in `runtime/board_ledger.jsonl` carrying another project's `repoSlug` (such as `acme-org/orders-api`), numbered rows lacking all four kinds of project evidence on file (transitions, pull requests, tickets, merges; `seenOnBoard` alone does not count), and named work lanes absent from the project's own swarm records.
-- **Dismissed banners**: keys in `runtime/operator_state.json` under `dismissedEscalations` naming another project's swarm or local board, or a swarm the machine no longer knows.
-- **Scorecard marks**: keys in `promotedPitfalls` and `scorecardActions` that also sit in the old shared `operator_state.json`.
+- **History rows with no evidence** (`historyRows`): rows in `runtime/board_ledger.jsonl` carrying another project's `repoSlug` (such as `acme-org/orders-api`) whose number has no evidence here, numbered rows lacking all four kinds of project evidence on file (transitions, pull requests, tickets, merges; `seenOnBoard` alone does not count), and named work lanes absent from the project's own swarm records.
+- **Rows whose project name differs with evidence here** (`nameDiffersWithEvidence`): rows whose `repoSlug` differs from the project's name while that ticket number or work lane has evidence on file here (for instance after a repository rename, or a collision with another project's ticket number). They are listed apart for a person to check by hand; the future removal command must never take rows from this group.
+- **Dismissed banners** (`dismissedBanners`): keys in `runtime/operator_state.json` under `dismissedEscalations` naming another project's swarm or local board, or a swarm the machine no longer knows.
+- **Scorecard marks** (`scorecardMarks`): keys in `promotedPitfalls` and `scorecardActions` that also sit in the old shared `operator_state.json`.
 
-Exit codes: `0` when nothing is listed, `1` when at least one item is listed, and `2` when an existing project file, evidence file, or existing old shared file cannot be read or parsed as a whole. When a clean board refresh finds items to list, `/api/state` reports `projectDataAudit` and the board shows one quiet notice naming `coord_cli.py audit-project-data`.
+Exit codes: `0` when nothing is listed, `1` when at least one item is listed in any group, and `2` when an existing project file, settings file, `.git/config`, evidence file, or existing old shared file cannot be read or parsed as a whole. When a clean board refresh finds items to list, `/api/state` reports `projectDataAudit` and the board shows one quiet notice naming `coord_cli.py audit-project-data`.
 
 ## 6. Models and reviewers
 

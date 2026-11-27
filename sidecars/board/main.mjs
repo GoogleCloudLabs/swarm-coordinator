@@ -14308,6 +14308,33 @@ function runScorecardCliInner({ repoDir, window, ledgerFile, blindSpotsFile, ful
 
 const PROJECT_DATA_AUDIT_COMMAND = 'coord_cli.py audit-project-data';
 
+let projectDataAuditReadCount = 0;
+
+export function getProjectDataAuditReadCount() {
+  return projectDataAuditReadCount;
+}
+
+const auditFileCaches = {
+  json: new Map(),
+  ledger: new Map(),
+  transitions: new Map(),
+  archive: new Map(),
+  escapes: new Map(),
+  localBoard: new Map(),
+  swarmBoard: new Map(),
+  tickets: new Map(),
+  gitConfig: new Map(),
+};
+
+function readAuditCache(cacheMap, cacheKey, stamp, parseFn) {
+  const hit = cacheMap.get(cacheKey);
+  if (hit && hit.stamp === stamp) return hit.value;
+  projectDataAuditReadCount += 1;
+  const value = parseFn();
+  cacheMap.set(cacheKey, { stamp, value });
+  return value;
+}
+
 function emptyProjectDataAudit() {
   return {
     hasFindings: false,
@@ -14316,7 +14343,11 @@ function emptyProjectDataAudit() {
   };
 }
 
-function resolveTicketsDirForAudit(repoRoot) {
+function stampForAuditStat(st) {
+  return st.size < 0 && st.missing ? 'missing' : st.size < 0 ? `err:${st.code || 'err'}` : `${st.mtime}:${st.size}`;
+}
+
+function resolveTicketsDirForAudit(repoRoot, errors = null) {
   let raw = '.agents/coordinator/tickets';
   const cfgPaths = [
     (process.env.COORDINATOR_CONFIG_PATH || '').trim() ||
@@ -14325,14 +14356,40 @@ function resolveTicketsDirForAudit(repoRoot) {
       join(repoRoot, '.agents', 'coordinator', 'coordinator.local.json'),
   ];
   for (const cp of cfgPaths) {
-    if (!cp || !existsSync(cp)) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(cp, 'utf-8'));
-      if (parsed && typeof parsed === 'object' && typeof parsed.tickets_dir === 'string' && parsed.tickets_dir.trim()) {
-        raw = parsed.tickets_dir.trim();
+    if (!cp) continue;
+    const st = statOf(cp);
+    if (st.size < 0) {
+      if (!st.missing && errors) {
+        errors.push({
+          file: cp,
+          message: `Settings file could not be read (${st.code || 'unreadable'}): ${cp}`,
+        });
       }
-    } catch {
-      // ignore unreadable config overrides here
+      continue;
+    }
+    const res = readAuditCache(auditFileCaches.json, cp, stampForAuditStat(st), () => {
+      try {
+        const parsed = JSON.parse(readFileSync(cp, 'utf-8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('not a JSON object');
+        }
+        return { data: parsed, error: null };
+      } catch (err) {
+        return {
+          data: null,
+          error: {
+            file: cp,
+            message: `Settings file could not be read (${err?.code || err?.message || err}): ${cp}`,
+          },
+        };
+      }
+    });
+    if (res.error) {
+      if (errors) errors.push(res.error);
+      continue;
+    }
+    if (typeof res.data?.tickets_dir === 'string' && res.data.tickets_dir.trim()) {
+      raw = res.data.tickets_dir.trim();
     }
   }
   const expanded = raw.startsWith('~/')
@@ -14405,26 +14462,21 @@ function findOldSharedOperatorStateForAudit(realRoot) {
     if (!searchedPaths.includes(p)) searchedPaths.push(p);
   }
   for (const p of searchedPaths) {
-    if (!existsSync(p)) continue;
-    let parsedOld;
-    try {
-      const parsed = JSON.parse(readFileSync(p, 'utf-8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('not a JSON object');
-      }
-      parsedOld = normalizeOperatorState(parsed);
-    } catch (err) {
+    const st = statOf(p);
+    if (st.size < 0 && st.missing) continue;
+    const carriedPath = join(dirname(p), OLD_STATE_RECORD_FILE_NAME);
+    if (st.size < 0) {
       return {
         ok: false,
         error: {
           file: p,
-          message: `Old shared ${OPERATOR_STATE_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${p}`,
+          message: `Old shared ${OPERATOR_STATE_FILE_NAME} could not be read (${st.code || 'unreadable'}): ${p}`,
         },
         info: {
           found: true,
           path: p,
           searchedPaths,
-          carriedOverPath: join(dirname(p), OLD_STATE_RECORD_FILE_NAME),
+          carriedOverPath: carriedPath,
           carriedOverFound: false,
           hadStateFile: null,
           carriedOverRecord: null,
@@ -14432,31 +14484,51 @@ function findOldSharedOperatorStateForAudit(realRoot) {
         oldState: null,
       };
     }
-    const carriedPath = join(dirname(p), OLD_STATE_RECORD_FILE_NAME);
+    const oldRes = readAuditCache(auditFileCaches.json, p, stampForAuditStat(st), () => {
+      try {
+        const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('not a JSON object');
+        }
+        return { data: normalizeOperatorState(parsed), error: null };
+      } catch (err) {
+        return {
+          data: null,
+          error: {
+            file: p,
+            message: `Old shared ${OPERATOR_STATE_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${p}`,
+          },
+        };
+      }
+    });
+    if (oldRes.error) {
+      return {
+        ok: false,
+        error: oldRes.error,
+        info: {
+          found: true,
+          path: p,
+          searchedPaths,
+          carriedOverPath: carriedPath,
+          carriedOverFound: false,
+          hadStateFile: null,
+          carriedOverRecord: null,
+        },
+        oldState: null,
+      };
+    }
+    const parsedOld = oldRes.data;
     let carriedOverFound = false;
     let hadStateFile = null;
     let carriedOverRecord = null;
-    if (existsSync(carriedPath)) {
-      try {
-        const carriedParsed = JSON.parse(readFileSync(carriedPath, 'utf-8'));
-        if (!carriedParsed || typeof carriedParsed !== 'object' || Array.isArray(carriedParsed)) {
-          throw new Error('not a JSON object');
-        }
-        carriedOverFound = true;
-        const projects = carriedParsed.projects;
-        if (projects && typeof projects === 'object' && !Array.isArray(projects) && Object.hasOwn(projects, realRoot)) {
-          const rec = projects[realRoot];
-          if (rec && typeof rec === 'object') {
-            carriedOverRecord = rec;
-            if (typeof rec.hadStateFile === 'boolean') hadStateFile = rec.hadStateFile;
-          }
-        }
-      } catch (err) {
+    const cst = statOf(carriedPath);
+    if (!(cst.size < 0 && cst.missing)) {
+      if (cst.size < 0) {
         return {
           ok: false,
           error: {
             file: carriedPath,
-            message: `${OLD_STATE_RECORD_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${carriedPath}`,
+            message: `${OLD_STATE_RECORD_FILE_NAME} could not be read (${cst.code || 'unreadable'}): ${carriedPath}`,
           },
           info: {
             found: true,
@@ -14469,6 +14541,48 @@ function findOldSharedOperatorStateForAudit(realRoot) {
           },
           oldState: null,
         };
+      }
+      const carriedRes = readAuditCache(auditFileCaches.json, carriedPath, stampForAuditStat(cst), () => {
+        try {
+          const carriedParsed = JSON.parse(readFileSync(carriedPath, 'utf-8'));
+          if (!carriedParsed || typeof carriedParsed !== 'object' || Array.isArray(carriedParsed)) {
+            throw new Error('not a JSON object');
+          }
+          return { data: carriedParsed, error: null };
+        } catch (err) {
+          return {
+            data: null,
+            error: {
+              file: carriedPath,
+              message: `${OLD_STATE_RECORD_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${carriedPath}`,
+            },
+          };
+        }
+      });
+      if (carriedRes.error) {
+        return {
+          ok: false,
+          error: carriedRes.error,
+          info: {
+            found: true,
+            path: p,
+            searchedPaths,
+            carriedOverPath: carriedPath,
+            carriedOverFound: false,
+            hadStateFile: null,
+            carriedOverRecord: null,
+          },
+          oldState: null,
+        };
+      }
+      carriedOverFound = true;
+      const projects = carriedRes.data?.projects;
+      if (projects && typeof projects === 'object' && !Array.isArray(projects) && Object.hasOwn(projects, realRoot)) {
+        const rec = projects[realRoot];
+        if (rec && typeof rec === 'object') {
+          carriedOverRecord = rec;
+          if (typeof rec.hadStateFile === 'boolean') hadStateFile = rec.hadStateFile;
+        }
       }
     }
     return {
@@ -14502,6 +14616,68 @@ function findOldSharedOperatorStateForAudit(realRoot) {
   };
 }
 
+function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors) {
+  const st = statOf(ledgerPath);
+  if (st.size < 0) {
+    if (st.missing) absentSources.push({ label: LEDGER_FILE_NAME, path: ledgerPath });
+    else {
+      errors.push({
+        file: ledgerPath,
+        message: `${LEDGER_FILE_NAME} could not be read (${st.code || 'unreadable'}): ${ledgerPath}`,
+      });
+    }
+    return { rows: [], workLaneCandidates: [] };
+  }
+  const cached = readAuditCache(auditFileCaches.ledger, ledgerPath, stampForAuditStat(st), () => {
+    const ledgerRows = new Map();
+    let badRows = 0;
+    try {
+      const stats = readJsonLinesSync(ledgerPath, (row, lineNo) => {
+        if (lineNo === 1 && !row.key && Number(row.ledgerFormat) > 0) return;
+        const issueNum = Number(row.issue || 0);
+        const rowKey = row.key ? String(row.key) : issueNum > 0 ? `#${issueNum}` : '';
+        if (!rowKey) {
+          badRows += 1;
+          return;
+        }
+        const changedAt = Math.max(Number(row.changedAtMs || 0), Number(row.updatedAtMs || 0));
+        const prev = ledgerRows.get(rowKey);
+        const prevAt = prev ? Math.max(Number(prev.changedAtMs || 0), Number(prev.updatedAtMs || 0)) : -1;
+        if (!prev || changedAt >= prevAt) ledgerRows.set(rowKey, row);
+      });
+      const rows = [...ledgerRows.values()];
+      const workLaneCandidates = [];
+      for (const row of rows) {
+        const lane = extractWorkLaneFromRow(row);
+        if (lane.isWorkLane && lane.slug) workLaneCandidates.push(lane.slug);
+      }
+      return {
+        rows,
+        workLaneCandidates,
+        badLines: stats.badLines + badRows,
+        error: null,
+      };
+    } catch (err) {
+      return {
+        rows: [],
+        workLaneCandidates: [],
+        badLines: 0,
+        error: {
+          file: ledgerPath,
+          message: `${LEDGER_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${ledgerPath}`,
+        },
+      };
+    }
+  });
+  if (cached.error) {
+    errors.push(cached.error);
+    return { rows: [], workLaneCandidates: [] };
+  }
+  readSources.push({ label: LEDGER_FILE_NAME, path: ledgerPath });
+  if (cached.badLines > 0) skippedLines.push({ file: ledgerPath, count: cached.badLines });
+  return cached;
+}
+
 // Read-only audit of saved project history and operator state. Reads files directly without
 // creating folders, converting ledgers, writing backups, or carrying over old state.
 export function auditProjectData(repoDir = '', { swarms = null } = {}) {
@@ -14523,17 +14699,15 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
       skippedLines: [],
       errors: [{ file: resolvedInput, message: `Target folder does not exist or is not a directory: ${resolvedInput}` }],
       historyRows: [],
+      nameDiffersWithEvidence: [],
       dismissedBanners: [],
       scorecardMarks: [],
-      counts: { historyRows: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+      counts: { historyRows: 0, nameDiffersWithEvidence: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
     };
   }
 
   const gitRoot = resolveMainGitRoot(resolvedInput);
   const realRoot = safeRealpath(gitRoot || resolvedInput);
-  const repoMeta = readLocalRepoMetadataSync(realRoot);
-  const ownSlug = repoMeta.repoSlug || '';
-  const ownSlugLower = ownSlug.toLowerCase();
   const localBoardId = `local-${basename(realRoot)}`;
 
   const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
@@ -14545,88 +14719,114 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   const escapesPath = join(rtDir, 'human_escapes.jsonl');
   const localMembersPath = join(rtDir, 'members.json');
   const localBoardPath = join(rtDir, 'board.jsonl');
-  const ticketsDir = resolveTicketsDirForAudit(realRoot);
 
   const readSources = [];
   const absentSources = [];
   const skippedLines = [];
   const errors = [];
 
-  const readJsonObjectSafe = (p, label, { recordSource = true } = {}) => {
-    if (!existsSync(p)) {
-      if (recordSource) absentSources.push({ label, path: p });
-      return { exists: false, data: null };
+  // Validate .git/config and coordinator settings files before trusting derived repoSlug or tickets_dir.
+  const gitCfgPath = join(realRoot, '.git', 'config');
+  const gitCfgStat = statOf(gitCfgPath);
+  if (gitCfgStat.size < 0) {
+    if (!gitCfgStat.missing) {
+      errors.push({
+        file: gitCfgPath,
+        message: `Git config could not be read (${gitCfgStat.code || 'unreadable'}): ${gitCfgPath}`,
+      });
     }
-    try {
-      const parsed = JSON.parse(readFileSync(p, 'utf-8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('not a JSON object');
+  } else {
+    const gitCfgRes = readAuditCache(auditFileCaches.gitConfig, gitCfgPath, stampForAuditStat(gitCfgStat), () => {
+      try {
+        readFileSync(gitCfgPath, 'utf-8');
+        return { error: null };
+      } catch (err) {
+        return {
+          error: {
+            file: gitCfgPath,
+            message: `Git config could not be read (${err?.code || err?.message || err}): ${gitCfgPath}`,
+          },
+        };
       }
-      if (recordSource) readSources.push({ label, path: p });
-      return { exists: true, data: parsed };
-    } catch (err) {
+    });
+    if (gitCfgRes.error) errors.push(gitCfgRes.error);
+  }
+
+  const ticketsDir = resolveTicketsDirForAudit(realRoot, errors);
+  const repoMeta = readLocalRepoMetadataSync(realRoot);
+
+  const readJsonObjectCached = (p, label) => {
+    const st = statOf(p);
+    if (st.size < 0) {
+      if (st.missing) {
+        absentSources.push({ label, path: p });
+        return { exists: false, data: null };
+      }
       errors.push({
         file: p,
-        message: `${label} could not be read (${err?.code || err?.message || err}): ${p}`,
+        message: `${label} could not be read (${st.code || 'unreadable'}): ${p}`,
       });
       return { exists: true, data: null };
     }
+    const cached = readAuditCache(auditFileCaches.json, p, stampForAuditStat(st), () => {
+      try {
+        const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('not a JSON object');
+        }
+        return { data: parsed, error: null };
+      } catch (err) {
+        return {
+          data: null,
+          error: {
+            file: p,
+            message: `${label} could not be read (${err?.code || err?.message || err}): ${p}`,
+          },
+        };
+      }
+    });
+    if (cached.error) {
+      errors.push(cached.error);
+      return { exists: true, data: null };
+    }
+    readSources.push({ label, path: p });
+    return { exists: true, data: cached.data };
   };
 
-  const readJsonLinesSafe = (p, label, onRow) => {
-    if (!existsSync(p)) {
-      absentSources.push({ label, path: p });
-      return { exists: false };
-    }
-    try {
-      const stats = readJsonLinesSync(p, onRow);
-      readSources.push({ label, path: p });
-      if (stats.badLines > 0) skippedLines.push({ file: p, count: stats.badLines });
-      return { exists: true };
-    } catch (err) {
-      errors.push({
-        file: p,
-        message: `${label} could not be read (${err?.code || err?.message || err}): ${p}`,
-      });
-      return { exists: true };
-    }
-  };
+  // 1. Read board_ledger.jsonl (cached by its own stamp).
+  const ledgerRes = readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors);
+  const ledgerRows = ledgerRes.rows;
 
-  // 1. Read board_ledger.jsonl (read-only, deduplicating old-shape rows without rewriting).
-  const ledgerRows = new Map();
-  let ledgerBadRows = 0;
-  readJsonLinesSafe(ledgerPath, LEDGER_FILE_NAME, (row, lineNo) => {
-    if (lineNo === 1 && !row.key && Number(row.ledgerFormat) > 0) return;
-    const issueNum = Number(row.issue || 0);
-    const rowKey = row.key ? String(row.key) : issueNum > 0 ? `#${issueNum}` : '';
-    if (!rowKey) {
-      ledgerBadRows += 1;
-      return;
+  // Determine the project's own slug: remote origin if present, else the single slug held in
+  // board_ledger.jsonl (matching LedgerStore._projectSlug()); multiple held slugs -> unknown ('').
+  let ownSlug = repoMeta.repoSlug || '';
+  if (!ownSlug || ownSlug.startsWith('local/')) {
+    const held = new Map();
+    for (const row of ledgerRows) {
+      const s = String(row.repoSlug || '').trim();
+      if (s) held.set(s.toLowerCase(), held.get(s.toLowerCase()) || s);
     }
-    const changedAt = Math.max(Number(row.changedAtMs || 0), Number(row.updatedAtMs || 0));
-    const prev = ledgerRows.get(rowKey);
-    const prevAt = prev ? Math.max(Number(prev.changedAtMs || 0), Number(prev.updatedAtMs || 0)) : -1;
-    if (!prev || changedAt >= prevAt) ledgerRows.set(rowKey, row);
-  });
-  if (ledgerBadRows > 0) {
-    const existingSkip = skippedLines.find((s) => s.file === ledgerPath);
-    if (existingSkip) existingSkip.count += ledgerBadRows;
-    else skippedLines.push({ file: ledgerPath, count: ledgerBadRows });
+    if (held.size === 1) {
+      ownSlug = [...held.values()][0];
+    } else if (held.size > 1) {
+      ownSlug = '';
+    }
   }
+  const ownSlugLower = ownSlug.toLowerCase();
 
   // 2. Read project operator_state.json (without carry-over or writing).
-  const opRes = readJsonObjectSafe(opStatePath, OPERATOR_STATE_FILE_NAME);
+  const opRes = readJsonObjectCached(opStatePath, OPERATOR_STATE_FILE_NAME);
   const opState = opRes.data ? normalizeOperatorState(opRes.data) : emptyOperatorState();
 
   // 3. Read old shared operator_state.json + operator_state_carried_over.json.
   const oldSharedRes = findOldSharedOperatorStateForAudit(realRoot);
   if (!oldSharedRes.ok && oldSharedRes.error) errors.push(oldSharedRes.error);
 
-  // 4. Gather the 4 kinds of evidence (transitions, pull requests, tickets, merges) & local swarm records.
+  // 4. Gather the 4 kinds of evidence & local swarm records (each cached by its own file stamp).
   const evidencedIssues = new Set();
   const knownProjectPrs = new Set();
   const ownWorkLanes = new Set();
-  const projectMessageTexts = [];
+  const candidateTextSources = [];
 
   const addPositiveIssue = (raw) => {
     const n = Number(raw);
@@ -14637,32 +14837,105 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     if (ws?.slug) ownWorkLanes.add(ws.slug);
   };
 
-  readJsonLinesSafe(transitionsPath, 'transitions.jsonl', (rec) => {
-    addPositiveIssue(rec.issue);
-    if (String(rec.event || '').toUpperCase() === 'MERGED' && Number(rec.pr) > 0) {
-      knownProjectPrs.add(Number(rec.pr));
-    }
-    recordAgentLane(rec.agent);
-  });
-
-  readJsonLinesSafe(archivePath, 'archive.jsonl', (rec) => {
-    const kind = String(rec.archive_kind || '');
-    if (
-      kind === 'transition' ||
-      (!kind && Number(rec.issue) > 0 && typeof rec.event === 'string' && typeof rec.text !== 'string')
-    ) {
-      addPositiveIssue(rec.issue);
-      if (String(rec.event || '').toUpperCase() === 'MERGED' && Number(rec.pr) > 0) {
-        knownProjectPrs.add(Number(rec.pr));
+  // 4a. transitions.jsonl
+  const trStat = statOf(transitionsPath);
+  if (trStat.size < 0) {
+    if (trStat.missing) absentSources.push({ label: 'transitions.jsonl', path: transitionsPath });
+    else errors.push({ file: transitionsPath, message: `transitions.jsonl could not be read (${trStat.code || 'unreadable'}): ${transitionsPath}` });
+  } else {
+    const trCached = readAuditCache(auditFileCaches.transitions, transitionsPath, stampForAuditStat(trStat), () => {
+      const issues = [];
+      const mergedPrs = [];
+      const agents = [];
+      try {
+        const stats = readJsonLinesSync(transitionsPath, (rec) => {
+          const iss = Number(rec.issue || 0);
+          if (Number.isInteger(iss) && iss > 0) issues.push(iss);
+          if (String(rec.event || '').toUpperCase() === 'MERGED' && Number(rec.pr) > 0) {
+            mergedPrs.push(Number(rec.pr));
+          }
+          if (rec.agent) agents.push(String(rec.agent));
+        });
+        return { issues, mergedPrs, agents, badLines: stats.badLines, error: null };
+      } catch (err) {
+        return {
+          issues: [],
+          mergedPrs: [],
+          agents: [],
+          badLines: 0,
+          error: {
+            file: transitionsPath,
+            message: `transitions.jsonl could not be read (${err?.code || err?.message || err}): ${transitionsPath}`,
+          },
+        };
       }
-      recordAgentLane(rec.agent);
-    } else {
-      recordAgentLane(rec.agent);
-      if (typeof rec.text === 'string' && rec.text) projectMessageTexts.push(rec.text);
+    });
+    if (trCached.error) errors.push(trCached.error);
+    else {
+      readSources.push({ label: 'transitions.jsonl', path: transitionsPath });
+      if (trCached.badLines > 0) skippedLines.push({ file: transitionsPath, count: trCached.badLines });
+      for (const n of trCached.issues) evidencedIssues.add(n);
+      for (const p of trCached.mergedPrs) knownProjectPrs.add(p);
+      for (const a of trCached.agents) recordAgentLane(a);
     }
-  });
+  }
 
-  const ghRes = readJsonObjectSafe(ghMetaPath, 'gh_meta_cache.json');
+  // 4b. archive.jsonl
+  const arStat = statOf(archivePath);
+  if (arStat.size < 0) {
+    if (arStat.missing) absentSources.push({ label: 'archive.jsonl', path: archivePath });
+    else errors.push({ file: archivePath, message: `archive.jsonl could not be read (${arStat.code || 'unreadable'}): ${archivePath}` });
+  } else {
+    const arCached = readAuditCache(auditFileCaches.archive, archivePath, stampForAuditStat(arStat), () => {
+      const issues = [];
+      const mergedPrs = [];
+      const agents = [];
+      const msgTexts = [];
+      try {
+        const stats = readJsonLinesSync(archivePath, (rec) => {
+          const kind = String(rec.archive_kind || '');
+          if (
+            kind === 'transition' ||
+            (!kind && Number(rec.issue) > 0 && typeof rec.event === 'string' && typeof rec.text !== 'string')
+          ) {
+            const iss = Number(rec.issue || 0);
+            if (Number.isInteger(iss) && iss > 0) issues.push(iss);
+            if (String(rec.event || '').toUpperCase() === 'MERGED' && Number(rec.pr) > 0) {
+              mergedPrs.push(Number(rec.pr));
+            }
+          } else if (typeof rec.text === 'string' && rec.text) {
+            msgTexts.push(rec.text);
+          }
+          if (rec.agent) agents.push(String(rec.agent));
+        });
+        return { issues, mergedPrs, agents, msgTexts, badLines: stats.badLines, error: null };
+      } catch (err) {
+        return {
+          issues: [],
+          mergedPrs: [],
+          agents: [],
+          msgTexts: [],
+          badLines: 0,
+          error: {
+            file: archivePath,
+            message: `archive.jsonl could not be read (${err?.code || err?.message || err}): ${archivePath}`,
+          },
+        };
+      }
+    });
+    if (arCached.error) errors.push(arCached.error);
+    else {
+      readSources.push({ label: 'archive.jsonl', path: archivePath });
+      if (arCached.badLines > 0) skippedLines.push({ file: archivePath, count: arCached.badLines });
+      for (const n of arCached.issues) evidencedIssues.add(n);
+      for (const p of arCached.mergedPrs) knownProjectPrs.add(p);
+      for (const a of arCached.agents) recordAgentLane(a);
+      if (arCached.msgTexts.length > 0) candidateTextSources.push(arCached.msgTexts);
+    }
+  }
+
+  // 4c. gh_meta_cache.json
+  const ghRes = readJsonObjectCached(ghMetaPath, 'gh_meta_cache.json');
   if (ghRes.data) {
     const rawIssues = ghRes.data.issues;
     if (rawIssues && typeof rawIssues === 'object' && !Array.isArray(rawIssues)) {
@@ -14707,32 +14980,87 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     }
   }
 
-  readJsonLinesSafe(escapesPath, 'human_escapes.jsonl', (rec) => {
-    const recSlug = String(rec.repo_slug || '').trim().toLowerCase();
-    if (!recSlug || !ownSlugLower || recSlug === ownSlugLower) {
-      addPositiveIssue(rec.issue);
-      if (Number(rec.pr) > 0) knownProjectPrs.add(Number(rec.pr));
+  // 4d. human_escapes.jsonl
+  const escStat = statOf(escapesPath);
+  if (escStat.size < 0) {
+    if (escStat.missing) absentSources.push({ label: 'human_escapes.jsonl', path: escapesPath });
+    else errors.push({ file: escapesPath, message: `human_escapes.jsonl could not be read (${escStat.code || 'unreadable'}): ${escapesPath}` });
+  } else {
+    const escCached = readAuditCache(auditFileCaches.escapes, escapesPath, stampForAuditStat(escStat), () => {
+      const records = [];
+      try {
+        const stats = readJsonLinesSync(escapesPath, (rec) => {
+          records.push({
+            repoSlug: String(rec.repo_slug || '').trim().toLowerCase(),
+            issue: Number(rec.issue || 0),
+            pr: Number(rec.pr || 0),
+          });
+        });
+        return { records, badLines: stats.badLines, error: null };
+      } catch (err) {
+        return {
+          records: [],
+          badLines: 0,
+          error: {
+            file: escapesPath,
+            message: `human_escapes.jsonl could not be read (${err?.code || err?.message || err}): ${escapesPath}`,
+          },
+        };
+      }
+    });
+    if (escCached.error) errors.push(escCached.error);
+    else {
+      readSources.push({ label: 'human_escapes.jsonl', path: escapesPath });
+      if (escCached.badLines > 0) skippedLines.push({ file: escapesPath, count: escCached.badLines });
+      for (const rec of escCached.records) {
+        if (!rec.repoSlug || !ownSlugLower || rec.repoSlug === ownSlugLower) {
+          addPositiveIssue(rec.issue);
+          if (rec.pr > 0) knownProjectPrs.add(rec.pr);
+        }
+      }
     }
-  });
+  }
 
-  if (existsSync(ticketsDir)) {
+  // 4e. Local Markdown tickets/*.md
+  const tdStat = statOf(ticketsDir);
+  if (tdStat.size < 0) {
+    if (tdStat.missing) absentSources.push({ label: 'tickets/*.md', path: ticketsDir });
+    else {
+      errors.push({
+        file: ticketsDir,
+        message: `Tickets folder could not be read (${tdStat.code || 'unreadable'}): ${ticketsDir}`,
+      });
+    }
+  } else {
     try {
       const mdNames = readdirSync(ticketsDir)
         .filter((f) => f.toLowerCase().endsWith('.md') && f.toLowerCase() !== 'readme.md')
         .sort();
       if (mdNames.length > 0) {
-        readSources.push({ label: 'tickets/*.md', path: ticketsDir });
-        for (const fname of mdNames) {
-          const fp = join(ticketsDir, fname);
-          try {
-            const num = extractMarkdownTicketNumber(readFileSync(fp, 'utf-8'), fp);
-            addPositiveIssue(num);
-          } catch (err) {
-            errors.push({
-              file: fp,
-              message: `Ticket file could not be read (${err?.code || err?.message || err}): ${fp}`,
-            });
+        const mdStamps = mdNames.map((f) => `${f}:${stampForAuditStat(statOf(join(ticketsDir, f)))}`).join('|');
+        const tdCached = readAuditCache(auditFileCaches.tickets, ticketsDir, `${stampForAuditStat(tdStat)}|${mdStamps}`, () => {
+          const issues = [];
+          for (const fname of mdNames) {
+            const fp = join(ticketsDir, fname);
+            try {
+              const num = extractMarkdownTicketNumber(readFileSync(fp, 'utf-8'), fp);
+              if (Number.isInteger(num) && num > 0) issues.push(num);
+            } catch (err) {
+              return {
+                issues: [],
+                error: {
+                  file: fp,
+                  message: `Ticket file could not be read (${err?.code || err?.message || err}): ${fp}`,
+                },
+              };
+            }
           }
+          return { issues, error: null };
+        });
+        if (tdCached.error) errors.push(tdCached.error);
+        else {
+          readSources.push({ label: 'tickets/*.md', path: ticketsDir });
+          for (const n of tdCached.issues) evidencedIssues.add(n);
         }
       } else {
         absentSources.push({ label: 'tickets/*.md', path: ticketsDir });
@@ -14743,21 +15071,50 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
         message: `Tickets folder could not be read (${err?.code || err?.message || err}): ${ticketsDir}`,
       });
     }
-  } else {
-    absentSources.push({ label: 'tickets/*.md', path: ticketsDir });
   }
 
-  // Local swarm runtime files (for named work lanes).
-  const localMemRes = readJsonObjectSafe(localMembersPath, 'members.json');
+  // 4f. Local swarm runtime files (for named work lanes).
+  const localMemRes = readJsonObjectCached(localMembersPath, 'members.json');
   if (localMemRes.data?.members && typeof localMemRes.data.members === 'object') {
     for (const mName of Object.keys(localMemRes.data.members)) recordAgentLane(mName);
   }
-  readJsonLinesSafe(localBoardPath, 'board.jsonl', (msg) => {
-    recordAgentLane(msg.agent);
-    if (typeof msg.text === 'string' && msg.text) projectMessageTexts.push(msg.text);
-  });
+  const lbStat = statOf(localBoardPath);
+  if (lbStat.size < 0) {
+    if (lbStat.missing) absentSources.push({ label: 'board.jsonl', path: localBoardPath });
+    else errors.push({ file: localBoardPath, message: `board.jsonl could not be read (${lbStat.code || 'unreadable'}): ${localBoardPath}` });
+  } else {
+    const lbCached = readAuditCache(auditFileCaches.localBoard, localBoardPath, stampForAuditStat(lbStat), () => {
+      const agents = [];
+      const msgTexts = [];
+      try {
+        const stats = readJsonLinesSync(localBoardPath, (msg) => {
+          if (msg.agent) agents.push(String(msg.agent));
+          if (typeof msg.text === 'string' && msg.text) msgTexts.push(msg.text);
+        });
+        return { agents, msgTexts, badLines: stats.badLines, error: null };
+      } catch (err) {
+        return {
+          agents: [],
+          msgTexts: [],
+          badLines: 0,
+          error: {
+            file: localBoardPath,
+            message: `board.jsonl could not be read (${err?.code || err?.message || err}): ${localBoardPath}`,
+          },
+        };
+      }
+    });
+    if (lbCached.error) errors.push(lbCached.error);
+    else {
+      readSources.push({ label: 'board.jsonl', path: localBoardPath });
+      if (lbCached.badLines > 0) skippedLines.push({ file: localBoardPath, count: lbCached.badLines });
+      for (const a of lbCached.agents) recordAgentLane(a);
+      if (lbCached.msgTexts.length > 0) candidateTextSources.push(lbCached.msgTexts);
+    }
+  }
 
-  // Native swarms on the machine (read-only, no agentapi).
+  // 5. Native swarms on the machine. Check member rosters first; only read swarm board.jsonl
+  // files if there is at least one named work lane that member/agent names did not settle.
   const allSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
   const nativeSwarmsById = new Map();
   const ownNativeSwarms = [];
@@ -14767,18 +15124,51 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     if (swarmMatchesRepo(s, realRoot, ownSlug)) {
       ownNativeSwarms.push(s);
       for (const mName of Object.keys(s.members || {})) recordAgentLane(mName);
-      if (s.boardPath && existsSync(s.boardPath)) {
-        try {
-          readJsonLinesSync(s.boardPath, (msg) => {
-            recordAgentLane(msg.agent);
-            if (typeof msg.text === 'string' && msg.text) projectMessageTexts.push(msg.text);
-          });
-        } catch (err) {
+    }
+  }
+
+  const unsettledLaneSlugs = ledgerRes.workLaneCandidates.filter((slug) => {
+    if (ownWorkLanes.has(slug)) return false;
+    const tokenRe = workstreamSlugTokenRe(slug);
+    return !candidateTextSources.some((arr) => arr.some((txt) => txt.includes(slug) && tokenRe.test(txt)));
+  });
+  if (unsettledLaneSlugs.length > 0) {
+    for (const s of ownNativeSwarms) {
+      if (!s.boardPath) continue;
+      const sbStat = statOf(s.boardPath);
+      if (sbStat.size < 0) {
+        if (!sbStat.missing) {
           errors.push({
             file: s.boardPath,
-            message: `Swarm board could not be read (${err?.code || err?.message || err}): ${s.boardPath}`,
+            message: `Swarm board could not be read (${sbStat.code || 'unreadable'}): ${s.boardPath}`,
           });
         }
+        continue;
+      }
+      const sbCached = readAuditCache(auditFileCaches.swarmBoard, s.boardPath, stampForAuditStat(sbStat), () => {
+        const agents = [];
+        const msgTexts = [];
+        try {
+          readJsonLinesSync(s.boardPath, (msg) => {
+            if (msg.agent) agents.push(String(msg.agent));
+            if (typeof msg.text === 'string' && msg.text) msgTexts.push(msg.text);
+          });
+          return { agents, msgTexts, error: null };
+        } catch (err) {
+          return {
+            agents: [],
+            msgTexts: [],
+            error: {
+              file: s.boardPath,
+              message: `Swarm board could not be read (${err?.code || err?.message || err}): ${s.boardPath}`,
+            },
+          };
+        }
+      });
+      if (sbCached.error) errors.push(sbCached.error);
+      else {
+        for (const a of sbCached.agents) recordAgentLane(a);
+        if (sbCached.msgTexts.length > 0) candidateTextSources.push(sbCached.msgTexts);
       }
     }
   }
@@ -14795,46 +15185,66 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
       skippedLines,
       errors,
       historyRows: [],
+      nameDiffersWithEvidence: [],
       dismissedBanners: [],
       scorecardMarks: [],
-      counts: { historyRows: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+      counts: { historyRows: 0, nameDiffersWithEvidence: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
     };
   }
 
   const historyRows = [];
-  for (const row of ledgerRows.values()) {
+  const nameDiffersWithEvidence = [];
+  for (const row of ledgerRows) {
     const issue = Number(row.issue || 0);
     const rowSlug = String(row.repoSlug || '').trim();
     const rowSlugLower = rowSlug.toLowerCase();
     const foreignSlug = Boolean(rowSlugLower && ownSlugLower && rowSlugLower !== ownSlugLower);
     const { isWorkLane, slug: workstreamSlug } = extractWorkLaneFromRow(row);
 
+    let laneFound = false;
+    if (isWorkLane && workstreamSlug) {
+      if (ownWorkLanes.has(workstreamSlug)) {
+        laneFound = true;
+      } else {
+        const tokenRe = workstreamSlugTokenRe(workstreamSlug);
+        laneFound = candidateTextSources.some((arr) => arr.some((txt) => txt.includes(workstreamSlug) && tokenRe.test(txt)));
+      }
+    }
+    const hasNumberEvidence = !isWorkLane && (evidencedIssues.has(issue) || knownProjectPrs.has(issue));
+
     if (foreignSlug) {
-      historyRows.push({
-        key: String(row.key || `${rowSlug}#${issue}`),
-        repoSlug: rowSlug,
-        issue,
-        prNumber: Number(row.prNumber || 0),
-        title: String(row.title || ''),
-        isWorkLane,
-        workstreamSlug,
-        seenOnBoard: Boolean(row.seenOnBoard),
-        reasonCode: 'another_project',
-        reason: `another project's name on the row (${rowSlug})`,
-      });
+      if (hasNumberEvidence || (isWorkLane && laneFound)) {
+        nameDiffersWithEvidence.push({
+          key: String(row.key || `${rowSlug}#${issue}`),
+          repoSlug: rowSlug,
+          projectSlug: ownSlug,
+          issue,
+          prNumber: Number(row.prNumber || 0),
+          title: String(row.title || ''),
+          isWorkLane,
+          workstreamSlug,
+          seenOnBoard: Boolean(row.seenOnBoard),
+          reasonCode: 'name_differs_with_evidence',
+          reason: `name differs (${rowSlug}), but this number has evidence here; check by hand`,
+        });
+      } else {
+        historyRows.push({
+          key: String(row.key || `${rowSlug}#${issue}`),
+          repoSlug: rowSlug,
+          issue,
+          prNumber: Number(row.prNumber || 0),
+          title: String(row.title || ''),
+          isWorkLane,
+          workstreamSlug,
+          seenOnBoard: Boolean(row.seenOnBoard),
+          reasonCode: 'another_project',
+          reason: `another project's name on the row (${rowSlug})`,
+        });
+      }
       continue;
     }
 
     if (isWorkLane) {
-      let laneFound = false;
-      if (workstreamSlug) {
-        if (ownWorkLanes.has(workstreamSlug)) {
-          laneFound = true;
-        } else {
-          const tokenRe = workstreamSlugTokenRe(workstreamSlug);
-          laneFound = projectMessageTexts.some((txt) => txt.includes(workstreamSlug) && tokenRe.test(txt));
-        }
-      }
       if (!laneFound) {
         historyRows.push({
           key: String(row.key || `${rowSlug || ownSlug}#${issue}`),
@@ -14852,8 +15262,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
       continue;
     }
 
-    const hasEvidence = evidencedIssues.has(issue) || knownProjectPrs.has(issue);
-    if (!hasEvidence) {
+    if (!hasNumberEvidence) {
       historyRows.push({
         key: String(row.key || `${rowSlug || ownSlug}#${issue}`),
         repoSlug: rowSlug,
@@ -14869,6 +15278,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     }
   }
   historyRows.sort((a, b) => a.issue - b.issue || a.key.localeCompare(b.key));
+  nameDiffersWithEvidence.sort((a, b) => a.issue - b.issue || a.key.localeCompare(b.key));
 
   const ownSwarmIds = new Set(ownNativeSwarms.map((s) => s.id));
   const dismissedBanners = [];
@@ -14937,9 +15347,14 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
 
   const counts = {
     historyRows: historyRows.length,
+    nameDiffersWithEvidence: nameDiffersWithEvidence.length,
     dismissedBanners: dismissedBanners.length,
     scorecardMarks: scorecardMarks.length,
-    total: historyRows.length + dismissedBanners.length + scorecardMarks.length,
+    total:
+      historyRows.length +
+      nameDiffersWithEvidence.length +
+      dismissedBanners.length +
+      scorecardMarks.length,
   };
   return {
     ok: true,
@@ -14950,6 +15365,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     skippedLines,
     errors: [],
     historyRows,
+    nameDiffersWithEvidence,
     dismissedBanners,
     scorecardMarks,
     counts,
@@ -14959,8 +15375,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
 const projectDataAuditCache = new Map();
 
 function stampForAuditPath(p) {
-  const st = statOf(p);
-  return st.size < 0 && st.missing ? 'missing' : `${st.mtime}:${st.size}`;
+  return stampForAuditStat(statOf(p));
 }
 
 function buildProjectDataAuditStamp(realRoot, swarms = null) {
@@ -14980,12 +15395,15 @@ function buildProjectDataAuditStamp(realRoot, swarms = null) {
     stampForAuditPath(join(rtDir, 'members.json')),
     stampForAuditPath(join(rtDir, 'board.jsonl')),
     stampForAuditPath(join(realRoot, '.git', 'config')),
-    stampForAuditPath(join(realRoot, '.agents', 'coordinator', 'coordinator.json')),
-    stampForAuditPath(join(realRoot, '.agents', 'coordinator', 'coordinator.local.json')),
+    stampForAuditPath((process.env.COORDINATOR_CONFIG_PATH || '').trim() || join(realRoot, '.agents', 'coordinator', 'coordinator.json')),
+    stampForAuditPath((process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim() || join(realRoot, '.agents', 'coordinator', 'coordinator.local.json')),
   ];
   const ticketsDir = resolveTicketsDirForAudit(realRoot);
-  if (existsSync(ticketsDir)) {
-    parts.push(`tdir:${stampForAuditPath(ticketsDir)}`);
+  const tdStat = statOf(ticketsDir);
+  if (tdStat.size < 0) {
+    parts.push(`tdir:${stampForAuditStat(tdStat)}`);
+  } else {
+    parts.push(`tdir:${stampForAuditStat(tdStat)}`);
     try {
       for (const f of readdirSync(ticketsDir).filter((n) => n.toLowerCase().endsWith('.md')).sort()) {
         parts.push(`t:${f}:${stampForAuditPath(join(ticketsDir, f))}`);
@@ -14993,18 +15411,34 @@ function buildProjectDataAuditStamp(realRoot, swarms = null) {
     } catch {
       parts.push('tdir:err');
     }
-  } else {
-    parts.push('tdir:missing');
   }
   for (const d of legacyDataDirs()) {
     parts.push(`old:${d}:${stampForAuditPath(join(d, OPERATOR_STATE_FILE_NAME))}:${stampForAuditPath(join(d, OLD_STATE_RECORD_FILE_NAME))}`);
   }
   const activeSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
+  // Only include native swarm board.jsonl stamps when board_ledger.jsonl actually has a work-lane
+  // candidate not yet settled by member rosters (so live chat posts never invalidate normal boards).
+  let hasLaneCandidates = false;
+  if (ledgerStamp !== 'missing') {
+    const dummy = [];
+    const lr = readCachedLedgerForAudit(join(rtDir, LEDGER_FILE_NAME), dummy, dummy, dummy, dummy);
+    if (lr.workLaneCandidates.length > 0) {
+      const memberLanes = new Set();
+      for (const s of activeSwarms) {
+        if (!s || s.isLocalBoard) continue;
+        for (const m of Object.keys(s.members || {})) {
+          const ws = parseWorkerNameWorkstream(m);
+          if (ws?.slug) memberLanes.add(ws.slug);
+        }
+      }
+      hasLaneCandidates = lr.workLaneCandidates.some((slug) => !memberLanes.has(slug));
+    }
+  }
   for (const s of activeSwarms) {
     if (!s || s.isLocalBoard) continue;
-    parts.push(`sw:${s.id}:${s.repoRoot || ''}:${s.repoSlug || ''}:${s.updatedAt || 0}`);
+    parts.push(`sw:${s.id}:${s.repoRoot || ''}:${s.repoSlug || ''}`);
     if (s.swarmDir) parts.push(`swm:${stampForAuditPath(join(s.swarmDir, 'members.json'))}`);
-    if (s.boardPath) parts.push(`swb:${stampForAuditPath(s.boardPath)}`);
+    if (hasLaneCandidates && s.boardPath) parts.push(`swb:${stampForAuditPath(s.boardPath)}`);
   }
   return parts.join('|');
 }

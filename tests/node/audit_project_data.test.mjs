@@ -474,3 +474,106 @@ test('board audit cache invalidates when transitions, gh_meta_cache, or old shar
     fs.rmSync(OLD_SHARED_FILE, { force: true });
   }
 });
+
+test('board audit skips swarm board reads when no lane rows exist and counts 0 reads after a board post', () => {
+  fs.rmSync(OLD_SHARED_FILE, { force: true });
+  const repo = makeProject('perf-cache-proj');
+  const rt = path.join(repo, '.agents', 'coordinator', 'runtime');
+  const PAST_SWARM = 'eeeeeeee-5555-4555-8555-555555555555';
+  const LIVE_SWARM = 'ffffffff-6666-4666-8666-666666666666';
+
+  makeSwarm(PAST_SWARM, repo, {
+    coordinator: { conversation_id: PAST_SWARM, role: 'coordinator', killed: true },
+  });
+  makeSwarm(LIVE_SWARM, repo, {
+    coordinator: { conversation_id: LIVE_SWARM, role: 'coordinator', killed: false },
+  });
+  fs.writeFileSync(
+    path.join(rt, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 5, event: 'PLAN_APPROVED' })}\n`
+  );
+  fs.writeFileSync(
+    path.join(rt, 'archive.jsonl'),
+    `${JSON.stringify({ archive_kind: 'transition', seq: 2, ts: '2026-11-01T10:01:00Z', issue: 6, event: 'MERGED' })}\n`
+  );
+  writeLedger(repo, [
+    {
+      key: 'acme-org/perf-cache-proj#5',
+      repoSlug: 'acme-org/perf-cache-proj',
+      issue: 5,
+      title: 'Evidenced 5',
+      gate: 2,
+      merged: false,
+      seenOnBoard: true,
+      workerMaxSteps: {},
+    },
+    {
+      key: 'acme-org/perf-cache-proj#6',
+      repoSlug: 'acme-org/perf-cache-proj',
+      issue: 6,
+      title: 'Evidenced 6',
+      gate: 6,
+      merged: true,
+      seenOnBoard: true,
+      workerMaxSteps: {},
+    },
+  ]);
+
+  const pastBoardPath = path.join(
+    TEST_HOME,
+    '.gemini',
+    'host-app',
+    'brain',
+    PAST_SWARM,
+    '.system_generated',
+    'swarm',
+    'board.jsonl'
+  );
+  const liveBoardPath = path.join(
+    TEST_HOME,
+    '.gemini',
+    'host-app',
+    'brain',
+    LIVE_SWARM,
+    '.system_generated',
+    'swarm',
+    'board.jsonl'
+  );
+
+  // Warm the audit cache once.
+  const snapWarm = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+  assert.equal(snapWarm.projectDataAudit.hasFindings, false);
+
+  const readsBeforePost = board.getProjectDataAuditReadCount();
+  // Posting a new message to the live swarm's board.jsonl must trigger 0 audit file reads.
+  fs.appendFileSync(
+    liveBoardPath,
+    `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:05:00Z', agent: 'coordinator', text: 'status ping' })}\n`
+  );
+  // Even chmod 000 on a past swarm's board.jsonl must not be touched when no lane rows exist.
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    fs.chmodSync(pastBoardPath, 0o000);
+  }
+  try {
+    const snapAfterPost = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snapAfterPost.projectDataAudit.hasFindings, false);
+    assert.equal(
+      board.getProjectDataAuditReadCount(),
+      readsBeforePost,
+      'posting a board message must cause zero audit file reads when no unresolved lane rows exist'
+    );
+
+    // Changing only transitions.jsonl re-reads only transitions.jsonl (1 read), not archive/ledger.
+    fs.appendFileSync(
+      path.join(rt, 'transitions.jsonl'),
+      `${JSON.stringify({ seq: 3, ts: '2026-11-01T10:06:00Z', issue: 5, event: 'PLAN_APPROVED' })}\n`
+    );
+    const snapAfterTr = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snapAfterTr.projectDataAudit.hasFindings, false);
+    assert.equal(board.getProjectDataAuditReadCount() - readsBeforePost, 1);
+  } finally {
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      fs.chmodSync(pastBoardPath, 0o644);
+    }
+  }
+});

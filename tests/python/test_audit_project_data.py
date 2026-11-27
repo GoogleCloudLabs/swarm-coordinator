@@ -32,29 +32,31 @@ SWARM_BILLING = "bbbbbbbb-2222-4222-8222-222222222222"
 SWARM_GONE = "cccccccc-3333-4333-8333-333333333333"
 
 
-def _hash_tree(*roots: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _snapshot_tree(*roots: Path) -> dict[str, tuple[str, str, int]]:
+    """Capture (kind, sha256-or-link-target, mtime_ns) for every file, dir, and symlink."""
+    out: dict[str, tuple[str, str, int]] = {}
     for root in roots:
         if not root.exists():
             continue
-        for p in sorted(root.rglob("*")):
-            if p.is_file():
-                out[str(p)] = hashlib.sha256(p.read_bytes()).hexdigest()
-    return out
-
-
-def _entries_tree(*roots: Path) -> set[str]:
-    out: set[str] = set()
-    for root in roots:
-        if not root.exists():
-            continue
-        for p in root.rglob("*"):
-            out.add(str(p))
+        st_root = root.lstat()
+        out[str(root)] = ("dir", "", st_root.st_mtime_ns)
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dp = Path(dirpath)
+            for name in sorted(dirnames) + sorted(filenames):
+                p = dp / name
+                st = p.lstat()
+                if p.is_symlink():
+                    out[str(p)] = ("symlink", os.readlink(p), st.st_mtime_ns)
+                elif p.is_dir():
+                    out[str(p)] = ("dir", "", st.st_mtime_ns)
+                else:
+                    digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                    out[str(p)] = ("file", digest, st.st_mtime_ns)
     return out
 
 
 def _ledger_row(
-    slug: str,
+    slug: str | None,
     issue: int,
     *,
     title: str = "",
@@ -64,9 +66,8 @@ def _ledger_row(
     gate: int = 2,
     worker_max_steps: dict[str, int] | None = None,
 ) -> dict[str, object]:
-    return {
-        "key": f"{slug}#{issue}",
-        "repoSlug": slug,
+    row: dict[str, object] = {
+        "key": f"{slug}#{issue}" if slug else f"#{issue}",
         "issue": issue,
         "title": title or f"Ticket #{issue}",
         "gate": gate,
@@ -76,14 +77,20 @@ def _ledger_row(
         "workerMaxSteps": worker_max_steps or {},
         "workerQuota429": {},
     }
+    if slug is not None:
+        row["repoSlug"] = slug
+    return row
 
 
-def _write_ledger(repo: Path, rows: list[dict[str, object]]) -> Path:
+def _write_ledger(repo: Path, rows: list[dict[str, object]], *, old_shape: bool = False) -> Path:
     rt = repo / ".agents" / "coordinator" / "runtime"
     rt.mkdir(parents=True, exist_ok=True)
     p = rt / "board_ledger.jsonl"
-    header = {"ledgerFormat": 2, "rows": len(rows), "legacyImportedSlugs": []}
-    lines = [json.dumps(header), *(json.dumps(r) for r in rows)]
+    if old_shape:
+        lines = [json.dumps(r) for r in rows]
+    else:
+        header = {"ledgerFormat": 2, "rows": len(rows), "legacyImportedSlugs": []}
+        lines = [json.dumps(header), *(json.dumps(r) for r in rows)]
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return p
 
@@ -168,20 +175,43 @@ class AuditProjectDataTests(unittest.TestCase):
         return run_cli(self.cli, ["--repo-dir", str(target), "audit-project-data", *extra])
 
     def test_ac1_foreign_rows_listed_exit_1_and_read_only_hashes_unchanged(self) -> None:
+        # Trigger every legacy/board write path that read-only must avoid:
+        # 1) old-shape board_ledger.jsonl (no header line) so LedgerStore would convert/backup,
+        # 2) old shared operator_state.json with NO project operator_state.json so
+        #    loadOperatorState would carry over & write operator_state_carried_over.json,
+        # 3) gh_meta_cache.json and native swarms in home/.gemini.
+        _make_swarm(self.home, SWARM_ORDERS, self.orders)
+        _make_swarm(self.home, SWARM_BILLING, self.billing)
         _write_ledger(
             self.billing,
             [
                 _ledger_row("acme-org/orders-api", 101, title="Orders checkout bug"),
                 _ledger_row("acme-org/billing-web", 102, title="Copied ticket", seen_on_board=True),
             ],
+            old_shape=True,
+        )
+        rt = self.billing / ".agents" / "coordinator" / "runtime"
+        (rt / "gh_meta_cache.json").write_text(
+            json.dumps({"issues": {}, "open_prs": [], "merged_prs": {}}),
+            encoding="utf-8",
+        )
+        (self.data_dir / "operator_state.json").write_text(
+            json.dumps(
+                {
+                    "pausedIssues": {"7": True},
+                    "dismissedEscalations": {f"{SWARM_BILLING}:board:1": True},
+                    "promotedPitfalls": {"latency:idle_handoff": True},
+                    "scorecardActions": {},
+                }
+            ),
+            encoding="utf-8",
         )
         plain_repo = make_repo(
             self.base / "uninitialized-repo",
             remote_url="https://github.com/acme-org/uninitialized-repo.git",
         )
 
-        before_hashes = _hash_tree(self.billing, self.data_dir, self.home, plain_repo)
-        before_entries = _entries_tree(self.billing, self.data_dir, self.home, plain_repo)
+        before = _snapshot_tree(self.base)
 
         code_text, out_text, err_text = self._run_audit()
         self.assertEqual(code_text, 1, err_text)
@@ -197,6 +227,8 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertEqual(set(issues.keys()), {101, 102})
         self.assertEqual(issues[101]["reasonCode"], "another_project")
         self.assertEqual(issues[102]["reasonCode"], "no_evidence")
+        self.assertFalse((rt / "operator_state.json").exists())
+        self.assertFalse((self.data_dir / "operator_state_carried_over.json").exists())
 
         # Uninitialized project with no .agents/coordinator folder exits 0 and creates nothing.
         code_plain, out_plain, err_plain = self._run_audit("--json", repo=plain_repo)
@@ -204,20 +236,21 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertFalse(json.loads(out_plain)["hasFindings"])
         self.assertFalse((plain_repo / ".agents").exists())
 
-        self.assertEqual(
-            _hash_tree(self.billing, self.data_dir, self.home, plain_repo), before_hashes
-        )
-        self.assertEqual(
-            _entries_tree(self.billing, self.data_dir, self.home, plain_repo),
-            before_entries,
-        )
+        code_plain_txt, _, err_plain_txt = self._run_audit(repo=plain_repo)
+        self.assertEqual(code_plain_txt, 0, err_plain_txt)
+        self.assertFalse((plain_repo / ".agents").exists())
 
-    def test_ac2_each_single_evidence_kind_excludes_row(self) -> None:
+        self.assertEqual(_snapshot_tree(self.base), before)
+
+    def test_ac2_each_single_evidence_kind_excludes_row_with_control(self) -> None:
         rt = self.billing / ".agents" / "coordinator" / "runtime"
         rt.mkdir(parents=True, exist_ok=True)
+        control = _ledger_row(
+            "acme-org/billing-web", 99, title="Unbacked control", seen_on_board=True
+        )
 
-        # 1. Transitions only
-        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 11)])
+        # 1a. Transitions only (transitions.jsonl) + control row
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 11), control])
         (rt / "transitions.jsonl").write_text(
             json.dumps(
                 {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 11, "event": "PLAN_APPROVED"}
@@ -226,12 +259,40 @@ class AuditProjectDataTests(unittest.TestCase):
             encoding="utf-8",
         )
         code, out, err = self._run_audit("--json")
-        self.assertEqual(code, 0, f"transitions-only should pass: {out} {err}")
-        self.assertEqual(json.loads(out)["historyRows"], [])
+        self.assertEqual(code, 1, err)
+        payload = json.loads(out)
+        self.assertEqual([r["issue"] for r in payload["historyRows"]], [99])
+        read_labels = {item["label"] for item in payload["evidenceSources"]["read"]}
+        self.assertIn("transitions.jsonl", read_labels)
+        # Clean case with only evidenced row exits 0
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 11)])
+        code0, out0, err0 = self._run_audit("--json")
+        self.assertEqual(code0, 0, f"transitions-only should pass: {out0} {err0}")
+        self.assertEqual(json.loads(out0)["historyRows"], [])
         (rt / "transitions.jsonl").unlink()
 
-        # 2. Pull requests only (gh_meta_cache open_prs)
-        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 12)])
+        # 1b. Transitions only in archive.jsonl + control row
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 16), control])
+        (rt / "archive.jsonl").write_text(
+            json.dumps(
+                {
+                    "archive_kind": "transition",
+                    "seq": 2,
+                    "ts": "2026-10-01T10:00:00Z",
+                    "issue": 16,
+                    "event": "PLAN_APPROVED",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        code, out, err = self._run_audit("--json")
+        self.assertEqual(code, 1, err)
+        self.assertEqual([r["issue"] for r in json.loads(out)["historyRows"]], [99])
+        (rt / "archive.jsonl").unlink()
+
+        # 2. Pull requests only (gh_meta_cache open_prs) + control row
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 12), control])
         (rt / "gh_meta_cache.json").write_text(
             json.dumps(
                 {
@@ -250,12 +311,16 @@ class AuditProjectDataTests(unittest.TestCase):
             encoding="utf-8",
         )
         code, out, err = self._run_audit("--json")
-        self.assertEqual(code, 0, f"pull-requests-only should pass: {out} {err}")
-        self.assertEqual(json.loads(out)["historyRows"], [])
+        self.assertEqual(code, 1, err)
+        self.assertEqual([r["issue"] for r in json.loads(out)["historyRows"]], [99])
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 12)])
+        code0, out0, err0 = self._run_audit("--json")
+        self.assertEqual(code0, 0, f"pull-requests-only should pass: {out0} {err0}")
+        self.assertEqual(json.loads(out0)["historyRows"], [])
         (rt / "gh_meta_cache.json").unlink()
 
-        # 3a. Tickets only (gh_meta_cache issues)
-        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 13)])
+        # 3a. Tickets only (gh_meta_cache issues) + control row
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 13), control])
         (rt / "gh_meta_cache.json").write_text(
             json.dumps(
                 {
@@ -267,38 +332,60 @@ class AuditProjectDataTests(unittest.TestCase):
             encoding="utf-8",
         )
         code, out, err = self._run_audit("--json")
-        self.assertEqual(code, 0, f"tickets-only cache should pass: {out} {err}")
-        self.assertEqual(json.loads(out)["historyRows"], [])
+        self.assertEqual(code, 1, err)
+        self.assertEqual([r["issue"] for r in json.loads(out)["historyRows"]], [99])
         (rt / "gh_meta_cache.json").unlink()
 
-        # 3b. Tickets only (local Markdown ticket)
+        # 3b. Tickets only (local Markdown ticket) + control row
         tickets_dir = self.billing / ".agents" / "coordinator" / "tickets"
         tickets_dir.mkdir(parents=True, exist_ok=True)
         (tickets_dir / "14-tax-export.md").write_text(
             "# 14: Tax export\n\n**Status:** open\n", encoding="utf-8"
         )
-        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 14)])
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 14), control])
         code, out, err = self._run_audit("--json")
-        self.assertEqual(code, 0, f"tickets-only markdown should pass: {out} {err}")
-        self.assertEqual(json.loads(out)["historyRows"], [])
+        self.assertEqual(code, 1, err)
+        self.assertEqual([r["issue"] for r in json.loads(out)["historyRows"]], [99])
         (tickets_dir / "14-tax-export.md").unlink()
 
-        # 4. Merges only (gh_meta_cache merged_prs)
+        # 4. Merges only (archive MERGED + terminal tombstone, no open_prs or issues) + control row
+        # with the same merged=True and prNumber flags in board_ledger.jsonl.
+        merge_control = _ledger_row(
+            "acme-org/billing-web", 99, merged=True, pr_number=999, seen_on_board=True
+        )
         _write_ledger(
             self.billing,
-            [_ledger_row("acme-org/billing-web", 15, gate=6, merged=True, pr_number=215)],
+            [
+                _ledger_row("acme-org/billing-web", 15, gate=6, merged=True, pr_number=215),
+                _ledger_row("acme-org/billing-web", 17, gate=6, merged=True, pr_number=217),
+                merge_control,
+            ],
+        )
+        (rt / "archive.jsonl").write_text(
+            json.dumps(
+                {
+                    "archive_kind": "transition",
+                    "seq": 5,
+                    "ts": "2026-10-02T10:00:00Z",
+                    "issue": 15,
+                    "pr": 215,
+                    "event": "MERGED",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
         )
         (rt / "gh_meta_cache.json").write_text(
             json.dumps(
                 {
                     "issues": {},
                     "open_prs": [],
-                    "merged_prs": {
-                        "215": {
-                            "number": 215,
-                            "title": "Invoice CSV (#15)",
-                            "headRefName": "feat/15-invoice-csv",
-                            "closingIssues": [15],
+                    "merged_prs": {},
+                    "tombstones": {
+                        "17": {
+                            "terminal": True,
+                            "merged_pr": 217,
+                            "merged_at": "2026-10-03T10:00:00Z",
                         }
                     },
                 }
@@ -306,8 +393,8 @@ class AuditProjectDataTests(unittest.TestCase):
             encoding="utf-8",
         )
         code, out, err = self._run_audit("--json")
-        self.assertEqual(code, 0, f"merges-only should pass: {out} {err}")
-        self.assertEqual(json.loads(out)["historyRows"], [])
+        self.assertEqual(code, 1, err)
+        self.assertEqual([r["issue"] for r in json.loads(out)["historyRows"]], [99])
 
     def test_ac3_seen_on_board_alone_is_listed(self) -> None:
         _write_ledger(
@@ -320,26 +407,119 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertEqual([r["issue"] for r in payload["historyRows"]], [77])
         self.assertEqual(payload["historyRows"][0]["reasonCode"], "no_evidence")
 
-    def test_missing_cache_names_absent_sources_and_avoids_calling_own_row_foreign(self) -> None:
-        # Project has its own row #44, and NO gh_meta_cache.json or transitions.jsonl on disk.
+    def test_project_identity_edge_cases(self) -> None:
+        # (a) empty/missing repoSlug on row with evidence -> not listed, not another_project;
+        # without evidence -> no_evidence (not another_project)
+        rt = self.billing / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        (rt / "transitions.jsonl").write_text(
+            json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 21, "event": "PLAN_APPROVED"}
+            )
+            + "\n"
+            + json.dumps(
+                {"seq": 2, "ts": "2026-11-01T10:05:00Z", "issue": 22, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        # (b) SSH remote + case difference on repoSlug
+        git(self.billing, "remote", "set-url", "origin", "git@github.com:acme-org/billing-web.git")
         _write_ledger(
             self.billing,
-            [_ledger_row("acme-org/billing-web", 44, title="Own ticket without local cache")],
+            [
+                _ledger_row(None, 21),
+                _ledger_row("Acme-Org/Billing-Web", 22),
+                _ledger_row("", 23),
+                _ledger_row("Acme-Org/Billing-Web", 24),
+            ],
+        )
+        code, out, err = self._run_audit("--json")
+        self.assertEqual(code, 1, err)
+        rows = {r["issue"]: r for r in json.loads(out)["historyRows"]}
+        self.assertEqual(set(rows.keys()), {23, 24})
+        self.assertEqual(rows[23]["reasonCode"], "no_evidence")
+        self.assertEqual(rows[24]["reasonCode"], "no_evidence")
+
+        # (c) No origin remote -> ownSlug is local/<dirname>; matching or empty repoSlug is own
+        no_origin = make_repo(self.base / "no-origin-proj", remote_url="")
+        nrt = no_origin / ".agents" / "coordinator" / "runtime"
+        nrt.mkdir(parents=True, exist_ok=True)
+        (nrt / "transitions.jsonl").write_text(
+            json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 31, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _write_ledger(
+            no_origin,
+            [
+                _ledger_row("local/no-origin-proj", 31),
+                _ledger_row(None, 32),
+                _ledger_row("acme-org/orders-api", 33),
+            ],
+        )
+        code_no, out_no, err_no = self._run_audit("--json", repo=no_origin)
+        self.assertEqual(code_no, 1, err_no)
+        rows_no = {r["issue"]: r for r in json.loads(out_no)["historyRows"]}
+        self.assertEqual(set(rows_no.keys()), {32, 33})
+        self.assertEqual(rows_no[32]["reasonCode"], "no_evidence")
+        self.assertEqual(rows_no[33]["reasonCode"], "another_project")
+
+    def test_missing_cache_and_distinct_reasons_in_plain_text_and_json(self) -> None:
+        # Project has its own row #102 (no evidence, no cache), foreign row #101 (orders-api),
+        # and unknown work lane nit-orders (9_222_222), while #11 has a transition.
+        rt = self.billing / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        (rt / "transitions.jsonl").write_text(
+            json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 11, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _write_ledger(
+            self.billing,
+            [
+                _ledger_row("acme-org/billing-web", 11),
+                _ledger_row("acme-org/orders-api", 101, title="Foreign ticket"),
+                _ledger_row("acme-org/billing-web", 102, title="Own ticket without cache"),
+                _ledger_row(
+                    "acme-org/billing-web",
+                    9_222_222,
+                    title="Workstream nit-orders",
+                    worker_max_steps={"dev-nit-orders": 4},
+                ),
+            ],
         )
         code_text, out_text, err_text = self._run_audit()
         self.assertEqual(code_text, 1, err_text)
-        # Must name absent cache source and explain "no evidence found", never calling it foreign.
+        # Plain text names read sources, absent sources, and per-row reasons.
+        self.assertIn("transitions.jsonl", out_text)
         self.assertIn("gh_meta_cache.json", out_text)
-        self.assertIn("no evidence found", out_text.lower())
-        self.assertNotIn("another project", out_text.lower())
+        lines = out_text.splitlines()
+        line_101 = next((ln for ln in lines if "101" in ln and "Foreign ticket" in ln), "")
+        line_102 = next(
+            (ln for ln in lines if "102" in ln and "Own ticket without cache" in ln), ""
+        )
+        line_lane = next((ln for ln in lines if "nit-orders" in ln), "")
+        self.assertTrue(line_101, out_text)
+        self.assertIn("another project", line_101.lower())
+        self.assertIn("acme-org/orders-api", line_101)
+        self.assertTrue(line_102, out_text)
+        self.assertIn("no evidence found", line_102.lower())
+        self.assertNotIn("another project", line_102.lower())
+        self.assertTrue(line_lane, out_text)
+        self.assertIn("swarm records", line_lane.lower())
 
         code_json, out_json, err_json = self._run_audit("--json")
         self.assertEqual(code_json, 1, err_json)
         payload = json.loads(out_json)
+        read_labels = {item["label"] for item in payload["evidenceSources"]["read"]}
         absent_labels = {item["label"] for item in payload["evidenceSources"]["absent"]}
+        self.assertIn("transitions.jsonl", read_labels)
         self.assertIn("gh_meta_cache.json", absent_labels)
-        self.assertIn("transitions.jsonl", absent_labels)
-        self.assertEqual(payload["historyRows"][0]["reasonCode"], "no_evidence")
 
     def test_ac4_own_banners_never_listed_and_other_or_unknown_listed(self) -> None:
         _make_swarm(self.home, SWARM_ORDERS, self.orders)
@@ -382,7 +562,7 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertEqual(banners[f"{SWARM_GONE}:err:adv-rev-3:5"]["reasonCode"], "unknown_swarm")
         self.assertEqual(banners["no-colon-banner"]["reasonCode"], "missing_owner")
 
-    def test_ac5_ac7_scorecard_marks_match_old_shared_file_and_absent_old_file(self) -> None:
+    def test_ac5_ac7_scorecard_marks_hand_steps_whole_copy_and_terminal_fallback(self) -> None:
         _make_swarm(self.home, SWARM_ORDERS, self.orders)
         _make_swarm(self.home, SWARM_BILLING, self.billing)
 
@@ -402,60 +582,104 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertFalse(p0["oldSharedFile"]["found"])
         self.assertEqual(p0["scorecardMarks"], [])
 
-        # With old shared file + operator_state_carried_over.json
-        # (Steps 1-3 under "How to tell by hand today").
+        # Steps 1-3 under "How to tell by hand today" with whole-copy state:
+        old_data = {
+            "pausedIssues": {},
+            "dismissedEscalations": {
+                f"{SWARM_BILLING}:board:1": True,
+                f"{SWARM_ORDERS}:err:dev-7:12": True,
+                "local-orders-api:board:4": True,
+            },
+            "promotedPitfalls": {
+                "latency:idle_handoff": True,
+                "area:checkout::CODE_BUG": True,
+            },
+            "scorecardActions": {"distill_ci_failure::73:333:sec": {"state": "done"}},
+        }
         old_file = self.data_dir / "operator_state.json"
-        old_file.write_text(
-            json.dumps(
-                {
-                    "pausedIssues": {},
-                    "dismissedEscalations": {f"{SWARM_ORDERS}:err:dev-7:12": True},
-                    "promotedPitfalls": {"latency:idle_handoff": True},
-                    "scorecardActions": {"distill_ci_failure::73:333:sec": {"state": "done"}},
-                }
-            ),
-            encoding="utf-8",
-        )
+        old_file.write_text(json.dumps(old_data), encoding="utf-8")
         carried = self.data_dir / "operator_state_carried_over.json"
         carried.write_text(
             json.dumps({"projects": {str(self.billing.resolve()): {"hadStateFile": True}}}),
             encoding="utf-8",
         )
-        # "constructor" is ONLY in billing-web, NOT in old_file; must not
-        # false-match Object.prototype.constructor.
+        # Whole copy in billing-web, plus billing-only and "constructor" (prototype guard)
         _write_operator_state(
             self.billing,
             {
                 "pausedIssues": {},
-                "dismissedEscalations": {f"{SWARM_ORDERS}:err:dev-7:12": True},
+                "dismissedEscalations": dict(old_data["dismissedEscalations"]),
                 "promotedPitfalls": {
-                    "latency:idle_handoff": True,
+                    **old_data["promotedPitfalls"],
                     "billing-only:CODE_BUG": True,
                     "constructor": True,
                 },
-                "scorecardActions": {"distill_ci_failure::73:333:sec": {"state": "done"}},
+                "scorecardActions": dict(old_data["scorecardActions"]),
             },
         )
         code1, out1, err1 = self._run_audit("--json")
         self.assertEqual(code1, 1, err1)
         p1 = json.loads(out1)
         self.assertTrue(p1["oldSharedFile"]["found"])
-        self.assertTrue(p1["oldSharedFile"]["hadStateFile"])
-        marks = {(m["field"], m["key"]) for m in p1["scorecardMarks"]}
+        self.assertEqual(p1["oldSharedFile"]["path"], str(old_file))
+        self.assertIs(p1["oldSharedFile"]["hadStateFile"], True)
         self.assertEqual(
-            marks,
+            {(m["field"], m["key"]) for m in p1["scorecardMarks"]},
             {
                 ("promotedPitfalls", "latency:idle_handoff"),
+                ("promotedPitfalls", "area:checkout::CODE_BUG"),
                 ("scorecardActions", "distill_ci_failure::73:333:sec"),
             },
         )
         self.assertEqual(
-            [b["key"] for b in p1["dismissedBanners"]],
-            [f"{SWARM_ORDERS}:err:dev-7:12"],
+            {b["key"] for b in p1["dismissedBanners"]},
+            {f"{SWARM_ORDERS}:err:dev-7:12", "local-orders-api:board:4"},
         )
 
-    def test_ac6_named_work_lanes_checked_against_own_swarm_records(self) -> None:
-        # orders-api owns lane "nit-orders"; billing-web owns lane "nit-billing".
+        # hadStateFile: false case
+        carried.write_text(
+            json.dumps({"projects": {str(self.billing.resolve()): {"hadStateFile": False}}}),
+            encoding="utf-8",
+        )
+        code_f, out_f, err_f = self._run_audit("--json")
+        self.assertEqual(code_f, 1, err_f)
+        self.assertIs(json.loads(out_f)["oldSharedFile"]["hadStateFile"], False)
+
+        # Terminal run without ANTIGRAVITY_EXECUTABLE_DATA_DIR:
+        # discovers old file under ~/.gemini/<host>/...
+        old_file.unlink()
+        carried.unlink()
+        term_data_dir = (
+            self.home
+            / ".gemini"
+            / "host-app"
+            / "sidecar_data"
+            / "swarm-coordinator"
+            / "board"
+            / "data"
+        )
+        term_data_dir.mkdir(parents=True)
+        (self.home / ".gemini" / "host-app" / "brain").mkdir(parents=True, exist_ok=True)
+        term_old = term_data_dir / "operator_state.json"
+        term_old.write_text(json.dumps(old_data), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_EXECUTABLE_DATA_DIR": ""}):
+            os.environ.pop("ANTIGRAVITY_EXECUTABLE_DATA_DIR", None)
+            code_term, out_term, err_term = self._run_audit("--json")
+        self.assertEqual(code_term, 1, err_term)
+        p_term = json.loads(out_term)
+        self.assertEqual(p_term["oldSharedFile"]["path"], str(term_old))
+        self.assertIsNone(p_term["oldSharedFile"]["hadStateFile"])
+        self.assertEqual(
+            {(m["field"], m["key"]) for m in p_term["scorecardMarks"]},
+            {
+                ("promotedPitfalls", "latency:idle_handoff"),
+                ("promotedPitfalls", "area:checkout::CODE_BUG"),
+                ("scorecardActions", "distill_ci_failure::73:333:sec"),
+            },
+        )
+
+    def test_ac6_named_work_lanes_native_and_local_board(self) -> None:
+        # 1. Native swarm case
         _make_swarm(
             self.home,
             SWARM_ORDERS,
@@ -535,12 +759,64 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertEqual(row["workstreamSlug"], "nit-orders")
         self.assertEqual(row["reasonCode"], "unknown_work_lane")
 
-    def test_ac9_unreadable_whole_files_exit_2_while_bad_jsonl_line_skips_and_reports(self) -> None:
+        # 2. Local board only (no native swarms at all): runtime/members.json + runtime/board.jsonl
+        local_repo = make_repo(
+            self.base / "local-lane-proj",
+            remote_url="https://github.com/acme-org/local-lane-proj.git",
+        )
+        lrt = local_repo / ".agents" / "coordinator" / "runtime"
+        lrt.mkdir(parents=True, exist_ok=True)
+        (lrt / "members.json").write_text(
+            json.dumps(
+                {
+                    "title": "Local Board",
+                    "members": {
+                        "dev-nit-local": {"role": "dev", "model": "test", "state": "waiting"}
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (lrt / "board.jsonl").write_text(
+            json.dumps(
+                {
+                    "seq": 1,
+                    "time": "2026-11-01 10:00:00 UTC",
+                    "agent": "dev-nit-local",
+                    "text": "working on nit-local",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _write_ledger(
+            local_repo,
+            [
+                _ledger_row(
+                    "acme-org/local-lane-proj",
+                    9_333_333,
+                    title="Workstream nit-local",
+                    worker_max_steps={"dev-nit-local": 5},
+                ),
+                _ledger_row(
+                    "acme-org/local-lane-proj",
+                    9_444_444,
+                    title="Workstream nit-missing",
+                    worker_max_steps={"dev-nit-missing": 3},
+                ),
+            ],
+        )
+        code_l, out_l, err_l = self._run_audit("--json", repo=local_repo)
+        self.assertEqual(code_l, 1, err_l)
+        rows_l = json.loads(out_l)["historyRows"]
+        self.assertEqual([r["workstreamSlug"] for r in rows_l], ["nit-missing"])
+        self.assertEqual(rows_l[0]["reasonCode"], "unknown_work_lane")
+
+    def test_ac9_unreadable_files_exit_2_and_bad_jsonl_line_skips_and_reports(self) -> None:
         rt = self.billing / ".agents" / "coordinator" / "runtime"
         rt.mkdir(parents=True, exist_ok=True)
 
-        # Single malformed line in board_ledger.jsonl does NOT fail with exit 2;
-        # it skips, counts, and reports.
+        # Single malformed line in board_ledger.jsonl and transitions.jsonl: skips, counts, reports.
         ledger_path = rt / "board_ledger.jsonl"
         ledger_path.write_text(
             json.dumps({"ledgerFormat": 2, "rows": 1})
@@ -550,27 +826,70 @@ class AuditProjectDataTests(unittest.TestCase):
             + "\n",
             encoding="utf-8",
         )
+        tr_path = rt / "transitions.jsonl"
+        tr_path.write_text(
+            "{bad transition line\n"
+            + json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 51, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         code_skip, out_skip, err_skip = self._run_audit("--json")
         self.assertEqual(code_skip, 1, err_skip)
         p_skip = json.loads(out_skip)
         self.assertTrue(p_skip["ok"])
-        self.assertEqual(p_skip["skippedLines"], [{"file": str(ledger_path), "count": 1}])
+        self.assertEqual(
+            {(s["file"], s["count"]) for s in p_skip["skippedLines"]},
+            {(str(ledger_path), 1), (str(tr_path), 1)},
+        )
         self.assertEqual([r["issue"] for r in p_skip["historyRows"]], [50])
 
         code_skip_txt, out_skip_txt, _ = self._run_audit()
         self.assertEqual(code_skip_txt, 1)
         self.assertIn(str(ledger_path), out_skip_txt)
+        self.assertIn(str(tr_path), out_skip_txt)
         self.assertIn("1", out_skip_txt)
 
-        # Whole-file invalid JSON in operator_state.json -> exit 2 naming the file.
+        # Clean ledger; corrupt gh_meta_cache.json -> exit 2, ok: false, empty lists, names file.
+        _write_ledger(self.billing, [_ledger_row("acme-org/billing-web", 50)])
+        tr_path.unlink()
+        cache_path = rt / "gh_meta_cache.json"
+        cache_path.write_text("{corrupt cache", encoding="utf-8")
+        code_c, out_c, err_c = self._run_audit("--json")
+        self.assertEqual(code_c, 2)
+        pc = json.loads(out_c)
+        self.assertFalse(pc["ok"])
+        self.assertEqual(pc["historyRows"], [])
+        self.assertIn(str(cache_path), out_c + err_c)
+        cache_path.unlink()
+
+        # chmod 000 on evidence file (when not root) -> exit 2, ok: false, empty lists, names file.
+        if os.geteuid() != 0:
+            cache_path.write_text("{}", encoding="utf-8")
+            cache_path.chmod(0o000)
+            try:
+                code_p, out_p, err_p = self._run_audit("--json")
+                self.assertEqual(code_p, 2)
+                pp = json.loads(out_p)
+                self.assertFalse(pp["ok"])
+                self.assertEqual(pp["historyRows"], [])
+                self.assertIn(str(cache_path), out_p + err_p)
+            finally:
+                cache_path.chmod(0o644)
+                cache_path.unlink()
+
+        # Corrupt operator_state.json -> exit 2, ok: false, empty lists, names file.
         op_path = _write_operator_state(self.billing, {})
         op_path.write_text("{not json", encoding="utf-8")
         code_err, out_err, err_err = self._run_audit("--json")
         self.assertEqual(code_err, 2)
+        pe = json.loads(out_err)
+        self.assertFalse(pe["ok"])
+        self.assertEqual(pe["historyRows"], [])
         self.assertIn(str(op_path), out_err + err_err)
 
-        # Fix project operator_state.json; corrupt old shared operator_state.json
-        # -> exit 2 naming the file.
+        # Corrupt old shared operator_state.json -> exit 2, ok: false, empty lists, names file.
         _write_operator_state(
             self.billing,
             {
@@ -582,11 +901,14 @@ class AuditProjectDataTests(unittest.TestCase):
         )
         old_file = self.data_dir / "operator_state.json"
         old_file.write_text("{not json", encoding="utf-8")
-        code_old_err, out_old_err, err_old_err = self._run_audit()
+        code_old_err, out_old_err, err_old_err = self._run_audit("--json")
         self.assertEqual(code_old_err, 2)
+        po = json.loads(out_old_err)
+        self.assertFalse(po["ok"])
+        self.assertEqual(po["historyRows"], [])
         self.assertIn(str(old_file), out_old_err + err_old_err)
 
-    def test_ac10_linked_worktree_control_char_replacement_and_no_write_flags(self) -> None:
+    def test_ac10_linked_worktree_control_chars_replaced_and_no_write_flags(self) -> None:
         wt_dir = self.base / "billing-wt"
         git(self.billing, "worktree", "add", "-q", "-b", "feat/8-check", str(wt_dir))
         _write_ledger(
@@ -599,13 +921,34 @@ class AuditProjectDataTests(unittest.TestCase):
                 )
             ],
         )
+        bad_banner = f"{SWARM_GONE}:err:\x1b[31m\nBannerKey"
+        bad_mark = "area:\x07\nMarkKey"
+        _write_operator_state(
+            self.billing,
+            {
+                "pausedIssues": {},
+                "dismissedEscalations": {bad_banner: True},
+                "promotedPitfalls": {bad_mark: True},
+                "scorecardActions": {},
+            },
+        )
+        (self.data_dir / "operator_state.json").write_text(
+            json.dumps({"promotedPitfalls": {bad_mark: True}}),
+            encoding="utf-8",
+        )
         # --repo-dir after subcommand, pointing to linked worktree
         code, out, err = run_cli(self.cli, ["audit-project-data", "--repo-dir", str(wt_dir)])
         self.assertEqual(code, 1, err)
-        self.assertIn("88", out)
         self.assertNotIn("\x1b", out)
         self.assertNotIn("\x07", out)
-        self.assertIn("Title Here", out)
+        # Newlines in title, banner key, and mark key must not split their output line.
+        row_lines = [ln for ln in out.splitlines() if "Evil" in ln]
+        self.assertEqual(len(row_lines), 1, out)
+        self.assertIn("Title Here", row_lines[0])
+        banner_lines = [ln for ln in out.splitlines() if "BannerKey" in ln]
+        self.assertEqual(len(banner_lines), 1, out)
+        mark_lines = [ln for ln in out.splitlines() if "MarkKey" in ln]
+        self.assertEqual(len(mark_lines), 1, out)
 
         # Help must expose no writing/fixing/delete option
         help_res = subprocess.run(

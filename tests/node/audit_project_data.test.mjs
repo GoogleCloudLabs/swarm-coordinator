@@ -13,11 +13,12 @@
 // limitations under the License.
 
 // Tests for auditProjectData, the board's quiet audit line, escaping, cache invalidation,
-// and read-only guarantees.
+// CLI parity, and read-only guarantees.
 
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD = path.join(REPO_ROOT, 'sidecars', 'board');
+const COORD_CLI = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
 const APP_JS = fs.readFileSync(path.join(BOARD, 'app.js'), 'utf-8');
 const board = await import(path.join(BOARD, 'main.mjs'));
 
@@ -35,6 +37,7 @@ process.on('exit', () => fs.rmSync(work, { recursive: true, force: true }));
 const SWARM_A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const SWARM_B = 'bbbbbbbb-2222-4222-8222-222222222222';
 const SWARM_GONE = 'dddddddd-4444-4444-8444-444444444444';
+const OLD_SHARED_FILE = path.join(TEST_DATA_DIR, 'operator_state.json');
 
 function makeProject(name, { init = true } = {}) {
   const repoDir = path.join(work, name);
@@ -66,7 +69,7 @@ function makeSwarm(id, repoDir, members = null, msgs = null) {
       ts: '2026-11-01T10:00:00Z',
       agent: 'coordinator',
       kind: 'brief',
-      text: `[#1] @dev-1 WORKSPACE_PATH: ${repoDir}`,
+      text: `Working in WORKSPACE_PATH: ${repoDir}`,
     },
   ];
   fs.writeFileSync(path.join(sdir, 'board.jsonl'), `${lines.map((m) => JSON.stringify(m)).join('\n')}\n`);
@@ -81,22 +84,26 @@ function writeLedger(repoDir, rows) {
 }
 
 function snapshotTree(...dirs) {
-  const hashes = {};
-  const entries = [];
+  const out = {};
   const walk = (dir) => {
     if (!fs.existsSync(dir)) return;
+    const stDir = fs.lstatSync(dir, { bigint: true });
+    out[dir] = ['dir', '', stDir.mtimeNs.toString()];
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
-      entries.push(full);
-      if (ent.isDirectory()) walk(full);
-      else if (ent.isFile()) {
-        hashes[full] = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      const st = fs.lstatSync(full, { bigint: true });
+      if (ent.isSymbolicLink()) {
+        out[full] = ['symlink', fs.readlinkSync(full), st.mtimeNs.toString()];
+      } else if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile()) {
+        const digest = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        out[full] = ['file', digest, st.mtimeNs.toString()];
       }
     }
   };
   dirs.forEach(walk);
-  entries.sort();
-  return { hashes, entries };
+  return out;
 }
 
 function renderAuditBanner(state) {
@@ -187,7 +194,7 @@ test('auditProjectData finds foreign items without modifying project, shared dat
     })
   );
   fs.writeFileSync(
-    path.join(TEST_DATA_DIR, 'operator_state.json'),
+    OLD_SHARED_FILE,
     JSON.stringify({
       pausedIssues: {},
       dismissedEscalations: {},
@@ -196,36 +203,57 @@ test('auditProjectData finds foreign items without modifying project, shared dat
     })
   );
 
-  const before = snapshotTree(billing, bare, TEST_DATA_DIR, TEST_HOME);
-  const res = board.auditProjectData(billing);
-  assert.equal(res.ok, true);
-  assert.equal(res.hasFindings, true);
-  assert.deepEqual(
-    res.historyRows.map((r) => [r.issue, r.reasonCode]),
-    [
-      [77, 'no_evidence'],
-      [9111111, 'unknown_work_lane'],
-    ]
-  );
-  assert.deepEqual(
-    res.dismissedBanners.map((b) => b.key).sort(),
-    [`${SWARM_A}:err:dev-3:1`, `${SWARM_GONE}:board:9`].sort()
-  );
-  assert.deepEqual(res.scorecardMarks.map((m) => [m.field, m.key]), [
-    ['promotedPitfalls', 'latency:idle_handoff'],
-  ]);
+  try {
+    const before = snapshotTree(work, path.dirname(TEST_HOME));
+    const res = board.auditProjectData(billing);
+    assert.equal(res.ok, true);
+    assert.equal(res.hasFindings, true);
+    assert.deepEqual(
+      res.historyRows.map((r) => [r.issue, r.reasonCode]),
+      [
+        [77, 'no_evidence'],
+        [9111111, 'unknown_work_lane'],
+      ]
+    );
+    assert.deepEqual(
+      res.dismissedBanners.map((b) => b.key).sort(),
+      [`${SWARM_A}:err:dev-3:1`, `${SWARM_GONE}:board:9`].sort()
+    );
+    assert.deepEqual(res.scorecardMarks.map((m) => [m.field, m.key]), [
+      ['promotedPitfalls', 'latency:idle_handoff'],
+    ]);
 
-  const bareRes = board.auditProjectData(bare);
-  assert.equal(bareRes.ok, true);
-  assert.equal(bareRes.hasFindings, false);
-  assert.equal(fs.existsSync(path.join(bare, '.agents')), false);
-  assert.deepEqual(snapshotTree(billing, bare, TEST_DATA_DIR, TEST_HOME), before);
+    const bareRes = board.auditProjectData(bare);
+    assert.equal(bareRes.ok, true);
+    assert.equal(bareRes.hasFindings, false);
+    assert.equal(fs.existsSync(path.join(bare, '.agents')), false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), before);
+
+    // Parity check: coord_cli.py audit-project-data --json matches auditProjectData.
+    const cliProc = spawnSync(
+      'python3',
+      [COORD_CLI, '--repo-dir', billing, 'audit-project-data', '--json'],
+      { encoding: 'utf-8', env: process.env }
+    );
+    assert.equal(cliProc.status, 1, cliProc.stderr);
+    const cliPayload = JSON.parse(cliProc.stdout);
+    assert.deepEqual(cliPayload.historyRows, res.historyRows);
+    assert.deepEqual(cliPayload.dismissedBanners, res.dismissedBanners);
+    assert.deepEqual(cliPayload.scorecardMarks, res.scorecardMarks);
+    const boardSnap = board.buildFullState({ explicitRepoDir: billing }, null, { noRefresh: true });
+    assert.equal(boardSnap.projectDataAudit.hasFindings, cliProc.status === 1);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), before);
+  } finally {
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+  }
 });
 
 test('board state and page render one quiet line only when clean audit finds items, and escape saved text', () => {
+  fs.rmSync(OLD_SHARED_FILE, { force: true });
   const cleanRepo = makeProject('clean-proj');
   const dirtyRepo = makeProject('dirty-proj');
   const brokenRepo = makeProject('broken-proj');
+  const uninitRepo = makeProject('uninit-proj', { init: false });
   makeSwarm(SWARM_B, cleanRepo);
   writeLedger(dirtyRepo, [
     {
@@ -239,12 +267,26 @@ test('board state and page render one quiet line only when clean audit finds ite
       workerMaxSteps: {},
     },
   ]);
+  // Give brokenRepo a listable row as well as corrupt operator_state.json so "no line" can
+  // only come from the read error.
+  writeLedger(brokenRepo, [
+    {
+      key: 'acme-org/broken-proj#92',
+      repoSlug: 'acme-org/broken-proj',
+      issue: 92,
+      title: 'Listable row behind broken state',
+      gate: 2,
+      merged: false,
+      seenOnBoard: true,
+      workerMaxSteps: {},
+    },
+  ]);
   fs.writeFileSync(
     path.join(brokenRepo, '.agents', 'coordinator', 'runtime', 'operator_state.json'),
     '{not json'
   );
 
-  const before = snapshotTree(cleanRepo, dirtyRepo, brokenRepo, TEST_DATA_DIR, TEST_HOME);
+  const before = snapshotTree(work, path.dirname(TEST_HOME));
 
   const cleanSnap = board.buildFullState(
     { explicitRepoDir: cleanRepo },
@@ -263,6 +305,9 @@ test('board state and page render one quiet line only when clean audit finds ite
   assert.match(dirtySnap.projectDataAudit.line, /coord_cli\.py audit-project-data/);
   const dirtyRendered = renderAuditBanner(dirtySnap);
   assert.equal(dirtyRendered.notices.classes.has('hidden'), false);
+  assert.equal(dirtyRendered.problems.classes.has('hidden'), true);
+  const noticeMatches = dirtyRendered.notices.innerHTML.match(/class="data-notice\b/g) || [];
+  assert.equal(noticeMatches.length, 1);
   assert.match(dirtyRendered.notices.innerHTML, /coord_cli\.py audit-project-data/);
 
   // XSS check: HTML characters in projectDataAudit.line must be escaped on the page.
@@ -284,49 +329,40 @@ test('board state and page render one quiet line only when clean audit finds ite
     { noRefresh: true }
   );
   assert.equal(brokenSnap.projectDataAudit.hasFindings, false);
+  assert.equal(renderAuditBanner(brokenSnap).notices.classes.has('hidden'), true);
 
-  // Demo mode and unknown project show no audit line.
+  // Uninitialized project with no .agents/coordinator folder stays untouched and shows no line.
+  const uninitSnap = board.buildFullState(
+    { explicitRepoDir: uninitRepo },
+    null,
+    { noRefresh: true }
+  );
+  assert.equal(uninitSnap.projectDataAudit.hasFindings, false);
+  assert.equal(fs.existsSync(path.join(uninitRepo, '.agents')), false);
+
+  // Demo mode and unknown project (with COORDINATOR_TARGET_REPO cleared) show no audit line.
   const demoSnap = board.buildFullState({ demo: true }, null, { noRefresh: true });
   assert.equal(demoSnap.projectDataAudit.hasFindings, false);
   assert.equal(renderAuditBanner(demoSnap).notices.classes.has('hidden'), true);
 
-  const unknownSnap = board.buildFullState({ explicitRepoDir: '' }, null, { noRefresh: true });
-  assert.equal(unknownSnap.projectDataAudit.hasFindings, false);
+  const prevTargetRepo = process.env.COORDINATOR_TARGET_REPO;
+  delete process.env.COORDINATOR_TARGET_REPO;
+  try {
+    const unknownSnap = board.buildFullState({ explicitRepoDir: '' }, null, { noRefresh: true });
+    assert.equal(unknownSnap.projectUnknown, true);
+    assert.equal(unknownSnap.projectDataAudit.hasFindings, false);
+    assert.equal(renderAuditBanner(unknownSnap).notices.classes.has('hidden'), true);
+  } finally {
+    if (prevTargetRepo !== undefined) process.env.COORDINATOR_TARGET_REPO = prevTargetRepo;
+  }
 
-  assert.deepEqual(snapshotTree(cleanRepo, dirtyRepo, brokenRepo, TEST_DATA_DIR, TEST_HOME), before);
+  assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), before);
 });
 
-test('board audit cache invalidates when an evidence file or old shared file changes', () => {
+test('board audit cache invalidates when transitions, gh_meta_cache, or old shared file changes', () => {
+  fs.rmSync(OLD_SHARED_FILE, { force: true });
   const repo = makeProject('cache-invalidation-proj');
   const rt = path.join(repo, '.agents', 'coordinator', 'runtime');
-  writeLedger(repo, [
-    {
-      key: 'acme-org/cache-invalidation-proj#42',
-      repoSlug: 'acme-org/cache-invalidation-proj',
-      issue: 42,
-      title: 'Waiting for evidence',
-      gate: 2,
-      merged: false,
-      seenOnBoard: true,
-      workerMaxSteps: {},
-    },
-  ]);
-
-  board.invalidateStateSnapshotCache();
-  const snap1 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
-  assert.equal(snap1.projectDataAudit.hasFindings, true);
-
-  // Adding evidence to transitions.jsonl must invalidate the cached audit answer.
-  const trPath = path.join(rt, 'transitions.jsonl');
-  fs.writeFileSync(
-    trPath,
-    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 42, event: 'PLAN_APPROVED' })}\n`
-  );
-  board.invalidateStateSnapshotCache();
-  const snap2 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
-  assert.equal(snap2.projectDataAudit.hasFindings, false);
-
-  // Adding a matching Scorecard mark in operator_state.json + old shared file also invalidates.
   fs.writeFileSync(
     path.join(rt, 'operator_state.json'),
     JSON.stringify({
@@ -336,16 +372,87 @@ test('board audit cache invalidates when an evidence file or old shared file cha
       scorecardActions: {},
     })
   );
-  fs.writeFileSync(
-    path.join(TEST_DATA_DIR, 'operator_state.json'),
-    JSON.stringify({
-      pausedIssues: {},
-      dismissedEscalations: {},
-      promotedPitfalls: { 'latency:idle_handoff': true },
-      scorecardActions: {},
-    })
-  );
-  board.invalidateStateSnapshotCache();
-  const snap3 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
-  assert.equal(snap3.projectDataAudit.hasFindings, true);
+  writeLedger(repo, [
+    {
+      key: 'acme-org/cache-invalidation-proj#42',
+      repoSlug: 'acme-org/cache-invalidation-proj',
+      issue: 42,
+      title: 'Waiting for transitions',
+      gate: 2,
+      merged: false,
+      seenOnBoard: true,
+      workerMaxSteps: {},
+    },
+  ]);
+
+  try {
+    // 1. Initial audit sees #42 with no evidence.
+    const snap1 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap1.projectDataAudit.hasFindings, true);
+
+    // 2. Change ONLY transitions.jsonl (add #42) -> cached answer flips to false.
+    fs.writeFileSync(
+      path.join(rt, 'transitions.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 42, event: 'PLAN_APPROVED' })}\n`
+    );
+    const snap2 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap2.projectDataAudit.hasFindings, false);
+
+    // 3. Change ONLY the old shared file (add matching mark) -> cached answer flips to true.
+    fs.writeFileSync(
+      OLD_SHARED_FILE,
+      JSON.stringify({
+        pausedIssues: {},
+        dismissedEscalations: {},
+        promotedPitfalls: { 'latency:idle_handoff': true },
+        scorecardActions: {},
+      })
+    );
+    const snap3 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap3.projectDataAudit.hasFindings, true);
+
+    // Clear old shared file so only row #43 drives the next check.
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+    const snap4 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap4.projectDataAudit.hasFindings, false);
+
+    // 4. Add un-evidenced row #43, then change ONLY gh_meta_cache.json -> flips true -> false.
+    writeLedger(repo, [
+      {
+        key: 'acme-org/cache-invalidation-proj#42',
+        repoSlug: 'acme-org/cache-invalidation-proj',
+        issue: 42,
+        title: 'Waiting for transitions',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: {},
+      },
+      {
+        key: 'acme-org/cache-invalidation-proj#43',
+        repoSlug: 'acme-org/cache-invalidation-proj',
+        issue: 43,
+        title: 'Waiting for gh_meta_cache',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: {},
+      },
+    ]);
+    const snap5 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap5.projectDataAudit.hasFindings, true);
+
+    fs.writeFileSync(
+      path.join(rt, 'gh_meta_cache.json'),
+      JSON.stringify({
+        issues: { 43: { number: 43, title: 'Cached issue', state: 'OPEN' } },
+        open_prs: [],
+        merged_prs: {},
+      })
+    );
+    const snap6 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap6.projectDataAudit.hasFindings, false);
+  } finally {
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+  }
 });

@@ -3453,7 +3453,7 @@ test('gate_queue.json queued and running entries surface live slot status and su
     assert.equal(t602.batonBucket, 'verify_gate_queue');
     assert.equal(t602.batonLabel, '⏳ Queued for gate slot');
     assert.equal(t602.subPhase, '⏳ Queued for gate slot (#1 in line)');
-    assert.equal(t602.subPhaseMs.idleHandoffMs, 0);
+    assert.equal('idleHandoffMs' in t602.subPhaseMs, false);
 
     // #603 had a dead PID (99999999) -> pruned, so it remains idle_handoff
     assert.equal(t603.batonBucket, 'idle_handoff');
@@ -3578,10 +3578,14 @@ test('LOCAL_PRE_PR_READY parks depth-1 pre-staged ticket in Gate 4 human_wait wi
     assert.equal(t701.batonBucket, 'human_wait');
     assert.equal(t701.stageTone, 'normal', 'Human-wait pre-staging must not trigger red alert tone');
     assert.equal(
-      snap0.tickets[0].subPhaseMs.idleHandoffMs <= 60_000 &&
-        t701.subPhaseMs.idleHandoffMs === snap0.tickets[0].subPhaseMs.idleHandoffMs,
+      !('idleHandoffMs' in snap0.tickets[0].subPhaseMs) &&
+        !('idleHandoffMs' in t701.subPhaseMs) &&
+        t701.subPhaseMs.devMs === snap0.tickets[0].subPhaseMs.devMs &&
+        t701.subPhaseMs.verifyGateMs === snap0.tickets[0].subPhaseMs.verifyGateMs &&
+        t701.subPhaseMs.reviewerMs === snap0.tickets[0].subPhaseMs.reviewerMs &&
+        t701.subPhaseMs.ciSettleMs === snap0.tickets[0].subPhaseMs.ciSettleMs,
       true,
-      'Parked LOCAL_PRE_PR_READY wait must never inflate idleHandoffMs'
+      'Parked LOCAL_PRE_PR_READY wait must never inflate subPhaseMs or emit idleHandoffMs'
     );
     assert.ok(
       ledgerStore.getTicketRecords({ repoSlug: 'acme-org/widget-api' })[0].humanWait === true,

@@ -77,7 +77,6 @@ export const DEMO_LEDGER_RECORDS = [
       verifyGateMs: 252000,
       reviewerMs: 420000,
       ciSettleMs: 300000,
-      idleHandoffMs: 480000,
     },
     gateDurationsMs: { 1: 420000, 2: 660000, 3: 840000, 4: 540000, 5: 960000 },
     updatedAtMs: 1762500000000,
@@ -107,7 +106,6 @@ export const DEMO_LEDGER_RECORDS = [
       verifyGateMs: 240000,
       reviewerMs: 660000,
       ciSettleMs: 330000,
-      idleHandoffMs: 660000,
     },
     gateDurationsMs: { 1: 480000, 2: 900000, 3: 1020000, 4: 1320000, 5: 1080000 },
     updatedAtMs: 1762503600000,
@@ -793,7 +791,7 @@ function applyDemoWalkStep(tickets, demoLatencyByIssue, step, base) {
       batonBucket: 'reviewer',
       batonLabel: '🧪 test-rev working',
       batonElapsedSec: 120,
-      subPhaseMs: { devMs: 360_000, verifyGateMs: 0, reviewerMs: 120_000, ciSettleMs: 0, idleHandoffMs: 45_000 },
+      subPhaseMs: { devMs: 360_000, verifyGateMs: 0, reviewerMs: 120_000, ciSettleMs: 0 },
       gateDurationsMin: { 1: 6.0, 2: 3.6 },
     };
   } else if (step === 2) {
@@ -822,7 +820,7 @@ function applyDemoWalkStep(tickets, demoLatencyByIssue, step, base) {
       batonBucket: 'verify_gate',
       batonLabel: '⚙ verify-gate',
       batonElapsedSec: 45,
-      subPhaseMs: { devMs: 540_000, verifyGateMs: 45_000, reviewerMs: 180_000, ciSettleMs: 0, idleHandoffMs: 60_000 },
+      subPhaseMs: { devMs: 540_000, verifyGateMs: 45_000, reviewerMs: 180_000, ciSettleMs: 0 },
       gateDurationsMin: { 1: 6.0, 2: 4.5, 3: 2.3 },
     };
   } else if (step === 3) {
@@ -878,7 +876,7 @@ function applyDemoWalkStep(tickets, demoLatencyByIssue, step, base) {
       batonBucket: 'reviewer',
       batonLabel: '🔍 adv-rev working',
       batonElapsedSec: 180,
-      subPhaseMs: { devMs: 600_000, verifyGateMs: 90_000, reviewerMs: 360_000, ciSettleMs: 0, idleHandoffMs: 75_000 },
+      subPhaseMs: { devMs: 600_000, verifyGateMs: 90_000, reviewerMs: 360_000, ciSettleMs: 0 },
       gateDurationsMin: { 1: 6.0, 2: 4.5, 3: 5.5, 4: 4.3 },
     };
   } else if (step === 4) {
@@ -908,7 +906,7 @@ function applyDemoWalkStep(tickets, demoLatencyByIssue, step, base) {
       batonBucket: 'idle_handoff',
       batonLabel: '⚡ Ready to merge',
       batonElapsedSec: 30,
-      subPhaseMs: { devMs: 600_000, verifyGateMs: 90_000, reviewerMs: 420_000, ciSettleMs: 300_000, idleHandoffMs: 90_000 },
+      subPhaseMs: { devMs: 600_000, verifyGateMs: 90_000, reviewerMs: 420_000, ciSettleMs: 300_000 },
       gateDurationsMin: { 1: 6.0, 2: 4.5, 3: 5.5, 4: 5.0, 5: 5.2 },
     };
   } else if (step === 5) {
@@ -1687,7 +1685,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'dev',
       batonLabel: '🛠 dev working',
       batonElapsedSec: 185,
-      subPhaseMs: { devMs: 185_000, verifyGateMs: 0, reviewerMs: 0, ciSettleMs: 0, idleHandoffMs: 0 },
+      subPhaseMs: { devMs: 185_000, verifyGateMs: 0, reviewerMs: 0, ciSettleMs: 0 },
       gateDurationsMin: { 1: 3.1 },
     },
     419: {
@@ -1696,7 +1694,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'reviewer',
       batonLabel: '🧪 test-rev working',
       batonElapsedSec: 320,
-      subPhaseMs: { devMs: 480_000, verifyGateMs: 0, reviewerMs: 320_000, ciSettleMs: 0, idleHandoffMs: 90_000 },
+      subPhaseMs: { devMs: 480_000, verifyGateMs: 0, reviewerMs: 320_000, ciSettleMs: 0 },
       gateDurationsMin: { 1: 6.2, 2: 8.8 },
     },
     420: {
@@ -1705,7 +1703,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'dev',
       batonLabel: '🛠 dev working',
       batonElapsedSec: 245,
-      subPhaseMs: { devMs: 190_000, verifyGateMs: 55_000, reviewerMs: 0, ciSettleMs: 0, idleHandoffMs: 0 },
+      subPhaseMs: { devMs: 190_000, verifyGateMs: 55_000, reviewerMs: 0, ciSettleMs: 0 },
       gateDurationsMin: { 1: 3.5, 3: 4.1 },
     },
     412: {
@@ -1714,7 +1712,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'idle_handoff',
       batonLabel: '⚠ Idle handoff',
       batonElapsedSec: 510,
-      subPhaseMs: { devMs: 1_260_000, verifyGateMs: 240_000, reviewerMs: 600_000, ciSettleMs: 300_000, idleHandoffMs: 660_000 },
+      subPhaseMs: { devMs: 1_260_000, verifyGateMs: 240_000, reviewerMs: 600_000, ciSettleMs: 300_000 },
       gateDurationsMin: { 1: 7.0, 2: 11.0, 3: 14.0, 4: 33.0 },
     },
     415: {
@@ -1723,7 +1721,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'human_wait',
       batonLabel: '👤 Awaiting operator call',
       batonElapsedSec: 420,
-      subPhaseMs: { devMs: 1_500_000, verifyGateMs: 300_000, reviewerMs: 1_140_000, ciSettleMs: 180_000, idleHandoffMs: 360_000 },
+      subPhaseMs: { devMs: 1_500_000, verifyGateMs: 300_000, reviewerMs: 1_140_000, ciSettleMs: 180_000 },
       gateDurationsMin: { 1: 8.0, 2: 12.0, 3: 15.0, 4: 47.0 },
     },
     405: {
@@ -1733,7 +1731,7 @@ export function buildDemoState({ step = null } = {}) {
       batonLabel: '👤 Awaiting human review',
       batonElapsedSec: 540,
       humanWaitMinutes: 9.0,
-      subPhaseMs: { devMs: 1_080_000, verifyGateMs: 180_000, reviewerMs: 420_000, ciSettleMs: 300_000, idleHandoffMs: 120_000 },
+      subPhaseMs: { devMs: 1_080_000, verifyGateMs: 180_000, reviewerMs: 420_000, ciSettleMs: 300_000 },
       gateDurationsMin: { 1: 6.5, 2: 10.0, 3: 13.5, 4: 9.0, 5: 5.0 },
     },
     407: {
@@ -1742,7 +1740,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'idle_handoff',
       batonLabel: '⚡ Ready to merge',
       batonElapsedSec: 80,
-      subPhaseMs: { devMs: 1_020_000, verifyGateMs: 165_000, reviewerMs: 390_000, ciSettleMs: 300_000, idleHandoffMs: 90_000 },
+      subPhaseMs: { devMs: 1_020_000, verifyGateMs: 165_000, reviewerMs: 390_000, ciSettleMs: 300_000 },
       gateDurationsMin: { 1: 6.0, 2: 9.5, 3: 12.0, 4: 8.5, 5: 6.3 },
     },
     409: {
@@ -1751,7 +1749,7 @@ export function buildDemoState({ step = null } = {}) {
       batonBucket: 'ci_settle',
       batonLabel: '⏳ 5m bot settle',
       batonElapsedSec: 136,
-      subPhaseMs: { devMs: 960_000, verifyGateMs: 150_000, reviewerMs: 360_000, ciSettleMs: 136_000, idleHandoffMs: 60_000 },
+      subPhaseMs: { devMs: 960_000, verifyGateMs: 150_000, reviewerMs: 360_000, ciSettleMs: 136_000 },
       gateDurationsMin: { 1: 5.5, 2: 9.0, 3: 11.5, 4: 7.5, 5: 2.3 },
     },
   };
@@ -1773,7 +1771,7 @@ export function buildDemoState({ step = null } = {}) {
         batonLabel: 'Merged ✓',
         batonElapsedSec: 0,
         humanWaitMinutes: 0,
-        subPhaseMs: { devMs: 960_000, verifyGateMs: 150_000, reviewerMs: 390_000, ciSettleMs: 300_000, idleHandoffMs: 90_000 },
+        subPhaseMs: { devMs: 960_000, verifyGateMs: 150_000, reviewerMs: 390_000, ciSettleMs: 300_000 },
         gateDurationsMin: { 1: 6.5, 2: 10.0, 3: 13.0, 4: 8.0, 5: 5.5 },
       });
     }

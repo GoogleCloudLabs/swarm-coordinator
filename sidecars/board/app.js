@@ -422,7 +422,6 @@ function renderStageWaterfall(t) {
     { key: 'gate', cls: 'seg-gate', label: 'verify-gate', ms: Math.max(0, Number(sp.verifyGateMs || 0)) },
     { key: 'rev', cls: 'seg-rev', label: 'Reviewer', ms: Math.max(0, Number(sp.reviewerMs || 0)) },
     { key: 'ci', cls: 'seg-ci', label: 'CI/Settle', ms: Math.max(0, Number(sp.ciSettleMs || 0)) },
-    { key: 'idle', cls: 'seg-idle', label: 'Idle Handoff', ms: Math.max(0, Number(sp.idleHandoffMs || 0)) },
   ];
   const totalMs = segments.reduce((acc, s) => acc + s.ms, 0);
   const totalMin = Math.round((totalMs / 60000) * 10) / 10;
@@ -451,7 +450,7 @@ function renderStageWaterfall(t) {
   return `
     <div class="waterfall-box" ${tipAttr(
       'Active Stage Wall-Clock Attribution',
-      'Separates active coding, local verify-gate test execution, cross-family review, CI/settle, and idle relay wait. Excludes human PR approval wait.'
+      'Separates active coding, local verify-gate test execution, cross-family review, and CI/settle. Excludes human PR approval wait.'
     )}>
       <div class="waterfall-head">
         <div class="worker-line">
@@ -2432,8 +2431,6 @@ function renderTicketCard(t) {
                       Math.round(((t.subPhaseMs?.reviewerMs || 0) / 60000) * 10) / 10
                     }m · CI/Settle: ${
                       Math.round(((t.subPhaseMs?.ciSettleMs || 0) / 60000) * 10) / 10
-                    }m · Idle handoff: ${
-                      Math.round(((t.subPhaseMs?.idleHandoffMs || 0) / 60000) * 10) / 10
                     }m.`
                   )}
                 >⏱ ${esc(formatStageDuration(t.stageElapsedSec || 0))}</span>`

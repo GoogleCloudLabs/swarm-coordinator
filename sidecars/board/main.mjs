@@ -5539,7 +5539,6 @@ export function reconstructTicketSubPhases({
   let devRawMs = 0;
   let reviewerMs = 0;
   let ciSettleMs = 0;
-  let idleHandoffMs = 0;
   const g5ActiveCapMs = Math.max(
     60_000,
     (Number(settleWindowSeconds) > 0 ? Number(settleWindowSeconds) : 60) * 1000 + 90_000
@@ -5564,12 +5563,7 @@ export function reconstructTicketSubPhases({
       if (closingReason === 'reviewer_verdict' && !sawReviewerWakeInSpan) {
         const assumedRev = Math.min(delta, 12 * 60_000);
         reviewerMs += assumedRev;
-        idleHandoffMs += Math.max(0, delta - assumedRev);
-      } else {
-        idleHandoffMs += delta;
       }
-    } else if (owner === 'await_takeover') {
-      idleHandoffMs += delta;
     } else if (owner === 'gate5') {
       const room = Math.max(0, g5ActiveCapMs - g5ActiveUsedMs);
       const activeSlice = Math.min(delta, room);
@@ -5744,10 +5738,8 @@ export function reconstructTicketSubPhases({
       } else {
         ciSettleMs += trailingDelta;
       }
-    } else if (batonBucket === 'verify_gate_queue') {
-      // Queued waiting on a local verify-gate slot — never inflate idleHandoffMs
-    } else if (batonBucket === 'idle_handoff') {
-      idleHandoffMs += trailingDelta;
+    } else if (batonBucket === 'verify_gate_queue' || batonBucket === 'idle_handoff') {
+      // Queued gate slot or idle relay wait — not added to the four working-time parts
     }
     // Note: batonBucket === 'human_wait' is intentionally excluded from active buckets
   }
@@ -5765,11 +5757,10 @@ export function reconstructTicketSubPhases({
     verifyGateMs,
     reviewerMs: Math.round(reviewerMs),
     ciSettleMs: Math.round(ciSettleMs),
-    idleHandoffMs: Math.round(idleHandoffMs),
   };
 
   if (prevSubPhaseMs && typeof prevSubPhaseMs === 'object') {
-    for (const k of ['devMs', 'verifyGateMs', 'reviewerMs', 'ciSettleMs', 'idleHandoffMs']) {
+    for (const k of ['devMs', 'verifyGateMs', 'reviewerMs', 'ciSettleMs']) {
       const pv = Number(prevSubPhaseMs[k] || 0);
       if (pv > out[k]) out[k] = Math.round(pv);
     }
@@ -8466,10 +8457,9 @@ export class LedgerStore {
           verifyGateMs: Math.max(0, Math.round(Number(baseObj?.verifyGateMs || 0))),
           reviewerMs: Math.max(0, Math.round(Number(baseObj?.reviewerMs || 0))),
           ciSettleMs: Math.max(0, Math.round(Number(baseObj?.ciSettleMs || 0))),
-          idleHandoffMs: Math.max(0, Math.round(Number(baseObj?.idleHandoffMs || 0))),
         };
         if (incomingObj && typeof incomingObj === 'object') {
-          for (const k of ['devMs', 'verifyGateMs', 'reviewerMs', 'ciSettleMs', 'idleHandoffMs']) {
+          for (const k of ['devMs', 'verifyGateMs', 'reviewerMs', 'ciSettleMs']) {
             const iv = Math.round(Number(incomingObj[k] || 0));
             if (iv > mergedObj[k]) mergedObj[k] = iv;
           }
@@ -8631,7 +8621,6 @@ export class LedgerStore {
             else if (prevBaton === 'verify_gate_queue') liveBatonAccum.verifyGateMs += batonElapsed;
             else if (prevBaton === 'reviewer') liveBatonAccum.reviewerMs += batonElapsed;
             else if (prevBaton === 'ci_settle') liveBatonAccum.ciSettleMs += batonElapsed;
-            else if (prevBaton === 'idle_handoff') liveBatonAccum.idleHandoffMs += batonElapsed;
           }
           batonEnteredAtMs = nowMs;
         } else {

@@ -6,6 +6,19 @@ Tickets come in from GitHub Issues, Markdown files kept in your repo or an exter
 
 ![The board in demo mode, with tickets in the six gate columns](docs/images/board.png)
 
+## Who It Is For
+
+Swarm Coordinator fits teams and solo builders who want several agents working on separate tickets at the same time. It expects four things:
+
+* **Antigravity on Linux or macOS.** Windows is not supported.
+* **A backlog of written tickets.** Each ticket says what to build and how to tell when it is done.
+* **A Git repository with checks that mean something.** Agents work in separate checkouts and rely on tests and linters to catch mistakes before review.
+* **Quota for three or more agents at the same time.** One ticket uses a developer, a test reviewer and a code reviewer. A reviewer from another model family is used only when you have quota on two model families.
+
+It is a poor fit if you use another agent host, because the board and plugin hooks are built for Antigravity. It is also a poor fit if you work one ticket at a time, where one chat session is simpler and uses far fewer tokens.
+
+To try it safely, open the board and turn on demo mode first. When you try it on a real repo, start with two tickets and `"dry_run": true`.
+
 ## What It Does
 
 Writing code is not the hard part. Any agent tool does that now. The hard part is running several agents at once, and Swarm Coordinator takes that on, like a small software factory. It keeps agents out of each other's files, stops an agent from grading its own work, caps review loops and merges changes in a safe order. Without it you do all of that by hand, and you become the bottleneck.
@@ -107,9 +120,9 @@ The backlog does not have to be in GitHub Issues. It can live in one of three pl
 
 | Backlog Adapter | Config | Read / Write Support | Best Fit |
 | :--- | :--- | :--- | :--- |
-| GitHub Issues | `"backlog_source": "github"` | Read + write (`ticket --set-state`, `sync-board`, `append-nits`) | Repos on GitHub.com or GitHub Enterprise Server using Issues (Projects V2 is optional). |
-| Local Markdown Specs | `"backlog_source": "local"` (`init --local-tickets`) | Read + write (`ticket <N> --set-state open\|in-progress\|done` edits `.agents/coordinator/tickets/*.md`) | Offline or spec-first work, air-gapped repos or teams checking task specs into Git. |
-| External Tracker CLI | `"backlog_source": "command"` + `"backlog_command"` | Read-only JSON ingestion (`[{"number", "title", "body", "state", "labels", "blocked_by", "url"}]`) | Teams tracking tickets in Jira, Linear, GitLab Issues, Shortcut or a custom CLI script. |
+| GitHub Issues | `"backlog_source": "github"` | Reads tickets and writes status back. Updates issue state, syncs optional GitHub project columns and adds small polish notes to a collector issue. | Repos on GitHub.com or GitHub Enterprise Server using Issues (Projects V2 is optional). |
+| Local Markdown Specs | `"backlog_source": "local"` | Reads and edits Markdown ticket files in your repo when status changes between open, in progress and done. | Offline or spec-first work, air-gapped repos or teams checking task specs into Git. |
+| External Tracker CLI | `"backlog_source": "command"` + `"backlog_command"` | Read-only. Runs your script and reads a JSON list of tickets. | Teams tracking tickets in Jira, Linear, GitLab Issues, Shortcut or a custom script. |
 
 ### Built for Git
 
@@ -119,8 +132,8 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 | Delivery Mode | What Happens on Disk (Gates 1-4) | How Work Lands (Gates 5-6) |
 | :--- | :--- | :--- |
-| `"github_pr"` (default) | Isolated git worktrees, TDD red/green loop, FIFO `verify-gate`, cross-model Gate 4 audit, depth-1 `LOCAL_PRE_PR_READY` staging. | Draft-to-Ready PR flow via `gh`, remote CI rollup + failure capture, async bot settle timer, thread checks and leaf-first `gh pr merge --squash`. |
-| `"local_branch"` | Same git worktrees, TDD red/green loop, worktree file-lock scan, FIFO `verify-gate` and cross-model Gate 4 diff audit on `feat/<N>-<slug>`. | Zero GitHub API calls. Merges tested `feat/<N>-<slug>` branches into `base_branch` on disk (or leaves them ready for inspection if `auto_merge: false` or `dry_run: true`). |
+| `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and local staging one change deep when waiting on another pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges independent changes before overlapping ones. |
+| `"local_branch"` | Separate worktrees, failing tests before the fix, file-overlap checks across worktrees, queued local checks and review on a ticket branch. | Makes no GitHub calls. Merges tested ticket branches into `base_branch` on disk, or leaves them ready to inspect when `auto_merge: false` or `dry_run: true`. |
 
 ### Good to Know Before You Start
 
@@ -146,6 +159,7 @@ swarm-coordinator/
 ├── assets/logo.svg            # Plugin icon
 ├── docs/PRD.md                # Product Requirements Document
 ├── docs/TDD.md                # Technical Design Document & schemas
+├── docs/code-map.md           # Where each area starts in the CLI and board
 ├── docs/architecture.html     # Offline interactive 6-Gate pipeline diagram
 ├── docs/triage.md             # How maintainers label and sort issues
 ├── docs/images/               # Screenshots of the board in demo mode
@@ -158,6 +172,8 @@ swarm-coordinator/
 ├── skills/coordinator/        # 6-Gate coordinator skill + role briefs + CLI
 └── tests/                     # Python + Node.js unit suites
 ```
+
+Contributors can start with the [code map](docs/code-map.md) to find where each area lives.
 
 ## What You Need
 
@@ -221,6 +237,8 @@ This adds a folder named `.agents/coordinator/` to your repo. It holds a setting
 An open issue without that label is listed as `not_ready` and is never dispatched. `init` writes this line for a new project, unless the code host says the repository is private. A project that was set up earlier is left as it is. While its setting is empty and the repository is public, `init` and `backlog` print a warning.
 
 The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.5 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
+
+With the default settings, a clean pull request merges on its own when no human reviewer is named. To stop automatic merges while you try things out, set `"dry_run": true` in `coordinator.local.json`, or set `"auto_merge": false` so clean pull requests wait for you to merge them.
 
 ### Using It
 

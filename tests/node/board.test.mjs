@@ -23,6 +23,115 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
+function sidecarDescriptionProblems(text, pkgVersion) {
+  const problems = [];
+  if (typeof text !== 'string' || !text.trim()) {
+    return ['description must be a non-empty string'];
+  }
+  if (!text.includes(`(v${pkgVersion})`)) {
+    problems.push(`description must name (v${pkgVersion})`);
+  }
+  if (text.length > 200) {
+    problems.push(`description must be at most 200 characters (got ${text.length})`);
+  }
+  if (!/\bboard\b/i.test(text)) {
+    problems.push('description must mention the board');
+  }
+  if (!/\bstage\b/i.test(text)) {
+    problems.push('description must mention ticket stage');
+  }
+  if (!/\bticket/i.test(text)) {
+    problems.push('description must mention tickets');
+  }
+  if (!/\bScorecard\b/.test(text)) {
+    problems.push('description must mention the Scorecard');
+  }
+  if (/\b[A-Z]{2,}(?:_[A-Z0-9]+)*\b/.test(text)) {
+    problems.push('description must not contain event names or acronyms in capitals');
+  }
+  if (/\b(?:GraphQL|REST|API|JSONL|HTTP|HTTPS)\b/i.test(text)) {
+    problems.push('description must not name APIs or protocols');
+  }
+  return problems;
+}
+
+function pluginDescriptionProblems(text) {
+  const problems = [];
+  if (typeof text !== 'string' || !text.trim()) {
+    return ['plugin description must be a non-empty string'];
+  }
+  if (/\b\d+-Gate\b/i.test(text)) {
+    problems.push('plugin description must not use numbered gate jargon');
+  }
+  if (/\bsidecar\b/i.test(text)) {
+    problems.push('plugin description must not use sidecar jargon');
+  }
+  if (/\b[A-Z]{2,}(?:_[A-Z0-9]+)*\b/.test(text)) {
+    problems.push('plugin description must not contain event names or acronyms in capitals');
+  }
+  if (/\b(?:GraphQL|REST|API|JSONL|HTTP|HTTPS)\b/i.test(text)) {
+    problems.push('plugin description must not name APIs or protocols');
+  }
+  return problems;
+}
+
+test('sidecar and plugin description rules catch length, jargon, uppercase events, and API names', () => {
+  const base = 'Shows the stage of each ticket on a board with a Scorecard (v0.5.5)';
+  assert.deepEqual(sidecarDescriptionProblems(base, '0.5.5'), []);
+
+  const exact200 = `${base}${' '.repeat(200 - base.length)}`;
+  assert.equal(exact200.length, 200);
+  assert.deepEqual(sidecarDescriptionProblems(exact200, '0.5.5'), []);
+
+  const over200 = `${base}${' '.repeat(201 - base.length)}`;
+  assert.equal(over200.length, 201);
+  assert.ok(
+    sidecarDescriptionProblems(over200, '0.5.5').some((m) => m.includes('200 characters'))
+  );
+
+  assert.ok(
+    sidecarDescriptionProblems(`${base} TESTS_APPROVED`, '0.5.5').some((m) =>
+      m.includes('capitals')
+    )
+  );
+  assert.ok(
+    sidecarDescriptionProblems(`${base} via GraphQL`, '0.5.5').some((m) =>
+      m.includes('APIs')
+    )
+  );
+  assert.ok(
+    sidecarDescriptionProblems('Shows each item on a board with a Scorecard (v0.5.5)', '0.5.5').some(
+      (m) => m.includes('ticket')
+    )
+  );
+
+  assert.deepEqual(
+    pluginDescriptionProblems('Run multiple coding agents together with shared review and a Scorecard.'),
+    []
+  );
+  assert.ok(
+    pluginDescriptionProblems('Portable 6-Gate coordinator sidecar.').some((m) =>
+      m.includes('gate jargon')
+    )
+  );
+  assert.ok(
+    pluginDescriptionProblems('Coordinator with TESTS_APPROVED and GraphQL').length >= 2
+  );
+});
+
+test('sidecar.json description is plain, short, and valid', () => {
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
+  const sidecarCfg = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'sidecar.json'), 'utf8')
+  );
+  assert.deepEqual(sidecarDescriptionProblems(sidecarCfg.description, pkgVersion), []);
+});
+
+test('plugin.json description is plain and free of jargon', () => {
+  const pluginCfg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  assert.deepEqual(pluginDescriptionProblems(pluginCfg.description), []);
+});
+
 test('sidecar.json and board assets exist with Apache-2.0 headers and dual entrypoints', () => {
   const sidecarJsonPath = path.join(REPO_ROOT, 'sidecars', 'board', 'sidecar.json');
   assert.ok(fs.existsSync(sidecarJsonPath), 'Missing sidecars/board/sidecar.json');

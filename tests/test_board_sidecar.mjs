@@ -1558,19 +1558,19 @@ test('Stage timers, baton classification, and 5-bucket sub-phase attribution dis
   assert.equal(t410.batonBucket, 'idle_handoff');
   assert.equal(t410.batonElapsedSec, 12 * 60);
 
-  // Verify 5-bucket attribution on #410:
+  // Verify 4-bucket attribution on #410 (idle handoff time is not reported):
   // Raw dev spans: 8m (G1) + 10m (G2 red) + 14m (G3 build) + 10m (G4 fix) = 42m
   // verifyGateMs: 240s + 180s = 420s = 7m -> devMs net = 35m!
   // reviewerMs: 6m (test-rev) + 8m (adv-rev R1) = 14m
-  // idleHandoffMs: 2m (G2 wait) + 5m (G4 R1 wait) + 12m (open G4 R2 wait) = 19m
   assert.equal(Math.round(t410.subPhaseMs.verifyGateMs / 60000), 7);
   assert.equal(Math.round(t410.subPhaseMs.devMs / 60000), 35);
   assert.equal(Math.round(t410.subPhaseMs.reviewerMs / 60000), 14);
-  assert.equal(Math.round(t410.subPhaseMs.idleHandoffMs / 60000), 19);
+  assert.equal(Math.round(t410.subPhaseMs.ciSettleMs / 60000), 0);
+  assert.equal('idleHandoffMs' in t410.subPhaseMs, false);
 
-  // On #411: BOUNCE_FIXED at 10:50Z directly mentioned @adv-rev-411 and adv-rev-411 is working -> reviewer baton, 0 post-bounce idle handoff!
+  // On #411: BOUNCE_FIXED at 10:50Z directly mentioned @adv-rev-411 and adv-rev-411 is working -> reviewer baton, no idleHandoffMs field!
   assert.equal(t411.batonBucket, 'reviewer');
-  assert.equal(t411.subPhaseMs.idleHandoffMs, 0);
+  assert.equal('idleHandoffMs' in t411.subPhaseMs, false);
   assert.ok(t411.subPhaseMs.reviewerMs >= 25 * 60_000);
 });
 
@@ -1827,7 +1827,7 @@ test('UI renders live Kanban stage clock + idle handoff pill, Peek Drawer 5-buck
   const wfHtml = renderStageWaterfall(sampleTicket);
   assert.match(wfHtml, /waterfall-track/);
   assert.match(wfHtml, /verify-gate/);
-  assert.match(wfHtml, /Idle Handoff/);
+  assert.doesNotMatch(wfHtml, /Idle Handoff/);
   assert.match(wfHtml, /G4:\s*35m/);
 
   // Test collapsible Scorecard latency panel + 1-click propose_scoped_gate button

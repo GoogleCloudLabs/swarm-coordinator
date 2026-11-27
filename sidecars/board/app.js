@@ -1323,20 +1323,35 @@ function renderDataWarnings(data) {
   const notices = warnings.filter(
     (w) => w.level === 'info' && !ui.closedNoticeIds.has(String(w.id || ''))
   );
-  if (notices.length === 0) {
+  const auditLine =
+    !data?.demo && data?.projectDataAudit?.hasFindings && data?.projectDataAudit?.line
+      ? String(data.projectDataAudit.line)
+      : '';
+  if (notices.length === 0 && !auditLine) {
     noticeBox.classList.add('hidden');
     noticeBox.innerHTML = '';
     ui.noticesShown = '';
     return;
   }
   // Drawn again only when the list changed, so an opened toggle stays open between polls.
-  const shown = JSON.stringify(notices.map((w) => [w.id, w.message, w.details || '']));
+  const shown = JSON.stringify({
+    notices: notices.map((w) => [w.id, w.message, w.details || '']),
+    auditLine,
+  });
   noticeBox.classList.remove('hidden');
   if (shown === ui.noticesShown) return;
   ui.noticesShown = shown;
-  noticeBox.innerHTML = notices
-    .map(
-      (w) => `
+  const auditHtml = auditLine
+    ? `
+    <div class="data-notice">
+      <span class="pill">Notice</span>
+      <span class="data-notice-text">${esc(auditLine)}</span>
+    </div>`
+    : '';
+  noticeBox.innerHTML =
+    notices
+      .map(
+        (w) => `
     <div class="data-notice">
       <span class="pill">Notice</span>
       <span class="data-notice-text">${esc(w.message || '')}</span>
@@ -1355,8 +1370,8 @@ function renderDataWarnings(data) {
           : ''
       }
     </div>`
-    )
-    .join('');
+      )
+      .join('') + auditHtml;
   noticeBox.querySelectorAll('[data-close-notice]').forEach((btn) => {
     btn.addEventListener('click', () => closeDataNotice(btn.getAttribute('data-close-notice')));
   });

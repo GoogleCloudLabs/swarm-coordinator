@@ -12462,6 +12462,7 @@ function buildFullStateWithoutVersion(
   if (demo) {
     const demoData = buildDemoState({ step: validDemoStep });
     demoData.dataWarnings = shapeDataWarnings(demoData.dataWarnings);
+    demoData.projectDataAudit = emptyProjectDataAudit();
     if (canUseSnapshotCache && primaryCacheKey) {
       stateSnapshotCache.set(primaryCacheKey, { ts: cacheNowMs, data: demoData });
     }
@@ -12536,6 +12537,10 @@ function buildFullStateWithoutVersion(
       }),
       integrityWarnings: [],
       dataWarnings: fixture || projectUnknown ? [] : getDataWarnings(fallbackRepoRoot, null, { notSetUp: false }),
+      projectDataAudit:
+        fixture || projectUnknown
+          ? emptyProjectDataAudit()
+          : buildProjectDataAuditSummary(fallbackRepoRoot, { swarms }),
       // Swarms of other projects stay in the list, marked as such, so they can be picked.
       swarms: swarmsForPage(swarms, fallbackRepoRoot, projectUnknown ? '' : rc.info.data?.repoSlug || ''),
       swarm: null,
@@ -14103,6 +14108,10 @@ function buildFullStateWithoutVersion(
       : projectUnknown
       ? []
       : getDataWarnings(repoRoot, activeLedgerStore, { notSetUp: tickets.length > 0 }),
+    projectDataAudit:
+      fixture || projectUnknown
+        ? emptyProjectDataAudit()
+        : buildProjectDataAuditSummary(repoRoot, { swarms }),
     swarms: swarmsForPage(swarms, repoRoot, activeRepoSlug, swarmId),
     swarm: {
       id: swarmId,
@@ -14295,6 +14304,735 @@ function runScorecardCliInner({ repoDir, window, ledgerFile, blindSpotsFile, ful
   const card = full ? fullCard : summarizeScorecard(fullCard);
   card.dataWarnings = getDataWarnings(repoRoot, store, { notSetUp: !ledgerFile });
   return card;
+}
+
+const PROJECT_DATA_AUDIT_COMMAND = 'coord_cli.py audit-project-data';
+
+function emptyProjectDataAudit() {
+  return {
+    hasFindings: false,
+    command: PROJECT_DATA_AUDIT_COMMAND,
+    line: '',
+  };
+}
+
+function resolveTicketsDirForAudit(repoRoot) {
+  let raw = '.agents/coordinator/tickets';
+  const cfgPaths = [
+    (process.env.COORDINATOR_CONFIG_PATH || '').trim() ||
+      join(repoRoot, '.agents', 'coordinator', 'coordinator.json'),
+    (process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim() ||
+      join(repoRoot, '.agents', 'coordinator', 'coordinator.local.json'),
+  ];
+  for (const cp of cfgPaths) {
+    if (!cp || !existsSync(cp)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(cp, 'utf-8'));
+      if (parsed && typeof parsed === 'object' && typeof parsed.tickets_dir === 'string' && parsed.tickets_dir.trim()) {
+        raw = parsed.tickets_dir.trim();
+      }
+    } catch {
+      // ignore unreadable config overrides here
+    }
+  }
+  const expanded = raw.startsWith('~/')
+    ? join(HOME, raw.slice(2))
+    : raw === '~'
+    ? HOME
+    : raw;
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(repoRoot, expanded);
+}
+
+function extractMarkdownTicketNumber(rawText, filePath) {
+  const raw = String(rawText || '');
+  let body = raw;
+  let fmNumber = 0;
+  if (raw.startsWith('---\n')) {
+    const endIdx = raw.indexOf('\n---\n', 4);
+    if (endIdx !== -1) {
+      const fmBlock = raw.slice(4, endIdx);
+      body = raw.slice(endIdx + 5);
+      for (const ln of fmBlock.split('\n')) {
+        const colon = ln.indexOf(':');
+        if (colon <= 0) continue;
+        const k = ln.slice(0, colon).trim().toLowerCase();
+        if (k === 'number' || k === 'id') {
+          const v = ln.slice(colon + 1).trim().replace(/^['"]|['"]$/g, '');
+          const m = /(\d+)\s*$/.exec(v);
+          if (m && Number(m[1]) > 0) fmNumber = Number(m[1]);
+        }
+      }
+    }
+  }
+  if (fmNumber > 0) return fmNumber;
+  const hMatch = /^#\s+(?:(?:#|0*)(\d+)\s*[:.\-—]\s*)?/m.exec(body);
+  if (hMatch && hMatch[1] && Number(hMatch[1]) > 0) return Number(hMatch[1]);
+  const stem = basename(filePath).replace(/\.md$/i, '');
+  const fnMatch = /^0*(\d+)(?:[-_.]|$)/.exec(stem);
+  if (fnMatch && Number(fnMatch[1]) > 0) return Number(fnMatch[1]);
+  return 0;
+}
+
+function extractWorkLaneFromRow(row) {
+  const issue = Number(row?.issue || 0);
+  const explicitSlug = String(row?.workstreamSlug || '').trim().toLowerCase();
+  const workerNames = [
+    ...Object.keys(row?.workerMaxSteps && typeof row.workerMaxSteps === 'object' ? row.workerMaxSteps : {}),
+    ...Object.keys(row?.workerQuota429 && typeof row.workerQuota429 === 'object' ? row.workerQuota429 : {}),
+  ];
+  let parsedSlug = '';
+  for (const name of workerNames) {
+    const ws = parseWorkerNameWorkstream(name);
+    if (ws?.slug) {
+      parsedSlug = ws.slug;
+      break;
+    }
+  }
+  let titleSlug = '';
+  if (issue >= WORKSTREAM_ID_BASE) {
+    const m = /^Workstream\s+([a-z][a-z0-9-]*)$/i.exec(String(row?.title || '').trim());
+    if (m) titleSlug = m[1].toLowerCase();
+  }
+  const slug = explicitSlug || parsedSlug || titleSlug;
+  const isWorkLane = Boolean(explicitSlug) || issue >= WORKSTREAM_ID_BASE;
+  return { isWorkLane, slug };
+}
+
+function findOldSharedOperatorStateForAudit(realRoot) {
+  const searchedPaths = [];
+  for (const dir of legacyDataDirs()) {
+    const p = join(dir, OPERATOR_STATE_FILE_NAME);
+    if (!searchedPaths.includes(p)) searchedPaths.push(p);
+  }
+  for (const p of searchedPaths) {
+    if (!existsSync(p)) continue;
+    let parsedOld;
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not a JSON object');
+      }
+      parsedOld = normalizeOperatorState(parsed);
+    } catch (err) {
+      return {
+        ok: false,
+        error: {
+          file: p,
+          message: `Old shared ${OPERATOR_STATE_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${p}`,
+        },
+        info: {
+          found: true,
+          path: p,
+          searchedPaths,
+          carriedOverPath: join(dirname(p), OLD_STATE_RECORD_FILE_NAME),
+          carriedOverFound: false,
+          hadStateFile: null,
+          carriedOverRecord: null,
+        },
+        oldState: null,
+      };
+    }
+    const carriedPath = join(dirname(p), OLD_STATE_RECORD_FILE_NAME);
+    let carriedOverFound = false;
+    let hadStateFile = null;
+    let carriedOverRecord = null;
+    if (existsSync(carriedPath)) {
+      try {
+        const carriedParsed = JSON.parse(readFileSync(carriedPath, 'utf-8'));
+        if (!carriedParsed || typeof carriedParsed !== 'object' || Array.isArray(carriedParsed)) {
+          throw new Error('not a JSON object');
+        }
+        carriedOverFound = true;
+        const projects = carriedParsed.projects;
+        if (projects && typeof projects === 'object' && !Array.isArray(projects) && Object.hasOwn(projects, realRoot)) {
+          const rec = projects[realRoot];
+          if (rec && typeof rec === 'object') {
+            carriedOverRecord = rec;
+            if (typeof rec.hadStateFile === 'boolean') hadStateFile = rec.hadStateFile;
+          }
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          error: {
+            file: carriedPath,
+            message: `${OLD_STATE_RECORD_FILE_NAME} could not be read (${err?.code || err?.message || err}): ${carriedPath}`,
+          },
+          info: {
+            found: true,
+            path: p,
+            searchedPaths,
+            carriedOverPath: carriedPath,
+            carriedOverFound: false,
+            hadStateFile: null,
+            carriedOverRecord: null,
+          },
+          oldState: null,
+        };
+      }
+    }
+    return {
+      ok: true,
+      error: null,
+      info: {
+        found: true,
+        path: p,
+        searchedPaths,
+        carriedOverPath: carriedPath,
+        carriedOverFound,
+        hadStateFile,
+        carriedOverRecord,
+      },
+      oldState: parsedOld,
+    };
+  }
+  return {
+    ok: true,
+    error: null,
+    info: {
+      found: false,
+      path: '',
+      searchedPaths,
+      carriedOverPath: '',
+      carriedOverFound: false,
+      hadStateFile: null,
+      carriedOverRecord: null,
+    },
+    oldState: null,
+  };
+}
+
+// Read-only audit of saved project history and operator state. Reads files directly without
+// creating folders, converting ledgers, writing backups, or carrying over old state.
+export function auditProjectData(repoDir = '', { swarms = null } = {}) {
+  const rawInput = String(repoDir || '').trim() || process.cwd();
+  const resolvedInput = resolve(rawInput);
+  let inputIsDir = false;
+  try {
+    inputIsDir = existsSync(resolvedInput) && statSync(resolvedInput).isDirectory();
+  } catch {
+    inputIsDir = false;
+  }
+  if (!inputIsDir) {
+    return {
+      ok: false,
+      hasFindings: false,
+      repo: { repoRoot: resolvedInput, repoSlug: '', localBoardId: '' },
+      oldSharedFile: { found: false, path: '', searchedPaths: [], carriedOverPath: '', carriedOverFound: false, hadStateFile: null, carriedOverRecord: null },
+      evidenceSources: { read: [], absent: [] },
+      skippedLines: [],
+      errors: [{ file: resolvedInput, message: `Target folder does not exist or is not a directory: ${resolvedInput}` }],
+      historyRows: [],
+      dismissedBanners: [],
+      scorecardMarks: [],
+      counts: { historyRows: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+    };
+  }
+
+  const gitRoot = resolveMainGitRoot(resolvedInput);
+  const realRoot = safeRealpath(gitRoot || resolvedInput);
+  const repoMeta = readLocalRepoMetadataSync(realRoot);
+  const ownSlug = repoMeta.repoSlug || '';
+  const ownSlugLower = ownSlug.toLowerCase();
+  const localBoardId = `local-${basename(realRoot)}`;
+
+  const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
+  const ledgerPath = join(rtDir, LEDGER_FILE_NAME);
+  const opStatePath = join(rtDir, OPERATOR_STATE_FILE_NAME);
+  const transitionsPath = join(rtDir, 'transitions.jsonl');
+  const archivePath = join(rtDir, 'archive.jsonl');
+  const ghMetaPath = join(rtDir, 'gh_meta_cache.json');
+  const escapesPath = join(rtDir, 'human_escapes.jsonl');
+  const localMembersPath = join(rtDir, 'members.json');
+  const localBoardPath = join(rtDir, 'board.jsonl');
+  const ticketsDir = resolveTicketsDirForAudit(realRoot);
+
+  const readSources = [];
+  const absentSources = [];
+  const skippedLines = [];
+  const errors = [];
+
+  const readJsonObjectSafe = (p, label, { recordSource = true } = {}) => {
+    if (!existsSync(p)) {
+      if (recordSource) absentSources.push({ label, path: p });
+      return { exists: false, data: null };
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf-8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('not a JSON object');
+      }
+      if (recordSource) readSources.push({ label, path: p });
+      return { exists: true, data: parsed };
+    } catch (err) {
+      errors.push({
+        file: p,
+        message: `${label} could not be read (${err?.code || err?.message || err}): ${p}`,
+      });
+      return { exists: true, data: null };
+    }
+  };
+
+  const readJsonLinesSafe = (p, label, onRow) => {
+    if (!existsSync(p)) {
+      absentSources.push({ label, path: p });
+      return { exists: false };
+    }
+    try {
+      const stats = readJsonLinesSync(p, onRow);
+      readSources.push({ label, path: p });
+      if (stats.badLines > 0) skippedLines.push({ file: p, count: stats.badLines });
+      return { exists: true };
+    } catch (err) {
+      errors.push({
+        file: p,
+        message: `${label} could not be read (${err?.code || err?.message || err}): ${p}`,
+      });
+      return { exists: true };
+    }
+  };
+
+  // 1. Read board_ledger.jsonl (read-only, deduplicating old-shape rows without rewriting).
+  const ledgerRows = new Map();
+  let ledgerBadRows = 0;
+  readJsonLinesSafe(ledgerPath, LEDGER_FILE_NAME, (row, lineNo) => {
+    if (lineNo === 1 && !row.key && Number(row.ledgerFormat) > 0) return;
+    const issueNum = Number(row.issue || 0);
+    const rowKey = row.key ? String(row.key) : issueNum > 0 ? `#${issueNum}` : '';
+    if (!rowKey) {
+      ledgerBadRows += 1;
+      return;
+    }
+    const changedAt = Math.max(Number(row.changedAtMs || 0), Number(row.updatedAtMs || 0));
+    const prev = ledgerRows.get(rowKey);
+    const prevAt = prev ? Math.max(Number(prev.changedAtMs || 0), Number(prev.updatedAtMs || 0)) : -1;
+    if (!prev || changedAt >= prevAt) ledgerRows.set(rowKey, row);
+  });
+  if (ledgerBadRows > 0) {
+    const existingSkip = skippedLines.find((s) => s.file === ledgerPath);
+    if (existingSkip) existingSkip.count += ledgerBadRows;
+    else skippedLines.push({ file: ledgerPath, count: ledgerBadRows });
+  }
+
+  // 2. Read project operator_state.json (without carry-over or writing).
+  const opRes = readJsonObjectSafe(opStatePath, OPERATOR_STATE_FILE_NAME);
+  const opState = opRes.data ? normalizeOperatorState(opRes.data) : emptyOperatorState();
+
+  // 3. Read old shared operator_state.json + operator_state_carried_over.json.
+  const oldSharedRes = findOldSharedOperatorStateForAudit(realRoot);
+  if (!oldSharedRes.ok && oldSharedRes.error) errors.push(oldSharedRes.error);
+
+  // 4. Gather the 4 kinds of evidence (transitions, pull requests, tickets, merges) & local swarm records.
+  const evidencedIssues = new Set();
+  const knownProjectPrs = new Set();
+  const ownWorkLanes = new Set();
+  const projectMessageTexts = [];
+
+  const addPositiveIssue = (raw) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) evidencedIssues.add(n);
+  };
+  const recordAgentLane = (agent) => {
+    const ws = parseWorkerNameWorkstream(agent);
+    if (ws?.slug) ownWorkLanes.add(ws.slug);
+  };
+
+  readJsonLinesSafe(transitionsPath, 'transitions.jsonl', (rec) => {
+    addPositiveIssue(rec.issue);
+    if (String(rec.event || '').toUpperCase() === 'MERGED' && Number(rec.pr) > 0) {
+      knownProjectPrs.add(Number(rec.pr));
+    }
+    recordAgentLane(rec.agent);
+  });
+
+  readJsonLinesSafe(archivePath, 'archive.jsonl', (rec) => {
+    const kind = String(rec.archive_kind || '');
+    if (
+      kind === 'transition' ||
+      (!kind && Number(rec.issue) > 0 && typeof rec.event === 'string' && typeof rec.text !== 'string')
+    ) {
+      addPositiveIssue(rec.issue);
+      if (String(rec.event || '').toUpperCase() === 'MERGED' && Number(rec.pr) > 0) {
+        knownProjectPrs.add(Number(rec.pr));
+      }
+      recordAgentLane(rec.agent);
+    } else {
+      recordAgentLane(rec.agent);
+      if (typeof rec.text === 'string' && rec.text) projectMessageTexts.push(rec.text);
+    }
+  });
+
+  const ghRes = readJsonObjectSafe(ghMetaPath, 'gh_meta_cache.json');
+  if (ghRes.data) {
+    const rawIssues = ghRes.data.issues;
+    if (rawIssues && typeof rawIssues === 'object' && !Array.isArray(rawIssues)) {
+      for (const [k, v] of Object.entries(rawIssues)) {
+        addPositiveIssue(v?.number || k);
+      }
+    }
+    const rawOpen = [
+      ...(Array.isArray(ghRes.data.open_prs) ? ghRes.data.open_prs : []),
+      ...(Array.isArray(ghRes.data.openPrs) ? ghRes.data.openPrs : []),
+      ...(Array.isArray(ghRes.data.open_prs_raw) ? ghRes.data.open_prs_raw : []),
+    ];
+    for (const pr of rawOpen) {
+      if (!pr || typeof pr !== 'object') continue;
+      const prNum = Number(pr.number || 0);
+      if (prNum > 0) knownProjectPrs.add(prNum);
+      for (const n of Array.isArray(pr.closing_issues) ? pr.closing_issues : []) addPositiveIssue(n);
+      for (const n of Array.isArray(pr.closingIssues) ? pr.closingIssues : []) addPositiveIssue(n);
+      for (const n of Array.isArray(pr.related_issues) ? pr.related_issues : []) addPositiveIssue(n);
+      for (const n of Array.isArray(pr.relatedIssues) ? pr.relatedIssues : []) addPositiveIssue(n);
+      for (const n of extractIssuesFromPr(pr)) addPositiveIssue(n);
+    }
+    const rawMerged = ghRes.data.merged_prs || ghRes.data.mergedPrs || {};
+    if (rawMerged && typeof rawMerged === 'object' && !Array.isArray(rawMerged)) {
+      for (const [k, mp] of Object.entries(rawMerged)) {
+        if (!mp || typeof mp !== 'object') continue;
+        const prNum = Number(mp.number || k || 0);
+        if (prNum > 0) knownProjectPrs.add(prNum);
+        for (const n of Array.isArray(mp.closingIssues) ? mp.closingIssues : []) addPositiveIssue(n);
+        for (const n of Array.isArray(mp.closing_issues) ? mp.closing_issues : []) addPositiveIssue(n);
+        for (const n of extractMergedPrIssues({ ...mp, number: prNum })) addPositiveIssue(n);
+      }
+    }
+    const rawTombstones = ghRes.data.tombstones || {};
+    if (rawTombstones && typeof rawTombstones === 'object' && !Array.isArray(rawTombstones)) {
+      for (const [k, tb] of Object.entries(rawTombstones)) {
+        if (tb && typeof tb === 'object' && tb.terminal === true) {
+          addPositiveIssue(k);
+          if (Number(tb.merged_pr) > 0) knownProjectPrs.add(Number(tb.merged_pr));
+        }
+      }
+    }
+  }
+
+  readJsonLinesSafe(escapesPath, 'human_escapes.jsonl', (rec) => {
+    const recSlug = String(rec.repo_slug || '').trim().toLowerCase();
+    if (!recSlug || !ownSlugLower || recSlug === ownSlugLower) {
+      addPositiveIssue(rec.issue);
+      if (Number(rec.pr) > 0) knownProjectPrs.add(Number(rec.pr));
+    }
+  });
+
+  if (existsSync(ticketsDir)) {
+    try {
+      const mdNames = readdirSync(ticketsDir)
+        .filter((f) => f.toLowerCase().endsWith('.md') && f.toLowerCase() !== 'readme.md')
+        .sort();
+      if (mdNames.length > 0) {
+        readSources.push({ label: 'tickets/*.md', path: ticketsDir });
+        for (const fname of mdNames) {
+          const fp = join(ticketsDir, fname);
+          try {
+            const num = extractMarkdownTicketNumber(readFileSync(fp, 'utf-8'), fp);
+            addPositiveIssue(num);
+          } catch (err) {
+            errors.push({
+              file: fp,
+              message: `Ticket file could not be read (${err?.code || err?.message || err}): ${fp}`,
+            });
+          }
+        }
+      } else {
+        absentSources.push({ label: 'tickets/*.md', path: ticketsDir });
+      }
+    } catch (err) {
+      errors.push({
+        file: ticketsDir,
+        message: `Tickets folder could not be read (${err?.code || err?.message || err}): ${ticketsDir}`,
+      });
+    }
+  } else {
+    absentSources.push({ label: 'tickets/*.md', path: ticketsDir });
+  }
+
+  // Local swarm runtime files (for named work lanes).
+  const localMemRes = readJsonObjectSafe(localMembersPath, 'members.json');
+  if (localMemRes.data?.members && typeof localMemRes.data.members === 'object') {
+    for (const mName of Object.keys(localMemRes.data.members)) recordAgentLane(mName);
+  }
+  readJsonLinesSafe(localBoardPath, 'board.jsonl', (msg) => {
+    recordAgentLane(msg.agent);
+    if (typeof msg.text === 'string' && msg.text) projectMessageTexts.push(msg.text);
+  });
+
+  // Native swarms on the machine (read-only, no agentapi).
+  const allSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
+  const nativeSwarmsById = new Map();
+  const ownNativeSwarms = [];
+  for (const s of allSwarms) {
+    if (!s || s.isLocalBoard) continue;
+    nativeSwarmsById.set(s.id, s);
+    if (swarmMatchesRepo(s, realRoot, ownSlug)) {
+      ownNativeSwarms.push(s);
+      for (const mName of Object.keys(s.members || {})) recordAgentLane(mName);
+      if (s.boardPath && existsSync(s.boardPath)) {
+        try {
+          readJsonLinesSync(s.boardPath, (msg) => {
+            recordAgentLane(msg.agent);
+            if (typeof msg.text === 'string' && msg.text) projectMessageTexts.push(msg.text);
+          });
+        } catch (err) {
+          errors.push({
+            file: s.boardPath,
+            message: `Swarm board could not be read (${err?.code || err?.message || err}): ${s.boardPath}`,
+          });
+        }
+      }
+    }
+  }
+
+  // On any whole-file read error, return ok: false with empty finding lists so callers never act
+  // on a partial list.
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      hasFindings: false,
+      repo: { repoRoot: realRoot, repoSlug: ownSlug, localBoardId },
+      oldSharedFile: oldSharedRes.info,
+      evidenceSources: { read: readSources, absent: absentSources },
+      skippedLines,
+      errors,
+      historyRows: [],
+      dismissedBanners: [],
+      scorecardMarks: [],
+      counts: { historyRows: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+    };
+  }
+
+  const historyRows = [];
+  for (const row of ledgerRows.values()) {
+    const issue = Number(row.issue || 0);
+    const rowSlug = String(row.repoSlug || '').trim();
+    const rowSlugLower = rowSlug.toLowerCase();
+    const foreignSlug = Boolean(rowSlugLower && ownSlugLower && rowSlugLower !== ownSlugLower);
+    const { isWorkLane, slug: workstreamSlug } = extractWorkLaneFromRow(row);
+
+    if (foreignSlug) {
+      historyRows.push({
+        key: String(row.key || `${rowSlug}#${issue}`),
+        repoSlug: rowSlug,
+        issue,
+        prNumber: Number(row.prNumber || 0),
+        title: String(row.title || ''),
+        isWorkLane,
+        workstreamSlug,
+        seenOnBoard: Boolean(row.seenOnBoard),
+        reasonCode: 'another_project',
+        reason: `another project's name on the row (${rowSlug})`,
+      });
+      continue;
+    }
+
+    if (isWorkLane) {
+      let laneFound = false;
+      if (workstreamSlug) {
+        if (ownWorkLanes.has(workstreamSlug)) {
+          laneFound = true;
+        } else {
+          const tokenRe = workstreamSlugTokenRe(workstreamSlug);
+          laneFound = projectMessageTexts.some((txt) => txt.includes(workstreamSlug) && tokenRe.test(txt));
+        }
+      }
+      if (!laneFound) {
+        historyRows.push({
+          key: String(row.key || `${rowSlug || ownSlug}#${issue}`),
+          repoSlug: rowSlug,
+          issue,
+          prNumber: Number(row.prNumber || 0),
+          title: String(row.title || ''),
+          isWorkLane: true,
+          workstreamSlug,
+          seenOnBoard: Boolean(row.seenOnBoard),
+          reasonCode: 'unknown_work_lane',
+          reason: "named work lane not in this project's swarm records",
+        });
+      }
+      continue;
+    }
+
+    const hasEvidence = evidencedIssues.has(issue) || knownProjectPrs.has(issue);
+    if (!hasEvidence) {
+      historyRows.push({
+        key: String(row.key || `${rowSlug || ownSlug}#${issue}`),
+        repoSlug: rowSlug,
+        issue,
+        prNumber: Number(row.prNumber || 0),
+        title: String(row.title || ''),
+        isWorkLane: false,
+        workstreamSlug: '',
+        seenOnBoard: Boolean(row.seenOnBoard),
+        reasonCode: 'no_evidence',
+        reason: 'no evidence found',
+      });
+    }
+  }
+  historyRows.sort((a, b) => a.issue - b.issue || a.key.localeCompare(b.key));
+
+  const ownSwarmIds = new Set(ownNativeSwarms.map((s) => s.id));
+  const dismissedBanners = [];
+  for (const key of Object.keys(opState.dismissedEscalations || {})) {
+    const at = key.indexOf(':');
+    const owner = at > 0 ? key.slice(0, at) : '';
+    if (!owner) {
+      dismissedBanners.push({
+        key,
+        owner: '',
+        reasonCode: 'missing_owner',
+        reason: 'missing swarm prefix',
+      });
+      continue;
+    }
+    if (ownSwarmIds.has(owner) || owner === localBoardId) continue;
+    if (owner.startsWith('local-')) {
+      dismissedBanners.push({
+        key,
+        owner,
+        reasonCode: 'other_project_swarm',
+        reason: "names another project's local board",
+      });
+      continue;
+    }
+    const knownSwarm = nativeSwarmsById.get(owner);
+    if (knownSwarm) {
+      if (knownSwarm.repoRoot || knownSwarm.repoSlug) {
+        dismissedBanners.push({
+          key,
+          owner,
+          reasonCode: 'other_project_swarm',
+          reason: `names a swarm of another project (${knownSwarm.repoSlug || knownSwarm.repoRoot})`,
+          ownerRepoSlug: knownSwarm.repoSlug || '',
+        });
+      }
+      continue;
+    }
+    dismissedBanners.push({
+      key,
+      owner,
+      reasonCode: 'unknown_swarm',
+      reason: 'names a swarm the machine no longer knows',
+    });
+  }
+  dismissedBanners.sort((a, b) => a.key.localeCompare(b.key));
+
+  const scorecardMarks = [];
+  if (oldSharedRes.info.found && oldSharedRes.oldState) {
+    for (const field of ['promotedPitfalls', 'scorecardActions']) {
+      const projMap = opState[field] || {};
+      const oldMap = oldSharedRes.oldState[field] || {};
+      for (const key of Object.keys(projMap)) {
+        if (Object.hasOwn(oldMap, key)) {
+          scorecardMarks.push({
+            field,
+            key,
+            reasonCode: 'in_old_shared_file',
+            reason: 'also sits in the old shared file',
+          });
+        }
+      }
+    }
+  }
+  scorecardMarks.sort((a, b) => a.field.localeCompare(b.field) || a.key.localeCompare(b.key));
+
+  const counts = {
+    historyRows: historyRows.length,
+    dismissedBanners: dismissedBanners.length,
+    scorecardMarks: scorecardMarks.length,
+    total: historyRows.length + dismissedBanners.length + scorecardMarks.length,
+  };
+  return {
+    ok: true,
+    hasFindings: counts.total > 0,
+    repo: { repoRoot: realRoot, repoSlug: ownSlug, localBoardId },
+    oldSharedFile: oldSharedRes.info,
+    evidenceSources: { read: readSources, absent: absentSources },
+    skippedLines,
+    errors: [],
+    historyRows,
+    dismissedBanners,
+    scorecardMarks,
+    counts,
+  };
+}
+
+const projectDataAuditCache = new Map();
+
+function stampForAuditPath(p) {
+  const st = statOf(p);
+  return st.size < 0 && st.missing ? 'missing' : `${st.mtime}:${st.size}`;
+}
+
+function buildProjectDataAuditStamp(realRoot, swarms = null) {
+  const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
+  const ledgerStamp = stampForAuditPath(join(rtDir, LEDGER_FILE_NAME));
+  const opStamp = stampForAuditPath(join(rtDir, OPERATOR_STATE_FILE_NAME));
+  if (ledgerStamp === 'missing' && opStamp === 'missing') {
+    return 'none';
+  }
+  const parts = [
+    ledgerStamp,
+    opStamp,
+    stampForAuditPath(join(rtDir, 'transitions.jsonl')),
+    stampForAuditPath(join(rtDir, 'archive.jsonl')),
+    stampForAuditPath(join(rtDir, 'gh_meta_cache.json')),
+    stampForAuditPath(join(rtDir, 'human_escapes.jsonl')),
+    stampForAuditPath(join(rtDir, 'members.json')),
+    stampForAuditPath(join(rtDir, 'board.jsonl')),
+    stampForAuditPath(join(realRoot, '.git', 'config')),
+    stampForAuditPath(join(realRoot, '.agents', 'coordinator', 'coordinator.json')),
+    stampForAuditPath(join(realRoot, '.agents', 'coordinator', 'coordinator.local.json')),
+  ];
+  const ticketsDir = resolveTicketsDirForAudit(realRoot);
+  if (existsSync(ticketsDir)) {
+    parts.push(`tdir:${stampForAuditPath(ticketsDir)}`);
+    try {
+      for (const f of readdirSync(ticketsDir).filter((n) => n.toLowerCase().endsWith('.md')).sort()) {
+        parts.push(`t:${f}:${stampForAuditPath(join(ticketsDir, f))}`);
+      }
+    } catch {
+      parts.push('tdir:err');
+    }
+  } else {
+    parts.push('tdir:missing');
+  }
+  for (const d of legacyDataDirs()) {
+    parts.push(`old:${d}:${stampForAuditPath(join(d, OPERATOR_STATE_FILE_NAME))}:${stampForAuditPath(join(d, OLD_STATE_RECORD_FILE_NAME))}`);
+  }
+  const activeSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
+  for (const s of activeSwarms) {
+    if (!s || s.isLocalBoard) continue;
+    parts.push(`sw:${s.id}:${s.repoRoot || ''}:${s.repoSlug || ''}:${s.updatedAt || 0}`);
+    if (s.swarmDir) parts.push(`swm:${stampForAuditPath(join(s.swarmDir, 'members.json'))}`);
+    if (s.boardPath) parts.push(`swb:${stampForAuditPath(s.boardPath)}`);
+  }
+  return parts.join('|');
+}
+
+function buildProjectDataAuditSummary(repoRoot, { swarms = null } = {}) {
+  const realRoot = safeRealpath(resolveMainGitRoot(repoRoot) || repoRoot);
+  const stamp = buildProjectDataAuditStamp(realRoot, swarms);
+  if (stamp === 'none') {
+    return emptyProjectDataAudit();
+  }
+  const hit = projectDataAuditCache.get(realRoot);
+  const result =
+    hit && hit.stamp === stamp
+      ? hit.result
+      : (() => {
+          const fresh = auditProjectData(realRoot, { swarms });
+          projectDataAuditCache.set(realRoot, { stamp, result: fresh });
+          return fresh;
+        })();
+  if (!result.ok || !result.hasFindings) {
+    return emptyProjectDataAudit();
+  }
+  return {
+    hasFindings: true,
+    command: PROJECT_DATA_AUDIT_COMMAND,
+    line: `Saved project data has items with no local evidence. Run \`${PROJECT_DATA_AUDIT_COMMAND}\` to list them.`,
+    counts: result.counts,
+  };
 }
 
 const isMainModule = Boolean(process.argv[1] && resolve(process.argv[1]) === __filename);
@@ -15926,7 +16664,12 @@ async function executeOperatorActionInner(
 }
 
 if (isMainModule) {
-  if (process.argv.includes('--scorecard')) {
+  if (process.argv.includes('--audit-project-data')) {
+    const report = auditProjectData(argValue('--repo-dir'));
+    process.stdout.on('error', (err) => process.exit(err?.code === 'EPIPE' ? 0 : 1));
+    await new Promise((done) => process.stdout.write(`${JSON.stringify(report, null, 2)}\n`, done));
+    process.exit(0);
+  } else if (process.argv.includes('--scorecard')) {
     const card = runScorecardCli({
       repoDir: argValue('--repo-dir'),
       window: argValue('--window'),

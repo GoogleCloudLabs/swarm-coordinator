@@ -356,7 +356,12 @@ test('board state and page render one quiet line only when clean audit finds ite
   // Demo mode and unknown project (with COORDINATOR_TARGET_REPO cleared) show no audit line.
   const demoSnap = board.buildFullState({ demo: true }, null, { noRefresh: true });
   assert.equal(demoSnap.projectDataAudit.hasFindings, false);
-  assert.equal(renderAuditBanner(demoSnap).notices.classes.has('hidden'), true);
+  const demoRendered = renderAuditBanner(demoSnap);
+  assert.doesNotMatch(demoRendered.notices.innerHTML, /audit-project-data/);
+  assert.equal(
+    (demoRendered.notices.innerHTML.match(/class="data-notice"/g) || []).length,
+    demoSnap.dataWarnings.filter((w) => w.level === 'info').length
+  );
 
   const prevTargetRepo = process.env.COORDINATOR_TARGET_REPO;
   delete process.env.COORDINATOR_TARGET_REPO;

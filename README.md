@@ -8,19 +8,6 @@ Tickets come in from GitHub Issues, Markdown files kept in your repo or an exter
 
 ![The board in demo mode, with tickets in the six gate columns](docs/images/board.png)
 
-## Who It Is For
-
-Swarm Coordinator fits teams and solo builders who want several agents working on separate tickets at the same time. It expects four things:
-
-* **Antigravity on Linux or macOS.** Windows is not supported.
-* **A backlog of written tickets.** Each ticket says what to build and how to tell when it is done.
-* **A Git repository with checks that mean something.** Agents work in separate checkouts and rely on tests and linters to catch mistakes before review.
-* **Quota for three or more agents at the same time.** One ticket uses a developer, a test reviewer and a code reviewer. A reviewer from another model family is used only when you have quota on two model families.
-
-It is a poor fit if you use another agent host, because the skill and the board run inside Antigravity. It is also a poor fit if you work one ticket at a time, where one chat session is simpler and uses far fewer tokens.
-
-To try it safely, open the board and turn on demo mode first. When you try it on a real repo, start with two tickets and `"dry_run": true`.
-
 ## What It Does
 
 Writing code is not the hard part. Any agent tool does that now. The hard part is running several agents at once, and Swarm Coordinator takes that on, like a small software factory. It keeps agents out of each other's files, stops an agent from grading its own work, caps review loops and merges changes in a safe order. Without it you do all of that by hand, and you become the bottleneck.

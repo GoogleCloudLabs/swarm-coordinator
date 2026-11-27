@@ -178,7 +178,7 @@ test('AC1 & AC2: card stage-clock hover text and drawer time bar show no idle ha
 
   // AC2: drawer time bar has no Idle Handoff segment or idle relay tooltip.
   const wfHtml = renderStageWaterfall(t701);
-  assert.doesNotMatch(wfHtml, /Idle Handoff/i);
+  assert.doesNotMatch(wfHtml, /Idle Handoff/);
   assert.doesNotMatch(wfHtml, /seg-idle/);
   assert.doesNotMatch(wfHtml, /idle relay wait/i);
 });

@@ -49,11 +49,13 @@ BINARY_EXTENSIONS = {
     ".pdf",
 }
 
-# Screenshots for the docs are the one kind of binary file the repository keeps: PNG files
-# directly inside this folder, each no larger than the limit.
+# Screenshots and short demo GIFs for the docs are the only binary files the repository keeps:
+# PNG and GIF files directly inside this folder, each no larger than its limit.
 DOC_IMAGE_DIR = "docs/images"
 DOC_IMAGE_SUFFIX = ".png"
 DOC_IMAGE_LIMIT_BYTES = 1_000_000
+DOC_GIF_SUFFIX = ".gif"
+DOC_GIF_LIMIT_BYTES = 3_000_000
 # A picture cannot be searched for names the way text can, so the only parts of a PNG that
 # are let through are the ones that hold the picture itself: no text, no camera data, no
 # chunk of an unknown kind, and nothing after the end of the image.
@@ -61,6 +63,8 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PNG_ALLOWED_CHUNKS = frozenset(
     {"IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "sBIT", "bKGD", "pHYs"}
 )
+GIF_SIGNATURES = (b"GIF87a", b"GIF89a")
+GIF_LOOP_APP_ID = b"NETSCAPE2.0"
 
 REQUIRED_README_SNIPPETS = (
     "This is not an officially supported Google product",
@@ -290,6 +294,295 @@ def png_problem(data: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _skip_gif_subblocks(data: bytes, pos: int) -> int | None:
+    """Walk GIF data sub-blocks through their zero terminator, or return None if truncated."""
+    while True:
+        if pos >= len(data):
+            return None
+        block_len = data[pos]
+        pos += 1
+        if block_len == 0:
+            return pos
+        if pos + block_len > len(data):
+            return None
+        pos += block_len
+
+
+def _gif_extension_problem(
+    data: bytes, pos: int, saw_loop_block: bool
+) -> tuple[int, bool, tuple[str, str] | None]:
+    """Parse one GIF extension block starting after 0x21; return (next_pos, saw_loop, problem)."""
+    if pos >= len(data):
+        return pos, saw_loop_block, ("image-unreadable", "The GIF extension is truncated.")
+    label = data[pos]
+    pos += 1
+
+    if label == 0xF9:
+        if pos >= len(data):
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF graphic control block is truncated.",
+                ),
+            )
+        block_len = data[pos]
+        pos += 1
+        if block_len != 4:
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF graphic control block has an invalid size.",
+                ),
+            )
+        if pos + 4 >= len(data):
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF graphic control block is truncated.",
+                ),
+            )
+        pos += 4
+        if data[pos] != 0:
+            if _skip_gif_subblocks(data, pos) is None:
+                return (
+                    pos,
+                    saw_loop_block,
+                    (
+                        "image-unreadable",
+                        "The GIF graphic control block is truncated.",
+                    ),
+                )
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-metadata",
+                    "The GIF graphic control block holds extra data.",
+                ),
+            )
+        return pos + 1, saw_loop_block, None
+
+    if label == 0xFF:
+        if pos >= len(data):
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF application block is truncated.",
+                ),
+            )
+        app_len = data[pos]
+        pos += 1
+        if pos + app_len > len(data):
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF application block runs past the end of the file.",
+                ),
+            )
+        app_id = data[pos : pos + app_len]
+        pos += app_len
+        if app_id != GIF_LOOP_APP_ID:
+            if _skip_gif_subblocks(data, pos) is None:
+                return (
+                    pos,
+                    saw_loop_block,
+                    (
+                        "image-unreadable",
+                        "The GIF application block runs past the end of the file.",
+                    ),
+                )
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-metadata",
+                    "The GIF holds an application block. Only the loop-count block is allowed.",
+                ),
+            )
+        if pos >= len(data):
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF loop-count block is truncated.",
+                ),
+            )
+        if data[pos] != 3 or pos + 4 >= len(data):
+            if _skip_gif_subblocks(data, pos) is None:
+                return (
+                    pos,
+                    saw_loop_block,
+                    (
+                        "image-unreadable",
+                        "The GIF loop-count block runs past the end of the file.",
+                    ),
+                )
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-metadata",
+                    "The GIF loop-count block has a disallowed sub-block layout.",
+                ),
+            )
+        if data[pos + 1] != 1 or data[pos + 4] != 0:
+            if _skip_gif_subblocks(data, pos) is None:
+                return (
+                    pos,
+                    saw_loop_block,
+                    (
+                        "image-unreadable",
+                        "The GIF loop-count block runs past the end of the file.",
+                    ),
+                )
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-metadata",
+                    "The GIF loop-count block holds unexpected data.",
+                ),
+            )
+        if saw_loop_block:
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-metadata",
+                    "The GIF holds more than one loop-count block.",
+                ),
+            )
+        return pos + 5, True, None
+
+    if label == 0x01:
+        if pos >= len(data):
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF plain-text block is truncated.",
+                ),
+            )
+        header_len = data[pos]
+        pos += 1
+        if pos + header_len > len(data) or _skip_gif_subblocks(data, pos + header_len) is None:
+            return (
+                pos,
+                saw_loop_block,
+                (
+                    "image-unreadable",
+                    "The GIF plain-text block runs past the end of the file.",
+                ),
+            )
+        return (
+            pos,
+            saw_loop_block,
+            (
+                "image-metadata",
+                "The GIF holds a plain-text block, which is not allowed.",
+            ),
+        )
+
+    if _skip_gif_subblocks(data, pos) is None:
+        return (
+            pos,
+            saw_loop_block,
+            (
+                "image-unreadable",
+                f"The GIF extension (0x{label:02x}) runs past the end of the file.",
+            ),
+        )
+    if label == 0xFE:
+        return (
+            pos,
+            saw_loop_block,
+            (
+                "image-metadata",
+                "The GIF holds a comment block, which is not allowed.",
+            ),
+        )
+    return (
+        pos,
+        saw_loop_block,
+        (
+            "image-metadata",
+            f"The GIF holds a disallowed extension block (0x{label:02x}).",
+        ),
+    )
+
+
+def gif_problem(data: bytes) -> tuple[str, str] | None:
+    """Return (rule, detail) when a GIF holds disallowed blocks, or cannot be read."""
+    if not data.startswith(GIF_SIGNATURES):
+        return ("image-unreadable", "The file is not a GIF image.")
+    pos = 6
+    if pos + 7 > len(data):
+        return ("image-unreadable", "The GIF screen descriptor is truncated.")
+    screen_packed = data[pos + 4]
+    pos += 7
+    if screen_packed & 0x80:
+        gct_bytes = 3 * (1 << ((screen_packed & 0x07) + 1))
+        if pos + gct_bytes > len(data):
+            return ("image-unreadable", "The GIF global color table runs past the end of the file.")
+        pos += gct_bytes
+
+    frame_count = 0
+    saw_loop_block = False
+    while True:
+        if pos >= len(data):
+            return ("image-unreadable", "The GIF ends before its end-of-image marker.")
+        introducer = data[pos]
+        pos += 1
+        if introducer == 0x3B:
+            break
+        if introducer == 0x2C:
+            if pos + 9 > len(data):
+                return ("image-unreadable", "The GIF image descriptor is truncated.")
+            img_packed = data[pos + 8]
+            pos += 9
+            if img_packed & 0x80:
+                lct_bytes = 3 * (1 << ((img_packed & 0x07) + 1))
+                if pos + lct_bytes > len(data):
+                    return (
+                        "image-unreadable",
+                        "The GIF local color table runs past the end of the file.",
+                    )
+                pos += lct_bytes
+            if pos >= len(data):
+                return ("image-unreadable", "The GIF image data is truncated.")
+            pos += 1  # LZW minimum code size
+            next_pos = _skip_gif_subblocks(data, pos)
+            if next_pos is None:
+                return ("image-unreadable", "The GIF image data runs past the end of the file.")
+            pos = next_pos
+            frame_count += 1
+            continue
+        if introducer == 0x21:
+            pos, saw_loop_block, problem = _gif_extension_problem(data, pos, saw_loop_block)
+            if problem is not None:
+                return problem
+            continue
+        return ("image-unreadable", f"The GIF holds an unknown block (0x{introducer:02x}).")
+
+    if pos != len(data):
+        return ("image-metadata", "The GIF holds data after the end of the image.")
+    if frame_count == 0:
+        return ("image-unreadable", "The GIF holds no image frames.")
+    return None
+
+
 def has_apache_header(text: str) -> bool:
     head = "\n".join(text.splitlines()[:25])
     return (
@@ -381,32 +674,36 @@ def scan_repository(root: Path) -> list[Finding]:
         rel = file_path.relative_to(root).as_posix()
         suffix = file_path.suffix.lower()
         if suffix in BINARY_EXTENSIONS:
-            is_doc_image = (
-                suffix == DOC_IMAGE_SUFFIX
-                and file_path.parent.relative_to(root).as_posix() == DOC_IMAGE_DIR
-            )
-            if not is_doc_image:
+            in_doc_dir = file_path.parent.relative_to(root).as_posix() == DOC_IMAGE_DIR
+            if suffix == DOC_IMAGE_SUFFIX and in_doc_dir:
+                limit = DOC_IMAGE_LIMIT_BYTES
+                checker = png_problem
+            elif suffix == DOC_GIF_SUFFIX and in_doc_dir:
+                limit = DOC_GIF_LIMIT_BYTES
+                checker = gif_problem
+            else:
                 findings.append(
                     Finding(
                         rel,
                         1,
                         "binary-artifact",
                         "Binary files should not be committed; prefer SVG/text. "
-                        f"Only PNG screenshots directly inside {DOC_IMAGE_DIR}/ are allowed.",
+                        f"Only PNG and GIF images directly inside {DOC_IMAGE_DIR}/ are allowed.",
                     )
                 )
-            elif file_path.stat().st_size > DOC_IMAGE_LIMIT_BYTES:
+                continue
+
+            if file_path.stat().st_size > limit:
                 findings.append(
                     Finding(
                         rel,
                         1,
                         "image-too-large",
-                        f"Image is {file_path.stat().st_size} bytes; the limit is "
-                        f"{DOC_IMAGE_LIMIT_BYTES}.",
+                        f"Image is {file_path.stat().st_size} bytes; the limit is {limit}.",
                     )
                 )
             else:
-                problem = png_problem(file_path.read_bytes())
+                problem = checker(file_path.read_bytes())
                 if problem is not None:
                     findings.append(Finding(rel, 1, problem[0], problem[1]))
             continue

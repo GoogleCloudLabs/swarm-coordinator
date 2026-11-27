@@ -538,7 +538,7 @@ const DEMO_STEP_TIMELINES = [
     ['ADV_CHANGES_NEEDED', 73, { agent: 'adv-rev-394', round: 1, origin: 'WEAK_TESTS', reason: 'Concurrent retries with one idempotency key are not asserted at the public endpoint.' }],
     ['REREVIEW_NEEDED', 91],
     ['ADV_REVIEW_CLEAN', 99],
-    ['TAKEOVER', 102],
+    ['TAKEOVER', 102, { forced: true, reason: 'Code host status check timed out; gate and review verified by hand' }],
     ['BOUNCE', 190],
     ['BOUNCE_FIXED', 202],
     ['ADV_REVIEW_CLEAN', 209],

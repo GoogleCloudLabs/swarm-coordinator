@@ -28,6 +28,7 @@ from typing import Any
 from unittest import mock
 
 from _support import (
+    REPO_ROOT,
     check_run,
     commit_file,
     enrich_rows,
@@ -1024,6 +1025,293 @@ class MergeabilityRetryTests(ReadyCheckBase):
             )
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.rest_calls), 2)
+
+
+class MissingBaseBranchTests(ReadyCheckBase):
+    """A pull request with no base branch on record must never pass in silence."""
+
+    def _run_promote(
+        self,
+        nodes: list[dict],
+        *,
+        rest_effect: Any = None,
+        cfg: dict[str, Any] | None = None,
+        repo: Path | None = None,
+    ) -> tuple[int, dict[str, Any], list[str]]:
+        target_repo = repo or self.repo
+        if cfg is not None:
+            write_config(target_repo, **cfg)
+        else:
+            write_config(target_repo, settle_seconds=0, default_reviewers=[])
+        rest_calls: list[str] = []
+
+        def fake_rest(_gh_cli: str, endpoint: str, **_kwargs: Any) -> Any:
+            rest_calls.append(endpoint)
+            if callable(rest_effect):
+                return rest_effect(endpoint)
+            if isinstance(rest_effect, BaseException):
+                raise rest_effect
+            return rest_effect
+
+        with (
+            mock.patch.object(
+                self.cli, "_fetch_open_prs_with_fallback", return_value=(nodes, None)
+            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", return_value=""),
+        ):
+            code, out, err = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(target_repo),
+                    "promote-ready",
+                    "--pr",
+                    "7",
+                    "--issue",
+                    "7",
+                    "--no-fetch",
+                    "--json",
+                ],
+            )
+        self.assertTrue(out.strip(), err)
+        return code, json.loads(out), rest_calls
+
+    def _missing_base_node(self, *, omit_key: bool = False) -> dict:
+        node = self.clean_node(base="")
+        if omit_key:
+            node.pop("baseRefName", None)
+        return node
+
+    def _run_prs(
+        self,
+        nodes: list[dict],
+        *,
+        rest_effect: Any = None,
+        cfg: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if cfg is not None:
+            write_config(self.repo, **cfg)
+        else:
+            write_config(self.repo, settle_seconds=0, default_reviewers=[])
+
+        def fake_rest(_gh_cli: str, endpoint: str, **_kwargs: Any) -> Any:
+            if callable(rest_effect):
+                return rest_effect(endpoint)
+            if isinstance(rest_effect, BaseException):
+                raise rest_effect
+            return rest_effect
+
+        with (
+            mock.patch.object(
+                self.cli, "_fetch_open_prs_with_fallback", return_value=(nodes, None)
+            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+        ):
+            code, out, err = run_cli(
+                self.cli,
+                ["--repo-dir", str(self.repo), "prs", "--no-fetch", "--no-cache", "--json"],
+            )
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_missing_base_reads_from_code_host_and_passes_when_base_matches(self) -> None:
+        for omit_key in (False, True):
+            with self.subTest(omit_key=omit_key):
+                node = self._missing_base_node(omit_key=omit_key)
+                code, out, calls = self._run_promote(
+                    [node],
+                    rest_effect={"number": 7, "base": {"ref": "main"}},
+                )
+                self.assertEqual(code, 0)
+                self.assertTrue(out["promoted"])
+                self.assertEqual(out["blockers"], [])
+                self.assertIn("repos/acme-org/widget-api/pulls/7", calls)
+
+        custom_node = self._missing_base_node()
+        code, out, calls = self._run_promote(
+            [custom_node],
+            rest_effect={"number": 7, "base": {"ref": "develop"}},
+            cfg={"base_branch": "develop", "settle_seconds": 0, "default_reviewers": []},
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(out["promoted"])
+        self.assertEqual(out["blockers"], [])
+        self.assertIn("repos/acme-org/widget-api/pulls/7", calls)
+
+    def test_missing_base_reports_base_not_main_when_code_host_returns_other_branch(self) -> None:
+        code, out, calls = self._run_promote(
+            [self._missing_base_node()],
+            rest_effect={"number": 7, "base": {"ref": "feat/6-parent"}},
+        )
+        self.assertEqual(code, 1)
+        self.assertFalse(out["promoted"])
+        self.assertEqual([b["code"] for b in out["blockers"]], ["BASE_NOT_MAIN"])
+        self.assertIn("repos/acme-org/widget-api/pulls/7", calls)
+
+    def test_unreadable_base_reports_named_blocker_distinct_from_base_not_main(self) -> None:
+        for failure in (
+            RuntimeError("simulated code-host outage"),
+            {"number": 7, "base": {}},
+            {"number": 7},
+        ):
+            with self.subTest(failure=failure):
+                code, out, calls = self._run_promote(
+                    [self._missing_base_node()],
+                    rest_effect=failure,
+                )
+                self.assertEqual(code, 1)
+                self.assertFalse(out["promoted"])
+                codes = [b["code"] for b in out["blockers"]]
+                self.assertEqual(codes, ["BASE_BRANCH_UNKNOWN"])
+                self.assertNotIn("BASE_NOT_MAIN", codes)
+                self.assertIn("repos/acme-org/widget-api/pulls/7", calls)
+
+        # Listing pull requests does not invent a base branch when none is on record.
+        rows = self._run_prs(
+            [self._missing_base_node()],
+            rest_effect=RuntimeError("simulated code-host outage"),
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertNotEqual(rows[0]["base_branch"], "main")
+        self.assertNotIn(
+            rows[0]["next_action"],
+            {"READY_TO_MERGE", "STACKED_BASE_WAIT_OR_RETARGET"},
+        )
+
+    def test_project_without_configured_main_branch_uses_default_and_docs_state_it(self) -> None:
+        # With no base_branch in coordinator.json (or empty/whitespace), "main" is used as today.
+        for cfg in (
+            {"settle_seconds": 0, "default_reviewers": []},
+            {"base_branch": "", "settle_seconds": 0, "default_reviewers": []},
+            {"base_branch": "   ", "settle_seconds": 0, "default_reviewers": []},
+        ):
+            with self.subTest(cfg=cfg):
+                code, out, _ = self._run_promote([self.clean_node(base="main")], cfg=cfg)
+                self.assertEqual(code, 0)
+                self.assertEqual(out["blockers"], [])
+                code_bad, out_bad, _ = self._run_promote([self.clean_node(base="develop")], cfg=cfg)
+                self.assertEqual(code_bad, 1)
+                self.assertEqual([b["code"] for b in out_bad["blockers"]], ["BASE_NOT_MAIN"])
+                rows = self._run_prs([self.clean_node(base="main", is_draft=False)], cfg=cfg)
+                self.assertEqual(rows[0]["configured_base_branch"], "main")
+                self.assertEqual(rows[0]["next_action"], "READY_TO_MERGE")
+
+        tdd_lines = (REPO_ROOT / "docs" / "TDD.md").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(
+            any(
+                "base_branch" in ln.lower()
+                and "main" in ln.lower()
+                and any(kw in ln.lower() for kw in ("unset", "empty", "not set", "missing"))
+                for ln in tdd_lines
+            ),
+            "docs/TDD.md should state what base_branch defaults to when unset or empty",
+        )
+        self.assertTrue(
+            any(
+                ("base branch" in ln.lower() or "base_branch_unknown" in ln.lower())
+                and any(
+                    kw in ln.lower()
+                    for kw in ("could not", "cannot", "can't", "unknown", "base_branch_unknown")
+                )
+                for ln in tdd_lines
+            ),
+            "docs/TDD.md should state that promote-ready refuses an unreadable base branch",
+        )
+
+    def test_promote_ready_transition_and_board_give_same_answer_on_missing_base(self) -> None:
+        scenarios = (
+            ("unreadable", RuntimeError("code host down"), False, "BASE_BRANCH_UNKNOWN"),
+            ("stacked", {"number": 7, "base": {"ref": "feat/6-parent"}}, False, "BASE_NOT_MAIN"),
+            ("main", {"number": 7, "base": {"ref": "main"}}, True, ""),
+        )
+        for label, rest_effect, should_pass, expected_code in scenarios:
+            for cmd in ("promote-ready", "transition", "board"):
+                with self.subTest(scenario=label, cmd=cmd):
+                    tmp = tempfile.TemporaryDirectory()
+                    self.addCleanup(tmp.cleanup)
+                    repo = make_repo(Path(tmp.name) / "repo")
+                    head = commit_file(repo, "src/app.py", "print('hi')\n", "feat: app")
+                    record_gate_pass(repo, head, issue=7)
+                    write_config(repo, settle_seconds=0, default_reviewers=[])
+                    node = pr_node(
+                        7,
+                        head,
+                        base="",
+                        comments=[
+                            review_comment(
+                                LGTM.format(k=1, sha=head[:7]), at="2026-11-07T12:00:00Z"
+                            )
+                        ],
+                    )
+                    argv_by_cmd = {
+                        "promote-ready": [
+                            "--repo-dir",
+                            str(repo),
+                            "promote-ready",
+                            "--pr",
+                            "7",
+                            "--issue",
+                            "7",
+                            "--no-fetch",
+                            "--json",
+                        ],
+                        "transition": [
+                            "--repo-dir",
+                            str(repo),
+                            "transition",
+                            "--issue",
+                            "7",
+                            "--pr",
+                            "7",
+                            "--event",
+                            "TAKEOVER",
+                            "--json",
+                        ],
+                        "board": [
+                            "--repo-dir",
+                            str(repo),
+                            "board",
+                            "--post",
+                            "--author",
+                            "coordinator",
+                            "--message",
+                            "TAKEOVER PR #7 @pr-mgr",
+                            "--issue",
+                            "7",
+                            "--pr",
+                            "7",
+                            "--event",
+                            "TAKEOVER",
+                            "--json",
+                        ],
+                    }
+
+                    def fake_rest(_gh_cli: str, _ep: str, eff=rest_effect, **_kw: Any) -> Any:
+                        if isinstance(eff, BaseException):
+                            raise eff
+                        return eff
+
+                    with (
+                        mock.patch.object(
+                            self.cli, "_fetch_open_prs_with_fallback", return_value=([node], None)
+                        ),
+                        mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+                        mock.patch.object(self.cli, "run_gh_cli", return_value=""),
+                    ):
+                        code, out, err = run_cli(self.cli, argv_by_cmd[cmd])
+
+                    tx_file = repo / ".agents" / "coordinator" / "runtime" / "transitions.jsonl"
+                    if should_pass:
+                        self.assertEqual(code, 0, err)
+                        self.assertTrue(tx_file.is_file())
+                    else:
+                        self.assertNotEqual(code, 0)
+                        combined = out + "\n" + err
+                        self.assertIn(expected_code, combined)
+                        if expected_code != "BASE_NOT_MAIN":
+                            self.assertNotIn("BASE_NOT_MAIN", combined)
+                        self.assertFalse(tx_file.exists())
 
 
 if __name__ == "__main__":

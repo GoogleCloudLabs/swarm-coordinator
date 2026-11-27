@@ -819,6 +819,11 @@ def _resolve_max_parallel_gates(
     ]
 
 
+def _configured_base_branch(cfg: dict[str, Any]) -> str:
+    """Configured main branch name, defaulting to 'main' when unset or blank."""
+    return str(cfg.get("base_branch") or "").strip() or "main"
+
+
 def _merge_config_layer(merged: dict[str, Any], layer: dict[str, Any]) -> None:
     for key, val in layer.items():
         if key == "bot_logins" and isinstance(val, list):
@@ -855,8 +860,7 @@ def load_coordinator_config(
 
     if not merged.get("gate_command"):
         merged["gate_command"] = detect_default_gate_command(repo_root)
-    if not merged.get("base_branch"):
-        merged["base_branch"] = "main"
+    merged["base_branch"] = _configured_base_branch(merged)
     return merged
 
 
@@ -991,9 +995,9 @@ READY_LABELS_LINE = f'"ready_labels": ["{DEFAULT_READY_LABEL}"]'
 REPO_VISIBILITY_TIMEOUT_SECONDS = 10.0
 
 
-def normalized_ready_labels(cfg: dict[str, Any]) -> list[str]:
-    """The `ready_labels` setting as lower-case names, each once. Empty means "off"."""
-    raw = cfg.get("ready_labels")
+def normalized_label_names(cfg: dict[str, Any], key: str) -> list[str]:
+    """One label-list setting as trimmed lower-case names, each once."""
+    raw = cfg.get(key)
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, (list, tuple)):
@@ -1004,6 +1008,11 @@ def normalized_ready_labels(cfg: dict[str, Any]) -> list[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+def normalized_ready_labels(cfg: dict[str, Any]) -> list[str]:
+    """The `ready_labels` setting as lower-case names, each once. Empty means "off"."""
+    return normalized_label_names(cfg, "ready_labels")
 
 
 def repo_visibility(
@@ -2531,7 +2540,9 @@ def parse_markdown_ticket_file(path: Path) -> dict[str, Any] | None:
         board_status = "In review"
     elif raw_status == "blocked":
         board_status = "Blocked"
-    elif raw_status in {"human-only", "ready-for-human"} and "ready-for-human" not in labels:
+    elif raw_status in {"human-only", "ready-for-human"} and "ready-for-human" not in {
+        lbl.strip().lower() for lbl in labels
+    }:
         labels.append("ready-for-human")
 
     return {
@@ -2739,10 +2750,10 @@ def collect_local_worktree_locks(
 def cmd_backlog(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, project_id = _runtime_context(args)
     backlog_source = resolve_backlog_source(repo_root, cfg)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     nit_nums = _nit_tracker_numbers(cfg)
-    epic_labels = {str(x) for x in (cfg.get("epic_labels") or [])}
-    human_labels = {str(x) for x in (cfg.get("human_only_labels") or [])}
+    epic_labels = set(normalized_label_names(cfg, "epic_labels"))
+    human_labels = set(normalized_label_names(cfg, "human_only_labels"))
     teammate_logins = {str(x) for x in (cfg.get("teammate_logins") or [])}
     owner_login = str(cfg.get("owner_login") or "").strip()
     # Only issues from the code host are tested for a ready label. Local ticket files and
@@ -3054,7 +3065,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
     for iss in normalized_issues:
         num = iss["number"]
         labels = iss["labels"]
-        label_set = set(labels)
+        lower_labels = {str(lbl).strip().lower() for lbl in labels if str(lbl).strip()}
         assignees = iss["assignees"]
         assignee_set = set(assignees)
         open_blockers = iss["open_blockers"]
@@ -3082,15 +3093,15 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             and (not owner_login or owner_login not in assignee_set)
         )
         full_text = f"{iss['title']}\n{iss.get('body') or ''}"
-        if (label_set & epic_labels) or num in nit_nums:
+        if (lower_labels & epic_labels) or num in nit_nums:
             classified["epics_and_trackers"].append(record)
-        elif label_set & human_labels:
+        elif lower_labels & human_labels:
             classified["human_only"].append(record)
         elif is_teammate_owned:
             classified["teammate_lane"].append(record)
         elif linked_prs:
             classified["in_flight_pr"].append(record)
-        elif ready_label_set and not ({str(lbl).lower() for lbl in labels} & ready_label_set):
+        elif ready_label_set and not (lower_labels & ready_label_set):
             # No ready label: not dispatched, not bundled, and not listed as blocked either.
             not_ready.append(record)
         elif board_status == "Blocked" and not open_blockers:
@@ -4764,6 +4775,29 @@ def _fill_review_threads(node: dict[str, Any], remote: RemoteRepoInfo, *, gh_cli
         return False
     node["reviewThreads"] = {"pageInfo": {"hasNextPage": False}, "nodes": threads}
     node["fetchGaps"] = [g for g in (node.get("fetchGaps") or []) if g != FETCH_GAP_REVIEW_THREADS]
+    return True
+
+
+def _fill_base_branch(node: dict[str, Any], remote: RemoteRepoInfo, *, gh_cli: str) -> bool:
+    """Read one pull request's base branch from the code host when it is missing."""
+    num = int(node.get("number") or 0)
+    if num <= 0:
+        return False
+    try:
+        detail = gh_rest_json(
+            gh_cli,
+            f"repos/{remote.owner}/{remote.name}/pulls/{num}",
+            host=remote.host,
+            retries=1,
+        )
+    except Exception:
+        return False
+    if not isinstance(detail, dict):
+        return False
+    base_ref = str((detail.get("base") or {}).get("ref") or "").strip()
+    if not base_ref:
+        return False
+    node["baseRefName"] = base_ref
     return True
 
 
@@ -6573,7 +6607,7 @@ def _enrich_open_pr_node(
         author_type=author_type,
         head_branch=head_branch,
     )
-    base_ref_name = str(pr.get("baseRefName") or base_branch)
+    base_ref_name = str(pr.get("baseRefName") or "").strip()
 
     commit_nodes = (pr.get("commits") or {}).get("nodes") or []
     commit_obj = (commit_nodes[0].get("commit") or {}) if commit_nodes else {}
@@ -7014,7 +7048,7 @@ def _enrich_open_pr_node(
         next_action = "DRAFT_FAILING_CI" if failing_checks else "DRAFT_INTERNAL_LOOP"
     elif has_conflict:
         next_action = "CONFLICTING_NEEDS_MAIN_MERGE"
-    elif base_ref_name != base_branch:
+    elif base_ref_name and base_ref_name != base_branch:
         next_action = "STACKED_BASE_WAIT_OR_RETARGET"
     elif needs_human_changes_fix:
         next_action = "CHANGES_REQUESTED_NEEDS_FIX"
@@ -7035,6 +7069,8 @@ def _enrich_open_pr_node(
     elif data_gaps:
         # Nothing past this point may call the pull request ready or mergeable.
         next_action = f"WAITING_COMPLETE_DATA ({','.join(data_gaps)})"
+    elif not base_ref_name:
+        next_action = "WAITING_COMPLETE_DATA (base_branch)"
     elif pending_checks or (not active_contexts_present and not ci_not_required):
         next_action = "WAITING_CI"
     elif ci_not_required and not local_gate_on_head:
@@ -7263,7 +7299,7 @@ def _compute_pr_rows(
     ignored_checks = {str(x) for x in (cfg.get("ignored_check_names") or [])}
     shared_patterns = [str(x) for x in (cfg.get("shared_contract_patterns") or [])]
     nit_nums = _nit_tracker_numbers(cfg)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     dry_run = bool(cfg.get("dry_run", False))
     auto_merge = bool(cfg.get("auto_merge", True))
     settle_target = (
@@ -7281,12 +7317,13 @@ def _compute_pr_rows(
 
     if complete_threads_for is not None:
         for raw_pr in prs:
-            if (
-                isinstance(raw_pr, dict)
-                and int(raw_pr.get("number") or 0) == int(complete_threads_for)
-                and FETCH_GAP_REVIEW_THREADS in (raw_pr.get("fetchGaps") or [])
+            if isinstance(raw_pr, dict) and int(raw_pr.get("number") or 0) == int(
+                complete_threads_for
             ):
-                _fill_review_threads(raw_pr, remote, gh_cli=gh_cli)
+                if FETCH_GAP_REVIEW_THREADS in (raw_pr.get("fetchGaps") or []):
+                    _fill_review_threads(raw_pr, remote, gh_cli=gh_cli)
+                if not str(raw_pr.get("baseRefName") or "").strip():
+                    _fill_base_branch(raw_pr, remote, gh_cli=gh_cli)
 
     now = _utc_now()
     gate_receipt_map = _read_gate_receipt_map(repo_root)
@@ -7936,7 +7973,7 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
     fast_track_globs = [str(x) for x in (cfg.get("fast_track_globs") or [])]
     nit_nums = _nit_tracker_numbers(cfg)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     dry_run = bool(cfg.get("dry_run", False))
     auto_merge = bool(cfg.get("auto_merge", True))
     settle_target = _resolve_settle_seconds(cfg)
@@ -9053,7 +9090,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
     # linked worktree would be taken for the main one and the real main checkout would be
     # judged like any other worktree.
     repo_dir = repo_root
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
 
     if args.create:
         issue_str, raw_slug = args.create
@@ -9901,7 +9938,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         _install_worktree_push_guard(target_wt, repo_root)
     if not args.skip_command:
         _prune_dead_gate_queue_entries(repo_root)
-    base_branch = str(cfg.get("base_branch") or "main")
+    base_branch = _configured_base_branch(cfg)
     base_ref = args.base or _resolve_git_base_ref(target_wt, base_branch)
 
     test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
@@ -10779,16 +10816,25 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
                 + " with no later commit or reply.",
             }
         )
-    wanted_base = str(row.get("configured_base_branch") or "")
-    actual_base = str(row.get("base_branch") or "")
-    if wanted_base and actual_base and actual_base != wanted_base:
-        blockers.append(
-            {
-                "code": "BASE_NOT_MAIN",
-                "detail": f"The pull request targets '{actual_base}', not the configured main "
-                f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
-            }
-        )
+    wanted_base = str(row.get("configured_base_branch") or "").strip()
+    actual_base = str(row.get("base_branch") or "").strip()
+    if wanted_base:
+        if not actual_base:
+            blockers.append(
+                {
+                    "code": "BASE_BRANCH_UNKNOWN",
+                    "detail": "The pull request's base branch is missing and could not be "
+                    "read from the code host. Retry.",
+                }
+            )
+        elif actual_base != wanted_base:
+            blockers.append(
+                {
+                    "code": "BASE_NOT_MAIN",
+                    "detail": f"The pull request targets '{actual_base}', not the configured main "
+                    f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
+                }
+            )
     if row.get("adv_loop_cap_exceeded"):
         blockers.append(
             {

@@ -251,44 +251,47 @@ test('AC2, AC6, Decision: closing not_set_up never hides an unreadable file red 
   const plain = makeGitProject(path.join(tmp, 'plain'), 'acme-org/plain', { setUp: false });
   const appData = path.join(tmp, 'appdata');
   const swarmId = uniqueId();
-  const sdir = writeSwarm(appData, swarmId, []);
-  // Replace board.jsonl with a directory so readCached hits EISDIR (unreadable existing entry)
-  // while plain itself has no .agents/coordinator (not_set_up).
-  const boardPath = path.join(sdir, 'board.jsonl');
-  fs.rmSync(boardPath, { force: true });
-  fs.mkdirSync(boardPath);
-  const opts = { appDataDirs: [appData], convLookup: await emptyLookup(), noRefresh: true };
+  writeSwarm(appData, swarmId, [{ text: `[#7] @dev-7 WORKSPACE_PATH: ${plain}` }]);
+  // Make the swarm transcript a directory so readCached hits EISDIR (unreadable existing entry)
+  // while the project itself is known (plain) and has no .agents/coordinator (not_set_up).
+  const transcriptPath = path.join(appData, 'brain', swarmId, '.system_generated', 'logs', 'transcript.jsonl');
+  fs.mkdirSync(transcriptPath, { recursive: true });
+  fs.writeFileSync(path.join(transcriptPath, 'entry'), 'x');
 
-  const beforeClose = buildFullState(
-    { requestedSwarmId: swarmId, explicitRepoDir: plain },
-    null,
-    opts
-  );
-  const byKind = Object.fromEntries(beforeClose.dataWarnings.map((w) => [w.kind, w]));
-  assert.equal(byKind.not_set_up?.level, 'info');
-  assert.equal(byKind.not_set_up?.closable, true);
-  assert.equal(byKind.unreadable?.level, 'warning');
-  assert.equal(byKind.unreadable?.closable, false);
-
-  // Closing the not_set_up notice on the served state hides only the notice; buildFullState still
-  // serves the unreadable entry, and renderPage draws the red "Data problem" box.
-  assert.deepEqual(closeDataNotice(byKind.not_set_up.id), { ok: true });
-  assert.equal(closeDataNotice(byKind.unreadable.id).ok, false);
-
-  const afterClose = buildFullState(
-    { requestedSwarmId: swarmId, explicitRepoDir: plain },
-    null,
-    opts
-  );
+  // Run in an isolated child process so the 10-minute in-memory unreadable warning cannot leak
+  // into subsequent tests in this file.
+  const script = `
+    import assert from 'node:assert/strict';
+    import { buildFullState, closeDataNotice, createConversationLookup } from ${JSON.stringify(MAIN_MJS)};
+    const lookup = createConversationLookup({ fetchMetadata: async () => { throw new Error('none'); } });
+    const opts = { appDataDirs: [${JSON.stringify(appData)}], convLookup: lookup, noRefresh: true };
+    const before = buildFullState({ requestedSwarmId: ${JSON.stringify(swarmId)}, explicitRepoDir: ${JSON.stringify(plain)} }, null, opts);
+    assert.equal(before.projectUnknown, false);
+    assert.equal(before.activeRepoRoot, ${JSON.stringify(plain)});
+    const byKind = Object.fromEntries(before.dataWarnings.map((w) => [w.kind, w]));
+    assert.equal(byKind.not_set_up?.level, 'info');
+    assert.equal(byKind.not_set_up?.closable, true);
+    assert.equal(byKind.unreadable?.level, 'warning');
+    assert.equal(byKind.unreadable?.closable, false);
+    assert.deepEqual(closeDataNotice(byKind.not_set_up.id), { ok: true });
+    assert.equal(closeDataNotice(byKind.unreadable.id).ok, false);
+    const after = buildFullState({ requestedSwarmId: ${JSON.stringify(swarmId)}, explicitRepoDir: ${JSON.stringify(plain)} }, null, opts);
+    console.log(JSON.stringify(after.dataWarnings));
+  `;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf-8',
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const afterWarnings = JSON.parse(res.stdout);
   assert.deepEqual(
-    afterClose.dataWarnings.map((w) => [w.kind, w.level, w.closable]),
+    afterWarnings.map((w) => [w.kind, w.level, w.closable]),
     [['unreadable', 'warning', false]]
   );
-  const page = renderPage(afterClose.dataWarnings);
+  const page = renderPage(afterWarnings);
   assert.equal(page.notices.classes.has('hidden'), true);
   assert.equal(page.problems.classes.has('hidden'), false);
   assert.match(page.problems.innerHTML, /pill-red">Data problem</);
-  assert.match(page.problems.innerHTML, /board\.jsonl/);
+  assert.match(page.problems.innerHTML, /transcript\.jsonl/);
 
   // Decision: write_failed (a file that cannot be written) also keeps level 'warning',
   // closable false, cannot be closed, and renders in the red box.
@@ -375,9 +378,15 @@ test('AC4, AC5, Cond 1: host app data folders discovered via ANTIGRAVITY_EXECUTA
     withCommit: true,
   });
 
-  // Also test ignored-segment checkout under ~/.gemini/other-plugin/checkout (Cond 1).
+  // Also test the host's usual ~/.gemini/<host>/brain/<id>/ layout (discovered via ~/.gemini)
+  // and an ignored-segment checkout under ~/.gemini/other-plugin/checkout (Cond 1).
   const geminiHostData = path.join(TEST_HOME, '.gemini', 'custom-host');
   fs.mkdirSync(path.join(geminiHostData, 'brain'), { recursive: true });
+  const geminiBrainScratch = makeGitProject(
+    path.join(geminiHostData, 'brain', 'conv-gemini', 'gemini-scratch'),
+    'acme-org/gemini-scratch',
+    { setUp: false, withCommit: true }
+  );
   const otherPluginRepo = makeGitProject(
     path.join(TEST_HOME, '.gemini', 'other-plugin', 'checkout'),
     'acme-org/other-plugin',
@@ -450,6 +459,14 @@ test('AC4, AC5, Cond 1: host app data folders discovered via ANTIGRAVITY_EXECUTA
     }).known,
     false
   );
+
+  // --- Usual ~/.gemini/<host>/brain/<id>/ layout: WORKSPACE_PATH and page address rejected ---
+  const sGemBrainWs = uniqueId();
+  writeSwarm(geminiHostData, sGemBrainWs, [
+    { text: `[#5] @dev-5 WORKSPACE_PATH: ${geminiBrainScratch}` },
+  ]);
+  assert.equal(findSwarm(sGemBrainWs)?.repoRoot, '');
+  assert.equal(resolveWorkspaceRepoDir(`file://${geminiBrainScratch}`), '');
 
   // --- Cond 1: ~/.gemini/other-plugin/checkout before init, one source at a time ---
   const sPlugWs = uniqueId();

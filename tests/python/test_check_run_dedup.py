@@ -60,6 +60,7 @@ def _gql_check(
     started_at: str | None = "2026-11-07T11:00:00Z",
     completed_at: str | None = "2026-11-07T11:05:00Z",
     database_id: int | None = None,
+    workflow_name: str | None = None,
 ) -> dict[str, Any]:
     item: dict[str, Any] = {
         "__typename": "CheckRun",
@@ -71,6 +72,8 @@ def _gql_check(
     }
     if database_id is not None:
         item["databaseId"] = database_id
+    if workflow_name is not None:
+        item["checkSuite"] = {"workflowRun": {"workflow": {"name": workflow_name}}}
     return item
 
 
@@ -1176,6 +1179,368 @@ class CiFailureIngestionDedupTests(CheckRunDedupBase):
         self.assertEqual(log_calls, ["606"])
         self.assertEqual([r["check_name"] for r in payload["recorded"]], ["build"])
         self.assertEqual([r["check_name"] for r in self._read_ci_failures()], ["build"])
+
+
+class MultiWorkflowSameJobNameTests(CheckRunDedupBase):
+    """Runs from distinct workflows that share a job name must never collapse each other."""
+
+    def test_graphql_keeps_two_workflows_with_same_job_name_apart(self) -> None:
+        query = " ".join(self.cli._OPEN_PRS_GQL_QUERY.split())
+        self.assertRegex(
+            query,
+            r"\.\.\. on CheckRun \{[^}]*\bcheckSuite\s*\{\s*"
+            r"workflowRun\s*\{\s*workflow\s*\{\s*name\s*\}\s*\}\s*\}",
+        )
+        self.assertLessEqual(self.cli.estimate_graphql_query_cost(self.cli._OPEN_PRS_GQL_QUERY), 15)
+
+        ci_fail = _gql_check(
+            "test",
+            status="COMPLETED",
+            conclusion="FAILURE",
+            started_at="2026-11-07T11:00:00Z",
+            completed_at="2026-11-07T11:01:00Z",
+            database_id=10,
+            workflow_name="CI",
+        )
+        docs_pass = _gql_check(
+            "test",
+            status="COMPLETED",
+            conclusion="SUCCESS",
+            started_at="2026-11-07T11:02:00Z",
+            completed_at="2026-11-07T11:03:00Z",
+            database_id=11,
+            workflow_name="Docs",
+        )
+        row = self._run_prs(
+            [self._ready_node([ci_fail, docs_pass], is_draft=False, approved=True)]
+        )[0]
+        self.assertEqual(row["failing_checks"], ["test:FAILURE"])
+        self.assertEqual(row["passing_checks_count"], 1)
+        self.assertEqual(row["next_action"], "FAILING_CI")
+
+        code, promoted = self._run_promote_ready([self._ready_node([ci_fail, docs_pass])])
+        self.assertEqual(code, 1)
+        self.assertFalse(promoted["promoted"])
+        self.assertEqual([b["code"] for b in promoted["blockers"]], ["FAILING_CHECKS"])
+        self.assertIn("test:FAILURE", promoted["blockers"][0]["detail"])
+
+        bot_payload = self._run_assess_bot_pr([ci_fail, docs_pass])
+        self.assertEqual(bot_payload["failing_checks"], ["test:FAILURE"])
+        self.assertEqual(bot_payload["verdict"], "CONCERNS")
+        self.assertIn("FAILING_CI_CHECKS", [c["code"] for c in bot_payload["concerns"]])
+
+        # When the CI workflow reruns and passes, CI/test deduplicates to pass alongside Docs/test.
+        ci_pass = _gql_check(
+            "test",
+            status="COMPLETED",
+            conclusion="SUCCESS",
+            started_at="2026-11-07T11:04:00Z",
+            completed_at="2026-11-07T11:05:00Z",
+            database_id=12,
+            workflow_name="CI",
+        )
+        row_green = self._run_prs(
+            [self._ready_node([ci_fail, docs_pass, ci_pass], is_draft=False, approved=True)]
+        )[0]
+        self.assertEqual(row_green["failing_checks"], [])
+        self.assertEqual(row_green["passing_checks_count"], 2)
+        self.assertEqual(row_green["next_action"], "READY_TO_MERGE")
+
+    def test_rest_fallback_keeps_two_workflows_apart_and_fails_closed(self) -> None:
+        runs = [
+            {
+                "id": 10,
+                "name": "test",
+                "status": "completed",
+                "conclusion": "failure",
+                "started_at": "2026-11-07T11:00:00Z",
+                "completed_at": "2026-11-07T11:01:00Z",
+                "check_suite": {"id": 5001},
+            },
+            {
+                "id": 11,
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": "2026-11-07T11:02:00Z",
+                "completed_at": "2026-11-07T11:03:00Z",
+                "check_suite": {"id": 5002},
+            },
+        ]
+        workflow_runs = [
+            {"id": 901, "name": "CI", "workflow_id": 101, "check_suite_id": 5001},
+            {"id": 902, "name": "Docs", "workflow_id": 102, "check_suite_id": 5002},
+        ]
+
+        def make_rest(
+            check_runs_list: list[dict[str, Any]],
+            *,
+            fail_actions_runs: bool = False,
+            extra_workflow_runs: list[dict[str, Any]] = (),
+        ):
+            def fake_rest(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+                if "/pulls?state=open" in endpoint:
+                    return [
+                        {
+                            "number": 7,
+                            "title": "feat: app (#45)",
+                            "body": "Closes #45",
+                            "draft": True,
+                            "head": {"sha": self.head, "ref": "feat/45-app"},
+                            "base": {"ref": "main"},
+                            "user": {"login": "leaddev", "type": "User"},
+                        }
+                    ]
+                if endpoint.endswith("/pulls/7"):
+                    return {
+                        "number": 7,
+                        "title": "feat: app (#45)",
+                        "body": "Closes #45",
+                        "draft": True,
+                        "mergeable": True,
+                        "mergeable_state": "clean",
+                        "head": {"sha": self.head, "ref": "feat/45-app"},
+                        "base": {"ref": "main"},
+                        "user": {"login": "leaddev", "type": "User"},
+                    }
+                if "/pulls/7/reviews" in endpoint or "/pulls/7/comments" in endpoint:
+                    return []
+                if "/issues/7/comments" in endpoint:
+                    if "page=1" not in endpoint:
+                        return []
+                    return [
+                        {
+                            "id": 1,
+                            "user": {"login": "leaddev"},
+                            "created_at": "2026-11-07T11:06:00Z",
+                            "body": LGTM.format(sha=self.short),
+                        }
+                    ]
+                if "/pulls/7/files" in endpoint:
+                    return [{"filename": "src/app.py"}]
+                if "/check-runs" in endpoint:
+                    return {"total_count": len(check_runs_list), "check_runs": check_runs_list}
+                if "/actions/runs" in endpoint:
+                    if fail_actions_runs:
+                        raise RuntimeError("actions/runs unavailable")
+                    return {"workflow_runs": [*workflow_runs, *extra_workflow_runs]}
+                if "/status" in endpoint:
+                    return {"total_count": 0, "statuses": []}
+                if "/commits/" in endpoint:
+                    return {"commit": {"committer": {"date": "2026-11-07T10:50:00Z"}}}
+                return []
+
+            return fake_rest
+
+        with mock.patch.object(self.cli, "gh_rest_json", side_effect=make_rest(runs)):
+            nodes = self.cli._fetch_open_prs_via_rest(self.remote, gh_cli="gh")
+        row = self._run_prs(nodes)[0]
+        self.assertEqual(row["failing_checks"], ["test:FAILURE"])
+        self.assertEqual(row["passing_checks_count"], 1)
+        code, promoted = self._run_promote_ready(nodes)
+        self.assertEqual(code, 1)
+        self.assertEqual([b["code"] for b in promoted["blockers"]], ["FAILING_CHECKS"])
+
+        # Even if actions/runs fails, differing check_suite.ids fail closed (stay separate).
+        with mock.patch.object(
+            self.cli, "gh_rest_json", side_effect=make_rest(runs, fail_actions_runs=True)
+        ):
+            nodes_fail_closed = self.cli._fetch_open_prs_via_rest(self.remote, gh_cli="gh")
+        row_fc = self._run_prs(nodes_fail_closed)[0]
+        self.assertEqual(row_fc["failing_checks"], ["test:FAILURE"])
+        self.assertEqual(row_fc["passing_checks_count"], 1)
+
+        # When CI (workflow_id=101) reruns and passes, CI/test deduplicates while Docs/test stays.
+        ci_rerun_pass = {
+            "id": 12,
+            "name": "test",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-11-07T11:04:00Z",
+            "completed_at": "2026-11-07T11:05:00Z",
+            "check_suite": {"id": 5003},
+        }
+        with mock.patch.object(
+            self.cli,
+            "gh_rest_json",
+            side_effect=make_rest(
+                [*runs, ci_rerun_pass],
+                extra_workflow_runs=[
+                    {"id": 903, "name": "CI", "workflow_id": 101, "check_suite_id": 5003}
+                ],
+            ),
+        ):
+            nodes_green = self.cli._fetch_open_prs_via_rest(self.remote, gh_cli="gh")
+        row_green = self._run_prs(nodes_green)[0]
+        self.assertEqual(row_green["failing_checks"], [])
+        self.assertEqual(row_green["passing_checks_count"], 2)
+
+    def test_watch_keeps_two_workflows_with_same_job_name_apart(self) -> None:
+        write_config(self.repo, settle_seconds=300, default_reviewers=[])
+        start = 1_800_000_000.0
+
+        def iso(ts: float) -> str:
+            return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        state: dict[str, Any] = {"version": 1, "initialized": False, "prs": {}, "http": {}}
+        runs = [
+            {
+                "id": 10,
+                "name": "test",
+                "status": "completed",
+                "conclusion": "failure",
+                "started_at": iso(start - 1500),
+                "completed_at": iso(start - 1400),
+                "check_suite": {"id": 5001},
+            },
+            {
+                "id": 11,
+                "name": "test",
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": iso(start - 1300),
+                "completed_at": iso(start - 1200),
+                "check_suite": {"id": 5002},
+            },
+        ]
+        wf_runs = [
+            {"id": 901, "name": "CI", "workflow_id": 101, "check_suite_id": 5001},
+            {"id": 902, "name": "Docs", "workflow_id": 102, "check_suite_id": 5002},
+        ]
+        phase = {"step": 1}
+
+        def fake_watch_get(
+            _gh_cli: str, endpoint: str, *, host: str = "github.com", etag: str = ""
+        ) -> tuple[int, str, Any]:
+            if "/pulls?state=open" in endpoint:
+                return (
+                    200,
+                    "p1",
+                    [{"number": 7, "title": "PR 7", "draft": False, "head": {"sha": self.head}}],
+                )
+            if "/check-runs" in endpoint:
+                return 200, f"cr-{phase['step']}", {"check_runs": list(runs)}
+            if "/actions/runs" in endpoint:
+                return 200, f"ar-{phase['step']}", {"workflow_runs": list(wf_runs)}
+            if "/status" in endpoint:
+                return 200, "st1", {"state": "success", "statuses": []}
+            return 200, "x", []
+
+        with (
+            mock.patch.object(self.cli, "_watch_rest_get", side_effect=fake_watch_get),
+            mock.patch.object(self.cli, "_watch_clock", return_value=start),
+        ):
+            reason1, _ = self.cli._watch_poll_once(
+                state,
+                repo_root=self.repo,
+                cfg={"settle_seconds": 300},
+                remote=self.remote,
+                gh_cli="gh",
+                only_prs=set(),
+            )
+            self.assertEqual(reason1, "no_change")
+            self.assertEqual(
+                state["prs"]["7"]["checks"],
+                {
+                    "total": 2,
+                    "pending": 0,
+                    "failed": 1,
+                    "passed": 1,
+                    "latest_completed_at": iso(start - 1200),
+                },
+            )
+            self.assertEqual(state["prs"]["7"]["settle_expires_at"], "")
+
+            # CI workflow reruns and passes -> total stays 2, failed drops to 0, settle starts.
+            runs.append(
+                {
+                    "id": 12,
+                    "name": "test",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": iso(start - 200),
+                    "completed_at": iso(start - 100),
+                    "check_suite": {"id": 5003},
+                }
+            )
+            wf_runs.append({"id": 903, "name": "CI", "workflow_id": 101, "check_suite_id": 5003})
+            phase["step"] = 2
+            reason2, changes2 = self.cli._watch_poll_once(
+                state,
+                repo_root=self.repo,
+                cfg={"settle_seconds": 300},
+                remote=self.remote,
+                gh_cli="gh",
+                only_prs=set(),
+            )
+            self.assertEqual(reason2, "changed")
+            self.assertEqual([c["kind"] for c in changes2], ["checks_finished"])
+            self.assertEqual(
+                state["prs"]["7"]["checks"],
+                {
+                    "total": 2,
+                    "pending": 0,
+                    "failed": 0,
+                    "passed": 2,
+                    "latest_completed_at": iso(start - 100),
+                },
+            )
+            self.assertEqual(state["prs"]["7"]["settle_expires_at"], iso(start + 200))
+
+    def test_ci_failure_ingest_keeps_two_workflows_with_same_job_name_apart(self) -> None:
+        gh_node = {
+            "number": 7,
+            "title": "feat: app (#45)",
+            "headRefName": "feat/45-app",
+            "headRefOid": self.head,
+            "labels": [{"name": "area:cli"}],
+            "files": [{"path": "skills/coordinator/scripts/coord_cli.py"}],
+            "statusCheckRollup": [
+                {
+                    "name": "test",
+                    "workflowName": "CI",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "startedAt": "2026-11-07T11:00:00Z",
+                    "completedAt": "2026-11-07T11:01:00Z",
+                    "detailsUrl": "https://github.com/acme-org/widget-api/actions/runs/701/job/1",
+                },
+                {
+                    "name": "test",
+                    "workflowName": "Docs",
+                    "status": "COMPLETED",
+                    "conclusion": "SUCCESS",
+                    "startedAt": "2026-11-07T11:02:00Z",
+                    "completedAt": "2026-11-07T11:03:00Z",
+                    "detailsUrl": "https://github.com/acme-org/widget-api/actions/runs/702/job/2",
+                },
+            ],
+        }
+        real_run = subprocess.run
+
+        def wrapped_run(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+            if cmd and Path(cmd[0]).name == "gh" and len(cmd) >= 3:
+                if cmd[1:3] == ["pr", "view"]:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout=json.dumps(gh_node), stderr=""
+                    )
+                if cmd[1:3] == ["run", "view"]:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout="Process completed with exit code 1.", stderr=""
+                    )
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(self.cli.subprocess, "run", side_effect=wrapped_run):
+            code, out, err = run_cli(
+                self.cli,
+                ["--repo-dir", str(self.repo), "record-ci-failure", "--pr", "7", "--json"],
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(
+            [(r["workflow"], r["check_name"]) for r in payload["recorded"]],
+            [("CI", "test")],
+        )
 
 
 if __name__ == "__main__":

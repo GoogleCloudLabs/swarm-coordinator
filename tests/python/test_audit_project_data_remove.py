@@ -903,19 +903,29 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         self.assertEqual(code_t, 2)
         self.assertIn(str(missing_dir), err_t)
 
-        # B1: real non-node binary (node_basic) with /pytest/ in path detected in real /proc.
-        import shutil
-
-        node_path = shutil.which("node")
-        assert node_path is not None
+        # B1: host non-node binary with /pytest/ in path AND ps shape (cwd='', env=null)
+        # refused via seam (no child process started).
         rt = self.billing / ".agents" / "coordinator" / "runtime"
         rt.mkdir(parents=True, exist_ok=True)
+        (rt / "transitions.jsonl").write_text(
+            json.dumps(
+                {"seq": 1, "ts": "2026-11-01T10:00:00Z", "issue": 11, "event": "PLAN_APPROVED"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         ledger_path = rt / "board_ledger.jsonl"
         op_path = rt / "operator_state.json"
+        keep_collision = (
+            b'{"key":"acme-org/billing-web#555","repoSlug":"acme-org/billing-web",'
+            b'"issue":11,"title":"keep me"}\n'
+        )
+        drop_keyless = b'{"issue":555,"repoSlug":"acme-org/billing-web","title":"Keyless"}\n'
         ledger_path.write_bytes(
-            b'{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":[]}\n'
-            b'{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n'
-            b'{"issue":777,"repoSlug":"acme-org/billing-web","title":"Keyless"}\n'
+            b'{"ledgerFormat":2,"rows":3,"legacyImportedSlugs":[]}\n'
+            + b'{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n'
+            + keep_collision
+            + drop_keyless
         )
         pre_op = b'{\n  "pausedIssues": { "11": { "reason": "caf'
         post_op = (
@@ -928,39 +938,45 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         _, out_r, _ = self._run_audit("--json")
         fp = json.loads(out_r)["reportFingerprint"]
 
-        bin_dir = self.base / "host-bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        node_basic = bin_dir / "node_basic"
-        os.symlink(node_path, node_basic)
-        proc = subprocess.Popen(
-            [
-                str(node_basic),
-                "-e",
-                "process.stdout.write('ready\\n'); setInterval(() => {}, 1000);",
-                "/opt/pytest/plugins/swarm-coordinator/sidecars/board/main.mjs",
-            ],
-            env=os.environ.copy(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+        seam_ps = (
+            "{ processProbe: () => ({ ok: true, processes: [{ pid: 999908, "
+            "uid: 0, args: ['/opt/host/node_basic', '--import=file:///opt/host/loader.js', "
+            "'main.mjs'], cmdline: '/opt/host/node_basic --import=file:///opt/host/loader.js "
+            "main.mjs', cwd: '', env: null }] }) }"
         )
-        try:
-            assert proc.stdout is not None
-            self.assertEqual(proc.stdout.readline().decode().strip(), "ready")
-            snap = _snapshot_tree(self.base)
-            code_b1, _, err_b1 = self._run_audit("--remove", "--report-fingerprint", fp)
+        seam_env = json.dumps(
+            {
+                "HOME": str(self.home),
+                "ANTIGRAVITY_EXECUTABLE_DATA_DIR": str(self.data_dir),
+            }
+        )
+        seam_pytest_path = (
+            "{ processProbe: () => ({ ok: true, processes: [{ pid: 999909, "
+            "uid: 0, args: ['/usr/bin/nodejs', "
+            "'/opt/pytest/plugins/swarm-coordinator/sidecars/board/main.mjs'], "
+            "cmdline: '/usr/bin/nodejs "
+            "/opt/pytest/plugins/swarm-coordinator/sidecars/board/main.mjs', "
+            f"cwd: {json.dumps(str(self.billing))}, "
+            f"env: {seam_env} }}] }}) }}"
+        )
+        snap = _snapshot_tree(self.base)
+        for seam in (seam_ps, seam_pytest_path):
+            code_b1, _, err_b1 = self._run_audit(
+                "--remove", "--report-fingerprint", fp, seam_js_opts=seam
+            )
             self.assertEqual(code_b1, 2)
-            self.assertIn("board sidecar", err_b1.lower())
+            self.assertRegex(err_b1.lower(), r"board sidecar|main\.mjs")
             self.assertEqual(_snapshot_tree(self.base), snap)
-        finally:
-            if proc.stdout is not None:
-                proc.stdout.close()
-            proc.terminate()
-            proc.wait(timeout=5)
 
-        # B2 + B3 end-to-end: keyless row #777 removed and 0xe9 kept byte-for-byte.
-        code_ok, _, err_ok = self._run_audit("--remove", "--report-fingerprint", fp)
+        # B2 + B3 end-to-end: keyless row #555 removed, keyed #11 kept byte-for-byte, and 0xe9 kept.
+        code_ok, _, err_ok = self._run_audit(
+            "--remove", "--report-fingerprint", fp, seam_js_opts=CLEAN_PROCS_SEAM
+        )
         self.assertEqual(code_ok, 0, err_ok)
-        self.assertNotIn("777", ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            ledger_path.read_bytes(),
+            b'{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + keep_collision,
+        )
         self.assertEqual(
             op_path.read_bytes(),
             pre_op + b"\xe9" + b'" } },\n  "dismissedEscalations": {}\n}\n',
@@ -979,7 +995,9 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         os.symlink(outside_op, op_path)
         _, out_s, _ = self._run_audit("--json")
         fp_s = json.loads(out_s)["reportFingerprint"]
-        code_s, _, err_s = self._run_audit("--remove", "--report-fingerprint", fp_s)
+        code_s, _, err_s = self._run_audit(
+            "--remove", "--report-fingerprint", fp_s, seam_js_opts=CLEAN_PROCS_SEAM
+        )
         self.assertEqual(code_s, 2)
         self.assertIn("symlink", err_s.lower())
         self.assertEqual(outside_op.read_bytes(), outside_orig)

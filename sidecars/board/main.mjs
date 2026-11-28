@@ -484,9 +484,9 @@ export function writeFileAtomicSync(path, textOrBuf, { mode = null } = {}) {
 const MAX_JSON_LINE_BYTES = 32 * 1024 * 1024;
 
 // Reads a file of one JSON object per line without holding the file in memory, so that
-// its size does not matter. Calls onRow(row, lineNumber) for each object. Blank lines are
+// its size does not matter. Calls onRow(row, lineNumber, meta) for each object. Blank lines are
 // skipped. A line that is not a JSON object, or is longer than 32 MiB, counts as bad.
-export function readJsonLinesSync(p, onRow, { chunkBytes = 1024 * 1024 } = {}) {
+export function readJsonLinesSync(p, onRow, { chunkBytes = 1024 * 1024, withRawLine = false } = {}) {
   const stats = { lines: 0, badLines: 0, bytes: 0 };
   const fd = openSync(p, 'r');
   try {
@@ -494,7 +494,10 @@ export function readJsonLinesSync(p, onRow, { chunkBytes = 1024 * 1024 } = {}) {
     let carry = [];
     let carryBytes = 0;
     let tooLong = false;
+    let physicalLineIndex = 0;
     const finishLine = (piece) => {
+      const curPhysicalIndex = physicalLineIndex;
+      physicalLineIndex += 1;
       let lineBuf = piece;
       if (carry.length > 0) {
         carry.push(piece);
@@ -522,7 +525,12 @@ export function readJsonLinesSync(p, onRow, { chunkBytes = 1024 * 1024 } = {}) {
         stats.badLines += 1;
         return;
       }
-      onRow(row, stats.lines);
+      if (withRawLine) {
+        const lineSha256 = createHash('sha256').update(lineBuf).digest('hex');
+        onRow(row, stats.lines, { lineIndex: curPhysicalIndex, lineSha256 });
+      } else {
+        onRow(row, stats.lines);
+      }
     };
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
@@ -14652,21 +14660,27 @@ function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippe
   }
   const cached = readAuditCache(auditFileCaches.ledger, ledgerPath, stampForAuditStat(st), () => {
     const ledgerRows = new Map();
+    const rowMeta = new WeakMap();
     let badRows = 0;
     try {
-      const stats = readJsonLinesSync(ledgerPath, (row, lineNo) => {
-        if (lineNo === 1 && !row.key && Number(row.ledgerFormat) > 0) return;
-        const issueNum = Number(row.issue || 0);
-        const rowKey = row.key ? String(row.key) : issueNum > 0 ? `#${issueNum}` : '';
-        if (!rowKey) {
-          badRows += 1;
-          return;
-        }
-        const changedAt = Math.max(Number(row.changedAtMs || 0), Number(row.updatedAtMs || 0));
-        const prev = ledgerRows.get(rowKey);
-        const prevAt = prev ? Math.max(Number(prev.changedAtMs || 0), Number(prev.updatedAtMs || 0)) : -1;
-        if (!prev || changedAt >= prevAt) ledgerRows.set(rowKey, row);
-      });
+      const stats = readJsonLinesSync(
+        ledgerPath,
+        (row, lineNo, meta) => {
+          if (lineNo === 1 && !row.key && Number(row.ledgerFormat) > 0) return;
+          const issueNum = Number(row.issue || 0);
+          const rowKey = row.key ? String(row.key) : issueNum > 0 ? `#${issueNum}` : '';
+          if (!rowKey) {
+            badRows += 1;
+            return;
+          }
+          rowMeta.set(row, meta);
+          const changedAt = Math.max(Number(row.changedAtMs || 0), Number(row.updatedAtMs || 0));
+          const prev = ledgerRows.get(rowKey);
+          const prevAt = prev ? Math.max(Number(prev.changedAtMs || 0), Number(prev.updatedAtMs || 0)) : -1;
+          if (!prev || changedAt >= prevAt) ledgerRows.set(rowKey, row);
+        },
+        { withRawLine: true }
+      );
       const rows = [...ledgerRows.values()];
       const workLaneCandidates = [];
       for (const row of rows) {
@@ -14675,6 +14689,7 @@ function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippe
       }
       return {
         rows,
+        rowMeta,
         workLaneCandidates,
         badLines: stats.badLines + badRows,
         error: null,
@@ -14682,6 +14697,7 @@ function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippe
     } catch (err) {
       return {
         rows: [],
+        rowMeta: new WeakMap(),
         workLaneCandidates: [],
         badLines: 0,
         error: {
@@ -14855,6 +14871,7 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
   // 1. Read board_ledger.jsonl (cached by its own stamp).
   const ledgerRes = readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors, trackStat);
   const ledgerRows = ledgerRes.rows;
+  const ledgerRowMeta = ledgerRes.rowMeta || new WeakMap();
 
   // Git remote slug decides swarm ownership; rowOwnSlug is used only when judging ledger rows.
   const gitSlug = repoMeta.repoSlug || '';
@@ -15274,12 +15291,14 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
 
   const historyRows = [];
   const nameDiffersWithEvidence = [];
+  const rowTargets = new WeakMap();
   for (const row of ledgerRows) {
     const issue = Number(row.issue || 0);
     const rowSlug = String(row.repoSlug || '').trim();
     const rowSlugLower = rowSlug.toLowerCase();
     const foreignSlug = Boolean(rowSlugLower && rowOwnSlugLower && rowSlugLower !== rowOwnSlugLower);
     const { isWorkLane, slug: workstreamSlug } = extractWorkLaneFromRow(row);
+    const lineMeta = ledgerRowMeta.get(row) || null;
 
     let laneFound = false;
     if (isWorkLane && workstreamSlug) {
@@ -15308,7 +15327,7 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
           reason: `name differs (${rowSlug}), but this number has evidence here; check by hand`,
         });
       } else {
-        historyRows.push({
+        const item = {
           key: String(row.key || `${rowSlug}#${issue}`),
           repoSlug: rowSlug,
           issue,
@@ -15319,14 +15338,16 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
           seenOnBoard: Boolean(row.seenOnBoard),
           reasonCode: 'another_project',
           reason: `another project's name on the row (${rowSlug})`,
-        });
+        };
+        if (lineMeta) rowTargets.set(item, lineMeta);
+        historyRows.push(item);
       }
       continue;
     }
 
     if (isWorkLane) {
       if (!laneFound) {
-        historyRows.push({
+        const item = {
           key: String(row.key || `${rowSlug || rowOwnSlug}#${issue}`),
           repoSlug: rowSlug,
           issue,
@@ -15337,13 +15358,15 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
           seenOnBoard: Boolean(row.seenOnBoard),
           reasonCode: 'unknown_work_lane',
           reason: "named work lane not in this project's swarm records",
-        });
+        };
+        if (lineMeta) rowTargets.set(item, lineMeta);
+        historyRows.push(item);
       }
       continue;
     }
 
     if (!hasNumberEvidence) {
-      historyRows.push({
+      const item = {
         key: String(row.key || `${rowSlug || rowOwnSlug}#${issue}`),
         repoSlug: rowSlug,
         issue,
@@ -15354,7 +15377,9 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
         seenOnBoard: Boolean(row.seenOnBoard),
         reasonCode: 'no_evidence',
         reason: 'no evidence found',
-      });
+      };
+      if (lineMeta) rowTargets.set(item, lineMeta);
+      historyRows.push(item);
     }
   }
   historyRows.sort((a, b) => a.issue - b.issue || a.key.localeCompare(b.key));
@@ -15489,6 +15514,7 @@ function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
       counts,
     },
     inputs,
+    rowTargets,
   };
 }
 
@@ -15516,6 +15542,53 @@ function parseEnvironBuffer(buf) {
 const BOARD_DIR_REAL = safeRealpath(__dirname);
 const BOARD_MAIN_REAL = safeRealpath(__filename);
 
+function buildNormalizedProcessRecord({
+  pid,
+  uid = null,
+  args = [],
+  cmdline = '',
+  cwd = '',
+  env = null,
+  cmdlineError = '',
+  cwdError = '',
+  envError = '',
+}) {
+  const normArgs =
+    Array.isArray(args) && args.length > 0
+      ? args.map((t) => String(t))
+      : String(cmdline || '').trim().split(/\s+/).filter(Boolean);
+  const normCmd = String(cmdline || '').trim() || normArgs.join(' ').trim();
+  return {
+    pid,
+    uid,
+    args: normArgs,
+    cmdline: normCmd,
+    cwd: String(cwd || ''),
+    env: env && typeof env === 'object' ? env : null,
+    ...(cmdlineError ? { cmdlineError: String(cmdlineError) } : {}),
+    ...(cwdError ? { cwdError: String(cwdError) } : {}),
+    ...(envError ? { envError: String(envError) } : {}),
+  };
+}
+
+function finalizeProcessTableResult(processes, sourceLabel) {
+  if (!Array.isArray(processes) || processes.length === 0) {
+    return {
+      ok: false,
+      processes: [],
+      error: `Running process list from ${sourceLabel} was empty; cannot verify whether a board sidecar is running. Refusing removal.`,
+    };
+  }
+  if (!processes.some((p) => p && p.pid === process.pid)) {
+    return {
+      ok: false,
+      processes: [],
+      error: `Could not verify running processes from ${sourceLabel} (current process is missing); refusing removal.`,
+    };
+  }
+  return { ok: true, processes, error: '' };
+}
+
 export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe = null } = {}) {
   if (typeof processProbe === 'function') {
     try {
@@ -15535,7 +15608,11 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
             'Running process list was empty; cannot verify whether a board sidecar is running. Refusing removal.',
         };
       }
-      return { ok: true, processes: res.processes, error: '' };
+      return {
+        ok: true,
+        processes: res.processes.map((p) => (p && typeof p === 'object' ? buildNormalizedProcessRecord(p) : p)),
+        error: '',
+      };
     } catch (err) {
       return {
         ok: false,
@@ -15590,11 +15667,14 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
       }
       const isSelf = pid === process.pid;
       let cwd = '';
+      let cwdError = '';
       try {
         cwd = readlinkSync(join(pidDir, 'cwd'));
       } catch (err) {
         if (err?.code === 'ENOENT' || err?.code === 'ESRCH') {
           if (!isSelf) continue;
+        } else {
+          cwdError = err?.code || err?.message || 'unreadable';
         }
       }
       const cwdNorm = cwd.replace(/\\/g, '/');
@@ -15616,25 +15696,21 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
           }
         }
       }
-      processes.push({
-        pid,
-        uid: st.uid,
-        args,
-        cmdline,
-        cwd,
-        env,
-        ...(cmdlineError ? { cmdlineError } : {}),
-        ...(envError ? { envError } : {}),
-      });
+      processes.push(
+        buildNormalizedProcessRecord({
+          pid,
+          uid: st.uid,
+          args,
+          cmdline,
+          cwd,
+          env,
+          cmdlineError,
+          cwdError,
+          envError,
+        })
+      );
     }
-    if (processes.length === 0 || !processes.some((p) => p.pid === process.pid)) {
-      return {
-        ok: false,
-        processes: [],
-        error: `Could not verify running processes from ${procRoot} (current process is missing); refusing removal.`,
-      };
-    }
-    return { ok: true, processes, error: '' };
+    return finalizeProcessTableResult(processes, procRoot);
   }
 
   const psRes = spawnSync('ps', ['-eo', 'pid=,uid=,args='], {
@@ -15655,40 +15731,50 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
     const pid = Number(m[1]);
     const uid = Number(m[2]);
     if (myUid !== null && uid !== myUid) continue;
-    const cmdline = m[3].trim();
-    processes.push({
-      pid,
-      uid,
-      args: cmdline.split(/\s+/).filter(Boolean),
-      cmdline,
-      cwd: pid === process.pid ? process.cwd() : '',
-      env: pid === process.pid ? { ...process.env } : null,
-    });
+    processes.push(
+      buildNormalizedProcessRecord({
+        pid,
+        uid,
+        cmdline: m[3].trim(),
+        cwd: pid === process.pid ? process.cwd() : '',
+        env: pid === process.pid ? { ...process.env } : null,
+      })
+    );
   }
-  if (processes.length === 0 || !processes.some((p) => p.pid === process.pid)) {
-    return {
-      ok: false,
-      processes: [],
-      error: 'Could not verify running processes (current process is missing); refusing removal.',
-    };
-  }
-  return { ok: true, processes, error: '' };
+  return finalizeProcessTableResult(processes, 'ps');
 }
 
 function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
-  if (!proc || proc.pid === process.pid) return { relevant: false };
+  if (!proc || typeof proc !== 'object') return { relevant: false };
+  if (proc.pid === process.pid) return { relevant: false };
+  const pidLabel = proc.pid != null ? proc.pid : 'unknown';
   if (proc.cmdlineError) {
     return {
       relevant: true,
-      error: `Cannot inspect process ${proc.pid} command line (${proc.cmdlineError}); refusing removal.`,
+      error: `Cannot inspect process ${pidLabel} command line (${proc.cmdlineError}); refusing removal.`,
     };
   }
-  const cmd = String(proc.cmdline || '');
-  if (!cmd) return { relevant: false };
   const tokens =
     Array.isArray(proc.args) && proc.args.length > 0
       ? proc.args.map((t) => String(t))
-      : cmd.split(/\s+/).filter(Boolean);
+      : String(proc.cmdline || '').trim().split(/\s+/).filter(Boolean);
+  const cmd = String(proc.cmdline || '').trim() || tokens.join(' ').trim();
+  const cwd = String(proc.cwd || '');
+  const cwdNorm = cwd.replace(/\\/g, '/');
+  const cwdInBoardDir =
+    Boolean(cwd) &&
+    (/(?:^|\/)sidecars\/board(?:\/|$)/i.test(cwdNorm) || safeRealpath(cwd) === BOARD_DIR_REAL);
+  if (!cmd && !cwdInBoardDir) {
+    if (proc.cwdError) {
+      return {
+        relevant: true,
+        error: `Cannot inspect process ${pidLabel} working folder (${proc.cwdError}); refusing removal.`,
+      };
+    }
+    return { relevant: false };
+  }
+
+  // Only plain one-shot invocations or test runners (matched by exact options/filenames, never path substrings) are skipped.
   if (
     tokens.includes('--audit-project-data') ||
     tokens.includes('--scorecard') ||
@@ -15712,39 +15798,72 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
     return { relevant: false };
   }
 
-  const cwd = String(proc.cwd || '');
-  const cwdNorm = cwd.replace(/\\/g, '/');
-  const cwdInBoardDir =
-    Boolean(cwd) &&
-    (/(?:^|\/)sidecars\/board(?:\/|$)/i.test(cwdNorm) || safeRealpath(cwd) === BOARD_DIR_REAL);
-  const looksLikeMainMjs =
-    cwdInBoardDir ||
-    tokens.some((rawTok) => {
-      const tok = String(rawTok || '').trim();
-      if (!tok) return false;
-      const norm = tok.replace(/\\/g, '/');
-      if (/(?:^|\/)sidecars\/board\/main\.mjs$/i.test(norm)) return true;
-      if (basename(norm) !== 'main.mjs') return false;
-      if (isAbsolute(tok)) return safeRealpath(tok) === BOARD_MAIN_REAL;
-      if (cwd) return safeRealpath(resolve(cwd, tok)) === BOARD_MAIN_REAL;
-      return false;
-    });
-  if (!looksLikeMainMjs) return { relevant: false };
+  let hasUnresolvedRelativeMain = false;
+  let hasMainMjsToken = false;
+  let looksLikeBoardEntry = cwdInBoardDir;
+  for (const rawTok of tokens) {
+    const tok = String(rawTok || '').trim();
+    if (!tok) continue;
+    const norm = tok.replace(/\\/g, '/');
+    if (basename(norm) !== 'main.mjs') continue;
+    hasMainMjsToken = true;
+    if (/(?:^|\/)sidecars\/board\/main\.mjs$/i.test(norm)) {
+      looksLikeBoardEntry = true;
+      continue;
+    }
+    if (isAbsolute(tok)) {
+      if (safeRealpath(tok) === BOARD_MAIN_REAL) looksLikeBoardEntry = true;
+      continue;
+    }
+    if (!cwd || proc.cwdError) {
+      hasUnresolvedRelativeMain = true;
+      continue;
+    }
+    const resolvedTok = safeRealpath(resolve(cwd, tok));
+    if (
+      resolvedTok === BOARD_MAIN_REAL ||
+      /(?:^|\/)sidecars\/board\/main\.mjs$/i.test(resolvedTok.replace(/\\/g, '/'))
+    ) {
+      looksLikeBoardEntry = true;
+    }
+  }
 
+  if (hasUnresolvedRelativeMain) {
+    return {
+      relevant: true,
+      error: `A process (${pidLabel}) runs relative main.mjs without a readable working folder${proc.cwdError ? ` (${proc.cwdError})` : ''}; cannot verify whether it is a board sidecar. Close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
+    };
+  }
+  if (!looksLikeBoardEntry) {
+    if (hasMainMjsToken && proc.cwdError) {
+      return {
+        relevant: true,
+        error: `Board sidecar candidate process (${pidLabel}) working folder could not be read (${proc.cwdError}); refusing removal.`,
+      };
+    }
+    return { relevant: false };
+  }
+
+  if (!cwd || proc.cwdError) {
+    return {
+      relevant: true,
+      error: `Board sidecar process ${pidLabel} working folder could not be read${proc.cwdError ? ` (${proc.cwdError})` : ''}; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
+    };
+  }
   if (proc.envError || !proc.env || typeof proc.env !== 'object') {
     return {
       relevant: true,
-      error: `Board sidecar process ${proc.pid} environment could not be read (${proc.envError || 'unknown'}); refusing removal.`,
+      error: `Board sidecar process ${pidLabel} environment could not be read (${proc.envError || 'unknown'}); close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
     };
   }
 
-  const cwdRoot = cwd ? resolveMainGitRoot(cwd) || safeRealpath(cwd) : '';
+  const cwdRoot = resolveMainGitRoot(cwd) || safeRealpath(cwd);
   const targetEnv = String(proc.env.COORDINATOR_TARGET_REPO || '').trim();
   const targetRoot = targetEnv ? resolveMainGitRoot(targetEnv) || safeRealpath(targetEnv) : '';
   if ((cwdRoot && cwdRoot === realRoot) || (targetRoot && targetRoot === realRoot) || cmd.includes(realRoot)) {
     return {
       relevant: true,
-      error: `A board sidecar process (${proc.pid}) is running on this project; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
+      error: `A board sidecar process (${pidLabel}) is running on this project; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
     };
   }
 
@@ -15752,6 +15871,12 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
   const procData = proc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
     ? resolve(String(proc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR))
     : '';
+  if (!procHome && !procData) {
+    return {
+      relevant: true,
+      error: `Board sidecar process ${pidLabel} data folder could not be read from its environment; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
+    };
+  }
   if (curDataDir && procData && curDataDir !== procData) return { relevant: false };
   if (!curDataDir && !procData && curHome && procHome && curHome !== procHome) {
     return { relevant: false };
@@ -15765,7 +15890,7 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
 
   return {
     relevant: true,
-    error: `A board sidecar process (${proc.pid}) is running for this data folder; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
+    error: `A board sidecar process (${pidLabel}) is running for this data folder; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
   };
 }
 
@@ -15976,17 +16101,52 @@ function splitBufferLinesPreservingBytes(buf) {
   return { lines, hadTrailingNewline };
 }
 
-function removeLedgerRowsPreservingBytes(origBuf, keysToRemove, defaultRepoSlug = '') {
+function removeLedgerRowsPreservingBytes(origBuf, targetLines) {
+  const targets = Array.isArray(targetLines) ? targetLines : [];
   const { lines, hadTrailingNewline } = splitBufferLinesPreservingBytes(origBuf);
-  const parsedLines = [];
-  const latestByRawKey = new Map();
+  const dropByIndex = new Map();
+  for (const t of targets) {
+    const idx = Number(t?.lineIndex);
+    const expectedSha = String(t?.lineSha256 || '');
+    if (!Number.isInteger(idx) || idx < 0 || idx >= lines.length || !/^[0-9a-f]{64}$/.test(expectedSha)) {
+      return {
+        ok: false,
+        error: 'Refusing removal: audit row identity is missing or out of range for board_ledger.jsonl.',
+      };
+    }
+    if (dropByIndex.has(idx)) {
+      return {
+        ok: false,
+        error: `Refusing removal: duplicate line index (${idx}) in board_ledger.jsonl removal plan.`,
+      };
+    }
+    const actualSha = createHash('sha256').update(lines[idx]).digest('hex');
+    if (actualSha !== expectedSha) {
+      return {
+        ok: false,
+        error: `Refusing removal: board_ledger.jsonl line ${idx + 1} changed since the audit report.`,
+      };
+    }
+    dropByIndex.set(idx, expectedSha);
+  }
+
+  const kept = [];
+  const keptRawKeys = new Set();
+  const droppedIndices = new Set();
+  let headerIdx = -1;
   let nonBlankLineNo = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const lineBuf = lines[idx];
     const trimmed = lineBuf.toString('utf-8').trim();
     if (!trimmed) {
-      parsedLines.push({ lineBuf, kind: 'blank' });
+      if (dropByIndex.has(idx)) {
+        return {
+          ok: false,
+          error: `Refusing removal: board_ledger.jsonl line ${idx + 1} is unexpectedly blank.`,
+        };
+      }
+      kept.push(lineBuf);
       continue;
     }
     nonBlankLineNo += 1;
@@ -15996,61 +16156,34 @@ function removeLedgerRowsPreservingBytes(origBuf, keysToRemove, defaultRepoSlug 
     } catch {
       parsed = null;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      parsedLines.push({ lineBuf, kind: 'malformed' });
-      continue;
-    }
-    if (nonBlankLineNo === 1 && !parsed.key && Number(parsed.ledgerFormat) > 0) {
-      parsedLines.push({ lineBuf, kind: 'header', parsed });
-      continue;
-    }
-    const issueNum = Number(parsed.issue || 0);
-    const rawKey = parsed.key ? String(parsed.key) : issueNum > 0 ? `#${issueNum}` : '';
-    if (!rawKey) {
-      parsedLines.push({ lineBuf, kind: 'badRow' });
-      continue;
-    }
-    const rowSlug = String(parsed.repoSlug || '').trim();
-    const reportKey = String(parsed.key || `${rowSlug || defaultRepoSlug}#${issueNum}`);
-    const changedAt = Math.max(Number(parsed.changedAtMs || 0), Number(parsed.updatedAtMs || 0));
-    const prev = latestByRawKey.get(rawKey);
-    if (!prev || changedAt >= prev.changedAt) {
-      latestByRawKey.set(rawKey, { reportKey, changedAt });
-    }
-    parsedLines.push({ lineBuf, kind: 'row', rawKey, reportKey });
-  }
-
-  const rawKeysToRemove = new Set();
-  const matchedReportKeys = new Set();
-  for (const [rawKey, info] of latestByRawKey.entries()) {
-    if (keysToRemove.has(info.reportKey)) {
-      rawKeysToRemove.add(rawKey);
-      matchedReportKeys.add(info.reportKey);
-    }
-  }
-  const missingReportKeys = [...keysToRemove].filter((k) => !matchedReportKeys.has(k));
-
-  const kept = [];
-  const keptRawKeys = new Set();
-  let headerIdx = -1;
-  let droppedLines = 0;
-
-  for (const item of parsedLines) {
-    if (item.kind === 'header') {
-      headerIdx = kept.length;
-      kept.push(item.lineBuf);
-      continue;
-    }
-    if (item.kind === 'row') {
-      if (rawKeysToRemove.has(item.rawKey)) {
-        droppedLines += 1;
-        continue;
+    if (nonBlankLineNo === 1 && parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !parsed.key && Number(parsed.ledgerFormat) > 0) {
+      if (dropByIndex.has(idx)) {
+        return {
+          ok: false,
+          error: 'Refusing removal: target line matched the ledger header instead of a row.',
+        };
       }
-      keptRawKeys.add(item.rawKey);
-      kept.push(item.lineBuf);
+      headerIdx = kept.length;
+      kept.push(lineBuf);
       continue;
     }
-    kept.push(item.lineBuf);
+    if (dropByIndex.has(idx)) {
+      droppedIndices.add(idx);
+      continue;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const issueNum = Number(parsed.issue || 0);
+      const rawKey = parsed.key ? String(parsed.key) : issueNum > 0 ? `#${issueNum}` : '';
+      if (rawKey) keptRawKeys.add(rawKey);
+    }
+    kept.push(lineBuf);
+  }
+
+  if (droppedIndices.size !== targets.length || droppedIndices.size === 0) {
+    return {
+      ok: false,
+      error: `Refusing removal: distinct lines to drop (${droppedIndices.size}) does not match listed rows (${targets.length}).`,
+    };
   }
 
   if (headerIdx >= 0) {
@@ -16070,12 +16203,9 @@ function removeLedgerRowsPreservingBytes(origBuf, keysToRemove, defaultRepoSlug 
     outBuf = Buffer.concat(parts);
   }
   return {
+    ok: true,
     buf: outBuf,
-    droppedLines,
-    matchedReportKeys,
-    missingReportKeys,
-    expectedKeptRawKeys: [...latestByRawKey.keys()].filter((rk) => !rawKeysToRemove.has(rk)),
-    keptRawKeys,
+    droppedLines: droppedIndices.size,
   };
 }
 
@@ -16387,7 +16517,7 @@ export function removeProjectData(
   }
 
   // Step 2: Re-run the audit and verify the report fingerprint matches.
-  const { report, inputs } = runProjectDataAudit(realRoot, { swarms });
+  const { report, inputs, rowTargets } = runProjectDataAudit(realRoot, { swarms });
   if (!report.ok) {
     return {
       ok: false,
@@ -16686,17 +16816,33 @@ export function removeProjectData(
         ],
       };
     }
-    const keysToRemove = new Set([
-      ...autoRows.map((r) => r.key),
-      ...lanesSelected.map((r) => r.key),
-    ]);
-    const ledgerRes = removeLedgerRowsPreservingBytes(origBuf, keysToRemove, report.repo.repoSlug);
-    if (
-      ledgerRes.missingReportKeys.length > 0 ||
-      ledgerRes.droppedLines === 0 ||
-      ledgerRes.expectedKeptRawKeys.some((rk) => !ledgerRes.keptRawKeys.has(rk))
-    ) {
-      const missingList = ledgerRes.missingReportKeys.join(', ') || 'listed row';
+    const selectedLedgerItems = [...autoRows, ...lanesSelected];
+    const targetLines = [];
+    for (const item of selectedLedgerItems) {
+      const meta = rowTargets?.get(item);
+      if (!meta) {
+        return {
+          ok: false,
+          removed: false,
+          reportFingerprint: expectedFp,
+          newReportFingerprint: '',
+          repo: report.repo,
+          copies: [],
+          removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+          keptForManualCheck: report.nameDiffersWithEvidence,
+          untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
+          errors: [
+            {
+              file: ledgerPath,
+              message: `Refusing removal: missing raw row identity for ${item.key} in ${LEDGER_FILE_NAME}.`,
+            },
+          ],
+        };
+      }
+      targetLines.push(meta);
+    }
+    const ledgerRes = removeLedgerRowsPreservingBytes(origBuf, targetLines);
+    if (!ledgerRes.ok) {
       return {
         ok: false,
         removed: false,
@@ -16710,7 +16856,7 @@ export function removeProjectData(
         errors: [
           {
             file: ledgerPath,
-            message: `Refusing removal: could not match all selected history rows in ${LEDGER_FILE_NAME} (${missingList}).`,
+            message: ledgerRes.error,
           },
         ],
       };

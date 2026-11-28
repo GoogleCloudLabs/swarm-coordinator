@@ -1198,3 +1198,174 @@ test('B1-B5 regressions: host-binary/pytest-path/empty-proc/mid-board-up, keyles
     assert.deepEqual(r.unchangedFiles, [opPath]);
   }
 });
+
+test('Round 2 regressions: B1 ps/missing-cwd/missing-env/every-field checks and B2 exact row identity (same-printed-key collision, identical lines, duplicate key rows)', () => {
+  // B1: real ps fallback branch shape + every missing/unreadable process field refuses.
+  {
+    const psProbe = board.detectRunningBoardProcesses({ procRoot: path.join(work, 'missing-proc') });
+    assert.equal(psProbe.ok, true);
+    assert.equal(psProbe.processes.some((p) => p.pid === process.pid), true);
+    const otherPs = psProbe.processes.find((p) => p.pid !== process.pid);
+    if (otherPs) {
+      assert.equal(otherPs.cwd, '');
+      assert.equal(otherPs.env, null);
+      assert.equal(Array.isArray(otherPs.args), true);
+    }
+
+    const f = makeProject('b1-ps-fields', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    fs.writeFileSync(
+      path.join(rt, 'board_ledger.jsonl'),
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' +
+        '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n'
+    );
+    const rep = board.auditProjectData(f);
+    const snap = snapshotTree(work, path.dirname(TEST_HOME));
+
+    const mustRefuseProcs = [
+      // ps shape: relative main.mjs with no cwd and no env (both node_basic and node)
+      { pid: 999920, uid: process.getuid(), args: ['/opt/host/node_basic', '--import=file:///opt/host/loader.js', 'main.mjs'], cmdline: '/opt/host/node_basic --import=file:///opt/host/loader.js main.mjs', cwd: '', env: null },
+      { pid: 999921, uid: process.getuid(), args: ['node', 'main.mjs'], cmdline: 'node main.mjs', cwd: '', env: null },
+      // ps shape: sidecars/board/main.mjs with no cwd and no env
+      { pid: 999922, uid: process.getuid(), args: ['node', '/opt/other/sidecars/board/main.mjs'], cmdline: 'node /opt/other/sidecars/board/main.mjs', cwd: '', env: null },
+      // relative main.mjs with no cwd even if env says another data folder
+      { pid: 999923, uid: process.getuid(), args: ['node', 'main.mjs'], cmdline: 'node main.mjs', cwd: '', env: { HOME: '/tmp/other-h', ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/tmp/other-d' } },
+      // board path with readable cwd=/tmp/other-cwd but env: null
+      { pid: 999924, uid: process.getuid(), args: ['node', '/opt/other/sidecars/board/main.mjs'], cmdline: 'node /opt/other/sidecars/board/main.mjs', cwd: '/tmp/other-cwd', env: null },
+      // board path with readable cwd=/tmp/other-cwd and empty env: {} (missing HOME and ANTIGRAVITY_EXECUTABLE_DATA_DIR)
+      { pid: 999925, uid: process.getuid(), args: ['node', '/opt/other/sidecars/board/main.mjs'], cmdline: 'node /opt/other/sidecars/board/main.mjs', cwd: '/tmp/other-cwd', env: {} },
+      // board path with cwdError
+      { pid: 999926, uid: process.getuid(), args: ['node', '/opt/other/sidecars/board/main.mjs'], cmdline: 'node /opt/other/sidecars/board/main.mjs', cwd: '', cwdError: 'EACCES', env: { HOME: '/tmp/other-h', ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/tmp/other-d' } },
+      // unrelated main.mjs token with cwdError
+      { pid: 999927, uid: process.getuid(), args: ['node', 'main.mjs'], cmdline: 'node main.mjs', cwd: '', cwdError: 'EACCES', env: null },
+      // cmdlineError
+      { pid: 999928, uid: process.getuid(), args: [], cmdline: '', cmdlineError: 'EACCES', cwd: '', env: null },
+      // empty cmdline with cwdError
+      { pid: 999929, uid: process.getuid(), args: [], cmdline: '', cwd: '', cwdError: 'EACCES', env: null },
+      // cmdline only (no args field) and args only (no cmdline field) with missing pid
+      { pid: null, uid: process.getuid(), cmdline: 'node main.mjs', cwd: '', env: null },
+      { pid: 999930, uid: process.getuid(), args: ['/opt/host/node_basic', 'main.mjs'], cwd: '', env: null },
+    ];
+    for (const proc of mustRefuseProcs) {
+      const r = board.removeProjectData(f, {
+        reportFingerprint: rep.reportFingerprint,
+        processProbe: () => ({ ok: true, processes: [proc] }),
+      });
+      assert.equal(r.ok, false, `Expected refusal for proc ${JSON.stringify(proc)}`);
+      assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+    }
+
+    // Control: unrelated absolute main.mjs with readable cwd & other env is ignored.
+    const rUnrelated = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      now: fixedClock(),
+      processProbe: () => ({
+        ok: true,
+        processes: [
+          ...cleanProcesses().processes,
+          {
+            pid: 999931,
+            uid: process.getuid(),
+            args: ['node', '/opt/unrelated-tool/main.mjs'],
+            cmdline: 'node /opt/unrelated-tool/main.mjs',
+            cwd: '/opt/unrelated-tool',
+            env: { HOME: '/tmp/other-h', ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/tmp/other-d' },
+          },
+        ],
+      }),
+    });
+    assert.equal(rUnrelated.ok, true, JSON.stringify(rUnrelated.errors));
+  }
+
+  // B2 case 1 (reviewer's repro): keyed evidenced row #11 whose key is acme-org/billing-web#555
+  // + keyless unbacked row { issue: 555, repoSlug: "acme-org/billing-web" } that prints as acme-org/billing-web#555.
+  // Only the keyless row is dropped; the keyed evidenced row stays byte-for-byte identical.
+  {
+    const f = makeProject('b2-collision', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    fs.writeFileSync(
+      path.join(rt, 'transitions.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
+    );
+    const keepCollisionLine =
+      '{"key":"acme-org/billing-web#555","repoSlug":"acme-org/billing-web","issue":11,"title":"keep me"}\n';
+    const dropKeylessLine =
+      '{"issue":555,"repoSlug":"acme-org/billing-web","title":"keyless"}\n';
+    fs.writeFileSync(
+      ledgerPath,
+      '{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":[]}\n' + keepCollisionLine + dropKeylessLine
+    );
+    const rep1 = board.auditProjectData(f);
+    assert.deepEqual(
+      rep1.historyRows.map((r) => [r.key, r.issue]),
+      [['acme-org/billing-web#555', 555]]
+    );
+    const res1 = board.removeProjectData(f, {
+      reportFingerprint: rep1.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+    });
+    assert.equal(res1.ok, true, JSON.stringify(res1.errors));
+    assert.deepEqual(
+      res1.removedItems.historyRows.map((r) => [r.key, r.issue]),
+      [['acme-org/billing-web#555', 555]]
+    );
+    assert.equal(
+      fs.readFileSync(ledgerPath, 'utf-8'),
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + keepCollisionLine
+    );
+    const rep2 = board.auditProjectData(f);
+    assert.equal(rep2.hasFindings, false);
+  }
+
+  // B2 case 2: two rows with identical bytes where only one is listed -> only the listed line is dropped!
+  {
+    const f = makeProject('b2-identical', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    const dupLine = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n';
+    fs.writeFileSync(
+      ledgerPath,
+      '{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":[]}\n' + dupLine + dupLine
+    );
+    const rep1 = board.auditProjectData(f);
+    assert.equal(rep1.historyRows.length, 1);
+    const res1 = board.removeProjectData(f, {
+      reportFingerprint: rep1.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+    });
+    assert.equal(res1.ok, true, JSON.stringify(res1.errors));
+    assert.equal(
+      fs.readFileSync(ledgerPath, 'utf-8'),
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + dupLine
+    );
+  }
+
+  // B2 case 3: listed row key appearing twice (older snapshot v1 + newer listed snapshot v2) -> only listed line v2 is dropped, v1 stays byte-for-byte!
+  {
+    const f = makeProject('b2-dup-key', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    const v1 = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101,"title":"v1","updatedAtMs":100}\n';
+    const v2 = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101,"title":"v2","updatedAtMs":200}\n';
+    fs.writeFileSync(
+      ledgerPath,
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + v1 + v2
+    );
+    const rep1 = board.auditProjectData(f);
+    assert.equal(rep1.historyRows.length, 1);
+    assert.equal(rep1.historyRows[0].title, 'v2');
+    const res1 = board.removeProjectData(f, {
+      reportFingerprint: rep1.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+    });
+    assert.equal(res1.ok, true, JSON.stringify(res1.errors));
+    assert.equal(
+      fs.readFileSync(ledgerPath, 'utf-8'),
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + v1
+    );
+  }
+});

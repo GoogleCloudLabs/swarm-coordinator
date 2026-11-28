@@ -485,7 +485,9 @@ The host is asked with `agentapi get-conversation-metadata <id>` under a 2 secon
 
 Folders in more than one project, reported by the page or by the host, give no project. A conversation that a swarm started, that is not on its member list and whose own folder carries another project's name, has no project either.
 
-A project with no swarm selected, or one that is not set up, is view-only: the board saves nothing in its folder and runs `coord_cli.py` with `COORD_VIEW_ONLY=1`, under which the tool writes no cache file, makes no runtime folder, records no CI failure, fetches nothing and installs no push guard in a worktree. Whether a refresh is view-only is decided when it starts.
+A project with no swarm selected, or one that is not set up, is view-only: the board saves nothing in its folder and runs `coord_cli.py` with `COORD_VIEW_ONLY=1`, under which the tool writes no cache file, makes no runtime folder, records no CI failure, fetches nothing and installs no push guard in a worktree. Whether a refresh is view-only is decided when it starts. When the page's own project has no `.agents/coordinator` folder, the board shows one closable notice (`level: "info"`) naming `coord_cli.py init`; closing it is kept in memory only and comes back after a board restart if the project is still not set up. A page opened in a project that is set up never shows that notice for some other folder, and the red "Data problem" box is reserved for existing files that cannot be read or written.
+
+When a swarm's newest stated work folder (`WORKSPACE_PATH:`, `--repo`/`--repo-dir`, or `.coord-worktrees/<name>`) is later deleted, the board skips non-existent work folders and reads earlier still-existing messages or transcripts; if no existing folder remains in messages or transcripts, it keeps the swarm's last known valid project folder in memory for the life of the board process (never written to disk, and dropped if that project folder is itself deleted). A file path in ordinary message text or in a transcript still resolves to its checkout even when the named file is not on disk, and is never read as a folder under the host app's data folder.
 
 Operator actions follow the same boundary. An action from a project with no swarm never sends a stand-in message to the asking chat or claims it notified the Coordinator: actions that need a Coordinator are refused, while view-safe actions (`refresh`, `dismiss_escalation`, `sync_board`, `set_cross_family`) and clearing a stale paused entry still succeed. Any action naming a ticket requires a card on the board, except dispatching a backlog ticket or clearing an entry already in the project's paused list; paused entries for missing tickets are never dropped by a save and are shown as stale so the operator can clear them.
 
@@ -493,14 +495,14 @@ Text from outside becomes a folder path in these places only, each with its own 
 
 | Source | Check |
 | --- | --- |
-| Work folder, `--repo` or `--repo-dir` text and other paths in a board message | Full path only; must lie in a git checkout; never the plugin's own folder |
-| `Path`, `AbsolutePath` or `Cwd` of a tool call in a transcript | Must start with `/`; must lie in a git checkout; never the plugin's own folder |
-| `workspaceUri` of a page request | `file://` address or full path; must exist; must be a git checkout or a folder that `init` set up |
-| Folder fields of the host's answer | `file://` address or full path; a folder that no longer exists gives no project |
-| Origin address in the git config of a worker's clone | Full path that exists |
-| `gitdir:` line of a linked worktree | Read against the folder that holds the `.git` file |
+| Work folder, `--repo` or `--repo-dir` text and other paths in a board message | Full path only; a stated work folder (`WORKSPACE_PATH:`, `--repo`/`--repo-dir`, `.coord-worktrees/<name>`) must exist (never walks up from a missing path or dangling symlink), while a file path in ordinary text still resolves to an existing git checkout when the file is not on disk; never the plugin's own folder; never a folder under the host app's data folder (or `.gemini` / `.antigravity`) unless `init` set it up (or a worktree/worker clone resolves to a main project outside them); ordinary text also ignores `memory`, `.local/bin`, `.cache`, `node_modules` and `/google/bin/` |
+| `Path`, `AbsolutePath` or `Cwd` of a tool call in a transcript | Must start with `/`; must lie in a git checkout (a file path not yet on disk still resolves to an existing checkout); never the plugin's own folder; never a folder under the host app's data folder (or `.gemini` / `.antigravity`) unless `init` set it up (or a worktree/worker clone resolves to a main project outside them) |
+| `workspaceUri` of a page request | `file://` address or full path; must exist; must be a git checkout (never under the host app's data folder unless `init` set it up) or a folder that `init` set up |
+| Folder fields of the host's answer | `file://` address or full path; a folder that no longer exists gives no project; never a folder under the host app's data folder unless `init` set it up |
+| Origin address in the git config of a worker's clone | Full path that exists; a clone under the host app's worktrees folder whose local origin is gone gives no project |
+| `gitdir:` line of a linked worktree | Read against the folder that holds the `.git` file; a missing main checkout gives no project |
 | `tickets_dir` in a project's own config | Read against that project's folder |
-| `COORDINATOR_TARGET_REPO` and `--repo-dir` on the board's own command line | The operator's own input; read against the folder the command runs in |
+| `COORDINATOR_TARGET_REPO` and `--repo-dir` on the board's own command line | The operator's own input; read against the folder the command runs in; `COORDINATOR_TARGET_REPO` must exist and never an un-set-up folder under the host app's data folder; `--scorecard --repo-dir` walks up as before |
 
 Nothing that comes from a message, a transcript, a ticket or a request is read against the folder the board runs in. The history store and the runtime folder accept a full path only, the history store refuses rows of another project, and operator state read for one project is not saved into another.
 

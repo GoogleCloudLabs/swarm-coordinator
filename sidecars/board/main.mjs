@@ -48,7 +48,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -9356,6 +9356,7 @@ export class LedgerStore {
     if (!p) return false;
     this._lastLoadAtMs = Date.now();
     this._canWrite = !this.readOnly;
+    for (const kind of ['unreadable', 'newer_format', 'convert_failed']) this._notes.delete(kind);
     const st = statOf(p);
     if (st.size < 0 && st.missing) {
       this.byKey.clear();
@@ -9380,7 +9381,14 @@ export class LedgerStore {
         },
         { chunkBytes: this._chunkBytes }
       );
-    } catch {
+    } catch (err) {
+      this._canWrite = false;
+      this._diskStamp = `unreadable:${st.mtime}:${st.size}`;
+      this._note(
+        'unreadable',
+        'warning',
+        `Board history could not be read (${err?.code || err?.message || err}), so the Scorecard starts empty and nothing is saved until this is fixed: ${p}`
+      );
       return false;
     }
     this.byKey.clear();
@@ -9401,6 +9409,14 @@ export class LedgerStore {
     this._dirty = false;
     this._volatileDirty = false;
     this._lastFlushAtMs = Date.now();
+    if (header && Number(header.ledgerFormat) > LEDGER_FORMAT) {
+      this._canWrite = false;
+      this._note(
+        'newer_format',
+        'warning',
+        `Board history was written by a newer version of the plugin (format ${header.ledgerFormat}). It is read but not saved by this version: ${p}`
+      );
+    }
     return true;
   }
 
@@ -18969,7 +18985,7 @@ function resolveScopedBoardProject(
     }
   }
 
-  return { ok: true, realRoot, gitSlug, swarms };
+  return { ok: true, realRoot, gitSlug, listOpts };
 }
 
 function formatBoardLiveSwarmMessage(liveCheck) {
@@ -19000,12 +19016,15 @@ export async function boardAuditProjectData(params = {}, opts = {}) {
     };
   }
 
-  const { realRoot, gitSlug, swarms } = scope;
+  const { realRoot, gitSlug, listOpts } = scope;
   return await withProjectStoreLock(realRoot, () => {
     const existingStore = ledgerStores.get(realRoot);
     if (existingStore && existingStore._canWrite && (existingStore._dirty || existingStore._volatileDirty)) {
       existingStore._flush(Date.now());
     }
+    const swarms = Array.isArray(opts?.auditOpts?.swarms)
+      ? opts.auditOpts.swarms
+      : listSwarms('', realRoot, listOpts);
     const report = auditProjectData(realRoot, { swarms });
     const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms });
     const liveSwarmActive = !liveCheck.ok;
@@ -19040,7 +19059,7 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
     };
   }
 
-  const { realRoot, gitSlug, swarms } = scope;
+  const { realRoot, gitSlug, listOpts } = scope;
   const auditOpts = opts?.auditOpts || {};
   const removeMarks = Array.isArray(params?.removeMarks)
     ? params.removeMarks.map((v) => String(v || ''))
@@ -19055,6 +19074,9 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
       existingStore._flush(Date.now());
     }
 
+    const swarms = Array.isArray(auditOpts?.swarms)
+      ? auditOpts.swarms
+      : listSwarms('', realRoot, listOpts);
     const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms });
     if (!liveCheck.ok) {
       const msg = formatBoardLiveSwarmMessage(liveCheck);

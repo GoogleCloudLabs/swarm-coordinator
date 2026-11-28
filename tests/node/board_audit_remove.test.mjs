@@ -1164,3 +1164,90 @@ test('AC4 & AC12: store synchronization and concurrency between board save and r
   assert.equal(midRm.status, 409, 'AC12: mid-flight LedgerStore save aborts rename');
   assert.match(fs.readFileSync(path.join(rt3, 'board_ledger.jsonl'), 'utf-8'), /conc-hook#32/, 'AC12: mid-flight saved row preserved');
 });
+
+test('Gate 4 B1: reloadFromDiskAfterRemoval preserves _canWrite=false on newer ledgerFormat and unreadable read failure', async (t) => {
+  const proj = makeProject('newer-fmt', 'acme-org/newer-fmt');
+  const rt = path.join(proj, '.agents', 'coordinator', 'runtime');
+  const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+  fs.writeFileSync(
+    path.join(rt, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
+  );
+  fs.writeFileSync(
+    ledgerPath,
+    [
+      JSON.stringify({ ledgerFormat: 99, rows: 2, legacyImportedSlugs: [], futureField: 'keep-me' }),
+      JSON.stringify({ key: 'acme-org/newer-fmt#11', repoSlug: 'acme-org/newer-fmt', issue: 11, title: 'Keep #11', seenOnBoard: true }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+
+  const store = board.getLedgerStore(proj);
+  assert.equal(store._canWrite, false, 'pre-removal: format-99 ledger must start read-only');
+  assert.ok(store.warnings.some((w) => w.kind === 'newer_format'), 'pre-removal: newer_format warning present');
+
+  const srv = await startTestBoardServer({
+    boundRepoRoot: proj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => srv.close());
+
+  const auditJson = await (await fetch(`${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${proj}`)}`)).json();
+  assert.equal(auditJson.historyRows.length, 1);
+
+  const rmResp = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+    body: JSON.stringify({ workspaceUri: `file://${proj}`, reportFingerprint: auditJson.reportFingerprint }),
+  });
+  assert.equal(rmResp.status, 200, 'removal succeeds on format-99 ledger while preserving header');
+
+  const afterBytes = fs.readFileSync(ledgerPath);
+  const afterText = afterBytes.toString('utf-8');
+  const afterHeader = JSON.parse(afterText.trim().split('\n')[0]);
+  assert.equal(afterHeader.ledgerFormat, 99, 'header ledgerFormat remains 99');
+  assert.equal(afterHeader.rows, 1, 'header rows updated to 1');
+  assert.equal(afterHeader.futureField, 'keep-me', 'unknown header field preserved');
+  assert.doesNotMatch(afterText, /orders-api#101/, 'foreign row removed');
+  assert.equal(store._canWrite, false, 'post-removal: format-99 ledger must stay read-only');
+  assert.ok(store.warnings.some((w) => w.kind === 'newer_format'), 'post-removal: newer_format warning retained');
+
+  const saveRes = store.recordSnapshot({
+    repoSlug: 'acme-org/newer-fmt',
+    nowMs: Date.now(),
+    tickets: [{ issue: 11, title: 'Keep #11', gate: 3, workers: [{ name: 'dev-11', kind: 'dev', steps: 4 }] }],
+  });
+  assert.equal(saveRes.written, false, 'later recordSnapshot refuses to write over format-99 ledger');
+  assert.deepEqual(fs.readFileSync(ledgerPath), afterBytes, 'ledger bytes untouched after later save attempt');
+
+  // Unreadable reload path must also drop _canWrite to false and record an unreadable warning.
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const projUnreadable = makeProject('unreadable-reload', 'acme-org/unreadable-reload');
+    const rtUnreadable = path.join(projUnreadable, '.agents', 'coordinator', 'runtime');
+    const unreadablePath = path.join(rtUnreadable, 'board_ledger.jsonl');
+    fs.writeFileSync(
+      unreadablePath,
+      [
+        JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+        JSON.stringify({ key: 'acme-org/unreadable-reload#1', repoSlug: 'acme-org/unreadable-reload', issue: 1, title: 'Row 1' }),
+      ].join('\n') + '\n'
+    );
+    const unreadableStore = board.getLedgerStore(projUnreadable);
+    assert.equal(unreadableStore._canWrite, true);
+    fs.chmodSync(unreadablePath, 0o000);
+    try {
+      const reloaded = unreadableStore.reloadFromDiskAfterRemoval();
+      assert.equal(reloaded, false, 'unreadable reload returns false');
+      assert.equal(unreadableStore._canWrite, false, 'unreadable reload sets _canWrite=false');
+      assert.ok(unreadableStore.warnings.some((w) => w.kind === 'unreadable'), 'unreadable warning recorded');
+      const blockedSave = unreadableStore.recordSnapshot({
+        repoSlug: 'acme-org/unreadable-reload',
+        nowMs: Date.now(),
+        tickets: [{ issue: 2, title: 'Row 2', gate: 1, workers: [{ name: 'dev-2', kind: 'dev', steps: 1 }] }],
+      });
+      assert.equal(blockedSave.written, false, 'later save refused when reload failed');
+    } finally {
+      fs.chmodSync(unreadablePath, 0o644);
+    }
+  }
+});

@@ -174,4 +174,4 @@ Builds and caches the full board snapshot, validates state invariants, and merge
 Runs the `scorecard` and `audit-project-data` command-line outputs, serves the board HTML and JSON routes, and runs operator actions.
 
 - Starts at: `summarizeScorecard`
-- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`
+- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`

@@ -16578,7 +16578,7 @@ export function removeProjectData(
   }
 
   // Re-verify board/swarm liveness, input stamps, and original file hashes before making any copy.
-  const verifyInputsUnchanged = (checkPlans) => {
+  const verifyInputsUnchanged = (checkPlans, alreadyRenamed = []) => {
     const curSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
     const reCheckBoard = checkBoardAndSwarmsForRemoval(realRoot, gitSlug, {
       swarms: curSwarms,
@@ -16586,7 +16586,8 @@ export function removeProjectData(
       processProbe,
     });
     if (!reCheckBoard.ok) return { ok: false, file: realRoot, message: reCheckBoard.error };
-    if (!areAuditInputsValid(inputs, curSwarms)) {
+    const skipPaths = alreadyRenamed.length > 0 ? new Set(alreadyRenamed.map((p) => p.targetPath)) : null;
+    if (!areAuditInputsValid(inputs, curSwarms, { skipPaths })) {
       return {
         ok: false,
         file: realRoot,
@@ -16787,7 +16788,8 @@ export function removeProjectData(
           ioHooks.beforeRename(item.targetPath);
         }
         const remaining = prepared.slice(idx);
-        const midCheck = verifyInputsUnchanged(remaining);
+        const alreadyRenamed = prepared.slice(0, idx);
+        const midCheck = verifyInputsUnchanged(remaining, alreadyRenamed);
         if (!midCheck.ok) {
           return {
             ok: false,
@@ -16913,9 +16915,10 @@ function areAuditSwarmInputsEqual(a, b) {
   return true;
 }
 
-function areAuditInputsValid(inputs, activeSwarms) {
+function areAuditInputsValid(inputs, activeSwarms, { skipPaths = null } = {}) {
   if (!inputs) return false;
   for (const [p, expectedStamp] of inputs.files) {
+    if (skipPaths && skipPaths.has(p)) continue;
     if (stampForAuditStat(statOf(p)) !== expectedStamp) return false;
   }
   if (inputs.ticketsMdListing) {

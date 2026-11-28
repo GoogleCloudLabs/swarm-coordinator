@@ -111,7 +111,7 @@ Reads the plugin version from `plugin.json` and detects when plugin files change
 Finds runtime files, reads JSON lines safely, surfaces file warnings, and loads or saves operator actions.
 
 - Starts at: `findAppDataDirs`
-- Tests: `tests/node/data_notices.test.mjs`, `tests/node/old_state_import.test.mjs`
+- Tests: `tests/node/data_notices.test.mjs`, `tests/node/old_state_import.test.mjs`, `tests/node/not_set_up_and_paths.test.mjs`
 
 ### Model Families and Quota Pools
 
@@ -174,4 +174,4 @@ Builds and caches the full board snapshot, validates state invariants, and merge
 Runs the `scorecard` and `audit-project-data` command-line outputs, serves the board HTML and JSON routes, and runs operator actions.
 
 - Starts at: `summarizeScorecard`
-- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/test_board_sidecar.mjs`
+- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`

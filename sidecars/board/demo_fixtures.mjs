@@ -79,6 +79,11 @@ export const DEMO_LEDGER_RECORDS = [
       ciSettleMs: 300000,
     },
     gateDurationsMs: { 1: 420000, 2: 660000, 3: 840000, 4: 540000, 5: 960000 },
+    workerTokenUsage: {
+      'demo-conv-391': { role: 'developer', name: 'dev-391', conversationId: 'demo-conv-391', input_tokens: 11200, output_tokens: 2800, cache_read_tokens: 34000 },
+      'demo-conv-tr-391': { role: 'test_reviewer', name: 'test-rev-391', conversationId: 'demo-conv-tr-391', input_tokens: 2100, output_tokens: 600, cache_read_tokens: 6400 },
+      'demo-conv-adv-391': { role: 'code_reviewer', name: 'adv-rev-391', conversationId: 'demo-conv-adv-391', input_tokens: 3400, output_tokens: 900, cache_read_tokens: 11200 },
+    },
     updatedAtMs: 1762500000000,
   },
   {
@@ -108,6 +113,11 @@ export const DEMO_LEDGER_RECORDS = [
       ciSettleMs: 330000,
     },
     gateDurationsMs: { 1: 480000, 2: 900000, 3: 1020000, 4: 1320000, 5: 1080000 },
+    workerTokenUsage: {
+      'demo-conv-392': { role: 'developer', name: 'dev-392', conversationId: 'demo-conv-392', input_tokens: 15400, output_tokens: 3600, cache_read_tokens: 48000 },
+      'demo-conv-tr-392': { role: 'test_reviewer', name: 'test-rev-392', conversationId: 'demo-conv-tr-392', input_tokens: 3200, output_tokens: 800, cache_read_tokens: 9100 },
+      'demo-conv-adv-392': { role: 'code_reviewer', name: 'adv-rev-392', conversationId: 'demo-conv-adv-392', input_tokens: 5800, output_tokens: 1400, cache_read_tokens: 19200 },
+    },
     updatedAtMs: 1762503600000,
   },
   {
@@ -131,6 +141,11 @@ export const DEMO_LEDGER_RECORDS = [
     humanEscape: true,
     changedFiles: ['server/webhooks/retry_queue.py', 'web/console/src/ReplayBanner.tsx'],
     gateDurationsMs: { 1: 540000, 2: 720000, 3: 1140000, 4: 1500000, 5: 1380000 },
+    workerTokenUsage: {
+      'demo-conv-394': { role: 'developer', name: 'dev-394', conversationId: 'demo-conv-394', input_tokens: 18900, output_tokens: 4100, cache_read_tokens: 54200 },
+      'demo-conv-tr-394': { role: 'test_reviewer', name: 'test-rev-394', conversationId: 'demo-conv-tr-394', input_tokens: 3100, output_tokens: 750, cache_read_tokens: 8700 },
+      'demo-conv-adv-394': { role: 'code_reviewer', name: 'adv-rev-394', conversationId: 'demo-conv-adv-394', input_tokens: 6100, output_tokens: 1500, cache_read_tokens: 21400 },
+    },
     updatedAtMs: 1762507200000,
   },
   {
@@ -153,6 +168,11 @@ export const DEMO_LEDGER_RECORDS = [
     bounceOrigins: [],
     humanEscape: false,
     gateDurationsMs: { 1: 600000, 2: 780000, 3: 960000, 4: 600000, 5: 900000 },
+    workerTokenUsage: {
+      'demo-conv-395': { role: 'developer', name: 'dev-395', conversationId: 'demo-conv-395', input_tokens: 13500, output_tokens: 3200, cache_read_tokens: 41000 },
+      'demo-conv-tr-395': { role: 'test_reviewer', name: 'test-rev-395', conversationId: 'demo-conv-tr-395', input_tokens: 2900, output_tokens: 700, cache_read_tokens: 7800 },
+      'demo-conv-adv-395': { role: 'code_reviewer', name: 'adv-rev-395', conversationId: 'demo-conv-adv-395', input_tokens: 3600, output_tokens: 850, cache_read_tokens: 12000 },
+    },
     updatedAtMs: 1762510800000,
   },
   {
@@ -176,6 +196,11 @@ export const DEMO_LEDGER_RECORDS = [
     humanEscape: false,
     changedFiles: ['server/ledger/amounts.py', 'server/ledger/split.py'],
     gateDurationsMs: { 1: 450000, 2: 720000, 3: 1080000, 4: 1260000, 5: 1020000 },
+    workerTokenUsage: {
+      'demo-conv-397': { role: 'developer', name: 'dev-397', conversationId: 'demo-conv-397', input_tokens: 16200, output_tokens: 3800, cache_read_tokens: 51000 },
+      'demo-conv-tr-397': { role: 'test_reviewer', name: 'test-rev-397', conversationId: 'demo-conv-tr-397', input_tokens: 2700, output_tokens: 650, cache_read_tokens: 7200 },
+      'demo-conv-adv-397': { role: 'code_reviewer', name: 'adv-rev-397', conversationId: 'demo-conv-adv-397', input_tokens: 5400, output_tokens: 1300, cache_read_tokens: 18500 },
+    },
     updatedAtMs: 1762514400000,
   },
   {
@@ -199,6 +224,11 @@ export const DEMO_LEDGER_RECORDS = [
     humanEscape: false,
     changedFiles: ['server/ledger/amounts.py', 'server/ledger/currency.py'],
     gateDurationsMs: { 1: 510000, 2: 690000, 3: 990000, 4: 1140000, 5: 840000 },
+    workerTokenUsage: {
+      'demo-conv-398': { role: 'developer', name: 'dev-398', conversationId: 'demo-conv-398', input_tokens: 14800, output_tokens: 3500, cache_read_tokens: 46500 },
+      'demo-conv-tr-398': { role: 'test_reviewer', name: 'test-rev-398', conversationId: 'demo-conv-tr-398', input_tokens: 2800, output_tokens: 700, cache_read_tokens: 7900 },
+      'demo-conv-adv-398': { role: 'code_reviewer', name: 'adv-rev-398', conversationId: 'demo-conv-adv-398', input_tokens: 5100, output_tokens: 1200, cache_read_tokens: 17400 },
+    },
     updatedAtMs: 1762518000000,
   },
   {
@@ -221,6 +251,10 @@ export const DEMO_LEDGER_RECORDS = [
     bounceOrigins: [],
     humanEscape: false,
     gateDurationsMs: { 1: 240000, 3: 420000, 4: 360000, 5: 660000 },
+    workerTokenUsage: {
+      'demo-conv-399': { role: 'developer', name: 'dev-399', conversationId: 'demo-conv-399', input_tokens: 5200, output_tokens: 1400, cache_read_tokens: 14200 },
+      'demo-conv-adv-399': { role: 'code_reviewer', name: 'adv-rev-399', conversationId: 'demo-conv-adv-399', input_tokens: 2200, output_tokens: 600, cache_read_tokens: 6100 },
+    },
     updatedAtMs: 1762521600000,
   },
   {
@@ -243,6 +277,11 @@ export const DEMO_LEDGER_RECORDS = [
     bounceOrigins: [],
     humanEscape: false,
     gateDurationsMs: { 1: 480000, 2: 660000, 3: 900000, 4: 540000, 5: 780000 },
+    workerTokenUsage: {
+      'demo-conv-401': { role: 'developer', name: 'dev-401', conversationId: 'demo-conv-401', input_tokens: 12600, output_tokens: 3100, cache_read_tokens: 39000 },
+      'demo-conv-tr-401': { role: 'test_reviewer', name: 'test-rev-401', conversationId: 'demo-conv-tr-401', input_tokens: 2300, output_tokens: 550, cache_read_tokens: 6800 },
+      'demo-conv-adv-401': { role: 'code_reviewer', name: 'adv-rev-401', conversationId: 'demo-conv-adv-401', input_tokens: 3500, output_tokens: 900, cache_read_tokens: 11800 },
+    },
     updatedAtMs: 1762525200000,
   },
   {
@@ -626,6 +665,26 @@ export const DEMO_SCORECARD_EXTRAS = {
   transitions: DEMO_STEP_TIMELINES,
   pitfallsText: DEMO_PITFALLS_TEXT,
   scopedGates: { 'docs/**': 'python3 scripts/check_docs.py' },
+  daemonTokens: {
+    coordinator: {
+      'demo-conv-coord': {
+        name: 'coordinator',
+        conversationId: 'demo-conv-coord',
+        input_tokens: 42500,
+        output_tokens: 9800,
+        cache_read_tokens: 185000,
+      },
+    },
+    prMgr: {
+      'demo-conv-prmgr': {
+        name: 'pr-mgr',
+        conversationId: 'demo-conv-prmgr',
+        input_tokens: 14200,
+        output_tokens: 3100,
+        cache_read_tokens: 62000,
+      },
+    },
+  },
   gateReceipts: [
     // Two full local gate runs for tickets that only touched web/console/.
     { ts: '2026-11-06T08:44:00Z', issue: 391, head_oid: 'a17c3e0', passed: true, duration_seconds: 252, gate_cmd_seconds: 231, changed_files: ['web/console/src/WebhookTable.tsx'] },

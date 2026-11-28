@@ -80,7 +80,7 @@ Tracks operator actions from the Scorecard, proposes area labels, prints the Sco
 
 - Starts at: `cmd_operator_action`
 - Commands: `operator-action`, `label-areas`, `scorecard`, `pitfalls`, `audit-project-data`
-- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`
+- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`, `tests/python/test_scorecard_token_use.py`
 
 ### Model Quota Routing and Reviewer Spawning
 
@@ -125,7 +125,7 @@ Maps model names to families, groups five-hour and weekly quota windows, and com
 Discovers the Git repository and config, parses remote URLs, and summarizes worker transcript steps.
 
 - Starts at: `parseGitRemoteUrl`
-- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`
+- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`, `tests/node/token_use.test.mjs`
 
 ### Swarm Discovery and Active Selection
 
@@ -160,7 +160,7 @@ Classifies script-checkable findings, infers area slugs, and checks `review-pitf
 Computes stage timings, review pass rates, pitfalls promotion checks, and the full Scorecard summary from recorded history.
 
 - Starts at: `medianP90`
-- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`
+- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/node/token_use.test.mjs`
 
 ### Board State Assembly and Validation
 

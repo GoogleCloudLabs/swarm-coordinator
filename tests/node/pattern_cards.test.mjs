@@ -31,6 +31,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BOARD_DIR = path.join(REPO_ROOT, 'sidecars', 'board');
 const board = await import(path.join(BOARD_DIR, 'main.mjs'));
+const demoFixtures = await import(path.join(BOARD_DIR, 'demo_fixtures.mjs'));
 const { renderScorecardHtml } = await import('./_scorecard_page.mjs');
 const { computeScorecard, resolveRecordArea, LedgerStore } = board;
 
@@ -881,10 +882,12 @@ test('Needs Analysis for ciFailures and humanEscapes omits Area source when no s
   const ciRes = await runRealAnalyzeFromCard(sc, { list: 'ciFailures', cardIndex: 0 });
   assert.equal(ciRes.sentMsgs.length, 1);
   assert.doesNotMatch(ciRes.sentMsgs[0], /Area source:|area from issue label/i);
+  assert.doesNotMatch(ciRes.sentMsgs[0], /Shared files:|needs no area tag|member areas/i);
 
   const escRes = await runRealAnalyzeFromCard(sc, { list: 'humanEscapes', cardIndex: 0 });
   assert.equal(escRes.sentMsgs.length, 1);
   assert.doesNotMatch(escRes.sentMsgs[0], /Area source:|area from issue label/i);
+  assert.doesNotMatch(escRes.sentMsgs[0], /Shared files:|needs no area tag|member areas/i);
 
   // Even a direct API call with a bare area and no areaSource/areaProvenance must not claim "area from issue label".
   const direct = await runRealAnalyzeFromCard(
@@ -908,4 +911,345 @@ test('Needs Analysis for ciFailures and humanEscapes omits Area source when no s
   );
   assert.equal(direct.sentMsgs.length, 1);
   assert.doesNotMatch(direct.sentMsgs[0], /Area source:|area from issue label/i);
+});
+
+test('AC1: PRs with different area labels that share changed files (same cause) land in one group', () => {
+  const rows = [
+    bounced(301, 901, ['sidecars/board/main.mjs', 'sidecars/board/app.js'], { area: 'area:board' }),
+    bounced(302, 902, ['sidecars/board/main.mjs'], { area: 'area:scorecard' }),
+  ];
+  const transitions = [change(301, 901, 'Round 1'), change(302, 902, 'Round 1')];
+  const sc = computeScorecard(rows, { repoSlug: SLUG, transitions });
+  assert.equal(sc.pitfallCandidates.length, 1);
+  const card = sc.pitfallCandidates[0];
+  assert.deepEqual(card.prs, [901, 902]);
+  assert.equal(card.prCount, 2);
+  assert.deepEqual(
+    card.prFindings.map((f) => [f.pr, f.joinedBy]),
+    [
+      [901, 'first'],
+      [902, 'files'],
+    ]
+  );
+  assert.deepEqual(card.sharedFiles, ['sidecars/board/main.mjs']);
+
+  // Different bounce causes sharing the same file must still stay apart.
+  const diffCause = computeScorecard(
+    [
+      bounced(303, 903, ['sidecars/board/main.mjs'], { area: 'area:board', bounceOrigins: ['CODE_BUG'] }),
+      bounced(304, 904, ['sidecars/board/main.mjs'], { area: 'area:scorecard', bounceOrigins: ['WEAK_TESTS'] }),
+    ],
+    {
+      repoSlug: SLUG,
+      transitions: [
+        change(303, 903, 'Round 1', { origin: 'CODE_BUG' }),
+        change(304, 904, 'Round 1', { origin: 'WEAK_TESTS' }),
+      ],
+    }
+  );
+  assert.deepEqual(diffCause.pitfallCandidates, []);
+
+  // Less than 50% file overlap across areas must stay apart.
+  const lowOverlap = computeScorecard(
+    [
+      bounced(305, 905, ['sidecars/board/main.mjs', 'sidecars/board/a.js', 'sidecars/board/b.js', 'sidecars/board/c.js'], { area: 'area:board' }),
+      bounced(306, 906, ['sidecars/board/main.mjs', 'scripts/x.py', 'scripts/y.py', 'scripts/z.py'], { area: 'area:scorecard' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(305, 905, 'Round 1'), change(306, 906, 'Round 1')] }
+  );
+  assert.deepEqual(lowOverlap.pitfallCandidates, []);
+
+  // A 3rd PR in a 3rd area sharing files with the first joins; a 3rd PR in a different area
+  // with only shared finding words does not join; a PR in the first's area sharing words joins.
+  const thirdRows = [
+    bounced(311, 911, ['sidecars/board/main.mjs'], { area: 'area:board' }),
+    bounced(312, 912, ['sidecars/board/main.mjs'], { area: 'area:scorecard' }),
+    bounced(313, 913, ['sidecars/board/main.mjs'], { area: 'area:cli' }),
+    bounced(314, 914, ['scripts/scorecard_helper.py'], { area: 'area:scorecard' }),
+    bounced(315, 915, ['scripts/other.py'], { area: 'area:board' }),
+  ];
+  const thirdSc = computeScorecard(thirdRows, {
+    repoSlug: SLUG,
+    transitions: [
+      change(311, 911, 'Timeout waiting for lock on state write'),
+      change(312, 912, 'Round 1'),
+      change(313, 913, 'Round 1'),
+      change(314, 914, 'Timeout waiting for lock on state write'),
+      change(315, 915, 'Timeout waiting for lock on state write'),
+    ],
+  });
+  assert.equal(thirdSc.pitfallCandidates.length, 1);
+  assert.deepEqual(thirdSc.pitfallCandidates[0].prs, [911, 912, 913, 915]);
+  assert.deepEqual(thirdSc.pitfallCandidates[0].areas, ['area:board', 'area:cli', 'area:scorecard']);
+  assert.deepEqual(
+    thirdSc.pitfallCandidates[0].prFindings.map((f) => [f.pr, f.joinedBy]),
+    [
+      [911, 'first'],
+      [912, 'files'],
+      [913, 'files'],
+      [915, 'words'],
+    ]
+  );
+});
+
+test('AC2: PRs with different area labels that share only finding words stay apart', () => {
+  const rows = [
+    bounced(321, 921, ['sidecars/board/main.mjs'], { area: 'area:board' }),
+    bounced(322, 922, ['scripts/scorecard_helper.py'], { area: 'area:scorecard' }),
+  ];
+  const transitions = [
+    change(321, 921, 'Webhook retry drops idempotency key on replay'),
+    change(322, 922, 'Replay webhook retry drops idempotency key'),
+  ];
+  const cross = computeScorecard(rows, { repoSlug: SLUG, transitions });
+  assert.deepEqual(cross.pitfallCandidates, []);
+
+  // With the same area, those shared finding words still group.
+  const sameArea = computeScorecard(
+    [rows[0], { ...rows[1], area: 'area:board' }],
+    { repoSlug: SLUG, transitions }
+  );
+  assert.equal(sameArea.pitfallCandidates.length, 1);
+  assert.deepEqual(sameArea.pitfallCandidates[0].prs, [921, 922]);
+  assert.equal(sameArea.pitfallCandidates[0].prFindings[1].joinedBy, 'words');
+  assert.equal(sameArea.pitfallCandidates[0].formedBySharedFiles, false);
+});
+
+test('AC3: cross-area group lists member areas, files under Decision 3 area, and names area provenance in Needs Analysis', async () => {
+  // (a) Shared files match one member area label -> filed under that area.
+  const filesDecide = computeScorecard(
+    [
+      bounced(331, 931, ['sidecars/board/main.mjs', 'sidecars/board/app.js'], { area: 'area:board' }),
+      bounced(332, 932, ['sidecars/board/main.mjs'], { area: 'area:scorecard' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(331, 931, 'Round 1'), change(332, 932, 'Round 1')] }
+  );
+  assert.equal(filesDecide.pitfallCandidates.length, 1);
+  const decided = filesDecide.pitfallCandidates[0];
+  assert.deepEqual(decided.areas, ['area:board', 'area:scorecard']);
+  assert.equal(decided.area, 'area:board');
+  assert.equal(decided.areaSource, 'shared_files');
+  assert.deepEqual(decided.otherAreaLabels, ['area:scorecard']);
+  assert.equal(decided.key, 'area:board::CODE_BUG::pr:931');
+
+  const decidedUi = await runRealAnalyzeFromCard(filesDecide);
+  assert.match(decidedUi.html, /<span class="pill mono pill-amber"[^>]*>area:board<\/span>/);
+  assert.match(decidedUi.html, /AREAS: area:board, area:scorecard/);
+  assert.equal(decidedUi.sentMsgs.length, 1);
+  assert.match(
+    decidedUi.sentMsgs[0],
+    /Area source: area from shared files across member areas \(area:board, area:scorecard\)\./
+  );
+
+  // (b) Shared files match zero member area labels -> filed under area:global.
+  // Also verifies Decision 3 considers ONLY files shared by 2+ members (single-PR files in
+  // sidecars/board/ must not swing the choice to area:board).
+  const zeroMatch = computeScorecard(
+    [
+      bounced(341, 941, ['scripts/check.sh', 'sidecars/board/a.js', 'sidecars/board/b.js'], { area: 'area:board' }),
+      bounced(342, 942, ['scripts/check.sh'], { area: 'area:scorecard' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(341, 941, 'Round 1'), change(342, 942, 'Round 1')] }
+  );
+  assert.equal(zeroMatch.pitfallCandidates.length, 1);
+  const globalCard = zeroMatch.pitfallCandidates[0];
+  assert.deepEqual(globalCard.sharedFiles, ['scripts/check.sh']);
+  assert.deepEqual(globalCard.areas, ['area:board', 'area:scorecard']);
+  assert.equal(globalCard.area, 'area:global');
+  assert.equal(globalCard.areaSource, 'cross_area_global');
+  assert.deepEqual(globalCard.otherAreaLabels, ['area:board', 'area:scorecard']);
+  assert.equal(globalCard.key, 'area:global::CODE_BUG::pr:941');
+
+  const globalUi = await runRealAnalyzeFromCard(zeroMatch);
+  assert.match(globalUi.html, /<span class="pill mono pill-amber"[^>]*>area:global<\/span>/);
+  assert.match(globalUi.html, /AREAS: area:board, area:scorecard/);
+  assert.equal(globalUi.sentMsgs.length, 1);
+  assert.match(
+    globalUi.sentMsgs[0],
+    /Area source: area:global \(shared files did not decide across member areas: area:board, area:scorecard\)\./
+  );
+
+  // (c) Shared files tie between two member area labels -> filed under area:global.
+  const tied = computeScorecard(
+    [
+      bounced(351, 951, ['docs/board/spec.md'], { area: 'area:board' }),
+      bounced(352, 952, ['docs/board/spec.md'], { area: 'area:docs' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(351, 951, 'Round 1'), change(352, 952, 'Round 1')] }
+  );
+  assert.equal(tied.pitfallCandidates.length, 1);
+  assert.deepEqual(tied.pitfallCandidates[0].areas, ['area:board', 'area:docs']);
+  assert.equal(tied.pitfallCandidates[0].area, 'area:global');
+  assert.equal(tied.pitfallCandidates[0].areaSource, 'cross_area_global');
+  const tiedUi = await runRealAnalyzeFromCard(tied);
+  assert.match(
+    tiedUi.sentMsgs[0],
+    /Area source: area:global \(shared files did not decide across member areas: area:board, area:docs\)\./
+  );
+
+  // (d) Mixed explicit + inferred cross-area cluster.
+  const mixedDecided = computeScorecard(
+    [
+      bounced(361, 961, ['sidecars/board/main.mjs'], { area: 'area:board' }),
+      bounced(362, 962, ['sidecars/board/main.mjs', 'server/a.py', 'server/b.py'], { area: 'unscoped' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(361, 961, 'Round 1'), change(362, 962, 'Round 1')] }
+  );
+  assert.equal(mixedDecided.pitfallCandidates.length, 1);
+  assert.deepEqual(mixedDecided.pitfallCandidates[0].areas, ['area:board', 'inferred:server']);
+  assert.equal(mixedDecided.pitfallCandidates[0].area, 'area:board');
+  assert.equal(mixedDecided.pitfallCandidates[0].areaSource, 'shared_files');
+
+  const mixedGlobal = computeScorecard(
+    [
+      bounced(363, 963, ['scripts/check.sh'], { area: 'area:scorecard' }),
+      bounced(364, 964, ['scripts/check.sh', 'server/a.py', 'server/b.py'], { area: 'unscoped' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(363, 963, 'Round 1'), change(364, 964, 'Round 1')] }
+  );
+  assert.equal(mixedGlobal.pitfallCandidates.length, 1);
+  assert.deepEqual(mixedGlobal.pitfallCandidates[0].areas, ['area:scorecard', 'inferred:server']);
+  assert.equal(mixedGlobal.pitfallCandidates[0].area, 'area:global');
+  assert.equal(mixedGlobal.pitfallCandidates[0].areaSource, 'cross_area_global');
+
+  // (e) Direct API analyze_item without precomputed areaProvenance reconstructs the same text.
+  const freshGlobal = computeScorecard(
+    [
+      bounced(341, 941, ['scripts/check.sh', 'sidecars/board/a.js', 'sidecars/board/b.js'], { area: 'area:board' }),
+      bounced(342, 942, ['scripts/check.sh'], { area: 'area:scorecard' }),
+    ],
+    { repoSlug: SLUG, transitions: [change(341, 941, 'Round 1'), change(342, 942, 'Round 1')] }
+  );
+  const directApi = await runRealAnalyzeFromCard(
+    {
+      ...freshGlobal,
+      pitfallCandidates: [
+        {
+          ...freshGlobal.pitfallCandidates[0],
+          areaProvenance: '',
+        },
+      ],
+    },
+    { list: 'pitfallCandidates', cardIndex: 0 }
+  );
+  assert.equal(directApi.sentMsgs.length, 1);
+  assert.match(
+    directApi.sentMsgs[0],
+    /Area source: area:global \(shared files did not decide across member areas: area:board, area:scorecard\)\./
+  );
+});
+
+test('AC4: Needs Analysis prompt for a shared-file group asks for a script check first, then a written rule', async () => {
+  const crossShared = computeScorecard(
+    [
+      bounced(371, 971, ['scripts/check.sh'], { area: 'area:board' }),
+      bounced(372, 972, ['scripts/check.sh'], { area: 'area:scorecard' }),
+    ],
+    {
+      repoSlug: SLUG,
+      transitions: [
+        change(371, 971, 'Missing null check on config loader'),
+        change(372, 972, 'Round 1'),
+      ],
+    }
+  );
+  assert.equal(crossShared.pitfallCandidates[0].formedBySharedFiles, true);
+  const res = await runRealAnalyzeFromCard(crossShared);
+  assert.equal(res.dispatchedPayloads.length, 1);
+  assert.equal(res.dispatchedPayloads[0].formedBySharedFiles, true);
+  assert.deepEqual(res.dispatchedPayloads[0].sharedFiles, ['scripts/check.sh']);
+  assert.equal(res.sentMsgs.length, 1);
+  const msg = res.sentMsgs[0];
+  assert.match(msg, /Shared files: scripts\/check\.sh\./);
+  assert.match(msg, /needs no area tag/i);
+  const scriptIdx = msg.indexOf('one fast script or lint check');
+  const ruleIdx = msg.indexOf('written rule');
+  assert.ok(scriptIdx > 0 && ruleIdx > scriptIdx, 'Expected script check before written rule');
+
+  // Same-area shared-file group also gets the script-check-first prompt.
+  const sameShared = computeScorecard(
+    [bounced(375, 975, REFUND), bounced(376, 976, REFUND)],
+    { repoSlug: SLUG, transitions: [change(375, 975, 'Round 1'), change(376, 976, 'Round 1')] }
+  );
+  assert.equal(sameShared.pitfallCandidates[0].formedBySharedFiles, true);
+  const sameRes = await runRealAnalyzeFromCard(sameShared);
+  assert.equal(sameRes.sentMsgs.length, 1);
+  assert.match(sameRes.sentMsgs[0], /Shared files: .*server\/billing\/refund\.py/);
+  assert.match(sameRes.sentMsgs[0], /needs no area tag/i);
+  assert.ok(
+    sameRes.sentMsgs[0].indexOf('one fast script or lint check') <
+      sameRes.sentMsgs[0].indexOf('written rule')
+  );
+
+  // A group joined only by words (with < 50% incidental file overlap) must not trigger the shared-file prompt.
+  const wordsOnlyExplicit = computeScorecard(
+    [
+      bounced(377, 977, ['server/a.py', 'server/b.py', 'server/c.py', 'server/d.py'], { area: 'area:billing' }),
+      bounced(378, 978, ['server/a.py', 'web/x.tsx', 'web/y.tsx', 'web/z.tsx'], { area: 'area:billing' }),
+    ],
+    {
+      repoSlug: SLUG,
+      transitions: [
+        change(377, 977, 'Retry drops idempotency key on checkout'),
+        change(378, 978, 'Checkout retry drops idempotency key'),
+      ],
+    }
+  );
+  assert.equal(wordsOnlyExplicit.pitfallCandidates.length, 1);
+  assert.equal(wordsOnlyExplicit.pitfallCandidates[0].formedBySharedFiles, false);
+  assert.deepEqual(wordsOnlyExplicit.pitfallCandidates[0].sharedFiles, []);
+
+  // A repo-wide word-only group (with < 50% incidental file overlap) goes through Needs Analysis
+  // without claiming shared files or "needs no area tag".
+  const wordsOnly = computeScorecard(
+    [
+      bounced(373, 973, ['a.txt', 'b.txt', 'c.txt', 'd.txt'], { area: 'repo-wide' }),
+      bounced(374, 974, ['a.txt', 'x.txt', 'y.txt', 'z.txt'], { area: 'repo-wide' }),
+    ],
+    {
+      repoSlug: SLUG,
+      transitions: [
+        change(373, 973, 'Retry drops idempotency key on checkout'),
+        change(374, 974, 'Checkout retry drops idempotency key'),
+      ],
+    }
+  );
+  assert.equal(wordsOnly.pitfallCandidates.length, 1);
+  assert.equal(wordsOnly.pitfallCandidates[0].area, 'repo-wide');
+  assert.equal(wordsOnly.pitfallCandidates[0].formedBySharedFiles, false);
+  assert.deepEqual(wordsOnly.pitfallCandidates[0].sharedFiles, []);
+  const wordsRes = await runRealAnalyzeFromCard(wordsOnly);
+  assert.equal(wordsRes.dispatchedPayloads.length, 1);
+  assert.equal(wordsRes.dispatchedPayloads[0].formedBySharedFiles, false);
+  assert.equal(wordsRes.sentMsgs.length, 1);
+  assert.doesNotMatch(wordsRes.sentMsgs[0], /Shared files:|needs no area tag/i);
+});
+
+test('AC5: demo-data regression keeps analysis group count bounded and keeps rule/analysis groups whole', () => {
+  const { DEMO_REPO_INFO, DEMO_LEDGER_RECORDS, DEMO_SCORECARD_EXTRAS } = demoFixtures;
+  const sc = computeScorecard(DEMO_LEDGER_RECORDS, {
+    ...DEMO_SCORECARD_EXTRAS,
+    repoSlug: DEMO_REPO_INFO.repoSlug,
+  });
+  assert.equal(sc.pitfallCandidates.length, 2);
+  const forAnalysis = sc.pitfallCandidates.filter((c) => c.rec?.actionKey === 'analyze_item');
+  assert.equal(forAnalysis.length, 1);
+  assert.deepEqual(forAnalysis[0].prs, [492, 494]);
+  const ruleGroup = sc.pitfallCandidates.find((c) => c.key === 'area:ledger::CODE_BUG::pr:497');
+  assert.ok(ruleGroup, 'Expected ledger rule group to stay present');
+  assert.deepEqual(ruleGroup.prs, [497, 498]);
+  assert.equal(ruleGroup.findingsAgree, true);
+  assert.ok(ruleGroup.suggestedRule.length > 0);
+  const crossArea = sc.pitfallCandidates.filter((c) => (c.areas || []).length >= 2);
+  assert.equal(crossArea.length, 0);
+
+  // Without a bloated pitfalls file, the ledger group stays ready to promote as one rule.
+  const unbloated = computeScorecard(DEMO_LEDGER_RECORDS, {
+    ...DEMO_SCORECARD_EXTRAS,
+    pitfallsText: '',
+    repoSlug: DEMO_REPO_INFO.repoSlug,
+  });
+  const promoteGroup = unbloated.pitfallCandidates.find((c) => c.key === 'area:ledger::CODE_BUG::pr:497');
+  assert.equal(promoteGroup.rec?.actionKey, 'promote_pitfall');
+  assert.deepEqual(promoteGroup.prs, [497, 498]);
 });

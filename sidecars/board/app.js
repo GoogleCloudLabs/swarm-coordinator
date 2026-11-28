@@ -3391,21 +3391,31 @@ function renderScorecard() {
   };
   const areaPill = (c) => {
     const area = String(c.area || '');
+    const memberAreas = Array.isArray(c.areas) ? c.areas : [];
+    const crossPill =
+      memberAreas.length >= 2
+        ? `<span class="pill mono">AREAS: ${esc(memberAreas.join(', '))}</span>`
+        : '';
     if (!c.areaInferred || !area.startsWith('inferred:')) {
-      return `<span class="pill mono pill-amber">${esc(area)}</span>`;
+      const tip =
+        memberAreas.length >= 2 && c.areaProvenance
+          ? ` ${tipAttr('Group Area', c.areaProvenance)}`
+          : '';
+      return `<span class="pill mono pill-amber"${tip}>${esc(area)}</span>${crossPill}`;
     }
     return `<span class="pill mono pill-amber" ${tipAttr(
       'Inferred Area',
       'These tickets carry no area:* label. The area is a guess from the files they changed, or from the title when no file is on record.'
-    )}>${esc(formatAreaLabel(area))}</span>`;
+    )}>${esc(formatAreaLabel(area))}</span>${crossPill}`;
   };
   // Why the pull requests of a card are listed together.
   const whyTogether = (c) => {
     const parts = [];
     if ((c.sharedFiles || []).length) parts.push(`they change the same files (${c.sharedFiles.join(', ')})`);
     if ((c.sharedWords || []).length) parts.push(`their findings share words (${c.sharedWords.join(', ')})`);
+    const areaNote = Array.isArray(c.areas) && c.areas.length >= 2 ? ` across ${c.areas.join(', ')}` : '';
     return parts.length
-      ? `Same cause, and ${parts.join(' and ')}.`
+      ? `Same cause${areaNote}, and ${parts.join(' and ')}.`
       : 'Same cause in the same area.';
   };
   const pitExpanded = Boolean(ui.scorePanelsExpanded?.pitfalls);
@@ -3425,7 +3435,7 @@ function renderScorecard() {
             aria-expanded="${String(pitExpanded)}"
             ${tipAttr(
               'Repeat-Pitfall Candidates (Click to Expand / Collapse)',
-              'A card lists pull requests that were sent back for the same cause in the same area and that share changed files or distinctive words in what was found. Its count is the number of pull requests listed. A rule is offered only when every pull request has a finding on record and the findings agree.'
+              'A card lists pull requests that were sent back for the same cause and that share changed files (across any area) or distinctive words in the same area. Its count is the number of pull requests listed. A rule is offered only when every pull request has a finding on record and the findings agree.'
             )}
           >
             <span class="mono">${pitExpanded ? '▾' : '▸'}</span>
@@ -4689,9 +4699,12 @@ function renderScorecard() {
           ...(list === 'pitfallCandidates'
             ? {
                 area: item.area || '',
+                areas: Array.isArray(item.areas) ? item.areas : [],
                 areaSource: item.areaSource || '',
                 otherAreaLabels: Array.isArray(item.otherAreaLabels) ? item.otherAreaLabels : [],
                 areaProvenance: item.areaProvenance || '',
+                sharedFiles: Array.isArray(item.sharedFiles) ? item.sharedFiles : [],
+                formedBySharedFiles: Boolean(item.formedBySharedFiles),
                 findings: Array.isArray(item.prFindings)
                   ? item.prFindings.map((f) => ({ pr: f.pr, text: f.text || '' }))
                   : [],

@@ -9205,10 +9205,23 @@ export function chooseAreaFromLabels(rawLabels, files = []) {
   return { area: winner.label, areas: labels, areaSource, otherAreaLabels };
 }
 
-export function describeAreaProvenance({ area = '', areaSource = '', otherAreaLabels = [] } = {}) {
+export function describeAreaProvenance({ area = '', areaSource = '', otherAreaLabels = [], areas = [] } = {}) {
   const others = explicitAreaLabels(otherAreaLabels).sort(compareLexicographically);
+  const memberAreas = [
+    ...new Set((Array.isArray(areas) ? areas : []).map((a) => String(a || '').trim()).filter(Boolean)),
+  ].sort(compareLexicographically);
   if (areaSource === 'issue_label') return 'area from issue label';
   if (areaSource === 'changed_files') return 'area from issue labels, chosen by changed files';
+  if (areaSource === 'shared_files') {
+    return memberAreas.length
+      ? `area from shared files across member areas (${memberAreas.join(', ')})`
+      : 'area from member labels, chosen by shared files';
+  }
+  if (areaSource === 'cross_area_global') {
+    return memberAreas.length
+      ? `area:global (shared files did not decide across member areas: ${memberAreas.join(', ')})`
+      : 'area:global (shared files did not decide)';
+  }
   if (areaSource === 'tie_lexicographic') {
     return others.length
       ? `area from issue labels (files did not decide; other labels: ${others.join(', ')})`
@@ -11446,6 +11459,7 @@ export function computeScorecard(
       return {
         ...item,
         area: areaInfo.area,
+        areas: areaInfo.areas,
         areaSource: areaInfo.areaSource,
         otherAreaLabels: areaInfo.otherAreaLabels,
         findings: findingsOfItem(item),
@@ -11456,7 +11470,7 @@ export function computeScorecard(
     let placed = false;
     for (const cluster of patternClusters) {
       const first = cluster.members[0];
-      if (first.item.area !== item.area || first.item.origin !== item.origin) continue;
+      if (first.item.origin !== item.origin) continue;
       const sharedFiles = [...item.files].filter((f) => first.item.files.has(f));
       const fewer = Math.min(item.files.size, first.item.files.size);
       const byFiles = fewer > 0 && sharedFiles.length / fewer >= PATTERN_SHARED_FILE_SHARE;
@@ -11473,19 +11487,20 @@ export function computeScorecard(
         }
       }
       const shorter = first.finding && finding ? Math.min(first.finding.words.size, finding.words.size) : 0;
-      const byWords =
+      const wordsMatch =
         sharedWords.length >= PATTERN_SHARED_WORDS &&
         shorter > 0 &&
         sharedWords.length / shorter >= PATTERN_SHARED_WORD_SHARE;
-      if (!byFiles && !byWords) continue;
+      const canJoinByWords = first.item.area === item.area && wordsMatch;
+      if (!byFiles && !canJoinByWords) continue;
       cluster.members.push({
         item,
         finding,
         byFiles,
-        byWords,
+        byWords: wordsMatch,
         sharedFiles: byFiles ? sharedFiles : [],
-        sharedWords: byWords ? sharedWords : [],
-        joinedBy: byFiles && byWords ? 'files and words' : byFiles ? 'files' : 'words',
+        sharedWords: wordsMatch ? sharedWords : [],
+        joinedBy: byFiles && canJoinByWords ? 'files and words' : byFiles ? 'files' : 'words',
       });
       placed = true;
       break;
@@ -11524,37 +11539,81 @@ export function computeScorecard(
     const checkKind = findingsAgree && kinds.size === 1 ? [...kinds][0] : '';
     const fileCounts = new Map();
     for (const m of members) for (const f of m.sharedFiles) fileCounts.set(f, (fileCounts.get(f) || 0) + 1);
-    const otherAreaSet = new Set();
-    const areaSources = new Set();
-    for (const m of members) {
-      if (m.item.areaSource) areaSources.add(m.item.areaSource);
-      for (const lbl of m.item.otherAreaLabels || []) {
-        if (lbl && lbl !== first.area) otherAreaSet.add(lbl);
+    const allSharedFiles = [...fileCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([f]) => f);
+    const areas = [...new Set(members.map((m) => m.item.area))].sort(compareLexicographically);
+    let groupArea = first.area;
+    let areaSource = first.areaSource || '';
+    let otherAreaLabels = [];
+    if (areas.length <= 1) {
+      const otherAreaSet = new Set();
+      const areaSources = new Set();
+      for (const m of members) {
+        if (m.item.areaSource) areaSources.add(m.item.areaSource);
+        for (const lbl of m.item.otherAreaLabels || []) {
+          if (lbl && lbl !== first.area) otherAreaSet.add(lbl);
+        }
+      }
+      otherAreaLabels = [...otherAreaSet].sort(compareLexicographically);
+      if (!isExplicitAreaLabel(first.area)) {
+        areaSource = first.area.startsWith('inferred:') ? 'inferred' : 'repo_wide';
+      } else if (areaSources.has('tie_lexicographic')) {
+        areaSource = 'tie_lexicographic';
+      } else if (areaSources.has('changed_files')) {
+        areaSource = 'changed_files';
+      } else {
+        areaSource = 'issue_label';
+      }
+    } else {
+      const explicitPool = [
+        ...new Set(
+          members.flatMap((m) =>
+            Array.isArray(m.item.areas) && m.item.areas.length > 0
+              ? m.item.areas
+              : isExplicitAreaLabel(m.item.area)
+              ? [m.item.area]
+              : []
+          )
+        ),
+      ].sort(compareLexicographically);
+      if (explicitPool.length >= 2) {
+        const picked = chooseAreaFromLabels(explicitPool, allSharedFiles);
+        if (picked.areaSource === 'changed_files') {
+          groupArea = picked.area;
+          areaSource = 'shared_files';
+          otherAreaLabels = explicitPool.filter((l) => l !== groupArea);
+        } else {
+          groupArea = 'area:global';
+          areaSource = 'cross_area_global';
+          otherAreaLabels = explicitPool;
+        }
+      } else if (explicitPool.length === 1 && countAreaLabelFileMatches(explicitPool[0], allSharedFiles) > 0) {
+        groupArea = explicitPool[0];
+        areaSource = 'shared_files';
+        otherAreaLabels = [];
+      } else {
+        groupArea = 'area:global';
+        areaSource = 'cross_area_global';
+        otherAreaLabels = explicitPool;
       }
     }
-    const otherAreaLabels = [...otherAreaSet].sort(compareLexicographically);
-    let areaSource = first.areaSource || '';
-    if (!isExplicitAreaLabel(first.area)) {
-      areaSource = first.area.startsWith('inferred:') ? 'inferred' : 'repo_wide';
-    } else if (areaSources.has('tie_lexicographic')) {
-      areaSource = 'tie_lexicographic';
-    } else if (areaSources.has('changed_files')) {
-      areaSource = 'changed_files';
-    } else {
-      areaSource = 'issue_label';
-    }
     const areaProvenance = describeAreaProvenance({
-      area: first.area,
+      area: groupArea,
       areaSource,
       otherAreaLabels,
+      areas,
     });
+    const formedBySharedFiles = members.some((m) => m.byFiles);
     return {
-      key: `${first.area}::${first.origin}::pr:${prs[0]}`,
-      area: first.area,
-      areaInferred: !isExplicitAreaLabel(first.area),
+      key: `${groupArea}::${first.origin}::pr:${prs[0]}`,
+      area: groupArea,
+      areas,
+      areaInferred: !isExplicitAreaLabel(groupArea),
       areaSource,
       otherAreaLabels,
       areaProvenance,
+      formedBySharedFiles,
       origin: first.origin,
       originLabel: ORIGIN_LABELS[first.origin],
       count: prs.length,
@@ -11569,10 +11628,7 @@ export function computeScorecard(
         source: m.finding?.source || '',
         joinedBy: m.joinedBy,
       })),
-      sharedFiles: [...fileCounts.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .slice(0, 3)
-        .map(([f]) => f),
+      sharedFiles: allSharedFiles.slice(0, 3),
       sharedWords: [...new Set(members.flatMap((m) => m.sharedWords))].sort().slice(0, 6),
       evidence: members
         .filter((m) => m.finding)
@@ -11584,7 +11640,7 @@ export function computeScorecard(
       lintable: Boolean(checkKind),
       suggestedRule:
         findingsAgree && latest
-          ? `In ${first.area}: ${latest.finding.text.replace(/[.\s]+$/, '')} (seen in ${refs}).`
+          ? `In ${groupArea}: ${latest.finding.text.replace(/[.\s]+$/, '')} (seen in ${refs}).`
           : '',
     };
   };
@@ -18927,6 +18983,18 @@ async function executeOperatorActionInner(
     const key = String(body?.key || '').trim();
     const title = oneLine(String(body?.title || 'Scorecard item'), 200);
     const why = oneLine(String(body?.why || ''), 500);
+    const bodyAreas = (Array.isArray(body?.areas) ? body.areas : [])
+      .map((a) => oneLine(String(a || ''), 80))
+      .filter(Boolean)
+      .slice(0, 12);
+    const sharedFiles = (Array.isArray(body?.sharedFiles) ? body.sharedFiles : [])
+      .map((f) => oneLine(String(f || ''), 160))
+      .filter(Boolean)
+      .slice(0, 8);
+    const formedBySharedFiles =
+      body?.formedBySharedFiles !== undefined
+        ? Boolean(body.formedBySharedFiles) && sharedFiles.length > 0
+        : sharedFiles.length > 0;
     const areaProv = oneLine(
       String(
         body?.areaProvenance ||
@@ -18935,6 +19003,7 @@ async function executeOperatorActionInner(
                 area: String(body?.area || ''),
                 areaSource: String(body?.areaSource || ''),
                 otherAreaLabels: Array.isArray(body?.otherAreaLabels) ? body.otherAreaLabels : [],
+                areas: bodyAreas,
               })
             : '')
       ),
@@ -18944,6 +19013,8 @@ async function executeOperatorActionInner(
       areaProv && !title.includes(areaProv) && !why.includes(areaProv)
         ? ` Area source: ${areaProv}.`
         : '';
+    const sharedFilesTxt =
+      formedBySharedFiles && sharedFiles.length ? ` Shared files: ${sharedFiles.join(', ')}.` : '';
     const findingParts = (Array.isArray(body?.findings) ? body.findings : [])
       .map((f) => {
         const prNum = Number(f?.pr || 0);
@@ -18970,10 +19041,13 @@ async function executeOperatorActionInner(
     });
     if (!req.ok) return req;
     lastRequest = req;
+    const replyInstruction = formedBySharedFiles
+      ? 'and look for a script check first: reply with (a) one fast script or lint check that would have caught it (a check needs no area tag), then only if a script cannot check it (b) one short [area:<slug>] written rule, or (c) no common cause, leave it.'
+      : 'and reply with exactly one of: (a) one fast script or lint check that would have caught it, (b) one short [area:<slug>] rule, or (c) no common cause, leave it.';
     await deliverCoordinatorMessage(
-      `[Operator UI · Scorecard · Needs Analysis] ${title}.${provTxt}${why ? ` ${why}` : ''}${findingsTxt}${
+      `[Operator UI · Scorecard · Needs Analysis] ${title}.${provTxt}${sharedFilesTxt}${why ? ` ${why}` : ''}${findingsTxt}${
         refs.length ? ` Read ${refs.join(', ')}` : ' Read the related tickets and PRs'
-      } (review comments, bounce reasons, and the fix commits) and reply with exactly one of: (a) one fast script or lint check that would have caught it, (b) one short [area:<slug>] rule, or (c) no common cause, leave it. Do not change any files yet; wait for the operator to pick. ${reportOutcomeHint(
+      } (review comments, bounce reasons, and the fix commits) ${replyInstruction} Do not change any files yet; wait for the operator to pick. ${reportOutcomeHint(
         req.id
       )}`
     );

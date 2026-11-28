@@ -16493,9 +16493,19 @@ def cmd_audit_project_data(args: argparse.Namespace) -> int:
 
         copies_list = report.get("copies") or []
         if not report.get("ok"):
+            saw_board_running = False
+            saw_review_hint = False
             for err in report.get("errors") or []:
+                msg = _clean_audit_text(err.get("message") or err.get("file"))
+                if "board sidecar" in msg.lower() or "main.mjs" in msg.lower():
+                    saw_board_running = True
+                if "Review & clean up" in msg:
+                    saw_review_hint = True
+                print(msg, file=sys.stderr)
+            if saw_board_running and not saw_review_hint:
                 print(
-                    _clean_audit_text(err.get("message") or err.get("file")),
+                    'Use "Review & clean up…" on the board notice, '
+                    "or close the board and run again.",
                     file=sys.stderr,
                 )
             if report.get("removed"):

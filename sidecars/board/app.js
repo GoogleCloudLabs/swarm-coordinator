@@ -1324,7 +1324,7 @@ function renderDataWarnings(data) {
     (w) => w.level === 'info' && !ui.closedNoticeIds.has(String(w.id || ''))
   );
   const auditLine =
-    !data?.demo && data?.projectDataAudit?.hasFindings && data?.projectDataAudit?.line
+    !ui.demoMode && !data?.demo && data?.projectDataAudit?.hasFindings && data?.projectDataAudit?.line
       ? String(data.projectDataAudit.line)
       : '';
   if (notices.length === 0 && !auditLine) {
@@ -1343,9 +1343,10 @@ function renderDataWarnings(data) {
   ui.noticesShown = shown;
   const auditHtml = auditLine
     ? `
-    <div class="data-notice">
+    <div class="data-notice" data-audit-notice="1">
       <span class="pill">Notice</span>
       <span class="data-notice-text">${esc(auditLine)}</span>
+      <button type="button" class="btn btn-secondary btn-xs data-notice-action" data-open-audit-cleanup="1">Review &amp; clean up…</button>
     </div>`
     : '';
   noticeBox.innerHTML =
@@ -1375,6 +1376,9 @@ function renderDataWarnings(data) {
   noticeBox.querySelectorAll('[data-close-notice]').forEach((btn) => {
     btn.addEventListener('click', () => closeDataNotice(btn.getAttribute('data-close-notice')));
   });
+  noticeBox.querySelectorAll('[data-open-audit-cleanup]').forEach((btn) => {
+    btn.addEventListener('click', () => openAuditCleanupModal());
+  });
 }
 
 // Closes one notice. The board remembers it until it restarts; nothing is saved.
@@ -1395,6 +1399,443 @@ async function closeDataNotice(id) {
     showToast(`The notice could not be closed: ${err?.message || err}`, true);
   }
 }
+
+// Audit Cleanup Modal
+const auditModalState = {
+  open: false,
+  loading: false,
+  submitting: false,
+  report: null,
+  selectedMarks: new Set(),
+  selectedLanes: new Set(),
+  error: '',
+  errorStale: false,
+  result: null,
+};
+
+function auditContextParams() {
+  return {
+    workspaceUri: ui.workspaceUri || '',
+    workspaceUris: Array.isArray(ui.workspaceUris) ? ui.workspaceUris : [],
+    conversationId: window.sidecar?.conversationId || '',
+    swarmId: ui.selectedSwarmId || '',
+  };
+}
+
+function groupOptionalWorkLanes(report) {
+  const lanes = new Map();
+  for (const row of Array.isArray(report?.historyRows) ? report.historyRows : []) {
+    if (row?.reasonCode !== 'unknown_work_lane') continue;
+    const slug = String(row.workstreamSlug || '').trim();
+    if (!slug) continue;
+    const cur = lanes.get(slug) || { slug, rows: [] };
+    cur.rows.push(row);
+    lanes.set(slug, cur);
+  }
+  return [...lanes.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+function computeSelectedAuditRemovalCount(report, selectedMarks, selectedLanes) {
+  if (!report) return 0;
+  const autoRows = (Array.isArray(report.historyRows) ? report.historyRows : []).filter(
+    (r) => r?.reasonCode === 'another_project' || r?.reasonCode === 'no_evidence'
+  );
+  const banners = Array.isArray(report.dismissedBanners) ? report.dismissedBanners : [];
+  const laneRows = (Array.isArray(report.historyRows) ? report.historyRows : []).filter(
+    (r) => r?.reasonCode === 'unknown_work_lane' && selectedLanes.has(String(r.workstreamSlug || ''))
+  );
+  const marks = (Array.isArray(report.scorecardMarks) ? report.scorecardMarks : []).filter((m) =>
+    selectedMarks.has(`${m.field}:${m.key}`)
+  );
+  return autoRows.length + banners.length + laneRows.length + marks.length;
+}
+
+function closeAuditCleanupModal() {
+  auditModalState.open = false;
+  auditModalState.loading = false;
+  auditModalState.submitting = false;
+  document.getElementById('audit-cleanup-modal-backdrop')?.classList.add('hidden');
+  document.getElementById('audit-cleanup-modal')?.classList.add('hidden');
+}
+
+async function openAuditCleanupModal() {
+  if (ui.demoMode) return;
+  auditModalState.open = true;
+  auditModalState.loading = true;
+  auditModalState.submitting = false;
+  auditModalState.report = null;
+  auditModalState.selectedMarks = new Set();
+  auditModalState.selectedLanes = new Set();
+  auditModalState.error = '';
+  auditModalState.errorStale = false;
+  auditModalState.result = null;
+  document.getElementById('audit-cleanup-modal-backdrop')?.classList.remove('hidden');
+  document.getElementById('audit-cleanup-modal')?.classList.remove('hidden');
+  renderAuditCleanupModal();
+  await loadAuditCleanupReport();
+}
+
+async function loadAuditCleanupReport() {
+  auditModalState.loading = true;
+  auditModalState.error = '';
+  auditModalState.errorStale = false;
+  auditModalState.result = null;
+  auditModalState.selectedMarks = new Set();
+  auditModalState.selectedLanes = new Set();
+  renderAuditCleanupModal();
+  try {
+    const ctx = auditContextParams();
+    const qs = new URLSearchParams();
+    if (ctx.swarmId) qs.set('swarmId', ctx.swarmId);
+    if (ctx.conversationId) qs.set('conversationId', ctx.conversationId);
+    if (ctx.workspaceUri) qs.set('workspaceUri', ctx.workspaceUri);
+    if (ctx.workspaceUris.length > 1) qs.set('workspaceUris', JSON.stringify(ctx.workspaceUris));
+    const res = await apiFetch(`/api/audit-project-data?${qs.toString()}`);
+    const out = await res.json();
+    if (!res.ok || out?.ok === false) {
+      auditModalState.report = null;
+      auditModalState.error =
+        out?.error || out?.errors?.[0]?.message || `Could not audit project data (${res.status}).`;
+    } else {
+      auditModalState.report = out;
+    }
+  } catch (err) {
+    auditModalState.report = null;
+    auditModalState.error = `Could not audit project data: ${err?.message || err}`;
+  } finally {
+    auditModalState.loading = false;
+    renderAuditCleanupModal();
+  }
+}
+
+async function submitAuditCleanupRemoval() {
+  const rep = auditModalState.report;
+  if (!rep || auditModalState.submitting || rep.liveSwarmActive) return;
+  const count = computeSelectedAuditRemovalCount(
+    rep,
+    auditModalState.selectedMarks,
+    auditModalState.selectedLanes
+  );
+  if (count === 0) return;
+
+  auditModalState.submitting = true;
+  auditModalState.error = '';
+  auditModalState.errorStale = false;
+  renderAuditCleanupModal();
+  try {
+    const ctx = auditContextParams();
+    const res = await apiFetch('/api/audit-project-data/remove', {
+      method: 'POST',
+      body: JSON.stringify({
+        reportFingerprint: rep.reportFingerprint,
+        removeMarks: [...auditModalState.selectedMarks],
+        removeLanes: [...auditModalState.selectedLanes],
+        workspaceUri: ctx.workspaceUri,
+        workspaceUris: ctx.workspaceUris,
+        conversationId: ctx.conversationId,
+        swarmId: ctx.swarmId,
+      }),
+    });
+    const out = await res.json();
+    if (!res.ok || out?.ok === false) {
+      const errMsg =
+        out?.error || out?.errors?.[0]?.message || `Removal refused (${res.status}).`;
+      auditModalState.error = errMsg;
+      auditModalState.errorStale = res.status === 409 && /changed|fingerprint/i.test(errMsg);
+      if (out?.liveSwarmActive && auditModalState.report) {
+        auditModalState.report = { ...auditModalState.report, liveSwarmActive: true, liveSwarmError: errMsg };
+      }
+      renderAuditCleanupModal();
+      return;
+    }
+    auditModalState.result = out;
+    renderAuditCleanupModal();
+    await pollAll();
+  } catch (err) {
+    auditModalState.error = `Removal failed: ${err?.message || err}`;
+    renderAuditCleanupModal();
+  } finally {
+    auditModalState.submitting = false;
+    if (!auditModalState.result) renderAuditCleanupModal();
+  }
+}
+
+function renderAuditCleanupModal() {
+  const modal = document.getElementById('audit-cleanup-modal');
+  if (!modal || !auditModalState.open) return;
+
+  const rep = auditModalState.report;
+  const repoLabel = rep?.repo?.repoSlug
+    ? `${rep.repo.repoSlug}${rep.repo.repoRoot ? ` (${rep.repo.repoRoot})` : ''}`
+    : rep?.repo?.repoRoot || '';
+
+  const headerHtml = `
+    <div class="audit-modal-header">
+      <div>
+        <h2 id="audit-cleanup-modal-title">Review &amp; clean up project data</h2>
+        ${repoLabel ? `<div class="audit-modal-sub mono">${esc(repoLabel)}</div>` : ''}
+      </div>
+      <button type="button" class="btn btn-secondary btn-xs" data-audit-close="1" aria-label="Close">×</button>
+    </div>`;
+
+  if (auditModalState.loading) {
+    modal.innerHTML = `
+      ${headerHtml}
+      <div class="audit-modal-body"><div>Reading saved project data and evidence…</div></div>
+      <div class="audit-modal-footer">
+        <button type="button" class="btn btn-secondary" data-audit-close="1">Cancel</button>
+      </div>`;
+    modal.querySelectorAll('[data-audit-close]').forEach((btn) => {
+      btn.addEventListener('click', () => closeAuditCleanupModal());
+    });
+    return;
+  }
+
+  if (auditModalState.result) {
+    const out = auditModalState.result;
+    const copies = Array.isArray(out.copies) ? out.copies : [];
+    const rm = out.removedItems || {};
+    const removedTotal =
+      (rm.historyRows?.length || 0) +
+      (rm.workLanes?.length || 0) +
+      (rm.dismissedBanners?.length || 0) +
+      (rm.scorecardMarks?.length || 0);
+    const copiesHtml = copies.length
+      ? `
+      <div class="audit-modal-section">
+        <div class="audit-modal-section-title">Backup copies kept (${copies.length})</div>
+        <ul class="audit-modal-list">
+          ${copies
+            .map(
+              (c) =>
+                `<li class="audit-modal-item mono">${esc(c.copy)}</li>`
+            )
+            .join('')}
+        </ul>
+      </div>`
+      : '';
+    modal.innerHTML = `
+      ${headerHtml}
+      <div class="audit-modal-body">
+        <div class="audit-modal-success" data-audit-result="1">
+          <strong>${esc(
+            out.removed
+              ? `Removed ${removedTotal} ${removedTotal === 1 ? 'item' : 'items'} after writing verified backups.`
+              : 'Nothing was removed; no files changed.'
+          )}</strong>
+          <div>Backup copies stay beside each file until you delete them by hand.</div>
+        </div>
+        ${copiesHtml}
+      </div>
+      <div class="audit-modal-footer">
+        <button type="button" class="btn btn-primary" data-audit-close="1">Done</button>
+      </div>`;
+    modal.querySelectorAll('[data-audit-close]').forEach((btn) => {
+      btn.addEventListener('click', () => closeAuditCleanupModal());
+    });
+    return;
+  }
+
+  const autoRows = (Array.isArray(rep?.historyRows) ? rep.historyRows : []).filter(
+    (r) => r?.reasonCode === 'another_project' || r?.reasonCode === 'no_evidence'
+  );
+  const workLanes = groupOptionalWorkLanes(rep);
+  const banners = Array.isArray(rep?.dismissedBanners) ? rep.dismissedBanners : [];
+  const marks = Array.isArray(rep?.scorecardMarks) ? rep.scorecardMarks : [];
+  const handRows = Array.isArray(rep?.nameDiffersWithEvidence) ? rep.nameDiffersWithEvidence : [];
+  const count = computeSelectedAuditRemovalCount(
+    rep,
+    auditModalState.selectedMarks,
+    auditModalState.selectedLanes
+  );
+
+  const liveBannerHtml = rep?.liveSwarmActive
+    ? `<div class="audit-modal-banner" data-audit-live-warning="1">${esc(
+        rep.liveSwarmError || 'A live swarm is running on this project; try again after the swarm has ended.'
+      )}</div>`
+    : '';
+  const errorHtml = auditModalState.error
+    ? `<div class="audit-modal-error" data-audit-error="1">
+        <span>${esc(auditModalState.error)}</span>
+        ${
+          auditModalState.errorStale
+            ? '<button type="button" class="btn btn-secondary btn-xs" data-audit-refresh="1">Refresh audit</button>'
+            : ''
+        }
+      </div>`
+    : '';
+
+  const formatRowText = (r) => {
+    const label = r.isWorkLane ? `lane ${r.workstreamSlug || 'unknown'} (${r.key})` : r.key;
+    const title = r.title ? ` [${r.title}]` : '';
+    return `${label}${title} — ${r.reason || ''}`;
+  };
+
+  const autoRowsHtml = rep
+    ? `<div class="audit-modal-section" data-audit-group="historyRows">
+        <div class="audit-modal-section-title">
+          <span>History rows with no evidence (${autoRows.length})</span>
+          <span class="pill">Included</span>
+        </div>
+        ${
+          autoRows.length === 0
+            ? '<div class="audit-modal-sub">None</div>'
+            : `<ul class="audit-modal-list">${autoRows
+                .map((r) => `<li class="audit-modal-item">${esc(formatRowText(r))}</li>`)
+                .join('')}</ul>`
+        }
+      </div>`
+    : '';
+
+  const lanesHtml =
+    rep && workLanes.length > 0
+      ? `<div class="audit-modal-section" data-audit-group="workLanes">
+          <div class="audit-modal-section-title">
+            <span>Named work lanes not in swarm records (${workLanes.length})</span>
+            <span class="pill">Optional</span>
+          </div>
+          <ul class="audit-modal-list">
+            ${workLanes
+              .map((lane) => {
+                const checked = auditModalState.selectedLanes.has(lane.slug);
+                const detail = lane.rows.map((r) => r.title || r.key).join(', ');
+                return `<li class="audit-modal-item">
+                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-audit-lane="${esc(lane.slug)}" ${checked ? 'checked' : ''} />
+                    <span><strong class="mono">${esc(lane.slug)}</strong> (${lane.rows.length} ${
+                  lane.rows.length === 1 ? 'row' : 'rows'
+                }${detail ? `: ${esc(detail)}` : ''})</span>
+                  </label>
+                </li>`;
+              })
+              .join('')}
+          </ul>
+        </div>`
+      : '';
+
+  const bannersHtml = rep
+    ? `<div class="audit-modal-section" data-audit-group="dismissedBanners">
+        <div class="audit-modal-section-title">
+          <span>Dismissed banners for other or unknown swarms (${banners.length})</span>
+          <span class="pill">Included</span>
+        </div>
+        ${
+          banners.length === 0
+            ? '<div class="audit-modal-sub">None</div>'
+            : `<ul class="audit-modal-list">${banners
+                .map(
+                  (b) =>
+                    `<li class="audit-modal-item"><span class="mono">${esc(b.key)}</span> — ${esc(
+                      b.reason || ''
+                    )}</li>`
+                )
+                .join('')}</ul>`
+        }
+      </div>`
+    : '';
+
+  const marksHtml =
+    rep && marks.length > 0
+      ? `<div class="audit-modal-section" data-audit-group="scorecardMarks">
+          <div class="audit-modal-section-title">
+            <span>Scorecard marks matching old shared file (${marks.length})</span>
+            <span class="pill">Optional</span>
+          </div>
+          <ul class="audit-modal-list">
+            ${marks
+              .map((m) => {
+                const id = `${m.field}:${m.key}`;
+                const checked = auditModalState.selectedMarks.has(id);
+                return `<li class="audit-modal-item">
+                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+                    <input type="checkbox" data-audit-mark="${esc(id)}" ${checked ? 'checked' : ''} />
+                    <span class="mono">${esc(m.field)}: ${esc(m.key)}</span>
+                  </label>
+                </li>`;
+              })
+              .join('')}
+          </ul>
+        </div>`
+      : '';
+
+  const handHtml =
+    rep && handRows.length > 0
+      ? `<div class="audit-modal-section" data-audit-group="nameDiffersWithEvidence" data-readonly="1">
+          <div class="audit-modal-section-title">
+            <span>Rows whose project name differs with evidence here (${handRows.length})</span>
+            <span class="pill pill-amber">Check by hand — never removed</span>
+          </div>
+          <ul class="audit-modal-list">
+            ${handRows
+              .map((r) => `<li class="audit-modal-item">${esc(formatRowText(r))}</li>`)
+              .join('')}
+          </ul>
+        </div>`
+      : '';
+
+  const confirmDisabled = !rep || count === 0 || Boolean(rep.liveSwarmActive) || auditModalState.submitting;
+  const confirmLabel = auditModalState.submitting
+    ? 'Removing (writing backups)…'
+    : `Remove ${count} ${count === 1 ? 'item' : 'items'} (backup first)`;
+
+  modal.innerHTML = `
+    ${headerHtml}
+    <div class="audit-modal-body">
+      ${liveBannerHtml}
+      ${errorHtml}
+      ${autoRowsHtml}
+      ${lanesHtml}
+      ${bannersHtml}
+      ${marksHtml}
+      ${handHtml}
+    </div>
+    <div class="audit-modal-footer">
+      <button type="button" class="btn btn-secondary" data-audit-close="1">Cancel</button>
+      <button type="button" class="btn btn-danger" data-audit-confirm="1" ${
+        confirmDisabled ? 'disabled' : ''
+      }>${esc(confirmLabel)}</button>
+    </div>`;
+
+  modal.querySelectorAll('[data-audit-close]').forEach((btn) => {
+    btn.addEventListener('click', () => closeAuditCleanupModal());
+  });
+  modal.querySelectorAll('[data-audit-refresh]').forEach((btn) => {
+    btn.addEventListener('click', () => loadAuditCleanupReport());
+  });
+  modal.querySelectorAll('[data-audit-lane]').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      const slug = chk.getAttribute('data-audit-lane') || '';
+      if (!slug) return;
+      if (e?.target?.checked ?? chk.checked) auditModalState.selectedLanes.add(slug);
+      else auditModalState.selectedLanes.delete(slug);
+      renderAuditCleanupModal();
+    });
+  });
+  modal.querySelectorAll('[data-audit-mark]').forEach((chk) => {
+    chk.addEventListener('change', (e) => {
+      const id = chk.getAttribute('data-audit-mark') || '';
+      if (!id) return;
+      if (e?.target?.checked ?? chk.checked) auditModalState.selectedMarks.add(id);
+      else auditModalState.selectedMarks.delete(id);
+      renderAuditCleanupModal();
+    });
+  });
+  modal.querySelectorAll('[data-audit-confirm]').forEach((btn) => {
+    btn.addEventListener('click', () => submitAuditCleanupRemoval());
+  });
+}
+
+if (typeof document !== 'undefined') {
+  document.getElementById('audit-cleanup-modal-backdrop')?.addEventListener?.('click', () => {
+    closeAuditCleanupModal();
+  });
+  document.addEventListener?.('keydown', (e) => {
+    if (e.key === 'Escape' && auditModalState.open) {
+      closeAuditCleanupModal();
+    }
+  });
+}
+// End Audit Cleanup Modal
 
 function renderArchivedSwarmBanner(data) {
   const banner = document.getElementById('archived-swarm-banner');

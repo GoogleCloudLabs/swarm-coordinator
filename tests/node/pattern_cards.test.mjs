@@ -471,7 +471,7 @@ test('Gate 2 TESTS_CHANGES_NEEDED causes never leak into bounceOrigins or Gate 4
 
 // Runs the real renderScorecard() + click listener in sidecars/board/app.js and forwards
 // any "Ask Coordinator to Analyze" action through real board.executeOperatorAction().
-async function runRealAnalyzeFromCard(sc, { cardIndex = 0, repoSlug = SLUG } = {}) {
+async function runRealAnalyzeFromCard(sc, { list = 'pitfallCandidates', cardIndex = 0, repoSlug = SLUG } = {}) {
   const appJs = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
   const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   const linkMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
@@ -559,7 +559,7 @@ async function runRealAnalyzeFromCard(sc, { cardIndex = 0, repoSlug = SLUG } = {
     render();
     const html = root.innerHTML;
     const btn = listeners.find(
-      (l) => l.attr === 'data-analyze-item' && l.value === `pitfallCandidates:${cardIndex}`
+      (l) => l.attr === 'data-analyze-item' && l.value === `${list}:${cardIndex}`
     );
     if (btn) await btn.cb();
     return { html, sentMsgs, dispatchedPayloads };
@@ -866,4 +866,46 @@ test('rows only in runtime/archive.jsonl carry their finding into the card and N
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Needs Analysis for ciFailures and humanEscapes omits Area source when no server-computed source exists', async () => {
+  const sc = computeScorecard([bounced(281, 781, REFUND)], {
+    repoSlug: SLUG,
+    ciFailures: [
+      { id: 'ci-1', repo_slug: SLUG, pr: 781, issue: 281, area: 'area:global', check_name: 'build', category: 'REPEATABLE_PITFALL', occurrences: 1 },
+    ],
+    humanEscapes: [
+      { repo_slug: SLUG, pr: 782, issue: 282, area: 'area:cli', distilled: false, reviewer_comments: [] },
+    ],
+  });
+  const ciRes = await runRealAnalyzeFromCard(sc, { list: 'ciFailures', cardIndex: 0 });
+  assert.equal(ciRes.sentMsgs.length, 1);
+  assert.doesNotMatch(ciRes.sentMsgs[0], /Area source:|area from issue label/i);
+
+  const escRes = await runRealAnalyzeFromCard(sc, { list: 'humanEscapes', cardIndex: 0 });
+  assert.equal(escRes.sentMsgs.length, 1);
+  assert.doesNotMatch(escRes.sentMsgs[0], /Area source:|area from issue label/i);
+
+  // Even a direct API call with a bare area and no areaSource/areaProvenance must not claim "area from issue label".
+  const direct = await runRealAnalyzeFromCard(
+    {
+      ...sc,
+      pitfallCandidates: [
+        {
+          key: 'area:cli::CODE_BUG::pr:999',
+          area: 'area:cli',
+          origin: 'CODE_BUG',
+          count: 2,
+          prCount: 2,
+          prs: [999, 1000],
+          issues: [299, 300],
+          prFindings: [],
+          rec: { verdict: 'analyze', actionKey: 'analyze_item', why: 'Check PR #999.' },
+        },
+      ],
+    },
+    { list: 'pitfallCandidates', cardIndex: 0 }
+  );
+  assert.equal(direct.sentMsgs.length, 1);
+  assert.doesNotMatch(direct.sentMsgs[0], /Area source:|area from issue label/i);
 });

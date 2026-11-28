@@ -18927,16 +18927,19 @@ async function executeOperatorActionInner(
     const key = String(body?.key || '').trim();
     const title = oneLine(String(body?.title || 'Scorecard item'), 200);
     const why = oneLine(String(body?.why || ''), 500);
-    const rawProv = oneLine(String(body?.areaProvenance || ''), 200);
-    const areaProv =
-      rawProv ||
-      (body?.areaSource || body?.area
-        ? describeAreaProvenance({
-            area: String(body?.area || ''),
-            areaSource: String(body?.areaSource || ''),
-            otherAreaLabels: Array.isArray(body?.otherAreaLabels) ? body.otherAreaLabels : [],
-          })
-        : '');
+    const areaProv = oneLine(
+      String(
+        body?.areaProvenance ||
+          (body?.areaSource
+            ? describeAreaProvenance({
+                area: String(body?.area || ''),
+                areaSource: String(body?.areaSource || ''),
+                otherAreaLabels: Array.isArray(body?.otherAreaLabels) ? body.otherAreaLabels : [],
+              })
+            : '')
+      ),
+      200
+    );
     const provTxt =
       areaProv && !title.includes(areaProv) && !why.includes(areaProv)
         ? ` Area source: ${areaProv}.`

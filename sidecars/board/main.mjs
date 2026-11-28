@@ -2498,24 +2498,215 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
 
 const transcriptCache = new Map();
 const killedTranscriptCache = new Map();
+const transcriptTokenCache = new Map();
+const TRANSCRIPT_TOKEN_CHUNK_BYTES = 256 * 1024;
+
+function accumulateStepTokenFields(step, target) {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return;
+  let saw = false;
+  for (const field of ['input_tokens', 'output_tokens', 'cache_read_tokens']) {
+    const val = step[field];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      target[field] += val;
+      saw = true;
+    }
+  }
+  if (saw) target.hasTokenFields = true;
+}
+
+function readPrefixFingerprint(fd, byteLen) {
+  const len = Math.min(256, Math.max(0, Number(byteLen) || 0));
+  if (len <= 0) return '';
+  const buf = Buffer.allocUnsafe(len);
+  const n = readSync(fd, buf, 0, len, 0);
+  return createHash('sha256').update(buf.subarray(0, n)).digest('hex');
+}
+
+export function readTranscriptTokenUsage(p) {
+  if (!p) return null;
+  let st;
+  try {
+    st = statSync(p);
+  } catch {
+    transcriptTokenCache.delete(p);
+    return null;
+  }
+  const size = Number(st.size || 0);
+  const mtimeMs = Number(st.mtimeMs || 0);
+  const ino = typeof st.ino === 'number' && Number.isFinite(st.ino) ? st.ino : 0;
+  const dev = typeof st.dev === 'number' && Number.isFinite(st.dev) ? st.dev : 0;
+  if (size <= 0) {
+    transcriptTokenCache.delete(p);
+    return null;
+  }
+
+  let entry = transcriptTokenCache.get(p);
+  const inodeChanged = Boolean(entry && ino > 0 && (entry.ino !== ino || entry.dev !== dev));
+  const shrunk = Boolean(entry && size < entry.offset);
+  if (entry && !inodeChanged && !shrunk && entry.offset === size && entry.mtimeMs === mtimeMs) {
+    return entry.lastResult;
+  }
+
+  let fd;
+  try {
+    fd = openSync(p, 'r');
+    let contentReplaced = false;
+    if (entry && !inodeChanged && !shrunk && entry.offset > 0 && entry.prefixLen > 0) {
+      const currentHash = readPrefixFingerprint(fd, entry.prefixLen);
+      if (currentHash !== entry.prefixHash) {
+        contentReplaced = true;
+      }
+    }
+    if (!entry || inodeChanged || shrunk || contentReplaced) {
+      entry = {
+        ino,
+        dev,
+        prefixLen: 0,
+        prefixHash: '',
+        offset: 0,
+        mtimeMs: 0,
+        size: 0,
+        hasTokenFields: false,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        lastResult: null,
+      };
+    }
+
+    if (size > entry.offset) {
+      const buf = Buffer.allocUnsafe(TRANSCRIPT_TOKEN_CHUNK_BYTES);
+      let pos = entry.offset;
+      let carry = [];
+      let carryBytes = 0;
+      let tooLong = false;
+      let committedOffset = entry.offset;
+
+      const parseLineBuf = (lineBuf, target) => {
+        if (!lineBuf || lineBuf.length === 0) return;
+        const text = lineBuf.toString('utf-8').trim();
+        if (!text) return;
+        try {
+          accumulateStepTokenFields(JSON.parse(text), target);
+        } catch {
+          // Ignore malformed JSON line
+        }
+      };
+
+      while (pos < size) {
+        const toRead = Math.min(buf.length, size - pos);
+        const n = readSync(fd, buf, 0, toRead, pos);
+        if (n <= 0) break;
+        let lineStart = 0;
+        for (;;) {
+          const nl = buf.indexOf(10, lineStart);
+          if (nl < 0 || nl >= n) break;
+          const piece = buf.subarray(lineStart, nl);
+          let lineBuf = piece;
+          if (carry.length > 0) {
+            carry.push(piece);
+            lineBuf = tooLong ? null : Buffer.concat(carry);
+          }
+          const bad = tooLong || (lineBuf !== null && lineBuf.length > MAX_JSON_LINE_BYTES);
+          carry = [];
+          carryBytes = 0;
+          tooLong = false;
+          if (!bad) parseLineBuf(lineBuf, entry);
+          committedOffset = pos + nl + 1;
+          lineStart = nl + 1;
+        }
+        if (lineStart < n) {
+          carryBytes += n - lineStart;
+          if (carryBytes > MAX_JSON_LINE_BYTES) {
+            tooLong = true;
+            carry = [];
+          } else {
+            carry.push(Buffer.from(buf.subarray(lineStart, n)));
+          }
+        }
+        pos += n;
+      }
+
+      entry.offset = committedOffset;
+      if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
+        const nextPrefixLen = Math.min(256, entry.offset);
+        entry.prefixHash = readPrefixFingerprint(fd, nextPrefixLen);
+        entry.prefixLen = nextPrefixLen;
+      }
+
+      // Evaluate any trailing bytes after the last newline without advancing committed offset,
+      // so a partial line mid-write is retried cleanly and a final line without '\n' is never lost.
+      const tailTotals = {
+        hasTokenFields: false,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+      };
+      if (carry.length > 0 && !tooLong) {
+        parseLineBuf(Buffer.concat(carry), tailTotals);
+      }
+
+      const hasTokenFields = entry.hasTokenFields || tailTotals.hasTokenFields;
+      if (!hasTokenFields) {
+        entry.lastResult = null;
+      } else {
+        const input_tokens = entry.input_tokens + tailTotals.input_tokens;
+        const output_tokens = entry.output_tokens + tailTotals.output_tokens;
+        const cache_read_tokens = entry.cache_read_tokens + tailTotals.cache_read_tokens;
+        entry.lastResult = {
+          input_tokens,
+          output_tokens,
+          cache_read_tokens,
+          uncached_tokens: input_tokens + output_tokens,
+        };
+      }
+    }
+
+    entry.mtimeMs = mtimeMs;
+    entry.size = size;
+    transcriptTokenCache.set(p, entry);
+    return entry.lastResult;
+  } catch {
+    return entry?.lastResult ?? null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 function summarizeTranscript(appData, conv, opts = {}) {
   if (!appData || !conv || !ID_RE.test(conv)) return null;
   const isKilled = Boolean(opts?.killed);
   const killedKey = `${appData}::${conv}`;
-  if (isKilled && killedTranscriptCache.has(killedKey)) {
-    return killedTranscriptCache.get(killedKey);
-  }
   const p = join(appData, 'brain', conv, '.system_generated', 'logs', 'transcript.jsonl');
+  if (isKilled && killedTranscriptCache.has(killedKey)) {
+    const cachedKilled = killedTranscriptCache.get(killedKey);
+    if (!cachedKilled) return null;
+    const tokenUsage = readTranscriptTokenUsage(p);
+    if (tokenUsage && cachedKilled.tokenUsage !== tokenUsage) {
+      const updated = { ...cachedKilled, tokenUsage };
+      killedTranscriptCache.set(killedKey, updated);
+      return updated;
+    }
+    return cachedKilled;
+  }
   const s = statOf(p);
   if (s.size < 0) {
     if (isKilled) killedTranscriptCache.set(killedKey, null);
     return null;
   }
+  const tokenUsage = readTranscriptTokenUsage(p);
   const key = `${s.mtime}:${s.size}`;
   const hit = transcriptCache.get(p);
   if (hit && hit.key === key) {
-    if (isKilled) killedTranscriptCache.set(killedKey, hit.data);
-    return hit.data;
+    const data = tokenUsage ? { ...hit.data, tokenUsage } : hit.data;
+    if (isKilled) killedTranscriptCache.set(killedKey, data);
+    return data;
   }
 
   const { text } = readTailText(p);
@@ -2529,8 +2720,9 @@ function summarizeTranscript(appData, conv, opts = {}) {
     }
   }
 
-  const data = summarizeTranscriptSteps(steps, s.mtime);
-  transcriptCache.set(p, { key, data });
+  const baseData = summarizeTranscriptSteps(steps, s.mtime);
+  transcriptCache.set(p, { key, data: baseData });
+  const data = tokenUsage ? { ...baseData, tokenUsage } : baseData;
   if (isKilled) killedTranscriptCache.set(killedKey, data);
   return data;
 }
@@ -7657,6 +7849,7 @@ export function inferTicketFromSignals({
       quotaError: Boolean(w.quotaError),
       errorReason: w.errorReason || '',
       tail: w.tail || [],
+      ...(w.tokenUsage ? { tokenUsage: w.tokenUsage } : {}),
     })),
     worktree,
     events: events.slice(-18),
@@ -8116,6 +8309,97 @@ const LEDGER_VOLATILE_FLUSH_MS = 60_000;
 // A store built with `repoRoot` keeps its file in that project's runtime folder and reads
 // the project's rows once from the places older versions used. A store built with
 // `ledgerPath` uses exactly that file. `readOnly` never changes anything on disk.
+function normalizeWorkerRole(rawRoleOrKind) {
+  const s = String(rawRoleOrKind || '').trim().toLowerCase();
+  if (s === 'dev' || s === 'developer' || s.startsWith('dev-')) return 'developer';
+  if (s === 'test-rev' || s === 'test_reviewer' || s === 'testreviewer' || s.startsWith('test-rev-')) {
+    return 'test_reviewer';
+  }
+  if (
+    s === 'adv-rev' ||
+    s === 'adv-rerev' ||
+    s === 'code_reviewer' ||
+    s === 'codereviewer' ||
+    s.startsWith('adv-rev-') ||
+    s.startsWith('adv-rerev-')
+  ) {
+    return 'code_reviewer';
+  }
+  return '';
+}
+
+function normalizeTokenCounts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const pick = (snake, camel) => {
+    const v = raw[snake] !== undefined ? raw[snake] : raw[camel];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+  };
+  const inTok = pick('input_tokens', 'inputTokens');
+  const outTok = pick('output_tokens', 'outputTokens');
+  const cacheTok = pick('cache_read_tokens', 'cacheReadTokens');
+  if (inTok === null && outTok === null && cacheTok === null) return null;
+  return {
+    input_tokens: inTok ?? 0,
+    output_tokens: outTok ?? 0,
+    cache_read_tokens: cacheTok ?? 0,
+  };
+}
+
+function mergeWorkerTokenEntry(prevEntry, nextEntry) {
+  const nextCounts = normalizeTokenCounts(nextEntry);
+  if (!nextCounts) return prevEntry || null;
+  const prevCounts = normalizeTokenCounts(prevEntry);
+  return {
+    ...(nextEntry.role ? { role: nextEntry.role } : prevEntry?.role ? { role: prevEntry.role } : {}),
+    name: String(nextEntry.name || prevEntry?.name || ''),
+    conversationId: String(nextEntry.conversationId || prevEntry?.conversationId || ''),
+    input_tokens: Math.max(prevCounts?.input_tokens || 0, nextCounts.input_tokens),
+    output_tokens: Math.max(prevCounts?.output_tokens || 0, nextCounts.output_tokens),
+    cache_read_tokens: Math.max(prevCounts?.cache_read_tokens || 0, nextCounts.cache_read_tokens),
+  };
+}
+
+function mergeDaemonTokensBucket(targetMap, incomingMap) {
+  if (!incomingMap || typeof incomingMap !== 'object' || Array.isArray(incomingMap)) return false;
+  let changed = false;
+  for (const [convKey, rawEntry] of Object.entries(incomingMap)) {
+    if (!convKey || !rawEntry || typeof rawEntry !== 'object') continue;
+    const prev = targetMap[convKey] || null;
+    const merged = mergeWorkerTokenEntry(prev, {
+      name: String(rawEntry.name || convKey),
+      conversationId: String(rawEntry.conversationId || convKey),
+      ...rawEntry,
+    });
+    if (!merged) continue;
+    if (
+      !prev ||
+      merged.input_tokens !== prev.input_tokens ||
+      merged.output_tokens !== prev.output_tokens ||
+      merged.cache_read_tokens !== prev.cache_read_tokens
+    ) {
+      targetMap[convKey] = merged;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function mergeDaemonTokensForSlug(storeMap, slug, incoming) {
+  if (!slug || !incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return false;
+  if (!storeMap[slug]) storeMap[slug] = { coordinator: {}, prMgr: {} };
+  const bucket = storeMap[slug];
+  let changed = false;
+  if (mergeDaemonTokensBucket(bucket.coordinator, incoming.coordinator)) changed = true;
+  if (mergeDaemonTokensBucket(bucket.prMgr, incoming.prMgr)) changed = true;
+  if (
+    Object.keys(bucket.coordinator).length === 0 &&
+    Object.keys(bucket.prMgr).length === 0
+  ) {
+    delete storeMap[slug];
+  }
+  return changed;
+}
+
 export class LedgerStore {
   constructor({
     ledgerPath = '',
@@ -8137,6 +8421,7 @@ export class LedgerStore {
       ? []
       : null;
     this._importedSlugs = new Set();
+    this._daemonTokensBySlug = {};
     this._ownSlug = '';
     this._notes = new Map();
     this._legacyTried = new Set();
@@ -8239,6 +8524,13 @@ export class LedgerStore {
     }
     if (header && Array.isArray(header.legacyImportedSlugs)) {
       for (const slug of header.legacyImportedSlugs) this._importedSlugs.add(String(slug));
+    }
+    if (header && header.daemonTokensBySlug && typeof header.daemonTokensBySlug === 'object') {
+      for (const [slug, daemonData] of Object.entries(header.daemonTokensBySlug)) {
+        if (!this._isForeign(slug)) {
+          mergeDaemonTokensForSlug(this._daemonTokensBySlug, slug, daemonData);
+        }
+      }
     }
     this._diskStamp = `${st.mtime}:${st.size}`;
 
@@ -8458,6 +8750,14 @@ export class LedgerStore {
       this.byKey.set(key, row);
       taken += 1;
     }
+    if (other?._daemonTokensBySlug && typeof other._daemonTokensBySlug === 'object') {
+      for (const [slug, daemonData] of Object.entries(other._daemonTokensBySlug)) {
+        if (this._isForeign(slug)) continue;
+        if (mergeDaemonTokensForSlug(this._daemonTokensBySlug, slug, daemonData)) {
+          taken += 1;
+        }
+      }
+    }
     if (taken > 0) {
       this._dirty = true;
       this._flush(Date.now());
@@ -8548,13 +8848,15 @@ export class LedgerStore {
     this._dropCopyNumberRows();
     try {
       ensureStateDir(dirname(this.ledgerPath));
-      const lines = [
-        JSON.stringify({
-          ledgerFormat: LEDGER_FORMAT,
-          rows: this.byKey.size,
-          legacyImportedSlugs: [...this._importedSlugs].sort(),
-        }),
-      ];
+      const headerObj = {
+        ledgerFormat: LEDGER_FORMAT,
+        rows: this.byKey.size,
+        legacyImportedSlugs: [...this._importedSlugs].sort(),
+        ...(Object.keys(this._daemonTokensBySlug).length > 0
+          ? { daemonTokensBySlug: this._daemonTokensBySlug }
+          : {}),
+      };
+      const lines = [JSON.stringify(headerObj)];
       for (const rec of this.byKey.values()) lines.push(JSON.stringify(rec));
       writeFileAtomicSync(this.ledgerPath, `${lines.join('\n')}\n`);
       this._diskStamp = fileStamp(this.ledgerPath);
@@ -8579,8 +8881,12 @@ export class LedgerStore {
     nowMs = Date.now(),
     catalogModels = [],
     sourceRepoRoot = undefined,
+    daemonTokens = null,
   }) {
-    if (!repoSlug || !Array.isArray(tickets) || tickets.length === 0) {
+    if (!repoSlug || (!Array.isArray(tickets) && !daemonTokens)) {
+      return { appended: 0, written: false };
+    }
+    if (Array.isArray(tickets) && tickets.length === 0 && !daemonTokens) {
       return { appended: 0, written: false };
     }
     // The rule lives here as well as at the call sites: rows of another project are
@@ -8590,6 +8896,19 @@ export class LedgerStore {
       return { appended: 0, written: false, refused: 'foreign_project' };
     }
     this.syncForRepo(repoSlug);
+
+    if (daemonTokens && typeof daemonTokens === 'object') {
+      const hadSlugDaemons = Boolean(this._daemonTokensBySlug[repoSlug]);
+      const daemonChanged = mergeDaemonTokensForSlug(
+        this._daemonTokensBySlug,
+        repoSlug,
+        daemonTokens
+      );
+      if (daemonChanged) {
+        if (!hadSlugDaemons) this._dirty = true;
+        else this._volatileDirty = true;
+      }
+    }
 
     // `appended` counts tickets whose saved row changed in a lasting way.
     let appended = 0;
@@ -8627,6 +8946,13 @@ export class LedgerStore {
 
       const workerMaxSteps = { ...(prev?.workerMaxSteps || {}) };
       const workerQuota429 = { ...(prev?.workerQuota429 || {}) };
+      const workerTokenUsage = {};
+      if (prev?.workerTokenUsage && typeof prev.workerTokenUsage === 'object') {
+        for (const [k, v] of Object.entries(prev.workerTokenUsage)) {
+          const norm = mergeWorkerTokenEntry(null, v);
+          if (norm) workerTokenUsage[k] = norm;
+        }
+      }
       for (const w of workers) {
         const wKey = String(w?.name || w?.kind || '');
         if (!wKey) continue;
@@ -8637,7 +8963,19 @@ export class LedgerStore {
         if (w?.quotaError) {
           workerQuota429[wKey] = Math.max(1, Number(workerQuota429[wKey] || 0));
         }
+        const role = normalizeWorkerRole(w?.kind || w?.role || w?.name);
+        if (role && w?.tokenUsage) {
+          const tokKey = String(w?.conversationId || wKey);
+          const mergedTok = mergeWorkerTokenEntry(workerTokenUsage[tokKey] || null, {
+            role,
+            name: String(w?.name || wKey),
+            conversationId: String(w?.conversationId || ''),
+            ...w.tokenUsage,
+          });
+          if (mergedTok) workerTokenUsage[tokKey] = mergedTok;
+        }
       }
+      const hasWorkerTokenUsage = Object.keys(workerTokenUsage).length > 0;
       const steps = Math.max(
         Number(prev?.steps || 0),
         Object.values(workerMaxSteps).reduce((acc, v) => acc + Number(v || 0), 0)
@@ -8759,6 +9097,7 @@ export class LedgerStore {
             r.reapedSteps || 0,
             r.workerMaxSteps || {},
             r.workerQuota429 || {},
+            r.workerTokenUsage || null,
             r.subPhaseMs || null,
           ]);
         const updatedFastRecord = {
@@ -8771,11 +9110,13 @@ export class LedgerStore {
           reapedSteps,
           workerMaxSteps,
           workerQuota429,
+          ...(hasWorkerTokenUsage ? { workerTokenUsage } : {}),
           subPhaseMs: updatedSubPhaseMs,
           changedFiles,
           areas,
           prNumber,
         };
+        if (!hasWorkerTokenUsage) delete updatedFastRecord.workerTokenUsage;
         if (lastingChange || !prev.seenOnBoard) {
           updatedFastRecord.changedAtMs = nowMs;
           this.byKey.set(key, updatedFastRecord);
@@ -8898,6 +9239,7 @@ export class LedgerStore {
         reapedSteps,
         workerMaxSteps,
         workerQuota429,
+        ...(hasWorkerTokenUsage ? { workerTokenUsage } : {}),
         testRounds,
         advRounds,
         bounceCycles,
@@ -8958,6 +9300,16 @@ export class LedgerStore {
     const all = [...this.byKey.values()];
     if (!repoSlug) return all;
     return all.filter((r) => r.repoSlug === repoSlug);
+  }
+
+  getDaemonTokens({ repoSlug = '' } = {}) {
+    this.syncForRepo(repoSlug);
+    if (repoSlug) {
+      const hit = this._daemonTokensBySlug[repoSlug];
+      return hit || null;
+    }
+    const keys = Object.keys(this._daemonTokensBySlug);
+    return keys.length === 1 ? this._daemonTokensBySlug[keys[0]] : null;
   }
 }
 
@@ -10645,6 +10997,204 @@ function humanEscapeClass(row) {
   return cls === 'escape' || cls === 'follow_up' || cls === 'not_escape' ? cls : 'unclassified';
 }
 
+function summarizeUnitTokens(rows = [], mergedKeysByIssue = new Map()) {
+  const mergedRows = (Array.isArray(rows) ? rows : []).filter((r) => r && (r.merged || r.gate === 6));
+  const rowBaseKey = (r) => {
+    if (Number(r.prNumber) > 0) return `pr:${Number(r.prNumber)}`;
+    const issue = Number(r.issue);
+    const prKeys = [...(mergedKeysByIssue.get(issue) || [])].filter((k) => k.startsWith('pr:'));
+    return prKeys.length === 1 ? prKeys[0] : '';
+  };
+
+  // Map worker conversations observed on rows with a known PR so a bundled sibling row
+  // without prNumber joins the same PR unit instead of splitting or double-counting.
+  const convToPr = new Map();
+  const unresolvedConvCounts = new Map();
+  const ROLE_PRIORITY = { developer: 0, test_reviewer: 1, code_reviewer: 2 };
+  const rowWorkerEntries = (r) => {
+    const wtu = r.workerTokenUsage && typeof r.workerTokenUsage === 'object' ? r.workerTokenUsage : null;
+    if (!wtu) return [];
+    const list = [];
+    for (const [wKey, rawW] of Object.entries(wtu)) {
+      const role = normalizeWorkerRole(rawW?.role || rawW?.kind || rawW?.name || wKey);
+      const cid = String(rawW?.conversationId || '').trim();
+      if (role && cid) list.push({ role, cid });
+    }
+    list.sort((a, b) => (ROLE_PRIORITY[a.role] ?? 9) - (ROLE_PRIORITY[b.role] ?? 9));
+    return list;
+  };
+
+  for (const r of mergedRows) {
+    const baseKey = rowBaseKey(r);
+    const seenCids = new Set();
+    for (const { cid } of rowWorkerEntries(r)) {
+      if (seenCids.has(cid)) continue;
+      seenCids.add(cid);
+      if (baseKey) {
+        const prev = convToPr.get(cid);
+        if (!prev) convToPr.set(cid, baseKey);
+        else if (prev !== baseKey) convToPr.set(cid, 'AMBIGUOUS');
+      } else {
+        unresolvedConvCounts.set(cid, (unresolvedConvCounts.get(cid) || 0) + 1);
+      }
+    }
+  }
+
+  const unitMap = new Map();
+  for (const r of mergedRows) {
+    const issue = Number(r.issue);
+    let unitKey = rowBaseKey(r);
+    if (!unitKey) {
+      const entries = rowWorkerEntries(r);
+      for (const { cid } of entries) {
+        const mapped = convToPr.get(cid);
+        if (mapped && mapped !== 'AMBIGUOUS') {
+          unitKey = mapped;
+          break;
+        }
+      }
+      if (!unitKey) {
+        for (const { cid } of entries) {
+          if ((unresolvedConvCounts.get(cid) || 0) > 1) {
+            unitKey = `conv:${cid}`;
+            break;
+          }
+        }
+      }
+    }
+    if (!unitKey) unitKey = `issue:${issue}`;
+    if (!unitMap.has(unitKey)) unitMap.set(unitKey, []);
+    unitMap.get(unitKey).push(r);
+  }
+
+  const recordedUnits = [];
+  for (const unitRows of unitMap.values()) {
+    const workersByKey = new Map();
+    for (const row of unitRows) {
+      const wtu = row.workerTokenUsage && typeof row.workerTokenUsage === 'object' ? row.workerTokenUsage : null;
+      if (!wtu) continue;
+      for (const [wKey, rawW] of Object.entries(wtu)) {
+        const role = normalizeWorkerRole(rawW?.role || rawW?.kind || rawW?.name || wKey);
+        const counts = normalizeTokenCounts(rawW);
+        if (!role || !counts) continue;
+        const dedupKey = String(rawW?.conversationId || wKey || rawW?.name || '');
+        if (!dedupKey) continue;
+        const merged = mergeWorkerTokenEntry(workersByKey.get(dedupKey) || null, {
+          role,
+          name: String(rawW?.name || wKey),
+          conversationId: String(rawW?.conversationId || ''),
+          ...counts,
+        });
+        if (merged) workersByKey.set(dedupKey, merged);
+      }
+    }
+    if (workersByKey.size === 0) continue;
+
+    const roles = {
+      developer: { hasRecord: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, uncached_tokens: 0 },
+      test_reviewer: { hasRecord: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, uncached_tokens: 0 },
+      code_reviewer: { hasRecord: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, uncached_tokens: 0 },
+    };
+    let input_tokens = 0;
+    let output_tokens = 0;
+    let cache_read_tokens = 0;
+    for (const w of workersByKey.values()) {
+      const bucket = roles[w.role];
+      if (!bucket) continue;
+      bucket.hasRecord = true;
+      bucket.input_tokens += w.input_tokens;
+      bucket.output_tokens += w.output_tokens;
+      bucket.cache_read_tokens += w.cache_read_tokens;
+      bucket.uncached_tokens += w.input_tokens + w.output_tokens;
+      input_tokens += w.input_tokens;
+      output_tokens += w.output_tokens;
+      cache_read_tokens += w.cache_read_tokens;
+    }
+    recordedUnits.push({
+      input_tokens,
+      output_tokens,
+      cache_read_tokens,
+      uncached_tokens: input_tokens + output_tokens,
+      roles,
+    });
+  }
+
+  const roleSummary = (roleKey) => {
+    const units = recordedUnits.filter((u) => u.roles[roleKey].hasRecord);
+    let inSum = 0;
+    let outSum = 0;
+    let cacheSum = 0;
+    for (const u of units) {
+      inSum += u.roles[roleKey].input_tokens;
+      outSum += u.roles[roleKey].output_tokens;
+      cacheSum += u.roles[roleKey].cache_read_tokens;
+    }
+    return {
+      unitCount: units.length,
+      uncached: medianP90(units.map((u) => u.roles[roleKey].uncached_tokens)),
+      cacheRead: medianP90(units.map((u) => u.roles[roleKey].cache_read_tokens)),
+      input_tokens: inSum,
+      output_tokens: outSum,
+      cache_read_tokens: cacheSum,
+      uncached_tokens: inSum + outSum,
+    };
+  };
+
+  let totalIn = 0;
+  let totalOut = 0;
+  let totalCache = 0;
+  for (const u of recordedUnits) {
+    totalIn += u.input_tokens;
+    totalOut += u.output_tokens;
+    totalCache += u.cache_read_tokens;
+  }
+
+  return {
+    mergedUnitCount: unitMap.size,
+    recordedUnitCount: recordedUnits.length,
+    noRecordCount: unitMap.size - recordedUnits.length,
+    uncached: medianP90(recordedUnits.map((u) => u.uncached_tokens)),
+    cacheRead: medianP90(recordedUnits.map((u) => u.cache_read_tokens)),
+    input: medianP90(recordedUnits.map((u) => u.input_tokens)),
+    output: medianP90(recordedUnits.map((u) => u.output_tokens)),
+    totals: {
+      input_tokens: totalIn,
+      output_tokens: totalOut,
+      cache_read_tokens: totalCache,
+      uncached_tokens: totalIn + totalOut,
+    },
+    byRole: {
+      developer: roleSummary('developer'),
+      testReviewer: roleSummary('test_reviewer'),
+      codeReviewer: roleSummary('code_reviewer'),
+    },
+  };
+}
+
+function summarizeDaemonTokenBucket(bucket) {
+  if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) return null;
+  let count = 0;
+  let input_tokens = 0;
+  let output_tokens = 0;
+  let cache_read_tokens = 0;
+  for (const entry of Object.values(bucket)) {
+    const counts = normalizeTokenCounts(entry);
+    if (!counts) continue;
+    count += 1;
+    input_tokens += counts.input_tokens;
+    output_tokens += counts.output_tokens;
+    cache_read_tokens += counts.cache_read_tokens;
+  }
+  if (count === 0) return null;
+  return {
+    known: true,
+    input_tokens,
+    output_tokens,
+    cache_read_tokens,
+    uncached_tokens: input_tokens + output_tokens,
+  };
+}
+
 export function computeScorecard(
   records = [],
   {
@@ -10670,6 +11220,7 @@ export function computeScorecard(
     boardMsgs = [],
     activityWindowMinutes = DEFAULT_ACTIVITY_WINDOW_MINUTES,
     gateTimeoutSeconds = DEFAULT_GATE_TIMEOUT_SECONDS,
+    daemonTokens = null,
   } = {}
 ) {
   // A history row that only a worker's copy number made is left out of every figure. The
@@ -11176,6 +11727,26 @@ export function computeScorecard(
     };
   };
 
+  const windowTokenSummary = summarizeUnitTokens(list, mergedKeysByIssue);
+  const anyTicketHasTokens = list.some(
+    (r) =>
+      r?.workerTokenUsage &&
+      typeof r.workerTokenUsage === 'object' &&
+      Object.values(r.workerTokenUsage).some((w) => normalizeTokenCounts(w) !== null)
+  );
+  const coordinatorTokens = summarizeDaemonTokenBucket(daemonTokens?.coordinator);
+  const prMgrTokens = summarizeDaemonTokenBucket(daemonTokens?.prMgr);
+  const tokensKpi = {
+    known:
+      windowTokenSummary.recordedUnitCount > 0 ||
+      anyTicketHasTokens ||
+      coordinatorTokens !== null ||
+      prMgrTokens !== null,
+    ...windowTokenSummary,
+    coordinator: coordinatorTokens,
+    prMgr: prMgrTokens,
+  };
+
   // 1. By Developer Model Family
   const familyMap = new Map();
   for (const r of list) {
@@ -11186,6 +11757,8 @@ export function computeScorecard(
   const byModelFamily = [...familyMap.entries()]
     .map(([family, items]) => {
       const review = summarizeReviews(items.map(reviewOf));
+      const famTokens = summarizeUnitTokens(items, mergedKeysByIssue);
+      const tokensKnown = famTokens.recordedUnitCount > 0;
       return {
         family,
         tickets: items.length,
@@ -11196,6 +11769,13 @@ export function computeScorecard(
         gate4N: review.gate4Clean.n,
         advRounds: review.advRounds,
         ...escapesOfRows(items),
+        tokensKnown,
+        tokenUnitCount: famTokens.recordedUnitCount,
+        tokenNoRecordCount: famTokens.noRecordCount,
+        medianUncachedTokens: tokensKnown ? famTokens.uncached.median : null,
+        medianCacheReadTokens: tokensKnown ? famTokens.cacheRead.median : null,
+        medianInputTokens: tokensKnown ? famTokens.input.median : null,
+        medianOutputTokens: tokensKnown ? famTokens.output.median : null,
       };
     })
     .sort((a, b) => b.tickets - a.tickets);
@@ -12234,6 +12814,7 @@ export function computeScorecard(
       humanWaitMinutes,
       workerSteps,
       totalQuota429s,
+      tokens: tokensKpi,
       unresolvedCiFailures,
     },
     byModelFamily,
@@ -12367,6 +12948,7 @@ export function buildRepoScorecard({
   catalogModels = [],
   pitfallsPath = '',
   scopedGateBlindSpots = [],
+  daemonTokens = null,
 } = {}) {
   let pitfallsText = null;
   let scopedGates = null;
@@ -12410,6 +12992,12 @@ export function buildRepoScorecard({
     humanEscapes = readHumanEscapes(repoRoot, repoSlug);
     ciFailures = readCiFailures(repoRoot, repoSlug);
   }
+  const resolvedDaemonTokens =
+    daemonTokens !== null
+      ? daemonTokens
+      : repoRoot
+      ? getLedgerStore(repoRoot).getDaemonTokens({ repoSlug })
+      : null;
   return computeScorecard(records, {
     repoSlug,
     promotedKeys,
@@ -12430,6 +13018,7 @@ export function buildRepoScorecard({
     boardMsgs,
     activityWindowMinutes,
     gateTimeoutSeconds,
+    daemonTokens: resolvedDaemonTokens,
   });
 }
 
@@ -13168,6 +13757,7 @@ function buildFullStateWithoutVersion(
       quotaError: Boolean(!m?.killed && tr?.quotaError),
       errorReason: !m?.killed ? tr?.errorReason || '' : '',
       tail: tr?.tail || [],
+      tokenUsage: tr?.tokenUsage || m?.tokenUsage || null,
       tr,
     };
   }
@@ -14341,11 +14931,65 @@ function buildFullStateWithoutVersion(
     tickets.length > 0 &&
     repoInfo?.repoSlug
   ) {
+    const daemonTokens = { coordinator: {}, prMgr: {} };
+    const coordConvForTokens =
+      enrichedMembers.coordinator?.conversationId ||
+      (!isLocalBoard && ID_RE.test(swarmId) ? swarmId : '');
+    if (enrichedMembers.coordinator?.tokenUsage) {
+      const ck = coordConvForTokens || 'coordinator';
+      daemonTokens.coordinator[ck] = {
+        name: 'coordinator',
+        conversationId: coordConvForTokens,
+        ...enrichedMembers.coordinator.tokenUsage,
+      };
+    } else if (!fixture && appData && coordConvForTokens && ID_RE.test(coordConvForTokens)) {
+      const coordTok = readTranscriptTokenUsage(
+        join(appData, 'brain', coordConvForTokens, '.system_generated', 'logs', 'transcript.jsonl')
+      );
+      if (coordTok) {
+        daemonTokens.coordinator[coordConvForTokens] = {
+          name: 'coordinator',
+          conversationId: coordConvForTokens,
+          ...coordTok,
+        };
+      }
+    }
+    for (const mem of Object.values(enrichedMembers)) {
+      const lower = String(mem.name || '').toLowerCase();
+      const lowerRole = String(mem.role || '').toLowerCase();
+      const isCoord =
+        lower === 'coordinator' || lower.startsWith('coordinator-') || lowerRole === 'coordinator';
+      const isPrMgr =
+        lower === 'pr-mgr' ||
+        lower === 'pr_mgr' ||
+        lower.startsWith('pr-mgr-') ||
+        lower.startsWith('pr_mgr-') ||
+        lowerRole === 'pr-mgr' ||
+        lowerRole === 'pr_mgr';
+      if (isCoord && mem.tokenUsage) {
+        const ck = mem.conversationId || mem.name;
+        daemonTokens.coordinator[ck] = {
+          name: mem.name,
+          conversationId: mem.conversationId || '',
+          ...mem.tokenUsage,
+        };
+      } else if (isPrMgr && mem.tokenUsage) {
+        const pk = mem.conversationId || mem.name;
+        daemonTokens.prMgr[pk] = {
+          name: mem.name,
+          conversationId: mem.conversationId || '',
+          ...mem.tokenUsage,
+        };
+      }
+    }
+    const hasDaemonTokens =
+      Object.keys(daemonTokens.coordinator).length > 0 || Object.keys(daemonTokens.prMgr).length > 0;
     activeLedgerStore.recordSnapshot({
       repoSlug: repoInfo.repoSlug,
       tickets,
       nowMs: evalNowMs,
       catalogModels: activeCatalogModels,
+      ...(hasDaemonTokens ? { daemonTokens } : {}),
       ...(fixture ? {} : { sourceRepoRoot: activeSwarm.repoRoot || repoRoot }),
     });
   }
@@ -14834,6 +15478,7 @@ function runScorecardCliInner({ repoDir, window, ledgerFile, blindSpotsFile, ful
       repoRoot,
       repoSlug,
       records: store.getTicketRecords({ repoSlug }),
+      daemonTokens: store.getDaemonTokens({ repoSlug }),
       window: window === 'last20' ? 'last20' : 'all',
       promotedKeys: Object.keys(loadOperatorState(repoRoot).promotedPitfalls || {}),
       settleSeconds: repoInfo.settleSeconds ?? 300,
@@ -18032,6 +18677,7 @@ export function buildScorecardAnswer({ snap, window = 'all', repoSlug: askedSlug
       repoRoot: scoreRepoRoot,
       repoSlug,
       records,
+      daemonTokens: scoreStore.getDaemonTokens({ repoSlug }),
       promotedKeys,
       window: windowMode,
       settleSeconds: snap.repo?.settleSeconds ?? 300,

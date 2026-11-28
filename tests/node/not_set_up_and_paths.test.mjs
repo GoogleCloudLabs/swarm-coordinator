@@ -810,3 +810,268 @@ test('AC9, Cond 1/2: linked worktrees, worker/gate clones under ~/.gemini and cu
   assert.equal(pluginSnap.projectUnknown, true);
   assert.equal(pluginSnap.activeRepoRoot, '');
 });
+
+test('Review B1: quoted, backticked, bolded, and line-suffixed missing stated work folders never walk up', (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-38-b1-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const envAppData = path.join(tmp, 'app-data');
+  const execDataDir = path.join(envAppData, 'sidecar_data', 'swarm-coordinator', 'data');
+  fs.mkdirSync(execDataDir, { recursive: true });
+  fs.mkdirSync(path.join(envAppData, 'brain'), { recursive: true });
+  withEnvDataDir(t, execDataDir);
+
+  const parentRepo = makeGitProject(path.join(tmp, 'parent-repo'), 'acme-org/parent-repo', {
+    setUp: true,
+    withCommit: true,
+  });
+  const realRepo = makeGitProject(path.join(tmp, 'real-repo'), 'acme-org/real-repo', {
+    setUp: true,
+    withCommit: true,
+  });
+  const realWt = path.join(parentRepo, 'real-wt');
+  git(realRepo, 'worktree', 'add', '-q', '-b', 'feat/b1-live', realWt);
+
+  const goneSub = path.join(parentRepo, 'gone-wt', 'sub');
+  const missingForms = [
+    `[#8] @dev-8 WORKSPACE_PATH: ${goneSub}`,
+    `[#8] @dev-8 WORKSPACE_PATH: \`${goneSub}\``,
+    `[#8] @dev-8 WORKSPACE_PATH: "${goneSub}"`,
+    `[#8] @dev-8 **WORKSPACE_PATH:** ${goneSub}`,
+    `[#8] @dev-8 **WORKSPACE_PATH**: ${goneSub}`,
+    `[#8] @dev-8 **WORKSPACE_PATH:** \`${goneSub}\``,
+    `[#8] @dev-8 WORKSPACE_PATH: ${goneSub}:12`,
+    `[#8] @dev-8 --repo-dir ${goneSub}`,
+    `[#8] @dev-8 --repo-dir "${goneSub}"`,
+    `[#8] @dev-8 --repo="${goneSub}"`,
+    `[#8] @dev-8 --repo \`${goneSub}\``,
+  ];
+  for (const text of missingForms) {
+    const id = uniqueId();
+    writeSwarm(envAppData, id, [{ text }]);
+    invalidateStateSnapshotCache();
+    assert.equal(
+      listSwarms('', '').find((s) => s.id === id)?.repoRoot,
+      '',
+      `must reject missing stated work folder form: ${text}`
+    );
+  }
+
+  for (const text of [
+    `[#8] @dev-8 **WORKSPACE_PATH:** \`${realWt}\``,
+    `[#8] @dev-8 WORKSPACE_PATH: ${realWt}:12`,
+    `[#8] @dev-8 --repo-dir "${realWt}"`,
+  ]) {
+    const id = uniqueId();
+    writeSwarm(envAppData, id, [{ text }]);
+    invalidateStateSnapshotCache();
+    assert.equal(
+      listSwarms('', '').find((s) => s.id === id)?.repoRoot,
+      realRepo,
+      `existing stated work folder form still resolves: ${text}`
+    );
+  }
+});
+
+test('Review B2: files under an existing .coord-worktrees folder follow Check 9 while deleted worktrees name nothing', (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-38-b2-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const envAppData = path.join(tmp, 'app-data');
+  const execDataDir = path.join(envAppData, 'sidecar_data', 'swarm-coordinator', 'data');
+  fs.mkdirSync(execDataDir, { recursive: true });
+  fs.mkdirSync(path.join(envAppData, 'brain'), { recursive: true });
+  withEnvDataDir(t, execDataDir);
+
+  const realRepo = makeGitProject(path.join(tmp, 'real-repo'), 'acme-org/real-repo', {
+    setUp: true,
+    withCommit: true,
+  });
+  const otherRepo = makeGitProject(path.join(tmp, 'other-repo'), 'acme-org/other-repo', {
+    setUp: true,
+    withCommit: true,
+  });
+  const coordWt = path.join(otherRepo, '.coord-worktrees', 'issue-7');
+  git(realRepo, 'worktree', 'add', '-q', '-b', 'feat/b2-wt', coordWt);
+
+  const uncreatedFileInWt = path.join(coordWt, 'src', 'new-file.ts');
+  const sOneMsg = uniqueId();
+  writeSwarm(envAppData, sOneMsg, [{ text: `[#9] will add ${uncreatedFileInWt}` }]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sOneMsg)?.repoRoot, realRepo);
+
+  const sWithOlder = uniqueId();
+  writeSwarm(envAppData, sWithOlder, [
+    { text: `[#9] read ${path.join(otherRepo, 'README.md')}` },
+    { text: `[#9] will add ${uncreatedFileInWt}` },
+  ]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sWithOlder)?.repoRoot, realRepo);
+
+  const deletedCoordWt = path.join(otherRepo, '.coord-worktrees', 'deleted-wt');
+  const sDeleted = uniqueId();
+  writeSwarm(envAppData, sDeleted, [{ text: `[#8] working in ${deletedCoordWt}` }]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sDeleted)?.repoRoot, '');
+});
+
+test('Review B3: non-host ignored segments filter ordinary message text only, never stated folders or transcripts', (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-38-b3-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const envAppData = path.join(tmp, 'app-data');
+  const execDataDir = path.join(envAppData, 'sidecar_data', 'swarm-coordinator', 'data');
+  fs.mkdirSync(execDataDir, { recursive: true });
+  fs.mkdirSync(path.join(envAppData, 'brain'), { recursive: true });
+  withEnvDataDir(t, execDataDir);
+
+  const realRepo = makeGitProject(path.join(tmp, 'real-repo'), 'acme-org/real-repo', {
+    setUp: true,
+    withCommit: true,
+  });
+  const memGameRepo = makeGitProject(path.join(tmp, 'work', 'memory-game'), 'acme-org/memory-game', {
+    setUp: false,
+    withCommit: true,
+  });
+  const memSubRepo = makeGitProject(
+    path.join(tmp, 'work', 'memory', 'notes-app'),
+    'acme-org/notes-app',
+    { setUp: false, withCommit: true }
+  );
+  const cacheRepo = makeGitProject(path.join(TEST_HOME, '.cache', 'cached-proj'), 'acme-org/cached', {
+    setUp: false,
+    withCommit: true,
+  });
+  t.after(() => fs.rmSync(path.join(TEST_HOME, '.cache'), { recursive: true, force: true }));
+  const webappRepo = makeGitProject(path.join(tmp, 'work', 'webapp'), 'acme-org/webapp', {
+    setUp: false,
+    withCommit: true,
+  });
+
+  for (const repo of [memGameRepo, memSubRepo, cacheRepo]) {
+    const sWs = uniqueId();
+    writeSwarm(envAppData, sWs, [{ text: `[#4] @dev-4 WORKSPACE_PATH: ${repo}` }]);
+    invalidateStateSnapshotCache();
+    assert.equal(listSwarms('', '').find((s) => s.id === sWs)?.repoRoot, repo);
+
+    const sRd = uniqueId();
+    writeSwarm(envAppData, sRd, [{ text: `[#4] coord_cli.py --repo-dir ${repo} prs` }]);
+    invalidateStateSnapshotCache();
+    assert.equal(listSwarms('', '').find((s) => s.id === sRd)?.repoRoot, repo);
+
+    const sTr = uniqueId();
+    writeSwarm(envAppData, sTr, []);
+    writeTranscript(envAppData, sTr, [path.join(repo, 'README.md')]);
+    invalidateStateSnapshotCache();
+    assert.equal(listSwarms('', '').find((s) => s.id === sTr)?.repoRoot, repo);
+  }
+
+  const depPath = path.join(webappRepo, 'node_modules', 'dep', 'index.js');
+  fs.mkdirSync(path.dirname(depPath), { recursive: true });
+  fs.writeFileSync(depPath, 'export default 1;\n');
+
+  const sTrNodeMod = uniqueId();
+  writeSwarm(envAppData, sTrNodeMod, []);
+  writeTranscript(envAppData, sTrNodeMod, [depPath]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sTrNodeMod)?.repoRoot, webappRepo);
+
+  const sTrOrder = uniqueId();
+  writeSwarm(envAppData, sTrOrder, []);
+  writeTranscript(envAppData, sTrOrder, [depPath, path.join(realRepo, 'README.md')]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sTrOrder)?.repoRoot, webappRepo);
+
+  // Ordinary message text STILL skips node_modules and memory as on main.
+  const sOrdNodeMod = uniqueId();
+  writeSwarm(envAppData, sOrdNodeMod, [{ text: `[#4] inspected ${depPath}` }]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sOrdNodeMod)?.repoRoot, '');
+});
+
+test('Review B4: a brain folder in HOME never turns HOME into a host app data folder', async (t) => {
+  const homeBrain = path.join(TEST_HOME, 'brain');
+  const homeGemini = path.join(TEST_HOME, '.gemini', 'host-app');
+  const execDataDir = path.join(homeGemini, 'sidecar_data', 'swarm-coordinator', 'board', 'data');
+  const codeDir = path.join(TEST_HOME, 'code');
+  fs.mkdirSync(homeBrain, { recursive: true });
+  fs.mkdirSync(path.join(homeGemini, 'brain'), { recursive: true });
+  fs.mkdirSync(execDataDir, { recursive: true });
+  t.after(() => {
+    fs.rmSync(homeBrain, { recursive: true, force: true });
+    fs.rmSync(path.join(TEST_HOME, '.gemini'), { recursive: true, force: true });
+    fs.rmSync(codeDir, { recursive: true, force: true });
+  });
+  withEnvDataDir(t, execDataDir);
+
+  const plainUnderHome = makeGitProject(path.join(codeDir, 'plain-lib'), 'acme-org/plain-lib', {
+    setUp: false,
+    withCommit: true,
+  });
+  const insideGemini = makeGitProject(
+    path.join(homeGemini, 'brain', 'conv-b4', 'scratch'),
+    'acme-org/scratch',
+    { setUp: false, withCommit: true }
+  );
+
+  const sOk = uniqueId();
+  writeSwarm(homeGemini, sOk, [{ text: `[#4] @dev-4 WORKSPACE_PATH: ${plainUnderHome}` }]);
+  const sBad = uniqueId();
+  writeSwarm(homeGemini, sBad, [{ text: `[#4] @dev-4 WORKSPACE_PATH: ${insideGemini}` }]);
+  invalidateStateSnapshotCache();
+
+  assert.equal(listSwarms('', '').find((s) => s.id === sOk)?.repoRoot, plainUnderHome);
+  assert.equal(listSwarms('', '').find((s) => s.id === sBad)?.repoRoot, '');
+  assert.equal(resolveWorkspaceRepoDir(plainUnderHome), plainUnderHome);
+  assert.equal(resolveWorkspaceRepoDir(insideGemini), '');
+
+  const lookup = await emptyLookup();
+  const snap = buildFullState(
+    { explicitRepoDir: plainUnderHome },
+    null,
+    { convLookup: lookup, noRefresh: true }
+  );
+  assert.equal(snap.projectUnknown, false);
+  assert.equal(snap.activeRepoRoot, plainUnderHome);
+  assert.equal(snap.dataWarnings.some((w) => w.kind === 'not_set_up' && w.level === 'info'), true);
+});
+
+test('Review B5: COORDINATOR_TARGET_REPO rejects an un-set-up host app data folder everywhere', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-38-b5-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const envAppData = path.join(tmp, 'app-data');
+  const execDataDir = path.join(envAppData, 'sidecar_data', 'swarm-coordinator', 'data');
+  fs.mkdirSync(execDataDir, { recursive: true });
+  fs.mkdirSync(path.join(envAppData, 'brain'), { recursive: true });
+  withEnvDataDir(t, execDataDir);
+
+  const appDataRepo = makeGitProject(
+    path.join(envAppData, 'brain', 'conv-b5', 'uninit-repo'),
+    'acme-org/uninit-repo',
+    { setUp: false, withCommit: true }
+  );
+  const emptySwarm = uniqueId();
+  writeSwarm(envAppData, emptySwarm, []);
+
+  const prevTarget = process.env.COORDINATOR_TARGET_REPO;
+  process.env.COORDINATOR_TARGET_REPO = appDataRepo;
+  t.after(() => {
+    if (prevTarget === undefined) delete process.env.COORDINATOR_TARGET_REPO;
+    else process.env.COORDINATOR_TARGET_REPO = prevTarget;
+    invalidateStateSnapshotCache();
+  });
+
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === emptySwarm)?.repoRoot, '');
+
+  const lookup = await emptyLookup();
+  const snap = buildFullState(
+    { requestedSwarmId: emptySwarm },
+    null,
+    { convLookup: lookup, noRefresh: true }
+  );
+  assert.equal(snap.projectUnknown, true);
+  assert.equal(snap.activeRepoRoot, '');
+  assert.deepEqual(snap.dataWarnings, []);
+});

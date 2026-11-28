@@ -24,7 +24,7 @@ After your signed CLA is on file, maintainers can check and merge your pull requ
   ./scripts/check.sh
   ```
 * Make sure new source files include the Apache 2.0 header (`python3 scripts/oss_hygiene.py`).
-* Take screenshots and recordings for the docs from the board's demo mode only, so that no real project data gets into an image. Place PNGs (at most 1,000,000 bytes) and GIFs (at most 3,000,000 bytes) directly in `docs/images/`, with no text, comments, or extra metadata blocks (`python3 scripts/oss_hygiene.py`). To record the board GIF (`docs/images/board.gif`) again:
+* Take screenshots and recordings for the docs from the board's demo mode only, so that no real project data gets into an image. Place PNGs (at most 1,000,000 bytes) and GIFs (at most 3,000,000 bytes) as regular files (not symlinks) directly in `docs/images/`, with no text, comments, or extra metadata blocks (`python3 scripts/oss_hygiene.py`). To record the board GIF (`docs/images/board.gif`) again:
   1. Copy `plugin.json` and `sidecars/board/` to a temporary folder outside the repository so no live workspace or project data can be read.
   2. Serve `buildBoardHtml()` at `/`, `buildFullState({ demo: true, demoStep: parseDemoStep(q.demoStep, { allowString: true }) })` at `/api/state`, and `{"ok": true}` at `POST /api/notice/close` from that copy over `127.0.0.1`, then open `http://127.0.0.1:<port>/?demo=1&walk=1` in a browser (for example `google-chrome --headless=new --window-size=1840,1104`).
   3. Dismiss the demo notice banner (click `.data-notice-close`), wait for ticket `#418` to enter Gate 1, and capture 12 frames (two per gate across Gates 1 to 6, ~800 ms apart, ~9.6 seconds total).

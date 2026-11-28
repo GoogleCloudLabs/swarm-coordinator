@@ -4320,6 +4320,11 @@ function renderScorecard() {
             </tr>
           `;
         };
+        const recUnits = Number(tokensInfo.recordedUnitCount || 0);
+        const totalsHeadHtml =
+          recUnits > 0
+            ? `<span style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">Totals: ${formatTokens(tokensInfo.totals?.input_tokens)} in · ${formatTokens(tokensInfo.totals?.output_tokens)} out · ${formatTokens(tokensInfo.totals?.uncached_tokens)} uncached · ${formatTokens(tokensInfo.totals?.cache_read_tokens)} cache read</span>`
+            : '';
         return `
       <section id="score-panel-tokens" class="score-panel">
         <div class="review-queue-head">
@@ -4327,7 +4332,7 @@ function renderScorecard() {
             'Token Use per Merged Unit & Role',
             'Uncached tokens (input + output) and cache reads shown separately per merged unit (without double-counting bundled tickets). Missing records are excluded from medians/p90s and counted as "no record". Coordinator and PR Manager totals are shown apart.'
           )}>Token Use (${tokensInfo.recordedUnitCount} of ${tokensInfo.mergedUnitCount} merged units${noRecTxt})</h2>
-          <span style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">Totals: ${formatTokens(tokensInfo.totals?.input_tokens)} in · ${formatTokens(tokensInfo.totals?.output_tokens)} out · ${formatTokens(tokensInfo.totals?.uncached_tokens)} uncached · ${formatTokens(tokensInfo.totals?.cache_read_tokens)} cache read</span>
+          ${totalsHeadHtml}
         </div>
         <div id="score-token-roles">
           <table class="score-table">
@@ -4347,7 +4352,7 @@ function renderScorecard() {
           </table>
         </div>
         <div id="score-token-daemons" style="margin-top:10px;">
-          <p style="font-size:12px; font-weight:600; margin:0 0 4px; color:var(--muted-foreground,#94a3b8)">Standing Daemons (apart — never spread over tickets)</p>
+          <p style="font-size:12px; font-weight:600; margin:0 0 4px; color:var(--muted-foreground,#94a3b8)">Standing Daemons (apart — all time, never spread over tickets)</p>
           <table class="score-table">
             <thead>
               <tr>

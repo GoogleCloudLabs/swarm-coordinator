@@ -248,3 +248,133 @@ class ScorecardTokenUseCliTests(unittest.TestCase):
             plain = self._run_scorecard(repo)
             self.assertIn("Token use: not known", plain)
             self.assertNotRegex(plain, r"[$€£¥]|\bUSD\b")
+
+    def test_scorecard_when_only_open_ticket_or_daemon_has_tokens_prints_no_record_not_zero(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, runtime = self._setup_repo(tmp)
+            header = {
+                "ledgerFormat": 2,
+                "rows": 3,
+                "legacyImportedSlugs": [],
+                "daemonTokensBySlug": {
+                    SLUG: {
+                        "coordinator": {
+                            "conv-coord": {
+                                "name": "coordinator",
+                                "conversationId": "conv-coord",
+                                "input_tokens": 5000,
+                                "output_tokens": 1000,
+                                "cache_read_tokens": 8000,
+                            }
+                        }
+                    }
+                },
+            }
+            rows = [
+                {
+                    "key": f"{SLUG}#1",
+                    "repoSlug": SLUG,
+                    "issue": 1,
+                    "prNumber": 201,
+                    "title": "Pre-upgrade merged 1",
+                    "area": "area:api",
+                    "gate": 6,
+                    "merged": True,
+                    "updatedAtMs": T0 + 1000,
+                },
+                {
+                    "key": f"{SLUG}#2",
+                    "repoSlug": SLUG,
+                    "issue": 2,
+                    "prNumber": 202,
+                    "title": "Pre-upgrade merged 2",
+                    "area": "area:api",
+                    "gate": 6,
+                    "merged": True,
+                    "updatedAtMs": T0 + 2000,
+                },
+                {
+                    "key": f"{SLUG}#3",
+                    "repoSlug": SLUG,
+                    "issue": 3,
+                    "title": "In-progress ticket with tokens",
+                    "area": "area:api",
+                    "gate": 3,
+                    "merged": False,
+                    "updatedAtMs": T0 + 3000,
+                    "workerTokenUsage": {
+                        "conv-dev-3": {
+                            "role": "developer",
+                            "name": "dev-3",
+                            "conversationId": "conv-dev-3",
+                            "input_tokens": 1200,
+                            "output_tokens": 300,
+                            "cache_read_tokens": 2000,
+                        }
+                    },
+                },
+            ]
+            (runtime / "board_ledger.jsonl").write_text(
+                "\n".join([json.dumps(header), *(json.dumps(r) for r in rows)]) + "\n",
+                encoding="utf-8",
+            )
+
+            card = json.loads(self._run_scorecard(repo, "--json"))
+            tokens = card["kpis"]["tokens"]
+            self.assertTrue(tokens["known"])
+            self.assertEqual(tokens["mergedUnitCount"], 2)
+            self.assertEqual(tokens["recordedUnitCount"], 0)
+            self.assertEqual(tokens["noRecordCount"], 2)
+            self.assertEqual(tokens["uncached"]["n"], 0)
+
+            plain = self._run_scorecard(repo)
+            self.assertIn("Token use per merged unit: no record (2 no record).", plain)
+            self.assertIn("Token totals: no record.", plain)
+            self.assertNotIn("median 0 uncached", plain)
+            self.assertNotIn("median 0 cache", plain)
+            self.assertNotIn("input 0", plain)
+            self.assertNotIn("dev 0", plain)
+            self.assertRegex(plain, r"coordinator[^\n]*6,000 uncached[^\n]*8,000 cache read")
+            self.assertRegex(plain, r"pr-mgr no record")
+
+    def test_scorecard_role_with_zero_units_prints_no_record(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, runtime = self._setup_repo(tmp)
+            rows = [
+                {
+                    "key": f"{SLUG}#1",
+                    "repoSlug": SLUG,
+                    "issue": 1,
+                    "prNumber": 201,
+                    "title": "Fast-track ticket",
+                    "area": "area:api",
+                    "gate": 6,
+                    "merged": True,
+                    "fastTrack": True,
+                    "updatedAtMs": T0 + 1000,
+                    "workerTokenUsage": {
+                        "conv-dev-1": {
+                            "role": "developer",
+                            "name": "dev-1",
+                            "conversationId": "conv-dev-1",
+                            "input_tokens": 1500,
+                            "output_tokens": 500,
+                            "cache_read_tokens": 3000,
+                        }
+                    },
+                }
+            ]
+            (runtime / "board_ledger.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"ledgerFormat": 2, "rows": 1, "legacyImportedSlugs": []}),
+                        *(json.dumps(r) for r in rows),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            plain = self._run_scorecard(repo)
+            self.assertIn("dev 2,000, test-rev no record, adv-rev no record", plain)

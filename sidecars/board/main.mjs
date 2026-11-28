@@ -2514,8 +2514,8 @@ function accumulateStepTokenFields(step, target) {
   if (saw) target.hasTokenFields = true;
 }
 
-function readPrefixFingerprint(fd, size) {
-  const len = Math.min(256, Math.max(0, size));
+function readPrefixFingerprint(fd, byteLen) {
+  const len = Math.min(256, Math.max(0, Number(byteLen) || 0));
   if (len <= 0) return '';
   const buf = Buffer.allocUnsafe(len);
   const n = readSync(fd, buf, 0, len, 0);
@@ -2550,21 +2550,19 @@ export function readTranscriptTokenUsage(p) {
   let fd;
   try {
     fd = openSync(p, 'r');
-    let prefixHash = entry?.prefixHash || '';
     let contentReplaced = false;
-    if (entry && !inodeChanged && !shrunk && ino === 0 && entry.offset > 0) {
-      const currentHash = readPrefixFingerprint(fd, size);
+    if (entry && !inodeChanged && !shrunk && entry.offset > 0 && entry.prefixLen > 0) {
+      const currentHash = readPrefixFingerprint(fd, entry.prefixLen);
       if (currentHash !== entry.prefixHash) {
         contentReplaced = true;
-        prefixHash = currentHash;
       }
     }
     if (!entry || inodeChanged || shrunk || contentReplaced) {
-      if (ino === 0 && !prefixHash) prefixHash = readPrefixFingerprint(fd, size);
       entry = {
         ino,
         dev,
-        prefixHash,
+        prefixLen: 0,
+        prefixHash: '',
         offset: 0,
         mtimeMs: 0,
         size: 0,
@@ -2608,10 +2606,10 @@ export function readTranscriptTokenUsage(p) {
           if (carry.length > 0) {
             carry.push(piece);
             lineBuf = tooLong ? null : Buffer.concat(carry);
-            carry = [];
-            carryBytes = 0;
           }
           const bad = tooLong || (lineBuf !== null && lineBuf.length > MAX_JSON_LINE_BYTES);
+          carry = [];
+          carryBytes = 0;
           tooLong = false;
           if (!bad) parseLineBuf(lineBuf, entry);
           committedOffset = pos + nl + 1;
@@ -2630,6 +2628,11 @@ export function readTranscriptTokenUsage(p) {
       }
 
       entry.offset = committedOffset;
+      if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
+        const nextPrefixLen = Math.min(256, entry.offset);
+        entry.prefixHash = readPrefixFingerprint(fd, nextPrefixLen);
+        entry.prefixLen = nextPrefixLen;
+      }
 
       // Evaluate any trailing bytes after the last newline without advancing committed offset,
       // so a partial line mid-write is retried cleanly and a final line without '\n' is never lost.
@@ -10996,18 +10999,43 @@ function humanEscapeClass(row) {
 
 function summarizeUnitTokens(rows = [], mergedKeysByIssue = new Map()) {
   const mergedRows = (Array.isArray(rows) ? rows : []).filter((r) => r && (r.merged || r.gate === 6));
-  const devConvCounts = new Map();
-  for (const r of mergedRows) {
-    if (Number(r.prNumber) > 0) continue;
+  const rowBaseKey = (r) => {
+    if (Number(r.prNumber) > 0) return `pr:${Number(r.prNumber)}`;
+    const issue = Number(r.issue);
+    const prKeys = [...(mergedKeysByIssue.get(issue) || [])].filter((k) => k.startsWith('pr:'));
+    return prKeys.length === 1 ? prKeys[0] : '';
+  };
+
+  // Map worker conversations observed on rows with a known PR so a bundled sibling row
+  // without prNumber joins the same PR unit instead of splitting or double-counting.
+  const convToPr = new Map();
+  const unresolvedConvCounts = new Map();
+  const ROLE_PRIORITY = { developer: 0, test_reviewer: 1, code_reviewer: 2 };
+  const rowWorkerEntries = (r) => {
     const wtu = r.workerTokenUsage && typeof r.workerTokenUsage === 'object' ? r.workerTokenUsage : null;
-    if (!wtu) continue;
-    const seenInRow = new Set();
-    for (const rawW of Object.values(wtu)) {
-      if (normalizeWorkerRole(rawW?.role || rawW?.kind || rawW?.name) !== 'developer') continue;
+    if (!wtu) return [];
+    const list = [];
+    for (const [wKey, rawW] of Object.entries(wtu)) {
+      const role = normalizeWorkerRole(rawW?.role || rawW?.kind || rawW?.name || wKey);
       const cid = String(rawW?.conversationId || '').trim();
-      if (cid && !seenInRow.has(cid)) {
-        seenInRow.add(cid);
-        devConvCounts.set(cid, (devConvCounts.get(cid) || 0) + 1);
+      if (role && cid) list.push({ role, cid });
+    }
+    list.sort((a, b) => (ROLE_PRIORITY[a.role] ?? 9) - (ROLE_PRIORITY[b.role] ?? 9));
+    return list;
+  };
+
+  for (const r of mergedRows) {
+    const baseKey = rowBaseKey(r);
+    const seenCids = new Set();
+    for (const { cid } of rowWorkerEntries(r)) {
+      if (seenCids.has(cid)) continue;
+      seenCids.add(cid);
+      if (baseKey) {
+        const prev = convToPr.get(cid);
+        if (!prev) convToPr.set(cid, baseKey);
+        else if (prev !== baseKey) convToPr.set(cid, 'AMBIGUOUS');
+      } else {
+        unresolvedConvCounts.set(cid, (unresolvedConvCounts.get(cid) || 0) + 1);
       }
     }
   }
@@ -11015,19 +11043,20 @@ function summarizeUnitTokens(rows = [], mergedKeysByIssue = new Map()) {
   const unitMap = new Map();
   for (const r of mergedRows) {
     const issue = Number(r.issue);
-    let unitKey = '';
-    if (Number(r.prNumber) > 0) {
-      unitKey = `pr:${Number(r.prNumber)}`;
-    } else {
-      const recKeys = mergedKeysByIssue.get(issue);
-      if (recKeys && recKeys.size === 1) {
-        unitKey = [...recKeys][0];
-      } else if (r.workerTokenUsage && typeof r.workerTokenUsage === 'object') {
-        for (const rawW of Object.values(r.workerTokenUsage)) {
-          if (normalizeWorkerRole(rawW?.role || rawW?.kind || rawW?.name) !== 'developer') continue;
-          const cid = String(rawW?.conversationId || '').trim();
-          if (cid && (devConvCounts.get(cid) || 0) > 1) {
-            unitKey = `devconv:${cid}`;
+    let unitKey = rowBaseKey(r);
+    if (!unitKey) {
+      const entries = rowWorkerEntries(r);
+      for (const { cid } of entries) {
+        const mapped = convToPr.get(cid);
+        if (mapped && mapped !== 'AMBIGUOUS') {
+          unitKey = mapped;
+          break;
+        }
+      }
+      if (!unitKey) {
+        for (const { cid } of entries) {
+          if ((unresolvedConvCounts.get(cid) || 0) > 1) {
+            unitKey = `conv:${cid}`;
             break;
           }
         }

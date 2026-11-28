@@ -16003,24 +16003,41 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
         unc = tokens.get("uncached") or {}
         cache = tokens.get("cacheRead") or {}
         no_rec = int(tokens.get("noRecordCount") or 0)
-        no_rec_note = f"; {no_rec} no record" if no_rec > 0 else ""
-        print(
-            f"Token use per merged unit: median {int(round(unc.get('median') or 0)):,} uncached "
-            f"(p90 {int(round(unc.get('p90') or 0)):,}), "
-            f"median {int(round(cache.get('median') or 0)):,} cache read "
-            f"(p90 {int(round(cache.get('p90') or 0)):,}, n={int(unc.get('n') or 0)}{no_rec_note})."
-        )
-        tots = tokens.get("totals") or {}
-        roles = tokens.get("byRole") or {}
-        print(
-            f"Token totals: input {int(tots.get('input_tokens') or 0):,}, "
-            f"output {int(tots.get('output_tokens') or 0):,}, "
-            f"cache_read {int(tots.get('cache_read_tokens') or 0):,}, "
-            f"uncached {int(tots.get('uncached_tokens') or 0):,} "
-            f"(dev {int((roles.get('developer') or {}).get('uncached_tokens') or 0):,}, "
-            f"test-rev {int((roles.get('testReviewer') or {}).get('uncached_tokens') or 0):,}, "
-            f"adv-rev {int((roles.get('codeReviewer') or {}).get('uncached_tokens') or 0):,})."
-        )
+        rec_units = int(tokens.get("recordedUnitCount") or unc.get("n") or 0)
+        if rec_units == 0:
+            no_rec_note = f" ({no_rec} no record)" if no_rec > 0 else ""
+            print(f"Token use per merged unit: no record{no_rec_note}.")
+            print("Token totals: no record.")
+        else:
+            no_rec_note = f"; {no_rec} no record" if no_rec > 0 else ""
+            unc_med = int(round(unc.get("median") or 0))
+            unc_p90 = int(round(unc.get("p90") or 0))
+            cache_med = int(round(cache.get("median") or 0))
+            cache_p90 = int(round(cache.get("p90") or 0))
+            print(
+                f"Token use per merged unit: median {unc_med:,} uncached "
+                f"(p90 {unc_p90:,}), "
+                f"median {cache_med:,} cache read "
+                f"(p90 {cache_p90:,}, n={rec_units}{no_rec_note})."
+            )
+            tots = tokens.get("totals") or {}
+            roles = tokens.get("byRole") or {}
+
+            def _role_uncached_txt(role_key: str) -> str:
+                r = roles.get(role_key) or {}
+                if int(r.get("unitCount") or 0) <= 0:
+                    return "no record"
+                return f"{int(r.get('uncached_tokens') or 0):,}"
+
+            print(
+                f"Token totals: input {int(tots.get('input_tokens') or 0):,}, "
+                f"output {int(tots.get('output_tokens') or 0):,}, "
+                f"cache_read {int(tots.get('cache_read_tokens') or 0):,}, "
+                f"uncached {int(tots.get('uncached_tokens') or 0):,} "
+                f"(dev {_role_uncached_txt('developer')}, "
+                f"test-rev {_role_uncached_txt('testReviewer')}, "
+                f"adv-rev {_role_uncached_txt('codeReviewer')})."
+            )
         coord_tok = tokens.get("coordinator")
         prmgr_tok = tokens.get("prMgr")
         coord_txt = (
@@ -16035,7 +16052,7 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
             if prmgr_tok and prmgr_tok.get("known")
             else "no record"
         )
-        print(f"Daemon tokens (apart): coordinator {coord_txt}; pr-mgr {prmgr_txt}.")
+        print(f"Daemon tokens (apart, all time): coordinator {coord_txt}; pr-mgr {prmgr_txt}.")
     if esc.get("followUps"):
         print(f"Follow-ups after an approval: {esc.get('followUps')} (not in the escape rate).")
     if esc.get("unclassified"):

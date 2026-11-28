@@ -512,6 +512,136 @@ test('AC2, AC3, AC6, AC7: uncached vs cache_read median/p90 across all and last2
   assert.ok(!/[$€£¥]|\bUSD\b|\bcost\b/i.test(text), 'Scorecard UI must never show dollar costs or price estimates');
 });
 
+test('AC1, AC8: post-upgrade state (merged rows without tokens + open/daemon tokens), same-inode regrow, oversized line recovery, and missing-PR bundle dedup', (t) => {
+  const { appDataDir } = makeTempProject(t);
+
+  // 1. Same-inode truncate + regrow past prior byte offset must reset totals
+  const regrowConv = '12121212-1111-4111-8111-111111111111';
+  const regrowPath = transcriptPathFor(appDataDir, regrowConv);
+  fs.writeFileSync(
+    regrowPath,
+    JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', input_tokens: 900, output_tokens: 100, cache_read_tokens: 500 }) + '\n'
+  );
+  assert.equal(board.readTranscriptTokenUsage(regrowPath)?.uncached_tokens, 1000);
+  // Truncate in-place (preserving inode) and write longer content
+  const fd = fs.openSync(regrowPath, 'w');
+  try {
+    const line1 = JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', input_tokens: 40, output_tokens: 10, cache_read_tokens: 20 }) + '\n';
+    const line2 = JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 30, output_tokens: 20, cache_read_tokens: 15, content: 'x'.repeat(200) }) + '\n';
+    fs.writeSync(fd, line1 + line2);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.deepEqual(board.readTranscriptTokenUsage(regrowPath), {
+    input_tokens: 70,
+    output_tokens: 30,
+    cache_read_tokens: 35,
+    uncached_tokens: 100,
+  });
+
+  // 2. Oversized (>32 MiB) line must not poison carryBytes for subsequent chunk-straddling lines
+  const bigConv = '13131313-1111-4111-8111-111111111111';
+  const bigPath = transcriptPathFor(appDataDir, bigConv);
+  const giantLine = '{"step_index":0,"type":"PLANNER_RESPONSE","content":"' + 'z'.repeat(33 * 1024 * 1024) + '"}\n';
+  const offsetAfterGiant = Buffer.byteLength(giantLine);
+  const padToBoundary = ' '.repeat(262_144 - (offsetAfterGiant % 262_144) - 20);
+  const postBoundaryLine =
+    JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 111, output_tokens: 22, cache_read_tokens: 333, pad: padToBoundary }) +
+    '\n' +
+    JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', input_tokens: 10, output_tokens: 5, cache_read_tokens: 7 }) +
+    '\n';
+  fs.writeFileSync(bigPath, giantLine + postBoundaryLine);
+  assert.deepEqual(board.readTranscriptTokenUsage(bigPath), {
+    input_tokens: 121,
+    output_tokens: 27,
+    cache_read_tokens: 340,
+    uncached_tokens: 148,
+  });
+
+  // 3. Bundle without MERGED events where only adv-rev has tokens or only one row has prNumber
+  const bundleRows = [
+    makeLedgerRow(40, {
+      prNumber: 0,
+      workerTokenUsage: {
+        'conv-adv-b': makeTokenWorker('code_reviewer', 'adv-rev-40-41', 'conv-adv-b', {
+          input_tokens: 600,
+          output_tokens: 200,
+          cache_read_tokens: 1000,
+        }),
+      },
+    }),
+    makeLedgerRow(41, {
+      prNumber: 0,
+      workerTokenUsage: {
+        'conv-adv-b': makeTokenWorker('code_reviewer', 'adv-rev-40-41', 'conv-adv-b', {
+          input_tokens: 600,
+          output_tokens: 200,
+          cache_read_tokens: 1000,
+        }),
+      },
+    }),
+    makeLedgerRow(42, {
+      prNumber: 242,
+      workerTokenUsage: {
+        'conv-dev-c': makeTokenWorker('developer', 'dev-42-43', 'conv-dev-c', {
+          input_tokens: 1000,
+          output_tokens: 500,
+          cache_read_tokens: 2000,
+        }),
+      },
+    }),
+    makeLedgerRow(43, {
+      prNumber: 0,
+      workerTokenUsage: {
+        'conv-dev-c': makeTokenWorker('developer', 'dev-42-43', 'conv-dev-c', {
+          input_tokens: 1000,
+          output_tokens: 500,
+          cache_read_tokens: 2000,
+        }),
+      },
+    }),
+  ];
+  const bundleSc = computeScorecard(bundleRows, { repoSlug: SLUG, escapesSwept: true });
+  assert.equal(bundleSc.kpis.tokens.mergedUnitCount, 2);
+  assert.equal(bundleSc.kpis.tokens.recordedUnitCount, 2);
+  assert.equal(bundleSc.kpis.tokens.totals.uncached_tokens, 2300);
+
+  // 4. Post-upgrade state: merged rows lack token records, while an open ticket and Coordinator have tokens
+  const postUpgradeRows = [
+    makeLedgerRow(1, { prNumber: 101 }),
+    makeLedgerRow(2, { prNumber: 102 }),
+    makeLedgerRow(3, {
+      gate: 3,
+      merged: false,
+      prNumber: 0,
+      workerTokenUsage: {
+        'conv-dev-3': makeTokenWorker('developer', 'dev-3', 'conv-dev-3', {
+          input_tokens: 800,
+          output_tokens: 200,
+          cache_read_tokens: 1000,
+        }),
+      },
+    }),
+  ];
+  const upgradeSc = computeScorecard(postUpgradeRows, {
+    repoSlug: SLUG,
+    escapesSwept: true,
+    daemonTokens: {
+      coordinator: {
+        'conv-coord': { name: 'coordinator', conversationId: 'conv-coord', input_tokens: 5000, output_tokens: 1000, cache_read_tokens: 9000 },
+      },
+    },
+  });
+  assert.equal(upgradeSc.kpis.tokens.known, true);
+  assert.equal(upgradeSc.kpis.tokens.recordedUnitCount, 0);
+  assert.equal(upgradeSc.kpis.tokens.noRecordCount, 2);
+  const upgradeHtml = renderScorecardHtml(upgradeSc, { slug: SLUG });
+  const upgradePanelText = visibleText(extractSectionById(upgradeHtml, 'score-panel-tokens'));
+  assert.ok(!/Totals:\s*0\s*in/i.test(upgradePanelText), 'Must not render Totals: 0 in when recordedUnitCount === 0');
+  assert.match(upgradePanelText, /0 of 2 merged units · 2 no record/);
+  assert.match(upgradePanelText, /Coordinator[\s\S]*6,000[\s\S]*9,000/);
+});
+
 test('AC4: Coordinator and pr-mgr tokens are persisted with pinned schema, kept apart across restarts and audit --remove, and never spread over tickets', (t) => {
   const { repoDir, runtimeDir, appDataDir } = makeTempProject(t);
   const swarmId = '55555555-5555-4555-8555-555555555555';

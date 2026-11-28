@@ -34,6 +34,7 @@ An issue has a kind too (`bug`, `enhancement`, `documentation`). It has one area
   - the single-file area guess from the path gives the same slug.
 - When no label matches any changed file, or two or more labels tie for the highest number of matched files, the label that sorts first by name (lexicographically) is used, and the Needs Analysis prompt states that the files did not decide and names the other labels.
 - The chosen area is always one of the issue's own `area:*` labels; an issue with zero `area:*` labels falls back to a guess from changed files (`inferred:<slug>`) or `repo-wide`.
+- On the Scorecard, repeat-pattern groups match pull requests with the same bounce cause (`origin`) either when they share at least half of the smaller pull request's changed files (across any area) or when they share distinctive finding words in the same area. A group whose pull requests span multiple areas lists all member areas (`areas`) and is filed under the member `area:*` label matching the most shared files (`>= 2` pull requests); if shared files tie or match none of the group's labels, it is filed under `area:global`, and the Needs Analysis prompt names the member areas and where the chosen area came from.
 
 The label `no-issue-needed` is for pull requests only. A pull request that has it passes the linked-issue check with no issue to close.
 

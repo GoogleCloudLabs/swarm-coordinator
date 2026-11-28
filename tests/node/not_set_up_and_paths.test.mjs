@@ -38,6 +38,7 @@ const {
   createConversationLookup,
   getDataWarnings,
   getLedgerStore,
+  invalidateStateSnapshotCache,
   listSwarms,
   loadOperatorState,
   parseConversationProject,
@@ -121,9 +122,11 @@ async function emptyLookup() {
 function withEnvDataDir(t, dataDir) {
   const prev = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
   process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = dataDir;
+  invalidateStateSnapshotCache();
   t.after(() => {
     if (prev === undefined) delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
     else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prev;
+    invalidateStateSnapshotCache();
   });
 }
 
@@ -383,7 +386,10 @@ test('AC4, AC5, Cond 1: host app data folders discovered via ANTIGRAVITY_EXECUTA
   t.after(() => fs.rmSync(path.join(TEST_HOME, '.gemini'), { recursive: true, force: true }));
 
   const lookup = await emptyLookup();
-  const findSwarm = (id) => listSwarms('', '').find((s) => s.id === id);
+  const findSwarm = (id) => {
+    invalidateStateSnapshotCache();
+    return listSwarms('', '').find((s) => s.id === id);
+  };
 
   // --- Before init: test each source ONE AT A TIME for brainScratch (no opts.appDataDirs) ---
   // 1) WORKSPACE_PATH message alone
@@ -564,6 +570,7 @@ test('AC8: deleted paths, gone origin/gitdir targets, and dangling symlinks neve
   for (const badPath of [gonePath, brokenLink, cloneGoneOrigin, brokenWt]) {
     const testSwarm = uniqueId();
     writeSwarm(envAppData, testSwarm, [{ text: `[#8] @dev-8 WORKSPACE_PATH: ${badPath}` }]);
+    invalidateStateSnapshotCache();
     assert.equal(
       listSwarms('', '').find((s) => s.id === testSwarm)?.repoRoot,
       '',
@@ -584,9 +591,11 @@ test('AC8: deleted paths, gone origin/gitdir targets, and dangling symlinks neve
     { text: `[#8] @dev-8 WORKSPACE_PATH: ${realRepo}` },
     { text: `[#8] @dev-8 WORKSPACE_PATH: ${newestWt}` },
   ]);
+  invalidateStateSnapshotCache();
   assert.equal(listSwarms('', '').find((s) => s.id === swarmBack)?.repoRoot, realRepo);
   fs.rmSync(newestWt, { recursive: true, force: true });
 
+  invalidateStateSnapshotCache();
   assert.equal(listSwarms('', '').find((s) => s.id === swarmBack)?.repoRoot, realRepo);
   assert.equal(
     buildFullState({ requestedSwarmId: swarmBack }, null, opts).activeRepoRoot,
@@ -675,7 +684,10 @@ test('AC9, Cond 1/2: linked worktrees, worker/gate clones under ~/.gemini and cu
   execFileSync('git', ['clone', '-q', mainRepo, geminiClone]);
 
   const lookup = await emptyLookup();
-  const findRoot = (id) => listSwarms('', '').find((s) => s.id === id)?.repoRoot || '';
+  const findRoot = (id) => {
+    invalidateStateSnapshotCache();
+    return listSwarms('', '').find((s) => s.id === id)?.repoRoot || '';
+  };
 
   // Linked worktree -> mainRepo.
   const sWt = uniqueId();

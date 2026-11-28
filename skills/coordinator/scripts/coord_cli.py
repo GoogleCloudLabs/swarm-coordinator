@@ -15952,20 +15952,16 @@ def cmd_audit_project_data(args: argparse.Namespace) -> int:
     raw_lanes = list(getattr(args, "remove_lane", None) or [])
 
     def _fail_msg(message: str, *, file_path: str = "") -> int:
-        clean_msg = _clean_audit_text(message)
         if args.json:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "copies": [],
-                        "errors": [{"file": file_path, "message": message}],
-                    },
-                    indent=2,
-                )
-            )
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "errors": [{"file": file_path, "message": message}],
+            }
+            if remove_mode:
+                err_payload["copies"] = []
+            print(json.dumps(err_payload, indent=2))
         else:
-            print(clean_msg, file=sys.stderr)
+            print(_clean_audit_text(message) if remove_mode else message, file=sys.stderr)
         return 2
 
     if not remove_mode and (raw_fp is not None or raw_marks or raw_lanes):
@@ -16127,6 +16123,34 @@ def cmd_audit_project_data(args: argparse.Namespace) -> int:
             for err in report.get("errors") or []:
                 print(
                     _clean_audit_text(err.get("message") or err.get("file")),
+                    file=sys.stderr,
+                )
+            if report.get("removed"):
+                removed_items = report.get("removedItems") or {}
+                print("Already removed from replaced file(s):", file=sys.stderr)
+                for row in removed_items.get("historyRows") or []:
+                    print(f"  - history row: {_format_remove_row(row)}", file=sys.stderr)
+                for lane in removed_items.get("workLanes") or []:
+                    print(f"  - work lane: {_format_remove_row(lane)}", file=sys.stderr)
+                for banner in removed_items.get("dismissedBanners") or []:
+                    b_key = _clean_audit_text(banner.get("key"))
+                    b_reason = _clean_audit_text(banner.get("reason"))
+                    print(f"  - dismissed banner: {b_key} — {b_reason}", file=sys.stderr)
+                for mark in removed_items.get("scorecardMarks") or []:
+                    m_field = _clean_audit_text(mark.get("field"))
+                    m_key = _clean_audit_text(mark.get("key"))
+                    m_reason = _clean_audit_text(mark.get("reason"))
+                    print(
+                        f"  - Scorecard mark: {m_field}: {m_key} — {m_reason}",
+                        file=sys.stderr,
+                    )
+                unchanged = report.get("unchangedFiles") or []
+                if unchanged:
+                    print("Unchanged files:", file=sys.stderr)
+                    for u_path in unchanged:
+                        print(f"  - {_clean_audit_text(u_path)}", file=sys.stderr)
+                print(
+                    "Run audit-project-data again from a fresh report to finish.",
                     file=sys.stderr,
                 )
             if copies_list:

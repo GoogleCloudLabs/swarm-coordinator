@@ -416,6 +416,10 @@ Passing `--remove --report-fingerprint <sha256>` (implemented in `removeProjectD
 
 The removal step removes `another_project` and `no_evidence` history rows plus listed `dismissedBanners`. It never removes `nameDiffersWithEvidence`, evidenced rows, or own banners; `scorecardMarks` and `unknown_work_lane` rows are removed only when named one by one with `--remove-mark` or `--remove-lane`. Copies stay beside the originals until deleted by hand.
 
+Run `--remove` with the host app closed, or with the plugin turned off if the host restarts the board sidecar automatically. Because the process check reads the current user's process table on this host, it cannot see a board running under another OS user, inside a container, or in a separate PID namespace.
+
+While `--remove` runs, `coord_cli.py` holds two non-blocking locks: a mutex file (`swarm-coord-audit-remove-<hash>.lock`) in the system temporary directory that is removed on exit, and `runtime/operator_state.json.lock` when that file already exists (it never creates `operator_state.json.lock`). Originals are checked by hash immediately before each `rename`, leaving only the short gap between that check and `rename` where another writer could save without appearing in the new file or its copy.
+
 ## 6. Models and reviewers
 
 ### 6.1 Choosing models

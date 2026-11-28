@@ -15513,6 +15513,9 @@ function parseEnvironBuffer(buf) {
   return env;
 }
 
+const BOARD_DIR_REAL = safeRealpath(__dirname);
+const BOARD_MAIN_REAL = safeRealpath(__filename);
+
 export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe = null } = {}) {
   if (typeof processProbe === 'function') {
     try {
@@ -15522,6 +15525,14 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
           ok: false,
           processes: [],
           error: res?.error || 'Could not inspect running processes.',
+        };
+      }
+      if (res.processes.length === 0) {
+        return {
+          ok: false,
+          processes: [],
+          error:
+            'Running process list was empty; cannot verify whether a board sidecar is running. Refusing removal.',
         };
       }
       return { ok: true, processes: res.processes, error: '' };
@@ -15563,30 +15574,35 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
         };
       }
       if (myUid !== null && st.uid !== myUid) continue;
+      let args = [];
       let cmdline = '';
       let cmdlineError = '';
       try {
-        cmdline = readFileSync(join(pidDir, 'cmdline'))
+        const rawCmd = readFileSync(join(pidDir, 'cmdline'));
+        args = rawCmd
           .toString('utf-8')
-          .replace(/\0+/g, ' ')
-          .trim();
+          .split('\0')
+          .filter((s) => s.length > 0);
+        cmdline = args.join(' ').trim();
       } catch (err) {
         if (err?.code === 'ENOENT' || err?.code === 'ESRCH') continue;
         cmdlineError = err?.code || err?.message || 'unreadable';
       }
       const isSelf = pid === process.pid;
-      const maybeBoard =
-        isSelf || cmdline.includes('main.mjs') || /sidecars[\\/]board/.test(cmdline);
       let cwd = '';
-      if (maybeBoard || cmdlineError) {
-        try {
-          cwd = readlinkSync(join(pidDir, 'cwd'));
-        } catch (err) {
-          if (err?.code === 'ENOENT' || err?.code === 'ESRCH') {
-            if (!isSelf) continue;
-          }
+      try {
+        cwd = readlinkSync(join(pidDir, 'cwd'));
+      } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ESRCH') {
+          if (!isSelf) continue;
         }
       }
+      const cwdNorm = cwd.replace(/\\/g, '/');
+      const cwdIsBoard =
+        Boolean(cwd) &&
+        (/[\\/]sidecars[\\/]board$/i.test(cwdNorm) || safeRealpath(cwd) === BOARD_DIR_REAL);
+      const maybeBoard =
+        isSelf || cmdline.includes('main.mjs') || /sidecars[\\/]board/.test(cmdline) || cwdIsBoard;
       let env = null;
       let envError = '';
       if (maybeBoard) {
@@ -15603,12 +15619,20 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
       processes.push({
         pid,
         uid: st.uid,
+        args,
         cmdline,
         cwd,
         env,
         ...(cmdlineError ? { cmdlineError } : {}),
         ...(envError ? { envError } : {}),
       });
+    }
+    if (processes.length === 0 || !processes.some((p) => p.pid === process.pid)) {
+      return {
+        ok: false,
+        processes: [],
+        error: `Could not verify running processes from ${procRoot} (current process is missing); refusing removal.`,
+      };
     }
     return { ok: true, processes, error: '' };
   }
@@ -15631,13 +15655,22 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
     const pid = Number(m[1]);
     const uid = Number(m[2]);
     if (myUid !== null && uid !== myUid) continue;
+    const cmdline = m[3].trim();
     processes.push({
       pid,
       uid,
-      cmdline: m[3].trim(),
+      args: cmdline.split(/\s+/).filter(Boolean),
+      cmdline,
       cwd: pid === process.pid ? process.cwd() : '',
       env: pid === process.pid ? { ...process.env } : null,
     });
+  }
+  if (processes.length === 0 || !processes.some((p) => p.pid === process.pid)) {
+    return {
+      ok: false,
+      processes: [],
+      error: 'Could not verify running processes (current process is missing); refusing removal.',
+    };
   }
   return { ok: true, processes, error: '' };
 }
@@ -15652,18 +15685,50 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
   }
   const cmd = String(proc.cmdline || '');
   if (!cmd) return { relevant: false };
-  if (/\bnode\b[^\n]*\s--test\b|\b(?:unittest|pytest)\b|\.test\.m?js\b/i.test(cmd)) {
+  const tokens =
+    Array.isArray(proc.args) && proc.args.length > 0
+      ? proc.args.map((t) => String(t))
+      : cmd.split(/\s+/).filter(Boolean);
+  if (
+    tokens.includes('--audit-project-data') ||
+    tokens.includes('--scorecard') ||
+    tokens.includes('--selftest')
+  ) {
     return { relevant: false };
   }
-  if (/\s--(?:audit-project-data|scorecard|selftest)\b/.test(cmd)) {
+  const firstBase = basename(tokens[0] || '').toLowerCase();
+  const isNodeTest = tokens.includes('--test');
+  const isPytestBinary =
+    firstBase === 'pytest' || firstBase === 'py.test' || firstBase.startsWith('pytest-');
+  const isPyTestModule = tokens.some(
+    (t, i) => i > 0 && tokens[i - 1] === '-m' && (t === 'unittest' || t === 'pytest')
+  );
+  const isTestScriptArg = tokens.some((t, i) => {
+    if (i === 0) return false;
+    const b = basename(t);
+    return /\.test\.m?js$/i.test(b) || /^test_[^/\\]+\.py$/i.test(b);
+  });
+  if (isNodeTest || isPytestBinary || isPyTestModule || isTestScriptArg) {
     return { relevant: false };
   }
+
   const cwd = String(proc.cwd || '');
+  const cwdNorm = cwd.replace(/\\/g, '/');
+  const cwdInBoardDir =
+    Boolean(cwd) &&
+    (/(?:^|\/)sidecars\/board(?:\/|$)/i.test(cwdNorm) || safeRealpath(cwd) === BOARD_DIR_REAL);
   const looksLikeMainMjs =
-    /(?:^|[\s/\\])sidecars[\\/]board[\\/]main\.mjs(?:\s|$)/.test(cmd) ||
-    (/\bnode\b/.test(cmd) &&
-      /(?:^|[\s/\\])main\.mjs(?:\s|$)/.test(cmd) &&
-      /sidecars[\\/]board/.test(cwd));
+    cwdInBoardDir ||
+    tokens.some((rawTok) => {
+      const tok = String(rawTok || '').trim();
+      if (!tok) return false;
+      const norm = tok.replace(/\\/g, '/');
+      if (/(?:^|\/)sidecars\/board\/main\.mjs$/i.test(norm)) return true;
+      if (basename(norm) !== 'main.mjs') return false;
+      if (isAbsolute(tok)) return safeRealpath(tok) === BOARD_MAIN_REAL;
+      if (cwd) return safeRealpath(resolve(cwd, tok)) === BOARD_MAIN_REAL;
+      return false;
+    });
   if (!looksLikeMainMjs) return { relevant: false };
 
   if (proc.envError || !proc.env || typeof proc.env !== 'object') {
@@ -15679,7 +15744,7 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
   if ((cwdRoot && cwdRoot === realRoot) || (targetRoot && targetRoot === realRoot) || cmd.includes(realRoot)) {
     return {
       relevant: true,
-      error: `A board sidecar process (${proc.pid}) is running on this project; close the board and run again.`,
+      error: `A board sidecar process (${proc.pid}) is running on this project; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
     };
   }
 
@@ -15700,7 +15765,7 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
 
   return {
     relevant: true,
-    error: `A board sidecar process (${proc.pid}) is running for this data folder; close the board and run again.`,
+    error: `A board sidecar process (${proc.pid}) is running for this data folder; close the board (or close the host app / turn off the plugin if it restarts automatically) and run again.`,
   };
 }
 
@@ -15911,24 +15976,20 @@ function splitBufferLinesPreservingBytes(buf) {
   return { lines, hadTrailingNewline };
 }
 
-function removeLedgerRowsPreservingBytes(origBuf, keysToRemove) {
+function removeLedgerRowsPreservingBytes(origBuf, keysToRemove, defaultRepoSlug = '') {
   const { lines, hadTrailingNewline } = splitBufferLinesPreservingBytes(origBuf);
-  const kept = [];
-  let validDataRows = 0;
-  let hasHeader = false;
-  let headerIdx = -1;
+  const parsedLines = [];
+  const latestByRawKey = new Map();
+  let nonBlankLineNo = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const lineBuf = lines[idx];
-    if (lineBuf.length === 0) {
-      kept.push(lineBuf);
-      continue;
-    }
     const trimmed = lineBuf.toString('utf-8').trim();
     if (!trimmed) {
-      kept.push(lineBuf);
+      parsedLines.push({ lineBuf, kind: 'blank' });
       continue;
     }
+    nonBlankLineNo += 1;
     let parsed = null;
     try {
       parsed = JSON.parse(trimmed);
@@ -15936,78 +15997,136 @@ function removeLedgerRowsPreservingBytes(origBuf, keysToRemove) {
       parsed = null;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      kept.push(lineBuf);
+      parsedLines.push({ lineBuf, kind: 'malformed' });
       continue;
     }
-    if (idx === 0 && !parsed.key && Number(parsed.ledgerFormat) > 0) {
-      hasHeader = true;
-      headerIdx = kept.length;
-      kept.push(lineBuf);
+    if (nonBlankLineNo === 1 && !parsed.key && Number(parsed.ledgerFormat) > 0) {
+      parsedLines.push({ lineBuf, kind: 'header', parsed });
       continue;
     }
     const issueNum = Number(parsed.issue || 0);
-    const rowKey = parsed.key ? String(parsed.key) : issueNum > 0 ? `#${issueNum}` : '';
-    if (rowKey && keysToRemove.has(rowKey)) {
+    const rawKey = parsed.key ? String(parsed.key) : issueNum > 0 ? `#${issueNum}` : '';
+    if (!rawKey) {
+      parsedLines.push({ lineBuf, kind: 'badRow' });
       continue;
     }
-    if (rowKey) validDataRows += 1;
-    kept.push(lineBuf);
+    const rowSlug = String(parsed.repoSlug || '').trim();
+    const reportKey = String(parsed.key || `${rowSlug || defaultRepoSlug}#${issueNum}`);
+    const changedAt = Math.max(Number(parsed.changedAtMs || 0), Number(parsed.updatedAtMs || 0));
+    const prev = latestByRawKey.get(rawKey);
+    if (!prev || changedAt >= prev.changedAt) {
+      latestByRawKey.set(rawKey, { reportKey, changedAt });
+    }
+    parsedLines.push({ lineBuf, kind: 'row', rawKey, reportKey });
   }
 
-  if (hasHeader && headerIdx >= 0) {
+  const rawKeysToRemove = new Set();
+  const matchedReportKeys = new Set();
+  for (const [rawKey, info] of latestByRawKey.entries()) {
+    if (keysToRemove.has(info.reportKey)) {
+      rawKeysToRemove.add(rawKey);
+      matchedReportKeys.add(info.reportKey);
+    }
+  }
+  const missingReportKeys = [...keysToRemove].filter((k) => !matchedReportKeys.has(k));
+
+  const kept = [];
+  const keptRawKeys = new Set();
+  let headerIdx = -1;
+  let droppedLines = 0;
+
+  for (const item of parsedLines) {
+    if (item.kind === 'header') {
+      headerIdx = kept.length;
+      kept.push(item.lineBuf);
+      continue;
+    }
+    if (item.kind === 'row') {
+      if (rawKeysToRemove.has(item.rawKey)) {
+        droppedLines += 1;
+        continue;
+      }
+      keptRawKeys.add(item.rawKey);
+      kept.push(item.lineBuf);
+      continue;
+    }
+    kept.push(item.lineBuf);
+  }
+
+  if (headerIdx >= 0) {
     const hdrStr = kept[headerIdx].toString('utf-8');
-    const updatedHdr = hdrStr.replace(/("rows"\s*:\s*)\d+/, `$1${validDataRows}`);
+    const updatedHdr = hdrStr.replace(/("rows"\s*:\s*)\d+/, `$1${keptRawKeys.size}`);
     kept[headerIdx] = Buffer.from(updatedHdr, 'utf-8');
   }
 
-  if (kept.length === 0) return Buffer.alloc(0);
-  const parts = [];
-  for (let i = 0; i < kept.length; i += 1) {
-    if (i > 0) parts.push(Buffer.from([0x0a]));
-    parts.push(kept[i]);
+  let outBuf = Buffer.alloc(0);
+  if (kept.length > 0) {
+    const parts = [];
+    for (let i = 0; i < kept.length; i += 1) {
+      if (i > 0) parts.push(Buffer.from([0x0a]));
+      parts.push(kept[i]);
+    }
+    if (hadTrailingNewline) parts.push(Buffer.from([0x0a]));
+    outBuf = Buffer.concat(parts);
   }
-  if (hadTrailingNewline) parts.push(Buffer.from([0x0a]));
-  return Buffer.concat(parts);
+  return {
+    buf: outBuf,
+    droppedLines,
+    matchedReportKeys,
+    missingReportKeys,
+    expectedKeptRawKeys: [...latestByRawKey.keys()].filter((rk) => !rawKeysToRemove.has(rk)),
+    keptRawKeys,
+  };
 }
 
-function scanJsonObjectEntries(rawText, startBrace) {
-  const len = rawText.length;
+function isJsonWsByte(b) {
+  return b === 0x20 || b === 0x09 || b === 0x0d || b === 0x0a;
+}
+
+function scanJsonObjectEntriesBuf(buf, startBrace, { requireValidUtf8Keys = false } = {}) {
+  const len = buf.length;
   const skipWs = (pos) => {
-    while (pos < len && (rawText[pos] === ' ' || rawText[pos] === '\t' || rawText[pos] === '\r' || rawText[pos] === '\n')) {
-      pos += 1;
-    }
+    while (pos < len && isJsonWsByte(buf[pos])) pos += 1;
     return pos;
   };
-  const readString = (pos) => {
+  const readStringSpan = (pos) => {
     let i = pos + 1;
     while (i < len) {
-      const ch = rawText[i];
-      if (ch === '\\') {
+      const b = buf[i];
+      if (b === 0x5c) {
         i += 2;
         continue;
       }
-      if (ch === '"') {
-        return { value: JSON.parse(rawText.slice(pos, i + 1)), end: i + 1 };
+      if (b === 0x22) {
+        return { start: pos, end: i + 1 };
       }
       i += 1;
     }
     throw new Error('Unterminated JSON string');
   };
+  const decodeKeyString = (span) => {
+    const slice = buf.subarray(span.start, span.end);
+    const decoded = slice.toString('utf-8');
+    if (requireValidUtf8Keys && !Buffer.from(decoded, 'utf-8').equals(slice)) {
+      throw new Error('JSON object key contains non-UTF-8 bytes');
+    }
+    return JSON.parse(decoded);
+  };
   const skipValue = (pos) => {
     pos = skipWs(pos);
-    const ch = rawText[pos];
-    if (ch === '"') return readString(pos).end;
-    if (ch === '{' || ch === '[') {
+    const b = buf[pos];
+    if (b === 0x22) return readStringSpan(pos).end;
+    if (b === 0x7b || b === 0x5b) {
       let depth = 0;
       let i = pos;
       while (i < len) {
-        const c = rawText[i];
-        if (c === '"') {
-          i = readString(i).end;
+        const c = buf[i];
+        if (c === 0x22) {
+          i = readStringSpan(i).end;
           continue;
         }
-        if (c === '{' || c === '[') depth += 1;
-        else if (c === '}' || c === ']') {
+        if (c === 0x7b || c === 0x5b) depth += 1;
+        else if (c === 0x7d || c === 0x5d) {
           depth -= 1;
           if (depth === 0) return i + 1;
         }
@@ -16016,40 +16135,48 @@ function scanJsonObjectEntries(rawText, startBrace) {
       throw new Error('Unterminated JSON container');
     }
     let i = pos;
-    while (i < len && !',}] \t\r\n'.includes(rawText[i])) i += 1;
+    while (
+      i < len &&
+      buf[i] !== 0x2c &&
+      buf[i] !== 0x7d &&
+      buf[i] !== 0x5d &&
+      !isJsonWsByte(buf[i])
+    ) {
+      i += 1;
+    }
     return i;
   };
 
   let pos = skipWs(startBrace + 1);
   const entries = [];
-  if (rawText[pos] === '}') {
+  if (buf[pos] === 0x7d) {
     return { entries, closeBrace: pos };
   }
   while (pos < len) {
     pos = skipWs(pos);
-    if (rawText[pos] !== '"') throw new Error('Expected JSON object key');
+    if (buf[pos] !== 0x22) throw new Error('Expected JSON object key');
     const keyStart = pos;
-    const keyStr = readString(pos);
-    pos = skipWs(keyStr.end);
-    if (rawText[pos] !== ':') throw new Error('Expected ":" after JSON key');
+    const keySpan = readStringSpan(pos);
+    const key = decodeKeyString(keySpan);
+    pos = skipWs(keySpan.end);
+    if (buf[pos] !== 0x3a) throw new Error('Expected ":" after JSON key');
     const valStart = skipWs(pos + 1);
-    let valOpenBrace = -1;
-    if (rawText[valStart] === '{') valOpenBrace = valStart;
+    const valOpenBrace = buf[valStart] === 0x7b ? valStart : -1;
     const valEnd = skipValue(valStart);
     entries.push({
       idx: entries.length,
-      key: keyStr.value,
+      key,
       keyStart,
       valStart,
       valEnd,
       valOpenBrace,
     });
     pos = skipWs(valEnd);
-    if (rawText[pos] === ',') {
+    if (buf[pos] === 0x2c) {
       pos += 1;
       continue;
     }
-    if (rawText[pos] === '}') {
+    if (buf[pos] === 0x7d) {
       return { entries, closeBrace: pos };
     }
     throw new Error('Expected "," or "}" in JSON object');
@@ -16057,49 +16184,61 @@ function scanJsonObjectEntries(rawText, startBrace) {
   throw new Error('Unterminated JSON object');
 }
 
-function removeJsonObjectKeysPreservingFormat(rawText, removalsByField) {
-  const parsed = JSON.parse(rawText);
+function removeJsonObjectKeysPreservingFormat(origInput, removalsByField) {
+  const origBuf = Buffer.isBuffer(origInput) ? origInput : Buffer.from(String(origInput), 'utf-8');
+  const parsed = JSON.parse(origBuf.toString('utf-8'));
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Expected JSON object');
   }
-  const firstNonWs = rawText.search(/\S/);
-  if (firstNonWs < 0 || rawText[firstNonWs] !== '{') {
+  let firstNonWs = 0;
+  while (firstNonWs < origBuf.length && isJsonWsByte(origBuf[firstNonWs])) firstNonWs += 1;
+  if (firstNonWs >= origBuf.length || origBuf[firstNonWs] !== 0x7b) {
     throw new Error('Expected top-level JSON object');
   }
-  const top = scanJsonObjectEntries(rawText, firstNonWs);
+  const top = scanJsonObjectEntriesBuf(origBuf, firstNonWs, { requireValidUtf8Keys: true });
   const edits = [];
   for (const prop of top.entries) {
     const dropSet = removalsByField.get(prop.key);
     if (!dropSet || dropSet.size === 0 || prop.valOpenBrace < 0) continue;
-    const inner = scanJsonObjectEntries(rawText, prop.valOpenBrace);
+    const inner = scanJsonObjectEntriesBuf(origBuf, prop.valOpenBrace, {
+      requireValidUtf8Keys: true,
+    });
     if (inner.entries.length === 0) continue;
     const kept = inner.entries.filter((e) => !dropSet.has(e.key));
     if (kept.length === inner.entries.length) continue;
 
-    let replacement = '';
+    let replacement = Buffer.alloc(0);
     if (kept.length > 0) {
-      const leading = rawText.slice(prop.valOpenBrace + 1, inner.entries[0].keyStart);
-      const trailing = rawText.slice(inner.entries[inner.entries.length - 1].valEnd, inner.closeBrace);
+      const leading = origBuf.subarray(prop.valOpenBrace + 1, inner.entries[0].keyStart);
+      const trailing = origBuf.subarray(
+        inner.entries[inner.entries.length - 1].valEnd,
+        inner.closeBrace
+      );
       const chunks = [leading];
       for (let i = 0; i < kept.length; i += 1) {
-        chunks.push(rawText.slice(kept[i].keyStart, kept[i].valEnd));
+        chunks.push(origBuf.subarray(kept[i].keyStart, kept[i].valEnd));
         if (i + 1 < kept.length) {
           const nextOrig = inner.entries[kept[i].idx + 1];
-          chunks.push(rawText.slice(kept[i].valEnd, nextOrig.keyStart));
+          chunks.push(origBuf.subarray(kept[i].valEnd, nextOrig.keyStart));
         }
       }
       chunks.push(trailing);
-      replacement = chunks.join('');
+      replacement = Buffer.concat(chunks);
     }
-    edits.push({ start: prop.valOpenBrace + 1, end: inner.closeBrace, text: replacement });
+    edits.push({ start: prop.valOpenBrace + 1, end: inner.closeBrace, buf: replacement });
   }
-  edits.sort((a, b) => b.start - a.start);
-  let out = rawText;
+  edits.sort((a, b) => a.start - b.start);
+  const outParts = [];
+  let cursor = 0;
   for (const ed of edits) {
-    out = out.slice(0, ed.start) + ed.text + out.slice(ed.end);
+    if (ed.start > cursor) outParts.push(origBuf.subarray(cursor, ed.start));
+    if (ed.buf.length > 0) outParts.push(ed.buf);
+    cursor = ed.end;
   }
-  JSON.parse(out);
-  return Buffer.from(out, 'utf-8');
+  if (cursor < origBuf.length) outParts.push(origBuf.subarray(cursor));
+  const outBuf = Buffer.concat(outParts);
+  JSON.parse(outBuf.toString('utf-8'));
+  return outBuf;
 }
 
 function formatCopyTimestampUtc(dateObj) {
@@ -16457,16 +16596,76 @@ export function removeProjectData(
   }
 
   const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
+  const realRtDir = safeRealpath(rtDir);
   const ledgerPath = join(rtDir, LEDGER_FILE_NAME);
   const opStatePath = join(rtDir, OPERATOR_STATE_FILE_NAME);
 
+  const assertTargetInsideRuntimeDir = (targetPath) => {
+    const label = basename(targetPath);
+    let lst;
+    try {
+      lst = lstatSync(targetPath);
+    } catch (err) {
+      return {
+        ok: false,
+        message: `${label} could not be read (${err?.code || err?.message || err}): ${targetPath}`,
+      };
+    }
+    if (lst.isSymbolicLink()) {
+      return {
+        ok: false,
+        message: `Refusing removal: ${label} is a symlink (${targetPath}); resolve it by hand before removing.`,
+      };
+    }
+    let realTarget;
+    try {
+      realTarget = realpathSync(targetPath);
+    } catch (err) {
+      return {
+        ok: false,
+        message: `${label} could not be resolved (${err?.code || err?.message || err}): ${targetPath}`,
+      };
+    }
+    if (dirname(realTarget) !== realRtDir) {
+      return {
+        ok: false,
+        message: `Refusing removal: ${label} resolves outside the project runtime folder (${targetPath} -> ${realTarget}).`,
+      };
+    }
+    return { ok: true, realTarget, mode: statSync(realTarget).mode & 0o777 };
+  };
+
+  const buildPartialRemovedItems = (itemList = []) => {
+    const ledgerDone = itemList.some((p) => p.renamed && p.targetPath === ledgerPath);
+    const opDone = itemList.some((p) => p.renamed && p.targetPath === opStatePath);
+    return {
+      historyRows: ledgerDone ? autoRows : [],
+      dismissedBanners: opDone ? bannersToRemove : [],
+      scorecardMarks: opDone ? marksSelected : [],
+      workLanes: ledgerDone ? lanesSelected : [],
+    };
+  };
+
   const plans = [];
   if (autoRows.length > 0 || lanesSelected.length > 0) {
+    const targetChk = assertTargetInsideRuntimeDir(ledgerPath);
+    if (!targetChk.ok) {
+      return {
+        ok: false,
+        removed: false,
+        reportFingerprint: expectedFp,
+        newReportFingerprint: '',
+        repo: report.repo,
+        copies: [],
+        removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+        keptForManualCheck: report.nameDiffersWithEvidence,
+        untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
+        errors: [{ file: ledgerPath, message: targetChk.message }],
+      };
+    }
     let origBuf;
-    let origMode;
+    const origMode = targetChk.mode;
     try {
-      const realLedger = realpathSync(ledgerPath);
-      origMode = statSync(realLedger).mode & 0o777;
       origBuf = readFileSync(ledgerPath);
     } catch (err) {
       return {
@@ -16491,22 +16690,59 @@ export function removeProjectData(
       ...autoRows.map((r) => r.key),
       ...lanesSelected.map((r) => r.key),
     ]);
-    const newBuf = removeLedgerRowsPreservingBytes(origBuf, keysToRemove);
+    const ledgerRes = removeLedgerRowsPreservingBytes(origBuf, keysToRemove, report.repo.repoSlug);
+    if (
+      ledgerRes.missingReportKeys.length > 0 ||
+      ledgerRes.droppedLines === 0 ||
+      ledgerRes.expectedKeptRawKeys.some((rk) => !ledgerRes.keptRawKeys.has(rk))
+    ) {
+      const missingList = ledgerRes.missingReportKeys.join(', ') || 'listed row';
+      return {
+        ok: false,
+        removed: false,
+        reportFingerprint: expectedFp,
+        newReportFingerprint: '',
+        repo: report.repo,
+        copies: [],
+        removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+        keptForManualCheck: report.nameDiffersWithEvidence,
+        untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
+        errors: [
+          {
+            file: ledgerPath,
+            message: `Refusing removal: could not match all selected history rows in ${LEDGER_FILE_NAME} (${missingList}).`,
+          },
+        ],
+      };
+    }
     plans.push({
       targetPath: ledgerPath,
       origBuf,
       origSha256: createHash('sha256').update(origBuf).digest('hex'),
       origMode,
-      newBuf,
+      newBuf: ledgerRes.buf,
     });
   }
 
   if (bannersToRemove.length > 0 || marksSelected.length > 0) {
+    const targetChk = assertTargetInsideRuntimeDir(opStatePath);
+    if (!targetChk.ok) {
+      return {
+        ok: false,
+        removed: false,
+        reportFingerprint: expectedFp,
+        newReportFingerprint: '',
+        repo: report.repo,
+        copies: [],
+        removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+        keptForManualCheck: report.nameDiffersWithEvidence,
+        untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
+        errors: [{ file: opStatePath, message: targetChk.message }],
+      };
+    }
     let origBuf;
-    let origMode;
+    const origMode = targetChk.mode;
     try {
-      const realOp = realpathSync(opStatePath);
-      origMode = statSync(realOp).mode & 0o777;
       origBuf = readFileSync(opStatePath);
     } catch (err) {
       return {
@@ -16544,7 +16780,7 @@ export function removeProjectData(
     }
     let newBuf;
     try {
-      newBuf = removeJsonObjectKeysPreservingFormat(origBuf.toString('utf-8'), removalsByField);
+      newBuf = removeJsonObjectKeysPreservingFormat(origBuf, removalsByField);
     } catch (err) {
       return {
         ok: false,
@@ -16595,6 +16831,10 @@ export function removeProjectData(
       };
     }
     for (const p of checkPlans) {
+      const targetChk = assertTargetInsideRuntimeDir(p.targetPath);
+      if (!targetChk.ok) {
+        return { ok: false, file: p.targetPath, message: targetChk.message };
+      }
       let curSha = '';
       try {
         curSha = createHash('sha256').update(readFileSync(p.targetPath)).digest('hex');
@@ -16796,7 +17036,8 @@ export function removeProjectData(
             newReportFingerprint: '',
             repo: report.repo,
             copies,
-            removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+            removedItems: buildPartialRemovedItems(prepared),
+            unchangedFiles: prepared.filter((p) => !p.renamed).map((p) => p.targetPath),
             keptForManualCheck: report.nameDiffersWithEvidence,
             untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
             errors: [{ file: midCheck.file, message: midCheck.message }],
@@ -16812,7 +17053,8 @@ export function removeProjectData(
           newReportFingerprint: '',
           repo: report.repo,
           copies,
-          removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+          removedItems: buildPartialRemovedItems(prepared),
+          unchangedFiles: prepared.filter((p) => !p.renamed).map((p) => p.targetPath),
           keptForManualCheck: report.nameDiffersWithEvidence,
           untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
           errors: [

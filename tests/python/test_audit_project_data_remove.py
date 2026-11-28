@@ -33,6 +33,12 @@ SWARM_BILLING = "bbbbbbbb-2222-4222-8222-222222222222"
 SWARM_UNKNOWN = "cccccccc-3333-4333-8333-333333333333"
 SWARM_GONE = "dddddddd-4444-4444-8444-444444444444"
 REPO_ROOT = Path(__file__).resolve().parents[2]
+CLEAN_PROCS_SEAM = (
+    "{ processProbe: () => ({ ok: true, processes: [{ pid: process.pid, "
+    "uid: typeof process.getuid === 'function' ? process.getuid() : 0, "
+    "args: ['node', '--test'], cmdline: 'node --test', cwd: process.cwd(), "
+    "env: { HOME: process.env.HOME || '' } }] }) }"
+)
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -315,7 +321,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "--remove",
             "--report-fingerprint",
             fp1,
-            seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+            seam_js_opts=CLEAN_PROCS_SEAM,
         )
         self.assertEqual(code_rm, 0, err_rm)
         self.assertNotIn("\x1b", out_rm)
@@ -436,7 +442,9 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         extra = '{"key":"acme-org/billing-web#77","repoSlug":"acme-org/billing-web","issue":77}\n'
         mid_ledger = orig_ledger + extra.encode()
         seam_sync = (
-            "{ processProbe: () => ({ ok: true, processes: [] }), "
+            "{ processProbe: () => ({ ok: true, processes: [{ pid: process.pid, "
+            "uid: 0, args: ['node', '--test'], cmdline: 'node --test', "
+            "cwd: process.cwd(), env: { HOME: process.env.HOME || '' } }] }), "
             "ioHooks: { afterAudit() { "
             "const req = process.getBuiltinModule('node:fs'); "
             f"req.appendFileSync({json.dumps(str(ledger_path))}, {json.dumps(extra)}); "
@@ -500,7 +508,9 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             payload_str = json.dumps(extra if kind == "ledger" else new_op)
             op_fn = "appendFileSync" if kind == "ledger" else "writeFileSync"
             seam = (
-                "{ processProbe: () => ({ ok: true, processes: [] }), "
+                "{ processProbe: () => ({ ok: true, processes: [{ pid: process.pid, "
+                "uid: 0, args: ['node', '--test'], cmdline: 'node --test', "
+                "cwd: process.cwd(), env: { HOME: process.env.HOME || '' } }] }), "
                 "ioHooks: { beforeRename() { "
                 "const nfs = process.getBuiltinModule('node:fs'); "
                 f"if (!globalThis.__mut_{kind}) {{ globalThis.__mut_{kind} = true; "
@@ -610,7 +620,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "--remove",
             "--report-fingerprint",
             fp1,
-            seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+            seam_js_opts=CLEAN_PROCS_SEAM,
         )
         self.assertEqual(code_noop, 0, err_noop)
         self.assertIn("nothing", out_noop.lower())
@@ -631,7 +641,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
                 "--report-fingerprint",
                 fp1,
                 *bad_flags,
-                seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+                seam_js_opts=CLEAN_PROCS_SEAM,
             )
             self.assertEqual(rc, 2)
             self.assertIn(expected_name, err)
@@ -653,7 +663,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "--remove-lane",
             "nit-two",
             "--json",
-            seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+            seam_js_opts=CLEAN_PROCS_SEAM,
         )
         self.assertEqual(code_ok, 0, err_ok)
         res_ok = json.loads(out_ok)
@@ -751,7 +761,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "--remove",
             "--report-fingerprint",
             p_sw["reportFingerprint"],
-            seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+            seam_js_opts=CLEAN_PROCS_SEAM,
         )
         self.assertEqual(code_sw, 2)
         self.assertRegex(
@@ -768,7 +778,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "--remove",
             "--report-fingerprint",
             fp1,
-            seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+            seam_js_opts=CLEAN_PROCS_SEAM,
         )
         self.assertEqual(code_cor, 2)
         self.assertIn("operator_state.json", err_cor)
@@ -783,7 +793,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
                     "--remove",
                     "--report-fingerprint",
                     fp1,
-                    seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+                    seam_js_opts=CLEAN_PROCS_SEAM,
                 )
                 self.assertEqual(code_p, 2)
                 self.assertIn("operator_state.json", err_p)
@@ -822,7 +832,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "--report-fingerprint",
             fp,
             repo=wt_dir,
-            seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
+            seam_js_opts=CLEAN_PROCS_SEAM,
         )
         self.assertEqual(code_rm, 0, err_rm)
         baks = [p for p in rt.iterdir() if p.name.endswith(".bak")]
@@ -854,7 +864,9 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
 
         op_str = json.dumps(str(op_path))
         seam_fail = (
-            "{ processProbe: () => ({ ok: true, processes: [] }), "
+            "{ processProbe: () => ({ ok: true, processes: [{ pid: process.pid, "
+            "uid: 0, args: ['node', '--test'], cmdline: 'node --test', "
+            "cwd: process.cwd(), env: { HOME: process.env.HOME || '' } }] }), "
             "ioHooks: { beforeRename(p) { "
             f"if (p === {op_str}) throw new Error('simulated failure on operator_state.json'); "
             "} } }"
@@ -865,6 +877,9 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         self.assertEqual(code_f, 2)
         combined = out_f + "\n" + err_f
         self.assertIn("operator_state.json", combined)
+        self.assertIn("acme-org/orders-api#101", err_f)
+        self.assertIn("Unchanged files:", err_f)
+        self.assertIn("fresh report", err_f.lower())
         baks = sorted(p for p in rt.iterdir() if p.name.endswith(".bak"))
         self.assertEqual(len(baks), 2)
         for bak in baks:
@@ -874,6 +889,98 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             sorted(["board_ledger.jsonl", "operator_state.json", baks[0].name, baks[1].name]),
         )
         self.assertEqual(op_path.read_bytes(), orig_op)
+
+    def test_b1_b2_b3_b4_b6_cli_regressions(self) -> None:
+        # B6: read-only CLI errors stay identical to main (no "copies" key in JSON, raw stderr).
+        missing_dir = self.base / "missing\x1bdir"
+        code_j, out_j, _ = run_cli(
+            self.cli, ["--repo-dir", str(missing_dir), "audit-project-data", "--json"]
+        )
+        self.assertEqual(code_j, 2)
+        payload_j = json.loads(out_j)
+        self.assertEqual(set(payload_j.keys()), {"ok", "errors"})
+        code_t, _, err_t = run_cli(self.cli, ["--repo-dir", str(missing_dir), "audit-project-data"])
+        self.assertEqual(code_t, 2)
+        self.assertIn(str(missing_dir), err_t)
+
+        # B1: real non-node binary (node_basic) with /pytest/ in path detected in real /proc.
+        import shutil
+
+        node_path = shutil.which("node")
+        assert node_path is not None
+        rt = self.billing / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        ledger_path = rt / "board_ledger.jsonl"
+        op_path = rt / "operator_state.json"
+        ledger_path.write_bytes(
+            b'{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":[]}\n'
+            b'{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n'
+            b'{"issue":777,"repoSlug":"acme-org/billing-web","title":"Keyless"}\n'
+        )
+        pre_op = b'{\n  "pausedIssues": { "11": { "reason": "caf'
+        post_op = (
+            b'" } },\n  "dismissedEscalations": {\n    "'
+            + SWARM_GONE.encode()
+            + b':board:9": true\n  }\n}\n'
+        )
+        op_path.write_bytes(pre_op + b"\xe9" + post_op)
+
+        _, out_r, _ = self._run_audit("--json")
+        fp = json.loads(out_r)["reportFingerprint"]
+
+        bin_dir = self.base / "host-bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        node_basic = bin_dir / "node_basic"
+        os.symlink(node_path, node_basic)
+        proc = subprocess.Popen(
+            [
+                str(node_basic),
+                "-e",
+                "process.stdout.write('ready\\n'); setInterval(() => {}, 1000);",
+                "/opt/pytest/plugins/swarm-coordinator/sidecars/board/main.mjs",
+            ],
+            env=os.environ.copy(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            assert proc.stdout is not None
+            self.assertEqual(proc.stdout.readline().decode().strip(), "ready")
+            snap = _snapshot_tree(self.base)
+            code_b1, _, err_b1 = self._run_audit("--remove", "--report-fingerprint", fp)
+            self.assertEqual(code_b1, 2)
+            self.assertIn("board sidecar", err_b1.lower())
+            self.assertEqual(_snapshot_tree(self.base), snap)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+        # B2 + B3 end-to-end: keyless row #777 removed and 0xe9 kept byte-for-byte.
+        code_ok, _, err_ok = self._run_audit("--remove", "--report-fingerprint", fp)
+        self.assertEqual(code_ok, 0, err_ok)
+        self.assertNotIn("777", ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            op_path.read_bytes(),
+            pre_op + b"\xe9" + b'" } },\n  "dismissedEscalations": {}\n}\n',
+        )
+        code_r2, out_r2, _ = self._run_audit("--json")
+        self.assertEqual(code_r2, 0)
+        p_r2 = json.loads(out_r2)
+        self.assertEqual(p_r2["historyRows"], [])
+        self.assertEqual(p_r2["dismissedBanners"], [])
+
+        # B4: symlinked operator_state.json outside runtime refuses.
+        outside_op = self.base / "outside_op.json"
+        outside_orig = b'{"dismissedEscalations":{"' + SWARM_GONE.encode() + b':board:9":true}}\n'
+        outside_op.write_bytes(outside_orig)
+        op_path.unlink()
+        os.symlink(outside_op, op_path)
+        _, out_s, _ = self._run_audit("--json")
+        fp_s = json.loads(out_s)["reportFingerprint"]
+        code_s, _, err_s = self._run_audit("--remove", "--report-fingerprint", fp_s)
+        self.assertEqual(code_s, 2)
+        self.assertIn("symlink", err_s.lower())
+        self.assertEqual(outside_op.read_bytes(), outside_orig)
 
 
 if __name__ == "__main__":

@@ -105,7 +105,19 @@ function makeSwarm(id, repoDir, { members = null, msgs = null } = {}) {
   return path.join(TEST_HOME, '.gemini', 'host-app', 'brain', id);
 }
 
-const cleanProcesses = () => ({ ok: true, processes: [] });
+const cleanProcesses = () => ({
+  ok: true,
+  processes: [
+    {
+      pid: process.pid,
+      uid: typeof process.getuid === 'function' ? process.getuid() : 0,
+      args: ['node', '--test'],
+      cmdline: 'node --test',
+      cwd: process.cwd(),
+      env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR },
+    },
+  ],
+});
 const fixedClock = (iso = '2026-11-28T01:00:00.000Z') => () => new Date(iso);
 
 test('AC1/AC3/Condition4/Item10: default probe shape, clean fingerprint, cross-project/evidence/banner/mark fingerprint invalidation', () => {
@@ -958,5 +970,227 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.equal(sha256File(cOp1), sha256Buf(opOrig));
     assert.equal(fs.readFileSync(f.ledgerPath, 'utf-8'), '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + f.ledgerKeep);
     assert.equal(fs.readFileSync(f.opPath, 'utf-8'), '{\n  "dismissedEscalations": {}\n}\n');
+  }
+});
+
+test('B1-B5 regressions: host-binary/pytest-path/empty-proc/mid-board-up, keyless rows, leading blank line, raw non-UTF-8 bytes, symlink refusal, partial remove reporting', () => {
+  // B1: non-node binaries (node_basic, nodejs), install path containing "pytest",
+  // empty process list, empty procRoot, and board appearing after copy before rename.
+  {
+    const f = makeProject('b1-proc', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    fs.writeFileSync(
+      path.join(rt, 'board_ledger.jsonl'),
+      [
+        JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+        JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
+      ].join('\n') + '\n'
+    );
+    const rep = board.auditProjectData(f);
+    const snap = snapshotTree(work, path.dirname(TEST_HOME));
+
+    for (const proc of [
+      {
+        pid: 999910,
+        uid: process.getuid(),
+        args: ['/opt/host/node_basic', '--import=loader.mjs', 'main.mjs'],
+        cmdline: '/opt/host/node_basic --import=loader.mjs main.mjs',
+        cwd: '/opt/host/plugins/swarm-coordinator/sidecars/board',
+        env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR },
+      },
+      {
+        pid: 999911,
+        uid: process.getuid(),
+        args: ['/usr/bin/nodejs', '/home/u/src/pytest/plugins/swarm-coordinator/sidecars/board/main.mjs'],
+        cmdline: '/usr/bin/nodejs /home/u/src/pytest/plugins/swarm-coordinator/sidecars/board/main.mjs',
+        cwd: f,
+        env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR },
+      },
+    ]) {
+      const r = board.removeProjectData(f, {
+        reportFingerprint: rep.reportFingerprint,
+        processProbe: () => ({ ok: true, processes: [proc] }),
+      });
+      assert.equal(r.ok, false);
+      assert.match(r.errors[0].message, /board sidecar/i);
+      assert.match(r.errors[0].message, /host app|plugin/i);
+      assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+    }
+
+    const rEmpty = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: () => ({ ok: true, processes: [] }),
+    });
+    assert.equal(rEmpty.ok, false);
+    assert.match(rEmpty.errors[0].message, /empty/i);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+
+    const emptyProc = fs.mkdtempSync(path.join(work, 'empty-proc-'));
+    const rEmptyProcRoot = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      procRoot: emptyProc,
+    });
+    assert.equal(rEmptyProcRoot.ok, false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+
+    // Second board check after copy and before rename catches a newly started board.
+    let afterCopyDone = false;
+    const origLedger = fs.readFileSync(path.join(rt, 'board_ledger.jsonl'));
+    const rLateBoard = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      now: fixedClock(),
+      processProbe: () =>
+        afterCopyDone
+          ? {
+              ok: true,
+              processes: [
+                {
+                  pid: 999912,
+                  uid: process.getuid(),
+                  args: ['/opt/host/node_basic', 'main.mjs'],
+                  cmdline: '/opt/host/node_basic main.mjs',
+                  cwd: '/opt/host/plugins/swarm-coordinator/sidecars/board',
+                  env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR },
+                },
+              ],
+            }
+          : cleanProcesses(),
+      ioHooks: {
+        afterCopy() {
+          afterCopyDone = true;
+        },
+      },
+    });
+    assert.equal(rLateBoard.ok, false);
+    assert.equal(rLateBoard.copies.length, 1);
+    assert.match(rLateBoard.errors[0].message, /board sidecar/i);
+    assert.equal(fs.readFileSync(path.join(rt, 'board_ledger.jsonl')).equals(origLedger), true);
+  }
+
+  // B2: keyless row + leading blank line before ledger header.
+  {
+    const f = makeProject('b2-keyless', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    const keepLine = '{"key":"acme-org/orders-api#11","repoSlug":"acme-org/orders-api","issue":11}\n';
+    const keylessDrop = '{"issue":777,"repoSlug":"acme-org/billing-web","title":"Keyless row"}\n';
+    fs.writeFileSync(
+      path.join(rt, 'transitions.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
+    );
+    fs.writeFileSync(
+      ledgerPath,
+      '\n' +
+        '{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":[]}\n' +
+        keepLine +
+        keylessDrop
+    );
+    const rep1 = board.auditProjectData(f);
+    assert.equal(rep1.historyRows.some((r) => r.issue === 777), true);
+    const r1 = board.removeProjectData(f, {
+      reportFingerprint: rep1.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+    });
+    assert.equal(r1.ok, true, JSON.stringify(r1.errors));
+    assert.equal(
+      fs.readFileSync(ledgerPath, 'utf-8'),
+      '\n{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + keepLine
+    );
+
+    const rep2 = board.auditProjectData(f);
+    assert.equal(rep2.historyRows.length, 0);
+    const r2 = board.removeProjectData(f, {
+      reportFingerprint: rep2.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:01:00.000Z'),
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.removed, false);
+    assert.equal(r2.copies.length, 0);
+  }
+
+  // B3: raw non-UTF-8 byte 0xe9 inside kept pausedIssues reason stays exact 0xe9 byte!
+  {
+    const f = makeProject('b3-bytes', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const opPath = path.join(rt, 'operator_state.json');
+    const pre = Buffer.from(
+      '{\n  "pausedIssues": { "11": { "reason": "caf'
+    );
+    const mid = Buffer.from([0xe9]);
+    const post = Buffer.from(
+      '" } },\n  "dismissedEscalations": {\n' +
+        `    "${SWARM_GONE}:board:9": true\n` +
+        '  }\n}\n'
+    );
+    fs.writeFileSync(opPath, Buffer.concat([pre, mid, post]));
+    const rep = board.auditProjectData(f);
+    const res = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+    });
+    assert.equal(res.ok, true, JSON.stringify(res.errors));
+    const expected = Buffer.concat([
+      pre,
+      mid,
+      Buffer.from('" } },\n  "dismissedEscalations": {}\n}\n'),
+    ]);
+    assert.equal(Buffer.compare(fs.readFileSync(opPath), expected), 0);
+  }
+
+  // B4: symlinked ledger / operator_state outside runtime refuses without writing outside.
+  {
+    const f = makeProject('b4-symlink', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const outsideTarget = path.join(work, 'outside-secret.jsonl');
+    const outsideOrig =
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' +
+      '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n';
+    fs.writeFileSync(outsideTarget, outsideOrig);
+    fs.symlinkSync(outsideTarget, path.join(rt, 'board_ledger.jsonl'));
+    const rep = board.auditProjectData(f);
+    const res = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.copies.length, 0);
+    assert.match(res.errors[0].message, /symlink/i);
+    assert.equal(fs.readFileSync(outsideTarget, 'utf-8'), outsideOrig);
+  }
+
+  // B5: partial failure after first rename populates removedItems and unchangedFiles.
+  {
+    const f = makeProject('b5-partial', 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    const opPath = path.join(rt, 'operator_state.json');
+    fs.writeFileSync(
+      ledgerPath,
+      '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' +
+        '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n'
+    );
+    fs.writeFileSync(opPath, `{"dismissedEscalations":{"${SWARM_GONE}:board:9":true}}\n`);
+    const rep = board.auditProjectData(f);
+    const r = board.removeProjectData(f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforeRename(targetPath) {
+          if (targetPath === opPath) throw new Error('disk full');
+        },
+      },
+    });
+    assert.equal(r.ok, false);
+    assert.equal(r.removed, true);
+    assert.deepEqual(
+      r.removedItems.historyRows.map((x) => x.key),
+      ['acme-org/orders-api#101']
+    );
+    assert.deepEqual(r.removedItems.dismissedBanners, []);
+    assert.deepEqual(r.unchangedFiles, [opPath]);
   }
 });

@@ -1717,6 +1717,17 @@ function safeRealpath(p) {
   }
 }
 
+function realizeExistingPrefix(p) {
+  let cur = resolve(String(p || ''));
+  const tail = [];
+  while (!existsSync(cur) && cur !== dirname(cur)) {
+    tail.unshift(basename(cur));
+    cur = dirname(cur);
+  }
+  const realBase = safeRealpath(cur);
+  return tail.length > 0 ? join(realBase, ...tail) : realBase;
+}
+
 function cleanCandidateFsPath(rawPath) {
   let s = String(rawPath || '').trim();
   if (!s) return '';
@@ -1767,7 +1778,7 @@ function allAppDataRoots(extraAppDataDirs = null) {
 function isPathInsideAny(targetPath, dirs) {
   if (!targetPath || !Array.isArray(dirs) || dirs.length === 0) return false;
   const resolved = resolve(String(targetPath));
-  const real = safeRealpath(resolved);
+  const real = realizeExistingPrefix(resolved);
   for (const base of dirs) {
     if (
       resolved === base ||
@@ -2678,14 +2689,28 @@ export const CONV_LOOKUP_MAX_ENTRIES = 512;
 function projectRootOfFolder(rawPath, opts = {}) {
   const cleaned = cleanCandidateFsPath(rawPath);
   if (!cleaned || !isAbsolute(cleaned) || !existsSync(cleaned)) return '';
+  const cleanedReal = safeRealpath(resolve(cleaned));
   const gitRoot = resolveMainGitRoot(cleaned, opts);
   if (gitRoot) {
-    if (isAppDataPath(gitRoot, opts?.appDataDirs) && !runtimeStateDir(gitRoot)) return '';
+    const inHostAppDataRoot = isAppDataPath(gitRoot, opts?.appDataDirs);
+    const cleanedInAppData = isAppDataPath(cleaned, opts?.appDataDirs);
+    if (inHostAppDataRoot && !runtimeStateDir(gitRoot)) return '';
+    if (!inHostAppDataRoot && cleanedInAppData) {
+      const isWorktreeOrClone =
+        cleanedReal !== gitRoot && !cleanedReal.startsWith(`${gitRoot}${sep}`);
+      if (!isWorktreeOrClone && !runtimeStateDir(gitRoot)) {
+        try {
+          if (statSync(join(cleanedReal, '.agents', 'coordinator')).isDirectory()) return cleanedReal;
+        } catch {
+          // not set up
+        }
+        return '';
+      }
+    }
     return gitRoot;
   }
   try {
-    const real = safeRealpath(resolve(cleaned));
-    if (statSync(join(real, '.agents', 'coordinator')).isDirectory()) return real;
+    if (statSync(join(cleanedReal, '.agents', 'coordinator')).isDirectory()) return cleanedReal;
   } catch {
     // not a project
   }
@@ -2917,8 +2942,19 @@ function projectRootFromText(rawPath, opts = {}) {
     pluginFolders = new Set([PLUGIN_ROOT, safeRealpath(PLUGIN_ROOT), resolveMainGitRoot(PLUGIN_ROOT) || PLUGIN_ROOT]);
   }
   if (pluginFolders.has(root)) return '';
-  const inHostAppData = HOST_DATA_NAME_RE.test(root) || isAppDataPath(root, opts?.appDataDirs);
-  if (inHostAppData && !runtimeStateDir(root)) return '';
+  const inHostAppDataRoot = HOST_DATA_NAME_RE.test(root) || isAppDataPath(root, opts?.appDataDirs);
+  const cleanedResolved = realizeExistingPrefix(cleaned);
+  const cleanedInHostAppData =
+    HOST_DATA_NAME_RE.test(cleaned) ||
+    HOST_DATA_NAME_RE.test(cleanedResolved) ||
+    isAppDataPath(cleaned, opts?.appDataDirs);
+  if (inHostAppDataRoot) {
+    if (!runtimeStateDir(root)) return '';
+  } else if (cleanedInHostAppData) {
+    const isWorktreeOrClone =
+      cleanedResolved !== root && !cleanedResolved.startsWith(`${root}${sep}`);
+    if (!isWorktreeOrClone && !runtimeStateDir(root)) return '';
+  }
   return root;
 }
 

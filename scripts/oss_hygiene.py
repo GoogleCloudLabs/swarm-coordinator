@@ -18,7 +18,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -44,9 +46,34 @@ BINARY_EXTENSIONS = {
     ".gif",
     ".webp",
     ".ico",
+    ".bmp",
+    ".tiff",
+    ".avif",
     ".woff",
     ".woff2",
+    ".ttf",
+    ".otf",
+    ".eot",
     ".pdf",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".tgz",
+    ".bz2",
+    ".xz",
+    ".7z",
+    ".jar",
+    ".whl",
+    ".wasm",
+    ".exe",
+    ".dll",
+    ".so",
+    ".dylib",
+    ".bin",
+    ".mp3",
+    ".mp4",
+    ".mov",
+    ".wav",
 }
 
 # Screenshots and short demo GIFs for the docs are the only binary files the repository keeps:
@@ -230,42 +257,60 @@ class Finding:
     detail: str
 
 
-def list_repo_files(root: Path) -> list[Path]:
-    """Return tracked and untracked non-ignored files under root."""
+_IGNORED_WALK_DIRS = frozenset(
+    {
+        ".git",
+        ".local",
+        "__pycache__",
+        "node_modules",
+        ".venv",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+    }
+)
+
+
+def _list_repo_entries(root: Path) -> tuple[list[Path], list[Finding]]:
+    """Return tracked and untracked non-ignored paths under root plus any listing error."""
     git_dir = root / ".git"
     if git_dir.exists():
         proc = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
+            [
+                "git",
+                "-C",
+                str(root),
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
             capture_output=True,
-            text=True,
             check=False,
         )
-        if proc.returncode == 0:
-            files = [root / rel for rel in proc.stdout.splitlines() if rel.strip()]
-            return sorted(p for p in files if p.is_file())
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            detail = err or f"exit code {proc.returncode}"
+            return [], [Finding(".", 1, "git-list-failed", f"git ls-files failed: {detail}")]
+        files = [root / os.fsdecode(raw) for raw in proc.stdout.split(b"\x00") if raw]
+        return sorted(files), []
 
     results: list[Path] = []
     for path in root.rglob("*"):
-        if not path.is_file():
-            continue
         rel_parts = path.relative_to(root).parts
-        if any(
-            part
-            in {
-                ".git",
-                ".local",
-                "__pycache__",
-                "node_modules",
-                ".venv",
-                ".pytest_cache",
-                ".ruff_cache",
-                ".mypy_cache",
-            }
-            for part in rel_parts
-        ):
+        if any(part in _IGNORED_WALK_DIRS for part in rel_parts):
+            continue
+        if path.is_dir() and not path.is_symlink():
             continue
         results.append(path)
-    return sorted(results)
+    return sorted(results), []
+
+
+def list_repo_files(root: Path) -> list[Path]:
+    """Return tracked and untracked non-ignored paths under root."""
+    entries, _ = _list_repo_entries(root)
+    return entries
 
 
 def png_problem(data: bytes) -> tuple[str, str] | None:
@@ -613,16 +658,68 @@ def is_skill_or_reference_file(rel: str) -> bool:
     return "references" in parts[1:-1] and parts[-1].endswith(".md")
 
 
+def _check_symlink(file_path: Path, rel: str, suffix: str, resolved_root: Path) -> Finding | None:
+    """Validate a symlink entry. Return a Finding if refused, or None to scan as text."""
+    if suffix in BINARY_EXTENSIONS:
+        return Finding(
+            rel,
+            1,
+            "binary-symlink",
+            f"Symlinks with binary file endings ({suffix}) are not allowed.",
+        )
+    try:
+        st = os.stat(file_path)
+        resolved_target = file_path.resolve(strict=True)
+    except FileNotFoundError:
+        return Finding(rel, 1, "broken-symlink", "Symlink target does not exist.")
+    except OSError as exc:
+        return Finding(
+            rel,
+            1,
+            "broken-symlink",
+            f"Symlink target cannot be resolved ({exc.strerror or exc}).",
+        )
+    if not resolved_target.is_relative_to(resolved_root):
+        return Finding(
+            rel,
+            1,
+            "symlink-outside-repo",
+            "Symlink resolves outside the repository root.",
+        )
+    if not stat.S_ISREG(st.st_mode):
+        return Finding(
+            rel,
+            1,
+            "non-regular-file",
+            "Symlink does not resolve to a regular file.",
+        )
+    if resolved_target.suffix.lower() in BINARY_EXTENSIONS:
+        return Finding(
+            rel,
+            1,
+            "binary-symlink",
+            "Symlink resolves to a binary file, which is not allowed.",
+        )
+    return None
+
+
+def _read_required_root_file(path: Path, name: str, findings: list[Finding]) -> str | None:
+    """Read a required root file, appending missing-file if absent, or None if unreadable."""
+    if not path.is_file():
+        findings.append(Finding(name, 1, "missing-file", f"Root {name} file is missing."))
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        # The entry scan below reports unreadable-file once for tracked/listed paths.
+        return None
+
+
 def scan_repository(root: Path) -> list[Finding]:
     findings: list[Finding] = []
 
-    license_path = root / "LICENSE"
-    if not license_path.is_file():
-        findings.append(
-            Finding("LICENSE", 1, "missing-file", "Root Apache 2.0 LICENSE file is missing.")
-        )
-    else:
-        license_text = license_path.read_text(encoding="utf-8", errors="replace")
+    license_text = _read_required_root_file(root / "LICENSE", "LICENSE", findings)
+    if license_text is not None:
         if "Apache License" not in license_text or "Version 2.0, January 2004" not in license_text:
             findings.append(
                 Finding("LICENSE", 1, "invalid-license", "LICENSE must contain Apache License 2.0.")
@@ -637,28 +734,21 @@ def scan_repository(root: Path) -> list[Finding]:
                 )
             )
 
-    contributing_path = root / "CONTRIBUTING.md"
-    if not contributing_path.is_file():
+    contributing_text = _read_required_root_file(
+        root / "CONTRIBUTING.md", "CONTRIBUTING.md", findings
+    )
+    if contributing_text is not None and "cla.developers.google.com" not in contributing_text:
         findings.append(
-            Finding("CONTRIBUTING.md", 1, "missing-file", "Root CONTRIBUTING.md file is missing.")
-        )
-    else:
-        contributing_text = contributing_path.read_text(encoding="utf-8", errors="replace")
-        if "cla.developers.google.com" not in contributing_text:
-            findings.append(
-                Finding(
-                    "CONTRIBUTING.md",
-                    1,
-                    "missing-cla",
-                    "CONTRIBUTING.md must link to cla.developers.google.com.",
-                )
+            Finding(
+                "CONTRIBUTING.md",
+                1,
+                "missing-cla",
+                "CONTRIBUTING.md must link to cla.developers.google.com.",
             )
+        )
 
-    readme_path = root / "README.md"
-    if not readme_path.is_file():
-        findings.append(Finding("README.md", 1, "missing-file", "Root README.md file is missing."))
-    else:
-        readme_text = readme_path.read_text(encoding="utf-8", errors="replace")
+    readme_text = _read_required_root_file(root / "README.md", "README.md", findings)
+    if readme_text is not None:
         for snippet in REQUIRED_README_SNIPPETS:
             if snippet not in readme_text:
                 findings.append(
@@ -670,10 +760,43 @@ def scan_repository(root: Path) -> list[Finding]:
                     )
                 )
 
-    for file_path in list_repo_files(root):
+    entries, list_findings = _list_repo_entries(root)
+    findings.extend(list_findings)
+    resolved_root = root.resolve()
+
+    for file_path in entries:
         rel = file_path.relative_to(root).as_posix()
         suffix = file_path.suffix.lower()
-        if suffix in BINARY_EXTENSIONS:
+
+        try:
+            lst = os.lstat(file_path)
+        except FileNotFoundError:
+            findings.append(
+                Finding(rel, 1, "unreadable-file", "Tracked path is missing from the working tree.")
+            )
+            continue
+        except OSError as exc:
+            findings.append(
+                Finding(
+                    rel,
+                    1,
+                    "unreadable-file",
+                    f"Tracked path cannot be inspected ({exc.strerror or exc}).",
+                )
+            )
+            continue
+
+        if stat.S_ISLNK(lst.st_mode):
+            symlink_finding = _check_symlink(file_path, rel, suffix, resolved_root)
+            if symlink_finding is not None:
+                findings.append(symlink_finding)
+                continue
+        elif not stat.S_ISREG(lst.st_mode):
+            findings.append(
+                Finding(rel, 1, "non-regular-file", "Tracked path is not a regular file.")
+            )
+            continue
+        elif suffix in BINARY_EXTENSIONS:
             in_doc_dir = file_path.parent.relative_to(root).as_posix() == DOC_IMAGE_DIR
             if suffix == DOC_IMAGE_SUFFIX and in_doc_dir:
                 limit = DOC_IMAGE_LIMIT_BYTES
@@ -693,17 +816,29 @@ def scan_repository(root: Path) -> list[Finding]:
                 )
                 continue
 
-            if file_path.stat().st_size > limit:
+            if lst.st_size > limit:
                 findings.append(
                     Finding(
                         rel,
                         1,
                         "image-too-large",
-                        f"Image is {file_path.stat().st_size} bytes; the limit is {limit}.",
+                        f"Image is {lst.st_size} bytes; the limit is {limit}.",
                     )
                 )
             else:
-                problem = checker(file_path.read_bytes())
+                try:
+                    data = file_path.read_bytes()
+                except OSError as exc:
+                    findings.append(
+                        Finding(
+                            rel,
+                            1,
+                            "unreadable-file",
+                            f"Tracked file cannot be read ({exc.strerror or exc}).",
+                        )
+                    )
+                    continue
+                problem = checker(data)
                 if problem is not None:
                     findings.append(Finding(rel, 1, problem[0], problem[1]))
             continue
@@ -712,6 +847,16 @@ def scan_repository(root: Path) -> list[Finding]:
             text = file_path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             findings.append(Finding(rel, 1, "non-utf8", "Tracked file is not valid UTF-8 text."))
+            continue
+        except OSError as exc:
+            findings.append(
+                Finding(
+                    rel,
+                    1,
+                    "unreadable-file",
+                    f"Tracked file cannot be read ({exc.strerror or exc}).",
+                )
+            )
             continue
 
         if suffix in HEADER_EXTENSIONS and not has_apache_header(text):
@@ -771,7 +916,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     for item in findings:
-        print(f"{item.path}:{item.line}: [{item.rule}] {item.detail}", file=sys.stderr)
+        safe_path = item.path.encode("utf-8", errors="backslashreplace").decode("utf-8")
+        print(f"{safe_path}:{item.line}: [{item.rule}] {item.detail}", file=sys.stderr)
     print(f"oss_hygiene: FAILED with {len(findings)} finding(s).", file=sys.stderr)
     return 1
 

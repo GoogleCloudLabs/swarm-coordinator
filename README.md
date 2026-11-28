@@ -12,7 +12,7 @@ Tickets come in from GitHub Issues, Markdown files kept in your repo or an exter
 
 Writing code is not the hard part. Any agent tool does that now. The hard part is running several agents at once, and Swarm Coordinator takes that on, like a small software factory. It keeps agents out of each other's files, stops an agent from grading its own work, caps review loops and merges changes in a safe order. Without it you do all of that by hand, and you become the bottleneck.
 
-The most unusual part is the improvement loop. Swarm Coordinator records where each defect started: the spec, the plan, weak tests, the setup or the code. It also records which bugs a person caught after an agent reviewer approved. It then recommends specific fixes, and it prefers a check a script can run over a written lesson. [Getting Better Over Time](#getting-better-over-time) has the details.
+The plugin also includes an improvement loop. Swarm Coordinator records where each defect started: the spec, the plan, weak tests, the setup or the code. It also records which bugs a person caught after an agent reviewer approved. It then recommends specific fixes, and it prefers a check a script can run over a written lesson. [Getting Better Over Time](#getting-better-over-time) has the details.
 
 You own the requirements, the architecture, the public contracts and the merge policy. You hand the coding and the reviewing to agents. The Coordinator picks a model for each job by how hard and how risky the job is, and it has a model from another family review the result when you have quota on more than one. When a ticket leaves a real product or design question open, the Coordinator stops that ticket and asks you. The other tickets keep moving.
 

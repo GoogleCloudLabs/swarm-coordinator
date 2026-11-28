@@ -15931,6 +15931,218 @@ def cmd_pitfalls(args: argparse.Namespace) -> int:
     return 0
 
 
+def _clean_audit_text(raw: Any) -> str:
+    out_chars: list[str] = []
+    for ch in str(raw or ""):
+        if ch in ("\n", "\r", "\t"):
+            out_chars.append(" ")
+        elif unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"}:
+            out_chars.append("?")
+        else:
+            out_chars.append(ch)
+    return re.sub(r"\s+", " ", "".join(out_chars)).strip()
+
+
+def cmd_audit_project_data(args: argparse.Namespace) -> int:
+    """List saved board history and operator state with no evidence in this project."""
+    raw_dir = getattr(args, "sub_repo_dir", None) or getattr(args, "repo_dir", None)
+    if raw_dir is not None and not str(raw_dir).strip():
+        problem = "audit-project-data: --repo-dir was given an empty folder name."
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
+        else:
+            print(problem, file=sys.stderr)
+        return 2
+    if raw_dir is not None:
+        target_path = Path(str(raw_dir)).expanduser().resolve()
+        if not target_path.is_dir():
+            problem = f"Target folder does not exist or is not a directory: {target_path}"
+            if args.json:
+                print(
+                    json.dumps(
+                        {"ok": False, "errors": [{"file": str(target_path), "message": problem}]},
+                        indent=2,
+                    )
+                )
+            else:
+                print(problem, file=sys.stderr)
+            return 2
+        repo_root = discover_repo_root(target_path)
+    else:
+        repo_root = discover_repo_root()
+
+    board_main = SCRIPT_DIR.parents[2] / "sidecars" / "board" / "main.mjs"
+    node_bin = shutil.which("node")
+    problem = ""
+    if not board_main.is_file():
+        problem = (
+            f"The board sidecar was not found at {board_main}. The audit-project-data command "
+            "needs the full plugin checkout, not the skill folder alone."
+        )
+    elif not node_bin:
+        problem = (
+            "Node.js was not found on PATH. The project data audit is run by the board sidecar."
+        )
+    if problem:
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
+        else:
+            print(problem, file=sys.stderr)
+        return 2
+
+    env = dict(os.environ)
+    explicit_cfg = getattr(args, "sub_config_file", None) or getattr(args, "config_file", None)
+    if explicit_cfg is not None and str(explicit_cfg).strip():
+        cfg_candidate = Path(str(explicit_cfg).strip()).expanduser().resolve()
+        if not cfg_candidate.is_file():
+            problem = f"Coordinator config file not found: {cfg_candidate}"
+            if args.json:
+                print(
+                    json.dumps(
+                        {"ok": False, "errors": [{"file": str(cfg_candidate), "message": problem}]},
+                        indent=2,
+                    )
+                )
+            else:
+                print(problem, file=sys.stderr)
+            return 2
+        env["COORDINATOR_CONFIG_PATH"] = str(cfg_candidate)
+
+    cmd = [
+        str(node_bin),
+        str(board_main),
+        "--audit-project-data",
+        "--repo-dir",
+        str(repo_root),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env, check=False)
+    except subprocess.TimeoutExpired:
+        problem = "The board sidecar did not answer within 60 seconds."
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
+        else:
+            print(problem, file=sys.stderr)
+        return 2
+
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip()[:500]
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [{"file": "", "message": msg}]}, indent=2))
+        else:
+            print(msg, file=sys.stderr)
+        return 2
+
+    try:
+        report = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        problem = "The board sidecar did not return JSON."
+        if args.json:
+            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
+        else:
+            print(problem, file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        if not report.get("ok"):
+            return 2
+        return 1 if report.get("hasFindings") else 0
+
+    if not report.get("ok"):
+        for err in report.get("errors") or []:
+            print(_clean_audit_text(err.get("message") or err.get("file")), file=sys.stderr)
+        return 2
+
+    repo_info = report.get("repo") or {}
+    slug_txt = _clean_audit_text(repo_info.get("repoSlug")) or "unknown"
+    root_txt = _clean_audit_text(repo_info.get("repoRoot") or repo_root)
+    print(f"Audit for {slug_txt} ({root_txt})")
+
+    sources = report.get("evidenceSources") or {}
+    read_labels = ", ".join(
+        _clean_audit_text(s.get("label")) for s in (sources.get("read") or []) if s.get("label")
+    )
+    absent_labels = ", ".join(
+        _clean_audit_text(s.get("label")) for s in (sources.get("absent") or []) if s.get("label")
+    )
+    print(f"Evidence read: {read_labels or 'none'}")
+    print(f"Evidence absent: {absent_labels or 'none'}")
+
+    old_info = report.get("oldSharedFile") or {}
+    if old_info.get("found"):
+        had_state = old_info.get("hadStateFile")
+        had_txt = (
+            f" (hadStateFile: {'true' if had_state else 'false'})"
+            if isinstance(had_state, bool)
+            else ""
+        )
+        print(f"Old shared operator state: {_clean_audit_text(old_info.get('path'))}{had_txt}")
+    else:
+        print("Old shared operator state: absent")
+
+    for skip in report.get("skippedLines") or []:
+        print(
+            f"Skipped malformed lines: {int(skip.get('count') or 0)} in "
+            f"{_clean_audit_text(skip.get('file'))}"
+        )
+
+    def _format_row_line(row: dict[str, Any]) -> str:
+        iss_num = int(row.get("issue") or 0)
+        row_slug = _clean_audit_text(row.get("repoSlug")) or slug_txt
+        title_txt = _clean_audit_text(row.get("title"))
+        reason_txt = _clean_audit_text(row.get("reason"))
+        if row.get("isWorkLane"):
+            ws_slug = _clean_audit_text(row.get("workstreamSlug")) or "unknown"
+            label_txt = f"lane {ws_slug} (#{iss_num}, {row_slug})"
+        else:
+            label_txt = f"#{iss_num} ({row_slug})"
+        title_part = f" [{title_txt}]" if title_txt else ""
+        return f"  - {label_txt}{title_part} — {reason_txt}"
+
+    rows = report.get("historyRows") or []
+    if not rows:
+        print("History rows with no evidence: none")
+    else:
+        print(f"History rows with no evidence ({len(rows)}):")
+        for row in rows:
+            print(_format_row_line(row))
+
+    diff_rows = report.get("nameDiffersWithEvidence") or []
+    if not diff_rows:
+        print("Rows whose project name differs with evidence here: none")
+    else:
+        print(
+            "Rows whose project name differs with evidence here (check by hand) "
+            f"({len(diff_rows)}):"
+        )
+        for row in diff_rows:
+            print(_format_row_line(row))
+
+    banners = report.get("dismissedBanners") or []
+    if not banners:
+        print("Dismissed banners for other or unknown swarms: none")
+    else:
+        print(f"Dismissed banners for other or unknown swarms ({len(banners)}):")
+        for banner in banners:
+            b_key = _clean_audit_text(banner.get("key"))
+            b_reason = _clean_audit_text(banner.get("reason"))
+            print(f"  - {b_key} — {b_reason}")
+
+    marks = report.get("scorecardMarks") or []
+    if not marks:
+        print("Scorecard marks matching old shared file: none")
+    else:
+        print(f"Scorecard marks matching old shared file ({len(marks)}):")
+        for mark in marks:
+            m_field = _clean_audit_text(mark.get("field"))
+            m_key = _clean_audit_text(mark.get("key"))
+            m_reason = _clean_audit_text(mark.get("reason"))
+            print(f"  - {m_field}: {m_key} — {m_reason}")
+
+    return 1 if report.get("hasFindings") else 0
+
+
 def _compact_expired_runtime_records(repo_root: Path, cfg: dict[str, Any]) -> dict[str, int]:
     """Archive completed MERGED ticket rows older than merged_retention_hours into archive.jsonl."""
     raw_hours = cfg.get("merged_retention_hours", 24)
@@ -17739,6 +17951,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp_sc.add_argument("--config-file", dest="sub_config_file", default=None)
     sp_sc.add_argument("--json", action="store_true")
     sp_sc.set_defaults(func=cmd_scorecard)
+
+    sp_ap = sub.add_parser(
+        "audit-project-data",
+        help=(
+            "Read-only audit of saved board history and operator state with no evidence "
+            "in this project"
+        ),
+    )
+    sp_ap.add_argument("--repo-dir", dest="sub_repo_dir", default=None)
+    sp_ap.add_argument("--config-file", dest="sub_config_file", default=None)
+    sp_ap.add_argument("--json", action="store_true")
+    sp_ap.set_defaults(func=cmd_audit_project_data)
 
     sp_md = sub.add_parser(
         "models",

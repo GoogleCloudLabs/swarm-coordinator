@@ -61,7 +61,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/SKILL.md` | Coordinator playbook: setup, the escalation contract, a short form of triage and model routing, all six gates with their entry and exit conditions, and the loop limits. Its body stays under 24,000 bytes, the most some hosts load; `oss_hygiene.py` fails the check when a skill or reference file is over. |
 | `skills/coordinator/references/*.md` (not `role-*`) | The long detail for one topic each: setup and backends, backlog and file locks, model routing, Gates 1 to 4, Gate 5, Gate 6, bot pull requests, and review loops. Each is linked from the place in `SKILL.md` where it is needed, with a line saying when to read it. |
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
-| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ CLI implementing 29 repository, backlog, ticket, PR, FIFO gate-queue, model-routing, worktree, and state subcommands. |
+| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ CLI implementing 30 repository, backlog, ticket, PR, FIFO gate-queue, model-routing, worktree, and state subcommands. |
 | `skills/coordinator/scripts/*_workflow.py` | Optional `run_workflow` scripts for Gate 1 Plan-of-3 and UI Prototype-of-3 exploration. |
 | `skills/coordinator/templates/` | Starter `coordinator.example.json` and `review-pitfalls.starter.md` used by `coord_cli.py init`. |
 | `sidecars/board/sidecar.json` | Sidecar manifest (`v0.5.5`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
@@ -247,7 +247,7 @@ The board looks in three places, in this order. The order is what stops one tick
 
 ## 5. The command-line tool
 
-`skills/coordinator/scripts/coord_cli.py` has 29 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
+`skills/coordinator/scripts/coord_cli.py` has 30 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
 
 To point a command at a project, use `--repo` or `--repo-dir`. To point it at other settings files, use `--config-file`, or the variables `COORDINATOR_CONFIG_PATH`, `COORDINATOR_LOCAL_CONFIG_PATH` and `COORDINATOR_PITFALLS_PATH`.
 
@@ -273,6 +273,7 @@ To point a command at a project, use `--repo` or `--repo-dir`. To point it at ot
 | `record-escape`, `escapes` | Record and re-check the changes a human sent back after Gate 4. See 5.6. |
 | `record-ci-failure`, `ci-failures` | Record CI failures by kind, and track how each was dealt with: a new check, a lesson or an issue. |
 | `scorecard` | Prints the Scorecard. See 5.7. |
+| `audit-project-data` | Read-only audit of saved project history, dismissed banners, and Scorecard marks with no evidence in the project (`0` clean, `1` items listed, `2` could not read). |
 | `label-areas` | Proposes `area:` labels for tickets that have none, from their file paths and titles. `--apply` adds them. |
 | `pitfalls` | Reads the lessons file, for all areas or one. `--audit` reports its size against the budget of 35 bullets and 12 KiB. |
 | `append-nits` | Adds small points to the collector issue on GitHub, or to `nit-backlog.md` when there is none. |
@@ -392,6 +393,17 @@ Where tickets come from (`backlog_source`) and how work is delivered (`delivery_
 | File-Lock Source | Open GitHub PR diffs split into `active_edit_files` vs `settled_review_files`. | Active local `git worktree` diffs (`collect_local_worktree_locks`) in `local_branch` mode, or open GitHub PRs in `github_pr` mode. | Open GitHub PRs in `github_pr` mode (branches/PRs must include `#<N>`), or local `git worktree` diffs in `local_branch` mode. |
 | Remote PR & CI Polling | Full (`coord_cli.py prs`, `ci_failures.jsonl`, bot settle, `human_escapes.jsonl`, `gh pr merge`). | Local-only in `local_branch` mode (no remote CI/MR API); full in `github_pr` mode. | Full when paired with GitHub (`github_pr`); local Gates 1-4 only (`local_branch`) when paired with GitLab, Bitbucket, Gitea, or Gerrit. |
 | VCS Requirement | Standard Git repository with `git worktree` support (non-Git VCS is unsupported). | Standard Git repository with `git worktree` support. | Standard Git repository with `git worktree` support. |
+
+### 5.10 Auditing saved project data
+
+`audit-project-data [--repo-dir <dir>] [--json]` runs the board's read-only audit (`auditProjectData`) against one project (such as `acme-org/billing-web`) without creating folders, converting files, or calling the network. It names the evidence sources it read and those absent on disk, skips and counts any malformed line in a line-per-record file, and reports:
+
+- **History rows with no evidence** (`historyRows`): rows in `runtime/board_ledger.jsonl` carrying another project's `repoSlug` (such as `acme-org/orders-api`) whose number has no evidence here, numbered rows lacking all four kinds of project evidence on file (transitions, pull requests, tickets, merges; `seenOnBoard` alone does not count), and named work lanes absent from the project's own swarm records.
+- **Rows whose project name differs with evidence here** (`nameDiffersWithEvidence`): rows whose `repoSlug` differs from the project's name while that ticket number or work lane has evidence on file here (for instance after a repository rename, or a collision with another project's ticket number). They are listed apart for a person to check by hand; the future removal command must never take rows from this group.
+- **Dismissed banners** (`dismissedBanners`): keys in `runtime/operator_state.json` under `dismissedEscalations` naming another project's swarm or local board, or a swarm the machine no longer knows.
+- **Scorecard marks** (`scorecardMarks`): keys in `promotedPitfalls` and `scorecardActions` that also sit in the old shared `operator_state.json`.
+
+Exit codes: `0` when nothing is listed, `1` when at least one item is listed in any group, and `2` when an existing project file, settings file, `.git/config`, evidence file, or existing old shared file cannot be read or parsed as a whole. When a clean board refresh finds items to list, `/api/state` reports `projectDataAudit` and the board shows one quiet notice naming `coord_cli.py audit-project-data`.
 
 ## 6. Models and reviewers
 

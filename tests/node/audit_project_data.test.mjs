@@ -577,3 +577,354 @@ test('board audit skips swarm board reads when no lane rows exist and counts 0 r
     }
   }
 });
+
+test('B5 repro 1: swarm members.json update while listSwarms cache is warm does not poison audit cache after TTL', () => {
+  fs.rmSync(OLD_SHARED_FILE, { force: true });
+  board.invalidateStateSnapshotCache();
+  const repo = makeProject('b5-repro1-proj');
+  const rt = path.join(repo, '.agents', 'coordinator', 'runtime');
+  const SWARM_R1 = '12121212-1111-4111-8111-111111111111';
+  makeSwarm(SWARM_R1, repo, {
+    coordinator: { conversation_id: SWARM_R1, role: 'coordinator', killed: false },
+  });
+  fs.writeFileSync(
+    path.join(rt, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 5, event: 'PLAN_APPROVED', agent: 'dev-trans-lane' })}\n`
+  );
+  writeLedger(repo, [
+    {
+      key: 'acme-org/b5-repro1-proj#9111111',
+      repoSlug: 'acme-org/b5-repro1-proj',
+      issue: 9111111,
+      title: 'Workstream trans-lane',
+      gate: 2,
+      merged: false,
+      seenOnBoard: true,
+      workerMaxSteps: { 'dev-trans-lane': 4 },
+    },
+    {
+      key: 'acme-org/b5-repro1-proj#9222222',
+      repoSlug: 'acme-org/b5-repro1-proj',
+      issue: 9222222,
+      title: 'Workstream late-lane',
+      gate: 2,
+      merged: false,
+      seenOnBoard: true,
+      workerMaxSteps: { 'dev-late-lane': 4 },
+    },
+  ]);
+
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  Date.now = () => fakeNow;
+  try {
+    const snap1 = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snap1.projectDataAudit.hasFindings, true);
+    assert.equal(snap1.projectDataAudit.hasFindings, board.auditProjectData(repo).hasFindings);
+
+    // Add dev-late-lane to disk members.json while listSwarms 5s cache is still warm.
+    const membersPath = path.join(
+      TEST_HOME,
+      '.gemini',
+      'host-app',
+      'brain',
+      SWARM_R1,
+      '.system_generated',
+      'swarm',
+      'members.json'
+    );
+    fs.writeFileSync(
+      membersPath,
+      JSON.stringify({
+        title: 'Wave',
+        members: {
+          coordinator: { conversation_id: SWARM_R1, role: 'coordinator', killed: false },
+          'dev-late-lane': { conversation_id: '23232323-2222-4222-8222-222222222222', role: 'dev', killed: true },
+        },
+      })
+    );
+
+    // Refresh within 5s TTL: cached swarms object is still stale, so board stays consistent
+    // and must NOT cache stale members against the new members.json mtime.
+    fakeNow += 1000;
+    const snapWarm = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    assert.equal(snapWarm.projectDataAudit.hasFindings, true);
+
+    // Advance past the 5s listSwarms TTL without invalidating caches manually: board must flip.
+    fakeNow += 6500;
+    const snapAfterTtl = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    const freshAudit = board.auditProjectData(repo);
+    assert.equal(freshAudit.hasFindings, false);
+    assert.equal(snapAfterTtl.projectDataAudit.hasFindings, freshAudit.hasFindings);
+  } finally {
+    Date.now = realNow;
+    board.invalidateStateSnapshotCache();
+  }
+});
+
+test('B5 repro 2: lane in another project swarm still watches own swarm board.jsonl', () => {
+  fs.rmSync(OLD_SHARED_FILE, { force: true });
+  board.invalidateStateSnapshotCache();
+  const otherRepo = makeProject('b5-other-proj');
+  const ownRepo = makeProject('b5-own-proj');
+  const OTHER_SWARM = '34343434-3333-4333-8333-333333333333';
+  const OWN_SWARM = '45454545-4444-4444-8444-444444444444';
+
+  makeSwarm(OTHER_SWARM, otherRepo, {
+    coordinator: { conversation_id: OTHER_SWARM, role: 'coordinator', killed: false },
+    'dev-shared-lane': { conversation_id: '56565656-5555-4555-8555-555555555555', role: 'dev', killed: true },
+  });
+  makeSwarm(OWN_SWARM, ownRepo, {
+    coordinator: { conversation_id: OWN_SWARM, role: 'coordinator', killed: false },
+  });
+  writeLedger(ownRepo, [
+    {
+      key: 'acme-org/b5-own-proj#9333333',
+      repoSlug: 'acme-org/b5-own-proj',
+      issue: 9333333,
+      title: 'Workstream shared-lane',
+      gate: 2,
+      merged: false,
+      seenOnBoard: true,
+      workerMaxSteps: { 'dev-shared-lane': 3 },
+    },
+  ]);
+
+  // Initial refresh: shared-lane is only in otherRepo's swarm, so ownRepo must list it.
+  const snap1 = board.buildFullState({ explicitRepoDir: ownRepo }, null, { noRefresh: true });
+  assert.equal(snap1.projectDataAudit.hasFindings, true);
+  assert.equal(snap1.projectDataAudit.hasFindings, board.auditProjectData(ownRepo).hasFindings);
+
+  // Now ownRepo's swarm board.jsonl posts a message naming shared-lane (cache must invalidate).
+  const ownBoardPath = path.join(
+    TEST_HOME,
+    '.gemini',
+    'host-app',
+    'brain',
+    OWN_SWARM,
+    '.system_generated',
+    'swarm',
+    'board.jsonl'
+  );
+  fs.appendFileSync(
+    ownBoardPath,
+    `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:05:00Z', agent: 'coordinator', text: 'Workstream shared-lane kicked off' })}\n`
+  );
+
+  const snap2 = board.buildFullState({ explicitRepoDir: ownRepo }, null, { noRefresh: true });
+  const freshAudit = board.auditProjectData(ownRepo);
+  assert.equal(freshAudit.hasFindings, false);
+  assert.equal(snap2.projectDataAudit.hasFindings, freshAudit.hasFindings);
+});
+
+test('board audit cache invalidates when any single readable input changes', () => {
+  fs.rmSync(OLD_SHARED_FILE, { force: true });
+  const carriedPath = path.join(TEST_DATA_DIR, 'operator_state_carried_over.json');
+  fs.rmSync(carriedPath, { force: true });
+  board.invalidateStateSnapshotCache();
+
+  const repo = makeProject('all-inputs-proj');
+  const rt = path.join(repo, '.agents', 'coordinator', 'runtime');
+  const assertBoardMatchesFresh = (msg) => {
+    const snap = board.buildFullState({ explicitRepoDir: repo }, null, { noRefresh: true });
+    const fresh = board.auditProjectData(repo);
+    assert.equal(snap.projectDataAudit.hasFindings, fresh.hasFindings, msg);
+    if (fresh.hasFindings) {
+      assert.deepEqual(snap.projectDataAudit.counts, fresh.counts, msg);
+    }
+    return fresh.hasFindings;
+  };
+
+  try {
+    // 1. board_ledger.jsonl: missing -> #10 (true) -> removed (false) -> #11 (true)
+    assert.equal(assertBoardMatchesFresh('initial empty'), false);
+    writeLedger(repo, [
+      {
+        key: 'acme-org/all-inputs-proj#10',
+        repoSlug: 'acme-org/all-inputs-proj',
+        issue: 10,
+        title: 'Row 10',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: {},
+      },
+    ]);
+    assert.equal(assertBoardMatchesFresh('ledger added #10'), true);
+
+    // 2. archive.jsonl: settle #10
+    fs.writeFileSync(
+      path.join(rt, 'archive.jsonl'),
+      `${JSON.stringify({ archive_kind: 'transition', seq: 1, ts: '2026-11-01T10:00:00Z', issue: 10, event: 'MERGED' })}\n`
+    );
+    assert.equal(assertBoardMatchesFresh('archive settled #10'), false);
+
+    // 3. operator_state.json + oldSharedFile + operator_state_carried_over.json
+    fs.writeFileSync(
+      path.join(rt, 'operator_state.json'),
+      JSON.stringify({
+        pausedIssues: {},
+        dismissedEscalations: {},
+        promotedPitfalls: { 'latency:idle_handoff': true },
+        scorecardActions: {},
+      })
+    );
+    assert.equal(assertBoardMatchesFresh('opState alone without old shared'), false);
+
+    fs.writeFileSync(
+      OLD_SHARED_FILE,
+      JSON.stringify({
+        pausedIssues: {},
+        dismissedEscalations: {},
+        promotedPitfalls: { 'latency:idle_handoff': true },
+        scorecardActions: {},
+      })
+    );
+    assert.equal(assertBoardMatchesFresh('oldShared added matching mark'), true);
+
+    fs.writeFileSync(
+      OLD_SHARED_FILE,
+      JSON.stringify({
+        pausedIssues: {},
+        dismissedEscalations: {},
+        promotedPitfalls: {},
+        scorecardActions: {},
+      })
+    );
+    assert.equal(assertBoardMatchesFresh('oldShared cleared mark'), false);
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+    fs.rmSync(carriedPath, { force: true });
+
+    // 4. human_escapes.jsonl: add #11 in ledger, settle via human_escapes.jsonl
+    writeLedger(repo, [
+      {
+        key: 'acme-org/all-inputs-proj#11',
+        repoSlug: 'acme-org/all-inputs-proj',
+        issue: 11,
+        title: 'Row 11',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: {},
+      },
+    ]);
+    assert.equal(assertBoardMatchesFresh('ledger added #11'), true);
+    fs.writeFileSync(
+      path.join(rt, 'human_escapes.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', repo_slug: 'acme-org/all-inputs-proj', issue: 11 })}\n`
+    );
+    assert.equal(assertBoardMatchesFresh('human_escapes settled #11'), false);
+
+    // 5. tickets/*.md (default dir): add #12, settle via default tickets dir .md, then delete .md
+    writeLedger(repo, [
+      {
+        key: 'acme-org/all-inputs-proj#12',
+        repoSlug: 'acme-org/all-inputs-proj',
+        issue: 12,
+        title: 'Row 12',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: {},
+      },
+    ]);
+    assert.equal(assertBoardMatchesFresh('ledger added #12'), true);
+    const defaultTicketsDir = path.join(repo, '.agents', 'coordinator', 'tickets');
+    fs.mkdirSync(defaultTicketsDir, { recursive: true });
+    const ticket12 = path.join(defaultTicketsDir, '12-row.md');
+    fs.writeFileSync(ticket12, '# 12: Row 12\n');
+    assert.equal(assertBoardMatchesFresh('tickets/*.md created #12'), false);
+    fs.writeFileSync(ticket12, '# 999: Re-numbered\n');
+    assert.equal(assertBoardMatchesFresh('tickets/*.md edited #12 -> #999'), true);
+    fs.rmSync(ticket12, { force: true });
+    assert.equal(assertBoardMatchesFresh('tickets/*.md deleted'), true);
+
+    // 6. coordinator.json & coordinator.local.json tickets_dir override
+    const altTickets = path.join(repo, 'docs', 'alt-tickets');
+    fs.mkdirSync(altTickets, { recursive: true });
+    fs.writeFileSync(path.join(altTickets, '12-alt.md'), '# 12: Alt\n');
+    fs.writeFileSync(
+      path.join(repo, '.agents', 'coordinator', 'coordinator.json'),
+      JSON.stringify({ tickets_dir: 'docs/alt-tickets' })
+    );
+    assert.equal(assertBoardMatchesFresh('coordinator.json tickets_dir'), false);
+
+    const localTickets = path.join(repo, 'docs', 'local-tickets');
+    fs.mkdirSync(localTickets, { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, '.agents', 'coordinator', 'coordinator.local.json'),
+      JSON.stringify({ tickets_dir: 'docs/local-tickets' })
+    );
+    assert.equal(assertBoardMatchesFresh('coordinator.local.json overrides tickets_dir'), true);
+
+    // 7. .git/config change: ledger holds acme-org/all-inputs-proj#12 (settled by #12? Wait: move #12 to localTickets first, then rename remote in .git/config)
+    fs.writeFileSync(path.join(localTickets, '12-local.md'), '# 12: Local\n');
+    assert.equal(assertBoardMatchesFresh('localTickets settled #12'), false);
+    fs.writeFileSync(
+      path.join(repo, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/acme-org/renamed-proj.git\n'
+    );
+    assert.equal(assertBoardMatchesFresh('.git/config renamed remote -> name_differs_with_evidence'), true);
+    fs.writeFileSync(
+      path.join(repo, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/acme-org/all-inputs-proj.git\n'
+    );
+    assert.equal(assertBoardMatchesFresh('.git/config restored remote'), false);
+
+    // 8. runtime/members.json & runtime/board.jsonl (for named work lanes)
+    writeLedger(repo, [
+      {
+        key: 'acme-org/all-inputs-proj#9111111',
+        repoSlug: 'acme-org/all-inputs-proj',
+        issue: 9111111,
+        title: 'Workstream local-mem-lane',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: { 'dev-local-mem-lane': 2 },
+      },
+      {
+        key: 'acme-org/all-inputs-proj#9222222',
+        repoSlug: 'acme-org/all-inputs-proj',
+        issue: 9222222,
+        title: 'Workstream local-brd-lane',
+        gate: 2,
+        merged: false,
+        seenOnBoard: true,
+        workerMaxSteps: { 'dev-local-brd-lane': 2 },
+      },
+    ]);
+    assert.equal(assertBoardMatchesFresh('two unsettled local lanes'), true);
+    fs.writeFileSync(
+      path.join(rt, 'members.json'),
+      JSON.stringify({ members: { 'dev-local-mem-lane': { role: 'dev' } } })
+    );
+    assert.equal(assertBoardMatchesFresh('runtime/members.json settled one lane'), true);
+    fs.writeFileSync(
+      path.join(rt, 'board.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', agent: 'dev-local-brd-lane', text: 'hi' })}\n`
+    );
+    assert.equal(assertBoardMatchesFresh('runtime/board.jsonl settled second lane'), false);
+
+    // 9. Native swarm list change affects dismissedBanners (unknown_swarm -> own swarm)
+    writeLedger(repo, []);
+    const LATE_SWARM = '78787878-7777-4777-8777-777777777777';
+    fs.writeFileSync(
+      path.join(rt, 'operator_state.json'),
+      JSON.stringify({
+        pausedIssues: {},
+        dismissedEscalations: { [`${LATE_SWARM}:board:1`]: true },
+        promotedPitfalls: {},
+        scorecardActions: {},
+      })
+    );
+    assert.equal(assertBoardMatchesFresh('dismissed banner for unknown swarm'), true);
+    makeSwarm(LATE_SWARM, repo);
+    board.invalidateStateSnapshotCache();
+    assert.equal(assertBoardMatchesFresh('swarm added for this repo -> banner now own'), false);
+  } finally {
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+    fs.rmSync(carriedPath, { force: true });
+    board.invalidateStateSnapshotCache();
+  }
+});

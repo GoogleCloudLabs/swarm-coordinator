@@ -1968,12 +1968,12 @@ function readRepoMetadataOf(root) {
 function statOf(p) {
   try {
     const s = statSync(p);
-    return { mtime: s.mtimeMs, size: s.size };
+    return { mtime: s.mtimeMs, size: s.size, mode: s.mode };
   } catch (err) {
     // `missing` is the normal case of a file nothing has written yet. Any other failure
     // (no permission, a broken link) means the file may be there and cannot be used.
     const code = err?.code || '';
-    return { mtime: 0, size: -1, missing: code === 'ENOENT' || code === 'ENOTDIR', code };
+    return { mtime: 0, size: -1, mode: 0, missing: code === 'ENOENT' || code === 'ENOTDIR', code };
   }
 }
 
@@ -14344,10 +14344,14 @@ function emptyProjectDataAudit() {
 }
 
 function stampForAuditStat(st) {
-  return st.size < 0 && st.missing ? 'missing' : st.size < 0 ? `err:${st.code || 'err'}` : `${st.mtime}:${st.size}`;
+  return st.size < 0 && st.missing
+    ? 'missing'
+    : st.size < 0
+    ? `err:${st.code || 'err'}`
+    : `${st.mtime}:${st.size}:${st.mode ?? 0}`;
 }
 
-function resolveTicketsDirForAudit(repoRoot, errors = null) {
+function resolveTicketsDirForAudit(repoRoot, errors = null, trackStat = statOf) {
   let raw = '.agents/coordinator/tickets';
   const cfgPaths = [
     (process.env.COORDINATOR_CONFIG_PATH || '').trim() ||
@@ -14357,7 +14361,7 @@ function resolveTicketsDirForAudit(repoRoot, errors = null) {
   ];
   for (const cp of cfgPaths) {
     if (!cp) continue;
-    const st = statOf(cp);
+    const st = trackStat(cp);
     if (st.size < 0) {
       if (!st.missing && errors) {
         errors.push({
@@ -14455,14 +14459,14 @@ function extractWorkLaneFromRow(row) {
   return { isWorkLane, slug };
 }
 
-function findOldSharedOperatorStateForAudit(realRoot) {
+function findOldSharedOperatorStateForAudit(realRoot, trackStat = statOf) {
   const searchedPaths = [];
   for (const dir of legacyDataDirs()) {
     const p = join(dir, OPERATOR_STATE_FILE_NAME);
     if (!searchedPaths.includes(p)) searchedPaths.push(p);
   }
   for (const p of searchedPaths) {
-    const st = statOf(p);
+    const st = trackStat(p);
     if (st.size < 0 && st.missing) continue;
     const carriedPath = join(dirname(p), OLD_STATE_RECORD_FILE_NAME);
     if (st.size < 0) {
@@ -14521,7 +14525,7 @@ function findOldSharedOperatorStateForAudit(realRoot) {
     let carriedOverFound = false;
     let hadStateFile = null;
     let carriedOverRecord = null;
-    const cst = statOf(carriedPath);
+    const cst = trackStat(carriedPath);
     if (!(cst.size < 0 && cst.missing)) {
       if (cst.size < 0) {
         return {
@@ -14616,8 +14620,8 @@ function findOldSharedOperatorStateForAudit(realRoot) {
   };
 }
 
-function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors) {
-  const st = statOf(ledgerPath);
+function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors, trackStat = statOf) {
+  const st = trackStat(ledgerPath);
   if (st.size < 0) {
     if (st.missing) absentSources.push({ label: LEDGER_FILE_NAME, path: ledgerPath });
     else {
@@ -14678,9 +14682,36 @@ function readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippe
   return cached;
 }
 
+function findUnsettledWorkLaneSlugs(workLaneCandidates, ownWorkLanes, candidateTextSources) {
+  return workLaneCandidates.filter((slug) => {
+    if (ownWorkLanes.has(slug)) return false;
+    const tokenRe = workstreamSlugTokenRe(slug);
+    return !candidateTextSources.some((arr) =>
+      arr.some((txt) => txt.includes(slug) && tokenRe.test(txt))
+    );
+  });
+}
+
+function buildAuditSwarmInputs(activeSwarms, realRoot, gitSlug) {
+  const out = [];
+  for (const s of activeSwarms) {
+    if (!s || s.isLocalBoard) continue;
+    const isOwn = swarmMatchesRepo(s, realRoot, gitSlug);
+    out.push({
+      id: String(s.id || ''),
+      repoRoot: String(s.repoRoot || ''),
+      repoSlug: String(s.repoSlug || ''),
+      boardPath: String(s.boardPath || ''),
+      members: isOwn ? Object.keys(s.members || {}).sort() : null,
+    });
+  }
+  return out;
+}
+
 // Read-only audit of saved project history and operator state. Reads files directly without
 // creating folders, converting ledgers, writing backups, or carrying over old state.
-export function auditProjectData(repoDir = '', { swarms = null } = {}) {
+// Returns { report, inputs } so callers caching the answer watch the exact inputs read or found absent.
+function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
   const rawInput = String(repoDir || '').trim() || process.cwd();
   const resolvedInput = resolve(rawInput);
   let inputIsDir = false;
@@ -14691,18 +14722,21 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   }
   if (!inputIsDir) {
     return {
-      ok: false,
-      hasFindings: false,
-      repo: { repoRoot: resolvedInput, repoSlug: '', localBoardId: '' },
-      oldSharedFile: { found: false, path: '', searchedPaths: [], carriedOverPath: '', carriedOverFound: false, hadStateFile: null, carriedOverRecord: null },
-      evidenceSources: { read: [], absent: [] },
-      skippedLines: [],
-      errors: [{ file: resolvedInput, message: `Target folder does not exist or is not a directory: ${resolvedInput}` }],
-      historyRows: [],
-      nameDiffersWithEvidence: [],
-      dismissedBanners: [],
-      scorecardMarks: [],
-      counts: { historyRows: 0, nameDiffersWithEvidence: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+      report: {
+        ok: false,
+        hasFindings: false,
+        repo: { repoRoot: resolvedInput, repoSlug: '', localBoardId: '' },
+        oldSharedFile: { found: false, path: '', searchedPaths: [], carriedOverPath: '', carriedOverFound: false, hadStateFile: null, carriedOverRecord: null },
+        evidenceSources: { read: [], absent: [] },
+        skippedLines: [],
+        errors: [{ file: resolvedInput, message: `Target folder does not exist or is not a directory: ${resolvedInput}` }],
+        historyRows: [],
+        nameDiffersWithEvidence: [],
+        dismissedBanners: [],
+        scorecardMarks: [],
+        counts: { historyRows: 0, nameDiffersWithEvidence: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+      },
+      inputs: null,
     };
   }
 
@@ -14724,10 +14758,16 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   const absentSources = [];
   const skippedLines = [];
   const errors = [];
+  const fileInputs = new Map();
+  const trackStat = (p) => {
+    const st = statOf(p);
+    if (!fileInputs.has(p)) fileInputs.set(p, stampForAuditStat(st));
+    return st;
+  };
 
   // Validate .git/config and coordinator settings files before trusting derived repoSlug or tickets_dir.
   const gitCfgPath = join(realRoot, '.git', 'config');
-  const gitCfgStat = statOf(gitCfgPath);
+  const gitCfgStat = trackStat(gitCfgPath);
   if (gitCfgStat.size < 0) {
     if (!gitCfgStat.missing) {
       errors.push({
@@ -14752,11 +14792,11 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     if (gitCfgRes.error) errors.push(gitCfgRes.error);
   }
 
-  const ticketsDir = resolveTicketsDirForAudit(realRoot, errors);
+  const ticketsDir = resolveTicketsDirForAudit(realRoot, errors, trackStat);
   const repoMeta = readLocalRepoMetadataSync(realRoot);
 
   const readJsonObjectCached = (p, label) => {
-    const st = statOf(p);
+    const st = trackStat(p);
     if (st.size < 0) {
       if (st.missing) {
         absentSources.push({ label, path: p });
@@ -14794,32 +14834,33 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   };
 
   // 1. Read board_ledger.jsonl (cached by its own stamp).
-  const ledgerRes = readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors);
+  const ledgerRes = readCachedLedgerForAudit(ledgerPath, readSources, absentSources, skippedLines, errors, trackStat);
   const ledgerRows = ledgerRes.rows;
 
-  // Determine the project's own slug: remote origin if present, else the single slug held in
-  // board_ledger.jsonl (matching LedgerStore._projectSlug()); multiple held slugs -> unknown ('').
-  let ownSlug = repoMeta.repoSlug || '';
-  if (!ownSlug || ownSlug.startsWith('local/')) {
+  // Git remote slug decides swarm ownership; rowOwnSlug is used only when judging ledger rows.
+  const gitSlug = repoMeta.repoSlug || '';
+  const gitSlugLower = gitSlug.toLowerCase();
+  let rowOwnSlug = gitSlug;
+  if (!rowOwnSlug || rowOwnSlug.startsWith('local/')) {
     const held = new Map();
     for (const row of ledgerRows) {
       const s = String(row.repoSlug || '').trim();
       if (s) held.set(s.toLowerCase(), held.get(s.toLowerCase()) || s);
     }
     if (held.size === 1) {
-      ownSlug = [...held.values()][0];
+      rowOwnSlug = [...held.values()][0];
     } else if (held.size > 1) {
-      ownSlug = '';
+      rowOwnSlug = '';
     }
   }
-  const ownSlugLower = ownSlug.toLowerCase();
+  const rowOwnSlugLower = rowOwnSlug.toLowerCase();
 
   // 2. Read project operator_state.json (without carry-over or writing).
   const opRes = readJsonObjectCached(opStatePath, OPERATOR_STATE_FILE_NAME);
   const opState = opRes.data ? normalizeOperatorState(opRes.data) : emptyOperatorState();
 
   // 3. Read old shared operator_state.json + operator_state_carried_over.json.
-  const oldSharedRes = findOldSharedOperatorStateForAudit(realRoot);
+  const oldSharedRes = findOldSharedOperatorStateForAudit(realRoot, trackStat);
   if (!oldSharedRes.ok && oldSharedRes.error) errors.push(oldSharedRes.error);
 
   // 4. Gather the 4 kinds of evidence & local swarm records (each cached by its own file stamp).
@@ -14838,7 +14879,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   };
 
   // 4a. transitions.jsonl
-  const trStat = statOf(transitionsPath);
+  const trStat = trackStat(transitionsPath);
   if (trStat.size < 0) {
     if (trStat.missing) absentSources.push({ label: 'transitions.jsonl', path: transitionsPath });
     else errors.push({ file: transitionsPath, message: `transitions.jsonl could not be read (${trStat.code || 'unreadable'}): ${transitionsPath}` });
@@ -14881,7 +14922,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   }
 
   // 4b. archive.jsonl
-  const arStat = statOf(archivePath);
+  const arStat = trackStat(archivePath);
   if (arStat.size < 0) {
     if (arStat.missing) absentSources.push({ label: 'archive.jsonl', path: archivePath });
     else errors.push({ file: archivePath, message: `archive.jsonl could not be read (${arStat.code || 'unreadable'}): ${archivePath}` });
@@ -14981,7 +15022,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   }
 
   // 4d. human_escapes.jsonl
-  const escStat = statOf(escapesPath);
+  const escStat = trackStat(escapesPath);
   if (escStat.size < 0) {
     if (escStat.missing) absentSources.push({ label: 'human_escapes.jsonl', path: escapesPath });
     else errors.push({ file: escapesPath, message: `human_escapes.jsonl could not be read (${escStat.code || 'unreadable'}): ${escapesPath}` });
@@ -15013,7 +15054,12 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
       readSources.push({ label: 'human_escapes.jsonl', path: escapesPath });
       if (escCached.badLines > 0) skippedLines.push({ file: escapesPath, count: escCached.badLines });
       for (const rec of escCached.records) {
-        if (!rec.repoSlug || !ownSlugLower || rec.repoSlug === ownSlugLower) {
+        const escapeMatchesProject =
+          !rec.repoSlug ||
+          !gitSlugLower ||
+          rec.repoSlug === gitSlugLower ||
+          (gitSlugLower.startsWith('local/') && rowOwnSlugLower.startsWith('local/') && rec.repoSlug === rowOwnSlugLower);
+        if (escapeMatchesProject) {
           addPositiveIssue(rec.issue);
           if (rec.pr > 0) knownProjectPrs.add(rec.pr);
         }
@@ -15022,7 +15068,8 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   }
 
   // 4e. Local Markdown tickets/*.md
-  const tdStat = statOf(ticketsDir);
+  const tdStat = trackStat(ticketsDir);
+  let ticketsMdListing = null;
   if (tdStat.size < 0) {
     if (tdStat.missing) absentSources.push({ label: 'tickets/*.md', path: ticketsDir });
     else {
@@ -15036,8 +15083,9 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
       const mdNames = readdirSync(ticketsDir)
         .filter((f) => f.toLowerCase().endsWith('.md') && f.toLowerCase() !== 'readme.md')
         .sort();
+      ticketsMdListing = { dir: ticketsDir, mdNames };
       if (mdNames.length > 0) {
-        const mdStamps = mdNames.map((f) => `${f}:${stampForAuditStat(statOf(join(ticketsDir, f)))}`).join('|');
+        const mdStamps = mdNames.map((f) => `${f}:${stampForAuditStat(trackStat(join(ticketsDir, f)))}`).join('|');
         const tdCached = readAuditCache(auditFileCaches.tickets, ticketsDir, `${stampForAuditStat(tdStat)}|${mdStamps}`, () => {
           const issues = [];
           for (const fname of mdNames) {
@@ -15078,7 +15126,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
   if (localMemRes.data?.members && typeof localMemRes.data.members === 'object') {
     for (const mName of Object.keys(localMemRes.data.members)) recordAgentLane(mName);
   }
-  const lbStat = statOf(localBoardPath);
+  const lbStat = trackStat(localBoardPath);
   if (lbStat.size < 0) {
     if (lbStat.missing) absentSources.push({ label: 'board.jsonl', path: localBoardPath });
     else errors.push({ file: localBoardPath, message: `board.jsonl could not be read (${lbStat.code || 'unreadable'}): ${localBoardPath}` });
@@ -15113,29 +15161,30 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     }
   }
 
-  // 5. Native swarms on the machine. Check member rosters first; only read swarm board.jsonl
-  // files if there is at least one named work lane that member/agent names did not settle.
+  // 5. Native swarms on the machine. Decide ownership by git remote / folder (not ledger rows),
+  // check member rosters first, and only read own swarm board.jsonl files when unsettled lanes remain.
   const allSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
   const nativeSwarmsById = new Map();
   const ownNativeSwarms = [];
   for (const s of allSwarms) {
     if (!s || s.isLocalBoard) continue;
     nativeSwarmsById.set(s.id, s);
-    if (swarmMatchesRepo(s, realRoot, ownSlug)) {
+    if (swarmMatchesRepo(s, realRoot, gitSlug)) {
       ownNativeSwarms.push(s);
       for (const mName of Object.keys(s.members || {})) recordAgentLane(mName);
     }
   }
+  const swarmInputs = buildAuditSwarmInputs(allSwarms, realRoot, gitSlug);
 
-  const unsettledLaneSlugs = ledgerRes.workLaneCandidates.filter((slug) => {
-    if (ownWorkLanes.has(slug)) return false;
-    const tokenRe = workstreamSlugTokenRe(slug);
-    return !candidateTextSources.some((arr) => arr.some((txt) => txt.includes(slug) && tokenRe.test(txt)));
-  });
+  const unsettledLaneSlugs = findUnsettledWorkLaneSlugs(
+    ledgerRes.workLaneCandidates,
+    ownWorkLanes,
+    candidateTextSources
+  );
   if (unsettledLaneSlugs.length > 0) {
     for (const s of ownNativeSwarms) {
       if (!s.boardPath) continue;
-      const sbStat = statOf(s.boardPath);
+      const sbStat = trackStat(s.boardPath);
       if (sbStat.size < 0) {
         if (!sbStat.missing) {
           errors.push({
@@ -15173,22 +15222,33 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     }
   }
 
+  const inputs = {
+    realRoot,
+    gitSlug,
+    files: [...fileInputs.entries()],
+    ticketsMdListing,
+    swarms: swarmInputs,
+  };
+
   // On any whole-file read error, return ok: false with empty finding lists so callers never act
   // on a partial list.
   if (errors.length > 0) {
     return {
-      ok: false,
-      hasFindings: false,
-      repo: { repoRoot: realRoot, repoSlug: ownSlug, localBoardId },
-      oldSharedFile: oldSharedRes.info,
-      evidenceSources: { read: readSources, absent: absentSources },
-      skippedLines,
-      errors,
-      historyRows: [],
-      nameDiffersWithEvidence: [],
-      dismissedBanners: [],
-      scorecardMarks: [],
-      counts: { historyRows: 0, nameDiffersWithEvidence: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+      report: {
+        ok: false,
+        hasFindings: false,
+        repo: { repoRoot: realRoot, repoSlug: rowOwnSlug, localBoardId },
+        oldSharedFile: oldSharedRes.info,
+        evidenceSources: { read: readSources, absent: absentSources },
+        skippedLines,
+        errors,
+        historyRows: [],
+        nameDiffersWithEvidence: [],
+        dismissedBanners: [],
+        scorecardMarks: [],
+        counts: { historyRows: 0, nameDiffersWithEvidence: 0, dismissedBanners: 0, scorecardMarks: 0, total: 0 },
+      },
+      inputs,
     };
   }
 
@@ -15198,7 +15258,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     const issue = Number(row.issue || 0);
     const rowSlug = String(row.repoSlug || '').trim();
     const rowSlugLower = rowSlug.toLowerCase();
-    const foreignSlug = Boolean(rowSlugLower && ownSlugLower && rowSlugLower !== ownSlugLower);
+    const foreignSlug = Boolean(rowSlugLower && rowOwnSlugLower && rowSlugLower !== rowOwnSlugLower);
     const { isWorkLane, slug: workstreamSlug } = extractWorkLaneFromRow(row);
 
     let laneFound = false;
@@ -15217,7 +15277,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
         nameDiffersWithEvidence.push({
           key: String(row.key || `${rowSlug}#${issue}`),
           repoSlug: rowSlug,
-          projectSlug: ownSlug,
+          projectSlug: rowOwnSlug,
           issue,
           prNumber: Number(row.prNumber || 0),
           title: String(row.title || ''),
@@ -15247,7 +15307,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
     if (isWorkLane) {
       if (!laneFound) {
         historyRows.push({
-          key: String(row.key || `${rowSlug || ownSlug}#${issue}`),
+          key: String(row.key || `${rowSlug || rowOwnSlug}#${issue}`),
           repoSlug: rowSlug,
           issue,
           prNumber: Number(row.prNumber || 0),
@@ -15264,7 +15324,7 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
 
     if (!hasNumberEvidence) {
       historyRows.push({
-        key: String(row.key || `${rowSlug || ownSlug}#${issue}`),
+        key: String(row.key || `${rowSlug || rowOwnSlug}#${issue}`),
         repoSlug: rowSlug,
         issue,
         prNumber: Number(row.prNumber || 0),
@@ -15357,106 +15417,91 @@ export function auditProjectData(repoDir = '', { swarms = null } = {}) {
       scorecardMarks.length,
   };
   return {
-    ok: true,
-    hasFindings: counts.total > 0,
-    repo: { repoRoot: realRoot, repoSlug: ownSlug, localBoardId },
-    oldSharedFile: oldSharedRes.info,
-    evidenceSources: { read: readSources, absent: absentSources },
-    skippedLines,
-    errors: [],
-    historyRows,
-    nameDiffersWithEvidence,
-    dismissedBanners,
-    scorecardMarks,
-    counts,
+    report: {
+      ok: true,
+      hasFindings: counts.total > 0,
+      repo: { repoRoot: realRoot, repoSlug: rowOwnSlug, localBoardId },
+      oldSharedFile: oldSharedRes.info,
+      evidenceSources: { read: readSources, absent: absentSources },
+      skippedLines,
+      errors: [],
+      historyRows,
+      nameDiffersWithEvidence,
+      dismissedBanners,
+      scorecardMarks,
+      counts,
+    },
+    inputs,
   };
+}
+
+export function auditProjectData(repoDir = '', { swarms = null, includeInputs = false } = {}) {
+  const { report, inputs } = runProjectDataAudit(repoDir, { swarms });
+  return includeInputs ? { ...report, inputsUsed: inputs } : report;
 }
 
 const projectDataAuditCache = new Map();
 
-function stampForAuditPath(p) {
-  return stampForAuditStat(statOf(p));
+function areAuditSwarmInputsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.repoRoot !== y.repoRoot ||
+      x.repoSlug !== y.repoSlug ||
+      x.boardPath !== y.boardPath
+    ) {
+      return false;
+    }
+    if ((x.members === null) !== (y.members === null)) return false;
+    if (x.members !== null) {
+      if (x.members.length !== y.members.length) return false;
+      for (let j = 0; j < x.members.length; j += 1) {
+        if (x.members[j] !== y.members[j]) return false;
+      }
+    }
+  }
+  return true;
 }
 
-function buildProjectDataAuditStamp(realRoot, swarms = null) {
-  const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
-  const ledgerStamp = stampForAuditPath(join(rtDir, LEDGER_FILE_NAME));
-  const opStamp = stampForAuditPath(join(rtDir, OPERATOR_STATE_FILE_NAME));
-  if (ledgerStamp === 'missing' && opStamp === 'missing') {
-    return 'none';
+function areAuditInputsValid(inputs, activeSwarms) {
+  if (!inputs) return false;
+  for (const [p, expectedStamp] of inputs.files) {
+    if (stampForAuditStat(statOf(p)) !== expectedStamp) return false;
   }
-  const parts = [
-    ledgerStamp,
-    opStamp,
-    stampForAuditPath(join(rtDir, 'transitions.jsonl')),
-    stampForAuditPath(join(rtDir, 'archive.jsonl')),
-    stampForAuditPath(join(rtDir, 'gh_meta_cache.json')),
-    stampForAuditPath(join(rtDir, 'human_escapes.jsonl')),
-    stampForAuditPath(join(rtDir, 'members.json')),
-    stampForAuditPath(join(rtDir, 'board.jsonl')),
-    stampForAuditPath(join(realRoot, '.git', 'config')),
-    stampForAuditPath((process.env.COORDINATOR_CONFIG_PATH || '').trim() || join(realRoot, '.agents', 'coordinator', 'coordinator.json')),
-    stampForAuditPath((process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim() || join(realRoot, '.agents', 'coordinator', 'coordinator.local.json')),
-  ];
-  const ticketsDir = resolveTicketsDirForAudit(realRoot);
-  const tdStat = statOf(ticketsDir);
-  if (tdStat.size < 0) {
-    parts.push(`tdir:${stampForAuditStat(tdStat)}`);
-  } else {
-    parts.push(`tdir:${stampForAuditStat(tdStat)}`);
+  if (inputs.ticketsMdListing) {
     try {
-      for (const f of readdirSync(ticketsDir).filter((n) => n.toLowerCase().endsWith('.md')).sort()) {
-        parts.push(`t:${f}:${stampForAuditPath(join(ticketsDir, f))}`);
+      const curMdNames = readdirSync(inputs.ticketsMdListing.dir)
+        .filter((f) => f.toLowerCase().endsWith('.md') && f.toLowerCase() !== 'readme.md')
+        .sort();
+      const prev = inputs.ticketsMdListing.mdNames;
+      if (curMdNames.length !== prev.length) return false;
+      for (let i = 0; i < prev.length; i += 1) {
+        if (curMdNames[i] !== prev[i]) return false;
       }
     } catch {
-      parts.push('tdir:err');
+      return false;
     }
   }
-  for (const d of legacyDataDirs()) {
-    parts.push(`old:${d}:${stampForAuditPath(join(d, OPERATOR_STATE_FILE_NAME))}:${stampForAuditPath(join(d, OLD_STATE_RECORD_FILE_NAME))}`);
-  }
-  const activeSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
-  // Only include native swarm board.jsonl stamps when board_ledger.jsonl actually has a work-lane
-  // candidate not yet settled by member rosters (so live chat posts never invalidate normal boards).
-  let hasLaneCandidates = false;
-  if (ledgerStamp !== 'missing') {
-    const dummy = [];
-    const lr = readCachedLedgerForAudit(join(rtDir, LEDGER_FILE_NAME), dummy, dummy, dummy, dummy);
-    if (lr.workLaneCandidates.length > 0) {
-      const memberLanes = new Set();
-      for (const s of activeSwarms) {
-        if (!s || s.isLocalBoard) continue;
-        for (const m of Object.keys(s.members || {})) {
-          const ws = parseWorkerNameWorkstream(m);
-          if (ws?.slug) memberLanes.add(ws.slug);
-        }
-      }
-      hasLaneCandidates = lr.workLaneCandidates.some((slug) => !memberLanes.has(slug));
-    }
-  }
-  for (const s of activeSwarms) {
-    if (!s || s.isLocalBoard) continue;
-    parts.push(`sw:${s.id}:${s.repoRoot || ''}:${s.repoSlug || ''}`);
-    if (s.swarmDir) parts.push(`swm:${stampForAuditPath(join(s.swarmDir, 'members.json'))}`);
-    if (hasLaneCandidates && s.boardPath) parts.push(`swb:${stampForAuditPath(s.boardPath)}`);
-  }
-  return parts.join('|');
+  const currentSwarms = buildAuditSwarmInputs(activeSwarms, inputs.realRoot, inputs.gitSlug);
+  return areAuditSwarmInputsEqual(inputs.swarms, currentSwarms);
 }
 
 function buildProjectDataAuditSummary(repoRoot, { swarms = null } = {}) {
   const realRoot = safeRealpath(resolveMainGitRoot(repoRoot) || repoRoot);
-  const stamp = buildProjectDataAuditStamp(realRoot, swarms);
-  if (stamp === 'none') {
-    return emptyProjectDataAudit();
-  }
+  const activeSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
   const hit = projectDataAuditCache.get(realRoot);
   const result =
-    hit && hit.stamp === stamp
+    hit && areAuditInputsValid(hit.inputs, activeSwarms)
       ? hit.result
       : (() => {
-          const fresh = auditProjectData(realRoot, { swarms });
-          projectDataAuditCache.set(realRoot, { stamp, result: fresh });
-          return fresh;
+          const { report, inputs } = runProjectDataAudit(realRoot, { swarms: activeSwarms });
+          if (inputs) {
+            projectDataAuditCache.set(realRoot, { inputs, result: report });
+          }
+          return report;
         })();
   if (!result.ok || !result.hasFindings) {
     return emptyProjectDataAudit();

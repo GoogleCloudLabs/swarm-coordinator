@@ -1127,6 +1127,69 @@ class AuditProjectDataTests(unittest.TestCase):
         self.assertEqual(pn0["historyRows"], [])
         self.assertEqual(pn0["nameDiffersWithEvidence"], [])
 
+    def test_b4_no_origin_with_foreign_rows_lists_foreign_banners_and_lane(self) -> None:
+        orders_repo = make_repo(
+            self.base / "orders-api-b4",
+            remote_url="https://github.com/acme-org/orders-api.git",
+        )
+        swarm_orders = "aaaaaaaa-9999-4999-8999-999999999999"
+        _make_swarm(
+            self.home,
+            swarm_orders,
+            orders_repo,
+            members={
+                "coordinator": {"conversation_id": swarm_orders, "role": "coordinator"},
+                "dev-orders-lane": {
+                    "conversation_id": "bbbbbbbb-9999-4999-8999-999999999999",
+                    "role": "dev",
+                },
+            },
+        )
+
+        billing_no_origin = make_repo(self.base / "billing-web-b4", remote_url="")
+        _write_ledger(
+            billing_no_origin,
+            [
+                _ledger_row("acme-org/orders-api", 101),
+                _ledger_row("acme-org/orders-api", 102),
+                _ledger_row(
+                    "acme-org/orders-api",
+                    9_555_555,
+                    title="Workstream orders-lane",
+                    worker_max_steps={"dev-orders-lane": 4},
+                ),
+            ],
+        )
+        _write_operator_state(
+            billing_no_origin,
+            {
+                "pausedIssues": {},
+                "dismissedEscalations": {
+                    f"{swarm_orders}:board:1": True,
+                    f"{swarm_orders}:err:dev-2:3": True,
+                },
+                "promotedPitfalls": {},
+                "scorecardActions": {},
+            },
+        )
+
+        code, out, err = self._run_audit("--json", repo=billing_no_origin)
+        self.assertEqual(code, 1, err)
+        payload = json.loads(out)
+        self.assertEqual(
+            {b["key"] for b in payload["dismissedBanners"]},
+            {f"{swarm_orders}:board:1", f"{swarm_orders}:err:dev-2:3"},
+        )
+        self.assertTrue(
+            all(b["reasonCode"] == "other_project_swarm" for b in payload["dismissedBanners"])
+        )
+        rows = {r["issue"]: r for r in payload["historyRows"]}
+        self.assertEqual(set(rows.keys()), {101, 102, 9_555_555})
+        self.assertEqual(rows[101]["reasonCode"], "no_evidence")
+        self.assertEqual(rows[102]["reasonCode"], "no_evidence")
+        self.assertEqual(rows[9_555_555]["reasonCode"], "unknown_work_lane")
+        self.assertEqual(payload["nameDiffersWithEvidence"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

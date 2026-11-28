@@ -1075,3 +1075,86 @@ test('Review B5: COORDINATOR_TARGET_REPO rejects an un-set-up host app data fold
   assert.equal(snap.activeRepoRoot, '');
   assert.deepEqual(snap.dataWarnings, []);
 });
+
+test('Review B6: enclosing un-set-up git checkout above appData/.gemini is rejected unless init sets it up, while worker clones still resolve', (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-38-b6-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const outerHome = makeGitProject(TEST_HOME, 'acme-org/dotfiles', {
+    setUp: false,
+    withCommit: true,
+  });
+  t.after(() => {
+    fs.rmSync(path.join(TEST_HOME, '.git'), { recursive: true, force: true });
+    fs.rmSync(path.join(TEST_HOME, 'README.md'), { force: true });
+    fs.rmSync(path.join(TEST_HOME, '.agents'), { recursive: true, force: true });
+    fs.rmSync(path.join(TEST_HOME, '.gemini'), { recursive: true, force: true });
+  });
+
+  const appData = path.join(outerHome, '.gemini', 'host-app');
+  const execDataDir = path.join(appData, 'sidecar_data', 'swarm-coordinator', 'board', 'data');
+  const convDataDir = path.join(appData, 'brain', 'conv-b6');
+  fs.mkdirSync(execDataDir, { recursive: true });
+  fs.mkdirSync(path.join(convDataDir, 'scratch'), { recursive: true });
+  withEnvDataDir(t, execDataDir);
+
+  const repoA = makeGitProject(path.join(tmp, 'repo-a'), 'acme-org/repo-a', {
+    setUp: true,
+    withCommit: true,
+  });
+
+  const notesPath = path.join(convDataDir, 'scratch', 'notes.md');
+  const skillPath = path.join(outerHome, '.gemini', 'config', 'plugins', 'some-plugin', 'skills', 'SKILL.md');
+  const deletedWorkerFile = path.join(appData, 'worktrees', uniqueId(), 'swarm-dev-9', 'src', 'x.js');
+
+  const checkSwarm = (msgs, trPaths, expected, msg) => {
+    const id = uniqueId();
+    writeSwarm(appData, id, msgs);
+    if (trPaths) writeTranscript(appData, id, trPaths);
+    invalidateStateSnapshotCache();
+    assert.equal(listSwarms('', '').find((s) => s.id === id)?.repoRoot, expected, msg);
+  };
+
+  checkSwarm([{ text: `[#4] wrote ${notesPath}` }], null, '', 'ordinary text under D');
+  checkSwarm([{ text: `[#4] read ${skillPath}` }], null, '', 'ordinary text under ~/.gemini');
+  checkSwarm([{ text: `[#4] edited ${deletedWorkerFile}` }], null, '', 'deleted worker folder under appData');
+  checkSwarm(
+    [{ text: `[#4] read ${path.join(repoA, 'README.md')}` }, { text: `[#4] wrote ${notesPath}` }],
+    null,
+    repoA,
+    'older message naming A wins over D'
+  );
+  checkSwarm([{ text: `[#4] @dev-4 WORKSPACE_PATH: ${convDataDir}` }], null, '', 'WORKSPACE_PATH: D');
+  checkSwarm([], [notesPath], '', 'transcript path under D');
+  checkSwarm([], [notesPath, path.join(repoA, 'README.md')], repoA, 'transcript D then A');
+
+  assert.equal(resolveWorkspaceRepoDir(convDataDir), '');
+  assert.equal(
+    parseConversationProject({
+      response: {
+        conversationMetadata: {
+          metadata: {
+            workspaces: [{ workspaceFolderAbsoluteUri: `file://${convDataDir}` }],
+            workspaceUris: [`file://${convDataDir}`],
+          },
+        },
+      },
+    }).folderRoot,
+    ''
+  );
+
+  // Worker linked worktree and plain clone under appData pointing to repoA still resolve to repoA.
+  const wtToA = path.join(appData, 'worktrees', uniqueId(), 'worker-wt');
+  git(repoA, 'worktree', 'add', '-q', '-b', 'feat/b6-wt', wtToA);
+  const cloneToA = path.join(appData, 'worktrees', uniqueId(), 'worker-clone');
+  execFileSync('git', ['clone', '-q', repoA, cloneToA]);
+  checkSwarm([{ text: `[#9] edited ${path.join(wtToA, 'README.md')}` }], null, repoA, 'worker worktree to A');
+  checkSwarm([{ text: `[#9] @dev-9 WORKSPACE_PATH: ${cloneToA}` }], null, repoA, 'worker clone to A');
+
+  // Once outer checkout is set up by init, paths under D resolve to outerHome.
+  fs.mkdirSync(path.join(outerHome, '.agents', 'coordinator', 'runtime'), { recursive: true });
+  checkSwarm([{ text: `[#5] wrote ${notesPath}` }], null, outerHome, 'ordinary text under D after init');
+  checkSwarm([{ text: `[#5] @dev-5 WORKSPACE_PATH: ${convDataDir}` }], null, outerHome, 'WORKSPACE_PATH D after init');
+  checkSwarm([], [notesPath], outerHome, 'transcript D after init');
+  assert.equal(resolveWorkspaceRepoDir(convDataDir), outerHome);
+});

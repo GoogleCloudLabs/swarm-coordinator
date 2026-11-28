@@ -952,6 +952,8 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             self.assertIn("board sidecar", err_b1.lower())
             self.assertEqual(_snapshot_tree(self.base), snap)
         finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
             proc.terminate()
             proc.wait(timeout=5)
 

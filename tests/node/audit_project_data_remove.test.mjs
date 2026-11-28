@@ -1025,13 +1025,17 @@ test('B1-B5 regressions: host-binary/pytest-path/empty-proc/mid-board-up, keyles
     assert.match(rEmpty.errors[0].message, /empty/i);
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
 
-    const emptyProc = fs.mkdtempSync(path.join(work, 'empty-proc-'));
-    const rEmptyProcRoot = board.removeProjectData(f, {
-      reportFingerprint: rep.reportFingerprint,
-      procRoot: emptyProc,
-    });
-    assert.equal(rEmptyProcRoot.ok, false);
-    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+    const emptyProc = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-empty-proc-'));
+    try {
+      const rEmptyProcRoot = board.removeProjectData(f, {
+        reportFingerprint: rep.reportFingerprint,
+        procRoot: emptyProc,
+      });
+      assert.equal(rEmptyProcRoot.ok, false);
+      assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+    } finally {
+      fs.rmSync(emptyProc, { recursive: true, force: true });
+    }
 
     // Second board check after copy and before rename catches a newly started board.
     let afterCopyDone = false;

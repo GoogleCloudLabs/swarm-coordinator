@@ -1369,3 +1369,95 @@ test('Round 2 regressions: B1 ps/missing-cwd/missing-env/every-field checks and 
     );
   }
 });
+
+test('beforePlan seam: line-hash compare and drop-count guard refuse byte change, line-shift insert, and missing-row count mismatch', () => {
+  const makeTwoRowFixture = (tag) => {
+    const f = makeProject(`seam-${tag}`, 'acme-org/billing-web');
+    const rt = path.join(f, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    const opPath = path.join(rt, 'operator_state.json');
+    const hdr = '{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":[]}\n';
+    const rowA = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101,"title":"Row A"}\n';
+    const rowB = '{"key":"acme-org/billing-web#102","repoSlug":"acme-org/billing-web","issue":102,"title":"Row B"}\n';
+    const opOrig = `{\n  "dismissedEscalations": {\n    "${SWARM_GONE}:board:9": true\n  }\n}\n`;
+    fs.writeFileSync(ledgerPath, hdr + rowA + rowB);
+    fs.writeFileSync(opPath, opOrig);
+    return { f, rt, ledgerPath, opPath, hdr, rowA, rowB, opOrig };
+  };
+
+  // (a) Change the bytes of a listed line (same position, same length & mtime, different content) via ioHooks.beforePlan.
+  {
+    const x = makeTwoRowFixture('2a-bytes');
+    const stBefore = fs.statSync(x.ledgerPath);
+    const rep = board.auditProjectData(x.f);
+    const changedRowA = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101,"title":"Row X"}\n';
+    const expectedLedger = Buffer.from(x.hdr + changedRowA + x.rowB);
+    const res = board.removeProjectData(x.f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforePlan({ ledgerPath }) {
+          fs.writeFileSync(ledgerPath, expectedLedger);
+          fs.utimesSync(ledgerPath, stBefore.atime, stBefore.mtime);
+        },
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.removed, false);
+    assert.deepEqual(res.copies, []);
+    assert.match(res.errors[0].message, /line 2 changed/i);
+    assert.equal(fs.readFileSync(x.ledgerPath).equals(expectedLedger), true);
+    assert.equal(fs.readFileSync(x.opPath, 'utf-8'), x.opOrig);
+    assert.deepEqual(fs.readdirSync(x.rt).sort(), ['board_ledger.jsonl', 'operator_state.json']);
+  }
+
+  // (b) Insert a line above a listed row so positions shift.
+  {
+    const x = makeTwoRowFixture('2b-shift');
+    const rep = board.auditProjectData(x.f);
+    const inserted = '{"key":"acme-org/billing-web#11","repoSlug":"acme-org/billing-web","issue":11,"title":"Inserted"}\n';
+    const expectedLedger = Buffer.from(x.hdr + inserted + x.rowA + x.rowB);
+    const res = board.removeProjectData(x.f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforePlan({ ledgerPath }) {
+          fs.writeFileSync(ledgerPath, expectedLedger);
+        },
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.removed, false);
+    assert.deepEqual(res.copies, []);
+    assert.match(res.errors[0].message, /line 2 changed/i);
+    assert.equal(fs.readFileSync(x.ledgerPath).equals(expectedLedger), true);
+    assert.equal(fs.readFileSync(x.opPath, 'utf-8'), x.opOrig);
+    assert.deepEqual(fs.readdirSync(x.rt).sort(), ['board_ledger.jsonl', 'operator_state.json']);
+  }
+
+  // (c) Remove a listed line via ioHooks.beforePlan so lines to drop != rows listed.
+  {
+    const x = makeTwoRowFixture('2c-count');
+    const rep = board.auditProjectData(x.f);
+    const expectedLedger = Buffer.from(x.hdr + x.rowA);
+    const res = board.removeProjectData(x.f, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforePlan({ ledgerPath }) {
+          fs.writeFileSync(ledgerPath, expectedLedger);
+        },
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.removed, false);
+    assert.deepEqual(res.copies, []);
+    assert.match(res.errors[0].message, /distinct lines to drop \(1\) does not match listed rows \(2\)/i);
+    assert.equal(fs.readFileSync(x.ledgerPath).equals(expectedLedger), true);
+    assert.equal(fs.readFileSync(x.opPath, 'utf-8'), x.opOrig);
+    assert.deepEqual(fs.readdirSync(x.rt).sort(), ['board_ledger.jsonl', 'operator_state.json']);
+  }
+});

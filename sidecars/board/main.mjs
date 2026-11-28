@@ -16108,10 +16108,10 @@ function removeLedgerRowsPreservingBytes(origBuf, targetLines) {
   for (const t of targets) {
     const idx = Number(t?.lineIndex);
     const expectedSha = String(t?.lineSha256 || '');
-    if (!Number.isInteger(idx) || idx < 0 || idx >= lines.length || !/^[0-9a-f]{64}$/.test(expectedSha)) {
+    if (!Number.isInteger(idx) || idx < 0 || !/^[0-9a-f]{64}$/.test(expectedSha)) {
       return {
         ok: false,
-        error: 'Refusing removal: audit row identity is missing or out of range for board_ledger.jsonl.',
+        error: 'Refusing removal: audit row identity is missing or invalid for board_ledger.jsonl.',
       };
     }
     if (dropByIndex.has(idx)) {
@@ -16120,6 +16120,7 @@ function removeLedgerRowsPreservingBytes(origBuf, targetLines) {
         error: `Refusing removal: duplicate line index (${idx}) in board_ledger.jsonl removal plan.`,
       };
     }
+    if (idx >= lines.length) continue;
     const actualSha = createHash('sha256').update(lines[idx]).digest('hex');
     if (actualSha !== expectedSha) {
       return {
@@ -16777,6 +16778,9 @@ export function removeProjectData(
   };
 
   const plans = [];
+  if (typeof ioHooks?.beforePlan === 'function') {
+    ioHooks.beforePlan({ ledgerPath, opStatePath });
+  }
   if (autoRows.length > 0 || lanesSelected.length > 0) {
     const targetChk = assertTargetInsideRuntimeDir(ledgerPath);
     if (!targetChk.ok) {

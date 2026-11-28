@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -666,6 +667,431 @@ class OssHygieneTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(oss_hygiene.scan_repository(root), [])
+
+    def _init_git_repo(self, root: Path) -> dict[str, str]:
+        """Initialize a clean temp git repository isolated from user git config."""
+        home = root.parent / f"{root.name}-home"
+        home.mkdir(exist_ok=True)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+        }
+        env.update(
+            HOME=str(home),
+            XDG_CONFIG_HOME=str(home / "xdg"),
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+        )
+        subprocess.run(
+            ["git", "init", "-q", "-b", "main", str(root)],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        for args in (
+            ("config", "user.email", "dev@example.com"),
+            ("config", "user.name", "Dev User"),
+            ("config", "commit.gpgsign", "false"),
+            ("config", "core.quotePath", "true"),
+        ):
+            subprocess.run(
+                ["git", "-C", str(root), *args], env=env, check=True, capture_output=True
+            )
+        seed_minimal_clean_repo(root)
+        self._git_commit_all(root, env, "seed")
+        return env
+
+    @staticmethod
+    def _git_commit_all(root: Path, env: dict[str, str], message: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(root), "add", "-A"], env=env, check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "-C", str(root), "commit", "-q", "--no-verify", "-m", message],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+
+    @staticmethod
+    def _run_cli(root: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--root", str(root)],
+            capture_output=True,
+            text=True,
+            errors="surrogateescape",
+            timeout=10,
+            check=False,
+        )
+
+    def _assert_cli_failed(
+        self, proc: subprocess.CompletedProcess[str], count: int, *needles: str
+    ) -> None:
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn(f"oss_hygiene: FAILED with {count} finding(s).", proc.stderr)
+        for needle in needles:
+            self.assertIn(needle, proc.stderr)
+
+    def test_ac1_non_ascii_filenames_are_checked_by_all_applicable_rules(self) -> None:
+        valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
+        bad_gif = self._gif(blocks=(b"\x21\xfe" + self._gif_subblocks(b"internal comment"),))
+        codename = "".join(("A", "r", "g", "o", "n"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = self._init_git_repo(root)
+
+            doc_gif = root / "docs" / "images" / "béta.gif"
+            doc_gif.parent.mkdir(parents=True, exist_ok=True)
+            doc_gif.write_bytes(valid_gif)
+            clean_py = root / "src" / "béta.py"
+            clean_py.parent.mkdir(parents=True, exist_ok=True)
+            clean_py.write_text(APACHE_HEADER + "\nVALUE = 1\n", encoding="utf-8")
+            self._git_commit_all(root, env, "add clean non-ascii files")
+
+            listed = set(oss_hygiene.list_repo_files(root))
+            self.assertIn(doc_gif, listed)
+            self.assertIn(clean_py, listed)
+            self.assertEqual(oss_hygiene.scan_repository(root), [])
+            ok_proc = self._run_cli(root)
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertIn("oss_hygiene: OK", ok_proc.stdout)
+
+            # Corrupt doc GIF, disallowed GIF outside docs/images, missing header, leak, and
+            # oversized SKILL.md / reference file with non-ASCII names must all be caught.
+            doc_gif.write_bytes(bad_gif)
+            src_gif = root / "src" / "béta.gif"
+            src_gif.write_bytes(valid_gif)
+            clean_py.write_text(f"VALUE = '{codename}'\n", encoding="utf-8")
+            skill_md = root / "skills" / "démo" / "SKILL.md"
+            ref_md = root / "skills" / "démo" / "references" / "rèf.md"
+            ref_md.parent.mkdir(parents=True, exist_ok=True)
+            over_limit = ("x" * 79 + "\n") * (oss_hygiene.SKILL_BODY_LIMIT_BYTES // 80 + 2)
+            skill_md.write_text(over_limit, encoding="utf-8")
+            ref_md.write_text(over_limit, encoding="utf-8")
+            self._git_commit_all(root, env, "add non-ascii violations")
+
+            findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(root)}
+            self.assertEqual(
+                findings,
+                {
+                    ("docs/images/béta.gif", "image-metadata"),
+                    ("src/béta.gif", "binary-artifact"),
+                    ("src/béta.py", "missing-license-header"),
+                    ("src/béta.py", "internal-codename"),
+                    ("skills/démo/SKILL.md", "skill-body-too-large"),
+                    ("skills/démo/references/rèf.md", "skill-body-too-large"),
+                },
+            )
+            self._assert_cli_failed(
+                self._run_cli(root),
+                6,
+                "docs/images/béta.gif",
+                "src/béta.gif",
+                "src/béta.py",
+                "skills/démo/SKILL.md",
+            )
+
+    def test_ac2_special_char_filenames_are_checked_by_all_applicable_rules(self) -> None:
+        valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
+        bad_png = self._png(self._IHDR, (b"tEXt", b"Author\x00someone"), self._IDAT, self._IEND)
+        codename = "".join(("A", "r", "g", "o", "n"))
+        cases = (
+            ("double-quote", 'a"b'),
+            ("backslash", "a\\b"),
+            ("space", "a b"),
+            ("leading-space", " lead"),
+            ("trailing-space", "trail "),
+            ("newline", "line\nbreak"),
+            ("carriage-return", "line\rbreak"),
+        )
+        for label, token in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "repo"
+                root.mkdir()
+                env = self._init_git_repo(root)
+
+                doc_png = root / "docs" / "images" / f"{token}.png"
+                doc_png.parent.mkdir(parents=True, exist_ok=True)
+                doc_png.write_bytes(self._PNG_BYTES)
+                clean_py = root / "src" / f"{token}.py"
+                clean_py.parent.mkdir(parents=True, exist_ok=True)
+                clean_py.write_text(APACHE_HEADER + "\nVALUE = 1\n", encoding="utf-8")
+                self._git_commit_all(root, env, "add clean special-char files")
+
+                listed = set(oss_hygiene.list_repo_files(root))
+                self.assertIn(doc_png, listed)
+                self.assertIn(clean_py, listed)
+                self.assertEqual(oss_hygiene.scan_repository(root), [])
+
+                doc_png.write_bytes(bad_png)
+                src_gif = root / "src" / f"{token}.gif"
+                src_gif.write_bytes(valid_gif)
+                clean_py.write_text(f"VALUE = '{codename}'\n", encoding="utf-8")
+                extless_note = root / "docs" / token
+                extless_note.write_text(f"note {codename}\n", encoding="utf-8")
+                skill_md = root / "skills" / f"s-{token}" / "SKILL.md"
+                skill_md.parent.mkdir(parents=True, exist_ok=True)
+                over_limit = ("x" * 79 + "\n") * (oss_hygiene.SKILL_BODY_LIMIT_BYTES // 80 + 2)
+                skill_md.write_text(over_limit, encoding="utf-8")
+                self._git_commit_all(root, env, "add special-char violations")
+
+                findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(root)}
+                self.assertEqual(
+                    findings,
+                    {
+                        (f"docs/images/{token}.png", "image-metadata"),
+                        (f"docs/{token}", "internal-codename"),
+                        (f"src/{token}.gif", "binary-artifact"),
+                        (f"src/{token}.py", "missing-license-header"),
+                        (f"src/{token}.py", "internal-codename"),
+                        (f"skills/s-{token}/SKILL.md", "skill-body-too-large"),
+                    },
+                )
+                self._assert_cli_failed(
+                    self._run_cli(root),
+                    6,
+                    "image-metadata",
+                    "binary-artifact",
+                    "missing-license-header",
+                    "skill-body-too-large",
+                )
+
+        # Raw non-UTF-8 filename bytes must be scanned and printed without UnicodeEncodeError.
+        if sys.platform.startswith("linux"):
+            raw_name = os.fsdecode(b"bad\x80name.py")
+            with self.subTest(case="non-utf8-bytes"), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "repo"
+                root.mkdir()
+                env = self._init_git_repo(root)
+                raw_file = root / "src" / raw_name
+                raw_file.parent.mkdir(parents=True, exist_ok=True)
+                raw_file.write_text("VALUE = 1\n", encoding="utf-8")
+                self._git_commit_all(root, env, "add non-utf8 filename")
+
+                findings = oss_hygiene.scan_repository(root)
+                self.assertEqual(
+                    [(f.path, f.rule) for f in findings],
+                    [(f"src/{raw_name}", "missing-license-header")],
+                )
+                raw_proc = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH), "--root", str(root)],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(raw_proc.returncode, 1)
+                stderr_text = raw_proc.stderr.decode("utf-8", errors="replace")
+                self.assertNotIn("Traceback", stderr_text)
+                self.assertIn("oss_hygiene: FAILED with 1 finding(s).", stderr_text)
+                self.assertIn("missing-license-header", stderr_text)
+
+    def test_ac3_unreadable_and_non_regular_tracked_paths_are_reported(self) -> None:
+        with self.subTest(case="git-broken-deleted-replaced"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = self._init_git_repo(root)
+
+            # 1. Broken non-binary symlink and symlink loop committed to git.
+            broken = root / "docs" / "broken.md"
+            broken.parent.mkdir(parents=True, exist_ok=True)
+            broken.symlink_to("missing-target.md")
+            (root / "docs" / "loop_a.md").symlink_to("loop_b.md")
+            (root / "docs" / "loop_b.md").symlink_to("loop_a.md")
+
+            # 2. Tracked file later deleted from the working tree without `git rm`.
+            deleted = root / "src" / "deleted.py"
+            deleted.parent.mkdir(parents=True, exist_ok=True)
+            deleted.write_text(APACHE_HEADER + "\n", encoding="utf-8")
+
+            # 3. Tracked file later replaced by a directory in the working tree.
+            replaced = root / "src" / "replaced.txt"
+            replaced.write_text("ok\n", encoding="utf-8")
+
+            self._git_commit_all(root, env, "seed tracked entries")
+
+            deleted.unlink()
+            replaced.unlink()
+            replaced.mkdir()
+
+            expected = {
+                ("docs/broken.md", "broken-symlink"),
+                ("docs/loop_a.md", "broken-symlink"),
+                ("docs/loop_b.md", "broken-symlink"),
+                ("src/deleted.py", "unreadable-file"),
+                ("src/replaced.txt", "non-regular-file"),
+            }
+            findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(root)}
+            self.assertEqual(findings, expected)
+            self._assert_cli_failed(
+                self._run_cli(root),
+                5,
+                "docs/broken.md",
+                "src/deleted.py",
+                "src/replaced.txt",
+            )
+
+        # 4. Non-regular FIFO in a non-git directory walk (git ls-files ignores untracked FIFOs).
+        if hasattr(os, "mkfifo"):
+            with self.subTest(case="non-git-fifo"), tempfile.TemporaryDirectory() as tmp:
+                non_git_root = Path(tmp) / "plain"
+                non_git_root.mkdir()
+                seed_minimal_clean_repo(non_git_root)
+                os.mkfifo(non_git_root / "pipe.txt")
+                findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(non_git_root)}
+                self.assertEqual(findings, {("pipe.txt", "non-regular-file")})
+                self._assert_cli_failed(
+                    self._run_cli(non_git_root), 1, "pipe.txt", "non-regular-file"
+                )
+
+        # 5. Unreadable (chmod 000) tracked text and doc-image files.
+        if os.geteuid() != 0:
+            with self.subTest(case="chmod-000"), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "repo"
+                root.mkdir()
+                env = self._init_git_repo(root)
+
+                locked_py = root / "src" / "locked.py"
+                locked_py.parent.mkdir(parents=True, exist_ok=True)
+                locked_py.write_text(APACHE_HEADER + "\n", encoding="utf-8")
+                locked_png = root / "docs" / "images" / "locked.png"
+                locked_png.parent.mkdir(parents=True, exist_ok=True)
+                locked_png.write_bytes(self._PNG_BYTES)
+                self._git_commit_all(root, env, "add readable files before chmod")
+
+                locked_py.chmod(0o000)
+                locked_png.chmod(0o000)
+                try:
+                    findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(root)}
+                    self.assertEqual(
+                        findings,
+                        {
+                            ("src/locked.py", "unreadable-file"),
+                            ("docs/images/locked.png", "unreadable-file"),
+                        },
+                    )
+                    self._assert_cli_failed(
+                        self._run_cli(root),
+                        2,
+                        "src/locked.py",
+                        "docs/images/locked.png",
+                        "unreadable-file",
+                    )
+                finally:
+                    locked_py.chmod(0o644)
+                    locked_png.chmod(0o644)
+
+    def test_ac4_symlinks_refuse_binary_external_directory_and_scan_valid_text(self) -> None:
+        valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
+        codename = "".join(("A", "r", "g", "o", "n"))
+        email = "steward@" + "".join(("g", "o", "o", "g", "l", "e", ".com"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp) / "outside.txt"
+            outside.write_text("clean external file\n", encoding="utf-8")
+
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = self._init_git_repo(root)
+
+            images = root / "docs" / "images"
+            images.mkdir(parents=True, exist_ok=True)
+            (images / "board.png").write_bytes(self._PNG_BYTES)
+            (images / "board.gif").write_bytes(valid_gif)
+
+            # Binary-ending symlinks (including valid targets under docs/images/ and .zip/.pdf).
+            (images / "link.png").symlink_to("board.png")
+            (images / "link.gif").symlink_to("board.gif")
+            (images / "broken.png").symlink_to("missing.png")
+            (root / "archive.zip").symlink_to("README.md")
+            (root / "manual.pdf").symlink_to("README.md")
+
+            # Outside-repo symlink, directory symlink, and text-named symlink to binary target.
+            (root / "escape.md").symlink_to(outside)
+            (root / "docs" / "dir-link").symlink_to("images")
+            (root / "docs" / "notes.md").symlink_to("images/board.png")
+
+            # Valid non-binary symlink to clean file inside the repo passes.
+            (root / "docs" / "readme-alias.md").symlink_to("../README.md")
+
+            # Valid non-binary symlinks to dirty/non-exempt targets report under symlink path.
+            (root / "src").mkdir()
+            (root / "src" / "target.txt").write_text(f"uses {codename}\n", encoding="utf-8")
+            (root / "src" / "bad-alias.py").symlink_to("target.txt")
+            (root / "CODE_OF_CONDUCT.md").write_text(f"Report to {email}.\n", encoding="utf-8")
+            (root / "docs" / "coc-alias.md").symlink_to("../CODE_OF_CONDUCT.md")
+
+            self._git_commit_all(root, env, "add symlinks")
+
+            findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(root)}
+            self.assertEqual(
+                findings,
+                {
+                    ("docs/images/link.png", "binary-symlink"),
+                    ("docs/images/link.gif", "binary-symlink"),
+                    ("docs/images/broken.png", "binary-symlink"),
+                    ("archive.zip", "binary-symlink"),
+                    ("manual.pdf", "binary-symlink"),
+                    ("escape.md", "symlink-outside-repo"),
+                    ("docs/dir-link", "non-regular-file"),
+                    ("docs/notes.md", "binary-symlink"),
+                    ("src/target.txt", "internal-codename"),
+                    ("src/bad-alias.py", "missing-license-header"),
+                    ("src/bad-alias.py", "internal-codename"),
+                    ("docs/coc-alias.md", "employee-email"),
+                },
+            )
+            self._assert_cli_failed(
+                self._run_cli(root),
+                12,
+                "binary-symlink",
+                "symlink-outside-repo",
+                "non-regular-file",
+            )
+
+    def test_ac5_plain_names_in_git_repo_give_expected_results(self) -> None:
+        valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            env = self._init_git_repo(root)
+
+            images = root / "docs" / "images"
+            images.mkdir(parents=True, exist_ok=True)
+            (images / "board.png").write_bytes(self._PNG_BYTES)
+            (images / "board.gif").write_bytes(valid_gif)
+            (root / "src").mkdir()
+            (root / "src" / "clean.py").write_text(
+                APACHE_HEADER + "\nVALUE = 1\n", encoding="utf-8"
+            )
+            (root / "skills" / "demo").mkdir(parents=True)
+            (root / "skills" / "demo" / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: Demo.\n---\nBody\n", encoding="utf-8"
+            )
+            self._git_commit_all(root, env, "add clean plain files")
+
+            self.assertEqual(oss_hygiene.scan_repository(root), [])
+            ok_proc = self._run_cli(root)
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            self.assertIn("oss_hygiene: OK (7 files verified)", ok_proc.stdout)
+
+            # Plain-named violations in the same git repo must still be reported identically.
+            (root / "src" / "plain.gif").write_bytes(valid_gif)
+            (root / "src" / "plain.py").write_text("VALUE = 1\n", encoding="utf-8")
+            self._git_commit_all(root, env, "add plain-named violations")
+
+            findings = {(f.path, f.rule) for f in oss_hygiene.scan_repository(root)}
+            self.assertEqual(
+                findings,
+                {
+                    ("src/plain.gif", "binary-artifact"),
+                    ("src/plain.py", "missing-license-header"),
+                },
+            )
+            self._assert_cli_failed(self._run_cli(root), 2, "src/plain.gif", "src/plain.py")
 
 
 if __name__ == "__main__":

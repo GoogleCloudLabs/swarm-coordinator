@@ -273,7 +273,7 @@ To point a command at a project, use `--repo` or `--repo-dir`. To point it at ot
 | `record-escape`, `escapes` | Record and re-check the changes a human sent back after Gate 4. See 5.6. |
 | `record-ci-failure`, `ci-failures` | Record CI failures by kind, and track how each was dealt with: a new check, a lesson or an issue. |
 | `scorecard` | Prints the Scorecard. See 5.7. |
-| `audit-project-data` | Read-only audit of saved project history, dismissed banners, and Scorecard marks with no evidence in the project (`0` clean, `1` items listed, `2` could not read). |
+| `audit-project-data` | Read-only audit of saved project history, dismissed banners, and Scorecard marks with no evidence in the project (`0` clean, `1` items listed, `2` could not read). With `--remove --report-fingerprint <sha256>` (plus optional `--remove-mark` / `--remove-lane`), removes listed items after copying and hash-checking each modified file (`0` done, `2` refused). |
 | `label-areas` | Proposes `area:` labels for tickets that have none, from their file paths and titles. `--apply` adds them. |
 | `pitfalls` | Reads the lessons file, for all areas or one. `--audit` reports its size against the budget of 35 bullets and 12 KiB. |
 | `append-nits` | Adds small points to the collector issue on GitHub, or to `nit-backlog.md` when there is none. |
@@ -394,16 +394,31 @@ Where tickets come from (`backlog_source`) and how work is delivered (`delivery_
 | Remote PR & CI Polling | Full (`coord_cli.py prs`, `ci_failures.jsonl`, bot settle, `human_escapes.jsonl`, `gh pr merge`). | Local-only in `local_branch` mode (no remote CI/MR API); full in `github_pr` mode. | Full when paired with GitHub (`github_pr`); local Gates 1-4 only (`local_branch`) when paired with GitLab, Bitbucket, Gitea, or Gerrit. |
 | VCS Requirement | Standard Git repository with `git worktree` support (non-Git VCS is unsupported). | Standard Git repository with `git worktree` support. | Standard Git repository with `git worktree` support. |
 
-### 5.10 Auditing saved project data
+### 5.10 Auditing and cleaning saved project data
 
-`audit-project-data [--repo-dir <dir>] [--json]` runs the board's read-only audit (`auditProjectData`) against one project (such as `acme-org/billing-web`) without creating folders, converting files, or calling the network. It names the evidence sources it read and those absent on disk, skips and counts any malformed line in a line-per-record file, and reports:
+`audit-project-data [--repo-dir <dir>] [--json]` runs the board's read-only audit (`auditProjectData`) against one project (such as `acme-org/billing-web`) without creating folders, converting files, or calling the network. It names the evidence sources it read and those absent on disk, skips and counts any malformed line in a line-per-record file, prints a `Report fingerprint` SHA-256 (`reportFingerprint` in JSON), and reports:
 
 - **History rows with no evidence** (`historyRows`): rows in `runtime/board_ledger.jsonl` carrying another project's `repoSlug` (such as `acme-org/orders-api`) whose number has no evidence here, numbered rows lacking all four kinds of project evidence on file (transitions, pull requests, tickets, merges; `seenOnBoard` alone does not count), and named work lanes absent from the project's own swarm records.
-- **Rows whose project name differs with evidence here** (`nameDiffersWithEvidence`): rows whose `repoSlug` differs from the project's name while that ticket number or work lane has evidence on file here (for instance after a repository rename, or a collision with another project's ticket number). They are listed apart for a person to check by hand; the future removal command must never take rows from this group.
+- **Rows whose project name differs with evidence here** (`nameDiffersWithEvidence`): rows whose `repoSlug` differs from the project's name while that ticket number or work lane has evidence on file here (for instance after a repository rename, or a collision with another project's ticket number). They are listed apart for a person to check by hand; the removal step never touches them.
 - **Dismissed banners** (`dismissedBanners`): keys in `runtime/operator_state.json` under `dismissedEscalations` naming another project's swarm or local board, or a swarm the machine no longer knows.
 - **Scorecard marks** (`scorecardMarks`): keys in `promotedPitfalls` and `scorecardActions` that also sit in the old shared `operator_state.json`.
 
-Exit codes: `0` when nothing is listed, `1` when at least one item is listed in any group, and `2` when an existing project file, settings file, `.git/config`, evidence file, or existing old shared file cannot be read or parsed as a whole. When a clean board refresh finds items to list, `/api/state` reports `projectDataAudit` and the board shows one quiet notice naming `coord_cli.py audit-project-data`.
+Read-only exit codes: `0` when nothing is listed, `1` when at least one item is listed in any group, and `2` when an existing project file, settings file, `.git/config`, evidence file, or existing old shared file cannot be read or parsed as a whole. When a clean board refresh finds items to list, `/api/state` reports `projectDataAudit` and the board shows one quiet notice naming `coord_cli.py audit-project-data`.
+
+Passing `--remove --report-fingerprint <sha256>` (implemented in `removeProjectData`) runs the six-step removal flow:
+
+1. Check that no board sidecar process, active local board, active `verify-gate` run, or live swarm is up on the project (refusing whenever that cannot be told for sure).
+2. Re-run the audit and refuse if any file is unreadable or if the `reportFingerprint` differs from the report the person saw.
+3. Copy each file about to change beside the original as `<file>.<UTC-timestamp>.bak` (never overwriting an existing copy).
+4. Verify each copy by SHA-256 hash against the original.
+5. Re-verify originals and inputs, then write temp files, flush, verify size and hash, and atomically rename into place, preserving kept rows, malformed lines, unknown fields, formatting, and trailing newline state byte-for-byte.
+6. Print each removed item with its reason and the path of every copy kept (`0` on success or no-op, `2` on refusal).
+
+The removal step removes `another_project` and `no_evidence` history rows plus listed `dismissedBanners`. It never removes `nameDiffersWithEvidence`, evidenced rows, or own banners; `scorecardMarks` and `unknown_work_lane` rows are removed only when named one by one with `--remove-mark` or `--remove-lane`. Copies stay beside the originals until deleted by hand.
+
+Run `--remove` with the host app closed, or with the plugin turned off if the host restarts the board sidecar automatically. Because the process check reads the current user's process table on this host, it cannot see a board running under another OS user, inside a container, or in a separate PID namespace.
+
+While `--remove` runs, `coord_cli.py` holds two non-blocking locks: a mutex file (`swarm-coord-audit-remove-<hash>.lock`) in the system temporary directory that is removed on exit, and `runtime/operator_state.json.lock` when that file already exists (it never creates `operator_state.json.lock`). Originals are checked by hash immediately before each `rename`, leaving only the short gap between that check and `rename` where another writer could save without appearing in the new file or its copy.
 
 ## 6. Models and reviewers
 

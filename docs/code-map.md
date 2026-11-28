@@ -80,7 +80,7 @@ Tracks operator actions from the Scorecard, proposes area labels, prints the Sco
 
 - Starts at: `cmd_operator_action`
 - Commands: `operator-action`, `label-areas`, `scorecard`, `pitfalls`, `audit-project-data`
-- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`
+- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`
 
 ### Model Quota Routing and Reviewer Spawning
 
@@ -174,4 +174,4 @@ Builds and caches the full board snapshot, validates state invariants, and merge
 Runs the `scorecard` and `audit-project-data` command-line outputs, serves the board HTML and JSON routes, and runs operator actions.
 
 - Starts at: `summarizeScorecard`
-- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/test_board_sidecar.mjs`
+- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/test_board_sidecar.mjs`

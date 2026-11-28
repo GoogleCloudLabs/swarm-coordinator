@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -15944,68 +15945,80 @@ def _clean_audit_text(raw: Any) -> str:
 
 
 def cmd_audit_project_data(args: argparse.Namespace) -> int:
-    """List saved board history and operator state with no evidence in this project."""
+    """List (and optionally remove with verified copies) saved data with no local evidence."""
+    remove_mode = bool(getattr(args, "remove", False))
+    raw_fp = getattr(args, "report_fingerprint", None)
+    raw_marks = list(getattr(args, "remove_mark", None) or [])
+    raw_lanes = list(getattr(args, "remove_lane", None) or [])
+
+    def _fail_msg(message: str, *, file_path: str = "") -> int:
+        if args.json:
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "errors": [{"file": file_path, "message": message}],
+            }
+            if remove_mode:
+                err_payload["copies"] = []
+            print(json.dumps(err_payload, indent=2))
+        else:
+            print(_clean_audit_text(message) if remove_mode else message, file=sys.stderr)
+        return 2
+
+    if not remove_mode and (raw_fp is not None or raw_marks or raw_lanes):
+        return _fail_msg(
+            "audit-project-data: --report-fingerprint, --remove-mark, and --remove-lane "
+            "require --remove."
+        )
+
+    clean_fp = ""
+    if remove_mode:
+        if raw_fp is None or not str(raw_fp).strip():
+            return _fail_msg(
+                "audit-project-data --remove requires --report-fingerprint <sha256> from "
+                "the read-only audit run."
+            )
+        clean_fp = str(raw_fp).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", clean_fp):
+            return _fail_msg(
+                "audit-project-data --remove: --report-fingerprint must be a 64-character "
+                "hex SHA-256 fingerprint from the read-only audit run."
+            )
+
     raw_dir = getattr(args, "sub_repo_dir", None) or getattr(args, "repo_dir", None)
     if raw_dir is not None and not str(raw_dir).strip():
-        problem = "audit-project-data: --repo-dir was given an empty folder name."
-        if args.json:
-            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
-        else:
-            print(problem, file=sys.stderr)
-        return 2
+        return _fail_msg("audit-project-data: --repo-dir was given an empty folder name.")
     if raw_dir is not None:
         target_path = Path(str(raw_dir)).expanduser().resolve()
         if not target_path.is_dir():
-            problem = f"Target folder does not exist or is not a directory: {target_path}"
-            if args.json:
-                print(
-                    json.dumps(
-                        {"ok": False, "errors": [{"file": str(target_path), "message": problem}]},
-                        indent=2,
-                    )
-                )
-            else:
-                print(problem, file=sys.stderr)
-            return 2
+            return _fail_msg(
+                f"Target folder does not exist or is not a directory: {target_path}",
+                file_path=str(target_path),
+            )
         repo_root = discover_repo_root(target_path)
     else:
         repo_root = discover_repo_root()
 
     board_main = SCRIPT_DIR.parents[2] / "sidecars" / "board" / "main.mjs"
     node_bin = shutil.which("node")
-    problem = ""
     if not board_main.is_file():
-        problem = (
+        return _fail_msg(
             f"The board sidecar was not found at {board_main}. The audit-project-data command "
             "needs the full plugin checkout, not the skill folder alone."
         )
-    elif not node_bin:
-        problem = (
+    if not node_bin:
+        return _fail_msg(
             "Node.js was not found on PATH. The project data audit is run by the board sidecar."
         )
-    if problem:
-        if args.json:
-            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
-        else:
-            print(problem, file=sys.stderr)
-        return 2
 
     env = dict(os.environ)
     explicit_cfg = getattr(args, "sub_config_file", None) or getattr(args, "config_file", None)
     if explicit_cfg is not None and str(explicit_cfg).strip():
         cfg_candidate = Path(str(explicit_cfg).strip()).expanduser().resolve()
         if not cfg_candidate.is_file():
-            problem = f"Coordinator config file not found: {cfg_candidate}"
-            if args.json:
-                print(
-                    json.dumps(
-                        {"ok": False, "errors": [{"file": str(cfg_candidate), "message": problem}]},
-                        indent=2,
-                    )
-                )
-            else:
-                print(problem, file=sys.stderr)
-            return 2
+            return _fail_msg(
+                f"Coordinator config file not found: {cfg_candidate}",
+                file_path=str(cfg_candidate),
+            )
         env["COORDINATOR_CONFIG_PATH"] = str(cfg_candidate)
 
     cmd = [
@@ -16015,33 +16028,172 @@ def cmd_audit_project_data(args: argparse.Namespace) -> int:
         "--repo-dir",
         str(repo_root),
     ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=env, check=False)
-    except subprocess.TimeoutExpired:
-        problem = "The board sidecar did not answer within 60 seconds."
-        if args.json:
-            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
-        else:
-            print(problem, file=sys.stderr)
-        return 2
+    if remove_mode:
+        cmd += ["--remove", "--report-fingerprint", clean_fp]
+        for mark in raw_marks:
+            cmd += ["--remove-mark", str(mark)]
+        for lane in raw_lanes:
+            cmd += ["--remove-lane", str(lane)]
 
-    if proc.returncode != 0:
-        msg = (proc.stderr or proc.stdout).strip()[:500]
-        if args.json:
-            print(json.dumps({"ok": False, "errors": [{"file": "", "message": msg}]}, indent=2))
-        else:
-            print(msg, file=sys.stderr)
-        return 2
+    def _invoke_node() -> tuple[int, str, str]:
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=60, env=env, check=False
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired:
+            return -1, "", "The board sidecar did not answer within 60 seconds."
 
-    try:
-        report = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        problem = "The board sidecar did not return JSON."
+    if remove_mode:
+        op_lock_path = repo_root / DEFAULT_RUNTIME_REL / "operator_state.json.lock"
+        tmp_lock_name = (
+            "swarm-coord-audit-remove-"
+            + hashlib.sha256(str(repo_root).encode("utf-8")).hexdigest()[:16]
+            + ".lock"
+        )
+        tmp_lock_path = Path(tempfile.gettempdir()) / tmp_lock_name
+        with tmp_lock_path.open("a+", encoding="utf-8") as tmp_fh:
+            try:
+                fcntl.flock(tmp_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return _fail_msg(
+                    "Another audit-project-data --remove run is active on this project."
+                )
+            try:
+                if op_lock_path.exists():
+                    with op_lock_path.open("r+", encoding="utf-8") as op_fh:
+                        try:
+                            fcntl.flock(op_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return _fail_msg(
+                                "Another command holds runtime/operator_state.json.lock; "
+                                "try again when it finishes.",
+                                file_path=str(op_lock_path),
+                            )
+                        try:
+                            rc, stdout_txt, stderr_txt = _invoke_node()
+                        finally:
+                            fcntl.flock(op_fh.fileno(), fcntl.LOCK_UN)
+                else:
+                    rc, stdout_txt, stderr_txt = _invoke_node()
+            finally:
+                fcntl.flock(tmp_fh.fileno(), fcntl.LOCK_UN)
+                with contextlib.suppress(OSError):
+                    tmp_lock_path.unlink()
+    else:
+        rc, stdout_txt, stderr_txt = _invoke_node()
+
+    if rc == -1:
+        return _fail_msg(stderr_txt)
+
+    report: dict[str, Any] | None = None
+    if stdout_txt.strip().startswith("{"):
+        with contextlib.suppress(json.JSONDecodeError):
+            parsed = json.loads(stdout_txt)
+            if isinstance(parsed, dict):
+                report = parsed
+
+    if report is None:
+        if rc != 0:
+            msg = (stderr_txt or stdout_txt).strip()[:500] or "The board sidecar failed."
+            return _fail_msg(msg)
+        return _fail_msg("The board sidecar did not return JSON.")
+
+    if remove_mode:
         if args.json:
-            print(json.dumps({"ok": False, "errors": [{"file": "", "message": problem}]}, indent=2))
+            print(json.dumps(report, indent=2))
+            return 0 if report.get("ok") else 2
+
+        def _format_remove_row(row: dict[str, Any]) -> str:
+            iss_num = int(row.get("issue") or 0)
+            row_slug = _clean_audit_text(row.get("repoSlug")) or "unknown"
+            title_txt = _clean_audit_text(row.get("title"))
+            reason_txt = _clean_audit_text(row.get("reason"))
+            if row.get("isWorkLane"):
+                ws_slug = _clean_audit_text(row.get("workstreamSlug")) or "unknown"
+                label_txt = f"lane {ws_slug} ({row_slug}#{iss_num})"
+            else:
+                key_txt = _clean_audit_text(row.get("key")) or f"{row_slug}#{iss_num}"
+                label_txt = key_txt
+            title_part = f" [{title_txt}]" if title_txt else ""
+            return f"{label_txt}{title_part} — {reason_txt}"
+
+        copies_list = report.get("copies") or []
+        if not report.get("ok"):
+            for err in report.get("errors") or []:
+                print(
+                    _clean_audit_text(err.get("message") or err.get("file")),
+                    file=sys.stderr,
+                )
+            if report.get("removed"):
+                removed_items = report.get("removedItems") or {}
+                print("Already removed from replaced file(s):", file=sys.stderr)
+                for row in removed_items.get("historyRows") or []:
+                    print(f"  - history row: {_format_remove_row(row)}", file=sys.stderr)
+                for lane in removed_items.get("workLanes") or []:
+                    print(f"  - work lane: {_format_remove_row(lane)}", file=sys.stderr)
+                for banner in removed_items.get("dismissedBanners") or []:
+                    b_key = _clean_audit_text(banner.get("key"))
+                    b_reason = _clean_audit_text(banner.get("reason"))
+                    print(f"  - dismissed banner: {b_key} — {b_reason}", file=sys.stderr)
+                for mark in removed_items.get("scorecardMarks") or []:
+                    m_field = _clean_audit_text(mark.get("field"))
+                    m_key = _clean_audit_text(mark.get("key"))
+                    m_reason = _clean_audit_text(mark.get("reason"))
+                    print(
+                        f"  - Scorecard mark: {m_field}: {m_key} — {m_reason}",
+                        file=sys.stderr,
+                    )
+                unchanged = report.get("unchangedFiles") or []
+                if unchanged:
+                    print("Unchanged files:", file=sys.stderr)
+                    for u_path in unchanged:
+                        print(f"  - {_clean_audit_text(u_path)}", file=sys.stderr)
+                print(
+                    "Run audit-project-data again from a fresh report to finish.",
+                    file=sys.stderr,
+                )
+            if copies_list:
+                print("Copies kept:", file=sys.stderr)
+                for copy_rec in copies_list:
+                    c_path = _clean_audit_text(copy_rec.get("copy"))
+                    o_path = _clean_audit_text(copy_rec.get("original"))
+                    print(f"  - {c_path} (from {o_path})", file=sys.stderr)
+            return 2
+
+        if not report.get("removed"):
+            print("Nothing to remove; no files changed and no copies made.")
         else:
-            print(problem, file=sys.stderr)
-        return 2
+            removed_items = report.get("removedItems") or {}
+            for row in removed_items.get("historyRows") or []:
+                print(f"Removed history row: {_format_remove_row(row)}")
+            for lane in removed_items.get("workLanes") or []:
+                print(f"Removed work lane: {_format_remove_row(lane)}")
+            for banner in removed_items.get("dismissedBanners") or []:
+                b_key = _clean_audit_text(banner.get("key"))
+                b_reason = _clean_audit_text(banner.get("reason"))
+                print(f"Removed dismissed banner: {b_key} — {b_reason}")
+            for mark in removed_items.get("scorecardMarks") or []:
+                m_field = _clean_audit_text(mark.get("field"))
+                m_key = _clean_audit_text(mark.get("key"))
+                m_reason = _clean_audit_text(mark.get("reason"))
+                print(f"Removed Scorecard mark: {m_field}: {m_key} — {m_reason}")
+            print("Copies kept:")
+            for copy_rec in copies_list:
+                c_path = _clean_audit_text(copy_rec.get("copy"))
+                o_path = _clean_audit_text(copy_rec.get("original"))
+                print(f"  - {c_path} (from {o_path})")
+
+        for row in report.get("keptForManualCheck") or []:
+            print(f"Kept for manual check: {_format_remove_row(row)}")
+        untouched = report.get("untouched") or {}
+        for lane in untouched.get("workLanes") or []:
+            print(f"Untouched work lane (pass --remove-lane to remove): {_format_remove_row(lane)}")
+        for mark in untouched.get("scorecardMarks") or []:
+            m_field = _clean_audit_text(mark.get("field"))
+            m_key = _clean_audit_text(mark.get("key"))
+            print(f"Untouched Scorecard mark (pass --remove-mark to remove): {m_field}: {m_key}")
+        return 0
 
     if args.json:
         print(json.dumps(report, indent=2))
@@ -16139,6 +16291,8 @@ def cmd_audit_project_data(args: argparse.Namespace) -> int:
             m_key = _clean_audit_text(mark.get("key"))
             m_reason = _clean_audit_text(mark.get("reason"))
             print(f"  - {m_field}: {m_key} — {m_reason}")
+
+    print(f"Report fingerprint: {_clean_audit_text(report.get('reportFingerprint'))}")
 
     return 1 if report.get("hasFindings") else 0
 
@@ -17955,13 +18109,35 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ap = sub.add_parser(
         "audit-project-data",
         help=(
-            "Read-only audit of saved board history and operator state with no evidence "
-            "in this project"
+            "Audit saved board history and operator state with no evidence in this project, "
+            "and optionally remove listed items after making verified copies"
         ),
     )
     sp_ap.add_argument("--repo-dir", dest="sub_repo_dir", default=None)
     sp_ap.add_argument("--config-file", dest="sub_config_file", default=None)
     sp_ap.add_argument("--json", action="store_true")
+    sp_ap.add_argument(
+        "--remove",
+        action="store_true",
+        help="Remove listed items after copying each changed file (requires --report-fingerprint)",
+    )
+    sp_ap.add_argument(
+        "--report-fingerprint",
+        default=None,
+        help="SHA-256 fingerprint printed by the read-only audit run",
+    )
+    sp_ap.add_argument(
+        "--remove-mark",
+        action="append",
+        default=[],
+        help="Remove one listed Scorecard mark (<field>:<key> or unique <key>; repeatable)",
+    )
+    sp_ap.add_argument(
+        "--remove-lane",
+        action="append",
+        default=[],
+        help="Remove one listed unknown work lane by slug (repeatable)",
+    )
     sp_ap.set_defaults(func=cmd_audit_project_data)
 
     sp_md = sub.add_parser(

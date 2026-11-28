@@ -4632,6 +4632,187 @@ def _mark_truncated_connections(node: dict[str, Any]) -> dict[str, Any]:
     return node
 
 
+def _safe_parse_iso_timestamp(ts: Any) -> datetime | None:
+    if not isinstance(ts, str) or not ts.strip():
+        return None
+    try:
+        return parse_iso_timestamp(ts.strip())
+    except ValueError:
+        return None
+
+
+def _parse_numeric_check_id(raw_id: Any) -> int | None:
+    if isinstance(raw_id, bool) or raw_id is None:
+        return None
+    if isinstance(raw_id, int):
+        return raw_id
+    if isinstance(raw_id, str):
+        s = raw_id.strip()
+        if s.isdigit():
+            return int(s)
+    return None
+
+
+def _check_context_kind_and_name(ctx: dict[str, Any]) -> tuple[str, str]:
+    raw_type = str(ctx.get("__typename") or "").strip()
+    if raw_type == "StatusContext" or (not raw_type and "context" in ctx and "name" not in ctx):
+        return "StatusContext", str(ctx.get("context") or "status")
+    return "CheckRun", str(ctx.get("name") or "check")
+
+
+def _check_run_workflow_name(ctx: dict[str, Any]) -> str:
+    wf = str(ctx.get("workflowName") or ctx.get("workflow_name") or "").strip()
+    if wf:
+        return wf
+    suite = ctx.get("checkSuite") or ctx.get("check_suite")
+    if isinstance(suite, dict):
+        wrun = suite.get("workflowRun") or suite.get("workflow_run")
+        if isinstance(wrun, dict):
+            wobj = wrun.get("workflow")
+            if isinstance(wobj, dict):
+                wf = str(wobj.get("name") or "").strip()
+                if wf:
+                    return wf
+    return ""
+
+
+def _check_run_suite_scope(ctx: dict[str, Any]) -> tuple[str, str]:
+    """Scope CheckRun grouping by workflow name (or check suite id when workflow is unknown)."""
+    wf = _check_run_workflow_name(ctx)
+    if wf:
+        return "wf", wf
+    raw_suite_id = ctx.get("check_suite_id")
+    if raw_suite_id is None:
+        suite = ctx.get("checkSuite") or ctx.get("check_suite")
+        if isinstance(suite, dict):
+            raw_suite_id = (
+                suite.get("id") if suite.get("id") is not None else suite.get("databaseId")
+            )
+    suite_id = _parse_numeric_check_id(raw_suite_id)
+    if suite_id is not None:
+        return "suite", str(suite_id)
+    if isinstance(raw_suite_id, str) and raw_suite_id.strip():
+        return "suite", raw_suite_id.strip()
+    return "unknown", ""
+
+
+def _needs_suite_workflow_lookup(runs: list[dict[str, Any]]) -> bool:
+    counts: dict[str, int] = {}
+    for cr in runs:
+        if isinstance(cr, dict):
+            cname = str(cr.get("name") or "check")
+            counts[cname] = counts.get(cname, 0) + 1
+    for cr in runs:
+        if not isinstance(cr, dict):
+            continue
+        cname = str(cr.get("name") or "check")
+        if counts.get(cname, 0) < 2 or _check_run_workflow_name(cr):
+            continue
+        suite = cr.get("check_suite") or cr.get("checkSuite")
+        raw_sid = cr.get("check_suite_id")
+        if raw_sid is None and isinstance(suite, dict):
+            raw_sid = suite.get("id") if suite.get("id") is not None else suite.get("databaseId")
+        if _parse_numeric_check_id(raw_sid) is not None:
+            return True
+    return False
+
+
+def _suite_workflows_from_actions_runs(resp: Any) -> dict[int, str]:
+    suite_workflows: dict[int, str] = {}
+    if not isinstance(resp, dict):
+        return suite_workflows
+    for wr in resp.get("workflow_runs") or []:
+        if not isinstance(wr, dict):
+            continue
+        sid = _parse_numeric_check_id(wr.get("check_suite_id"))
+        if sid is None:
+            continue
+        wf_id = _parse_numeric_check_id(wr.get("workflow_id"))
+        wf_name = str(wr.get("name") or "").strip()
+        if wf_id is not None:
+            suite_workflows[sid] = f"id:{wf_id}"
+        elif wf_name:
+            suite_workflows[sid] = wf_name
+    return suite_workflows
+
+
+def _apply_rest_suite_workflows(
+    runs: list[dict[str, Any]], suite_workflows: dict[int, str]
+) -> list[dict[str, Any]]:
+    enriched: list[dict[str, Any]] = []
+    for cr in runs:
+        if not isinstance(cr, dict):
+            continue
+        suite = cr.get("check_suite") or cr.get("checkSuite")
+        raw_sid = cr.get("check_suite_id")
+        if raw_sid is None and isinstance(suite, dict):
+            raw_sid = suite.get("id") if suite.get("id") is not None else suite.get("databaseId")
+        sid = _parse_numeric_check_id(raw_sid)
+        wf_existing = _check_run_workflow_name(cr)
+        wf_resolved = wf_existing or (suite_workflows.get(sid, "") if sid is not None else "")
+        if wf_resolved or sid is not None:
+            copy_cr = dict(cr)
+            if wf_resolved and not wf_existing:
+                copy_cr["workflowName"] = wf_resolved
+            if sid is not None and copy_cr.get("check_suite_id") is None:
+                copy_cr["check_suite_id"] = sid
+            enriched.append(copy_cr)
+        else:
+            enriched.append(cr)
+    return enriched
+
+
+def deduplicate_check_contexts(
+    contexts: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+) -> list[dict[str, Any]]:
+    """Keep only the newest run or status per workflow+check name across GraphQL, REST, and CLI."""
+    winners: dict[
+        tuple[str, tuple[str, str], str], tuple[tuple[Any, ...], int, dict[str, Any]]
+    ] = {}
+    for idx, ctx in enumerate(contexts):
+        if not isinstance(ctx, dict):
+            continue
+        kind, cname = _check_context_kind_and_name(ctx)
+        if kind == "StatusContext":
+            scope = ("", "")
+            state = str(ctx.get("state") or "").upper()
+            is_incomplete = state == "PENDING"
+            primary_dt = _safe_parse_iso_timestamp(
+                ctx.get("createdAt") or ctx.get("updated_at") or ctx.get("created_at")
+            )
+            completed_dt = None
+        else:
+            scope = _check_run_suite_scope(ctx)
+            status = str(ctx.get("status") or "").upper()
+            is_incomplete = status != "COMPLETED"
+            started_dt = _safe_parse_iso_timestamp(ctx.get("startedAt") or ctx.get("started_at"))
+            completed_dt = _safe_parse_iso_timestamp(
+                ctx.get("completedAt") or ctx.get("completed_at")
+            )
+            primary_dt = started_dt or completed_dt
+        raw_id = ctx.get("databaseId") if ctx.get("databaseId") is not None else ctx.get("id")
+        numeric_id = _parse_numeric_check_id(raw_id)
+        active_untimestamped = (
+            1 if (is_incomplete and primary_dt is None and completed_dt is None) else 0
+        )
+        rank = (
+            active_untimestamped,
+            1 if primary_dt is not None else 0,
+            primary_dt.timestamp() if primary_dt is not None else 0.0,
+            1 if numeric_id is not None else 0,
+            numeric_id if numeric_id is not None else 0,
+            1 if is_incomplete else 0,
+            1 if completed_dt is not None else 0,
+            completed_dt.timestamp() if completed_dt is not None else 0.0,
+            idx,
+        )
+        key = (kind, scope, cname)
+        prev = winners.get(key)
+        if prev is None or rank > prev[0]:
+            winners[key] = (rank, idx, ctx)
+    return [item[2] for item in sorted(winners.values(), key=lambda entry: entry[1])]
+
+
 def _rest_check_contexts(
     gh_cli: str, remote: RemoteRepoInfo, head_sha: str
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -4641,6 +4822,7 @@ def _rest_check_contexts(
     caller must then treat the check results as unknown, never as "no failures".
     """
     base_ep = f"repos/{remote.owner}/{remote.name}"
+    raw_runs: list[dict[str, Any]] = []
     nodes: list[dict[str, Any]] = []
     complete = True
     seen_runs = 0
@@ -4658,17 +4840,7 @@ def _rest_check_contexts(
             complete = False
             break
         runs = [cr for cr in (resp.get("check_runs") or []) if isinstance(cr, dict)]
-        for cr in runs:
-            nodes.append(
-                {
-                    "__typename": "CheckRun",
-                    "name": cr.get("name") or "check",
-                    "status": str(cr.get("status") or "").upper(),
-                    "conclusion": str(cr.get("conclusion") or "").upper(),
-                    "startedAt": cr.get("started_at"),
-                    "completedAt": cr.get("completed_at"),
-                }
-            )
+        raw_runs.extend(runs)
         seen_runs += len(runs)
         try:
             total_runs = int(resp.get("total_count") or seen_runs)
@@ -4680,6 +4852,36 @@ def _rest_check_contexts(
             break
     else:
         complete = False
+
+    suite_workflows: dict[int, str] = {}
+    if _needs_suite_workflow_lookup(raw_runs):
+        try:
+            runs_resp = gh_rest_json(
+                gh_cli,
+                f"{base_ep}/actions/runs?head_sha={head_sha}&per_page={_REST_PAGE_SIZE}",
+                host=remote.host,
+            )
+            suite_workflows = _suite_workflows_from_actions_runs(runs_resp)
+        except Exception:
+            suite_workflows = {}
+
+    for cr in _apply_rest_suite_workflows(raw_runs, suite_workflows):
+        item: dict[str, Any] = {
+            "__typename": "CheckRun",
+            "name": cr.get("name") or "check",
+            "status": str(cr.get("status") or "").upper(),
+            "conclusion": str(cr.get("conclusion") or "").upper(),
+            "startedAt": cr.get("started_at"),
+            "completedAt": cr.get("completed_at"),
+        }
+        if cr.get("id") is not None:
+            item["id"] = cr.get("id")
+        wf_name = _check_run_workflow_name(cr)
+        if wf_name:
+            item["workflowName"] = wf_name
+        if cr.get("check_suite_id") is not None:
+            item["check_suite_id"] = cr.get("check_suite_id")
+        nodes.append(item)
 
     try:
         status_resp = gh_rest_json(
@@ -4694,20 +4896,21 @@ def _rest_check_contexts(
     else:
         statuses = [st for st in (status_resp.get("statuses") or []) if isinstance(st, dict)]
         for st in statuses:
-            nodes.append(
-                {
-                    "__typename": "StatusContext",
-                    "context": st.get("context") or "status",
-                    "state": str(st.get("state") or "").upper(),
-                    "createdAt": st.get("updated_at") or st.get("created_at"),
-                }
-            )
+            item_st: dict[str, Any] = {
+                "__typename": "StatusContext",
+                "context": st.get("context") or "status",
+                "state": str(st.get("state") or "").upper(),
+                "createdAt": st.get("updated_at") or st.get("created_at"),
+            }
+            if st.get("id") is not None:
+                item_st["id"] = st.get("id")
+            nodes.append(item_st)
         try:
             if int(status_resp.get("total_count") or len(statuses)) > len(statuses):
                 complete = False
         except (TypeError, ValueError):
             pass
-    return nodes, complete
+    return deduplicate_check_contexts(nodes), complete
 
 
 _REVIEW_THREADS_PAGE_QUERY = """
@@ -5186,7 +5389,15 @@ query($o:String!, $r:String!, $after:String) {
                   pageInfo { hasNextPage }
                   nodes {
                     __typename
-                    ... on CheckRun { name status conclusion startedAt completedAt }
+                    ... on CheckRun {
+                      databaseId
+                      name
+                      status
+                      conclusion
+                      startedAt
+                      completedAt
+                      checkSuite { workflowRun { workflow { name } } }
+                    }
                     ... on StatusContext { context state createdAt }
                   }
                 }
@@ -6621,17 +6832,16 @@ def _enrich_open_pr_node(
     passing_checks: list[str] = []
     signal_times: list[datetime] = [committed_dt] if committed_dt else []
 
-    for ctx in contexts:
-        tname = ctx.get("__typename")
+    for ctx in deduplicate_check_contexts(contexts):
+        tname, cname = _check_context_kind_and_name(ctx)
         if tname == "CheckRun":
-            cname = ctx.get("name") or "check"
             status = (ctx.get("status") or "").upper()
             concl = (ctx.get("conclusion") or "").upper()
             if cname in ignored_checks:
                 continue
-            comp_dt = parse_iso_timestamp(ctx.get("completedAt")) or parse_iso_timestamp(
-                ctx.get("startedAt")
-            )
+            comp_dt = _safe_parse_iso_timestamp(
+                ctx.get("completedAt")
+            ) or _safe_parse_iso_timestamp(ctx.get("startedAt"))
             if comp_dt:
                 signal_times.append(comp_dt)
             if status != "COMPLETED":
@@ -6641,11 +6851,10 @@ def _enrich_open_pr_node(
             else:
                 failing_checks.append(f"{cname}:{concl}")
         elif tname == "StatusContext":
-            cname = ctx.get("context") or "status"
             state = (ctx.get("state") or "").upper()
             if cname in ignored_checks:
                 continue
-            c_dt = parse_iso_timestamp(ctx.get("createdAt"))
+            c_dt = _safe_parse_iso_timestamp(ctx.get("createdAt"))
             if c_dt:
                 signal_times.append(c_dt)
             if state == "PENDING":
@@ -11284,13 +11493,13 @@ def _watch_summarize(kind: str, data: Any) -> Any:
             if isinstance(p, dict) and int(p.get("number") or 0) > 0
         ]
     if kind == "check_runs":
-        runs = (data or {}).get("check_runs") if isinstance(data, dict) else None
-        runs = [r for r in (runs or []) if isinstance(r, dict)]
-        pending = sum(1 for r in runs if str(r.get("status") or "") != "completed")
+        raw_runs = (data or {}).get("check_runs") if isinstance(data, dict) else None
+        runs = deduplicate_check_contexts([r for r in (raw_runs or []) if isinstance(r, dict)])
+        pending = sum(1 for r in runs if str(r.get("status") or "").lower() != "completed")
         failed = sum(
             1
             for r in runs
-            if str(r.get("status") or "") == "completed"
+            if str(r.get("status") or "").lower() == "completed"
             and str(r.get("conclusion") or "").lower() not in {"success", "neutral", "skipped"}
         )
         done = [str(r.get("completed_at") or "") for r in runs if r.get("completed_at")]
@@ -11302,9 +11511,27 @@ def _watch_summarize(kind: str, data: Any) -> Any:
             "latest_completed_at": max(done) if done else "",
         }
     if kind == "status":
-        statuses = (data or {}).get("statuses") if isinstance(data, dict) else None
-        count = len(statuses or [])
-        return {"state": str((data or {}).get("state") or "") if count else "", "count": count}
+        raw_statuses = (data or {}).get("statuses") if isinstance(data, dict) else None
+        status_items = [
+            {"__typename": "StatusContext", **st}
+            for st in (raw_statuses or [])
+            if isinstance(st, dict)
+        ]
+        deduped = deduplicate_check_contexts(status_items)
+        count = len(deduped)
+        if not count:
+            return {"state": "", "count": 0}
+        if len(deduped) < len(status_items):
+            states = [str(st.get("state") or "").lower() for st in deduped]
+            if any(s in {"failure", "error"} for s in states):
+                combined_state = "failure"
+            elif any(s == "pending" for s in states):
+                combined_state = "pending"
+            else:
+                combined_state = "success"
+        else:
+            combined_state = str((data or {}).get("state") or "")
+        return {"state": combined_state, "count": count}
     items = [x for x in (data if isinstance(data, list) else []) if isinstance(x, dict)]
     if kind == "reviews":
         last = items[-1] if items else {}
@@ -11317,7 +11544,15 @@ def _watch_summarize(kind: str, data: Any) -> Any:
     return {"count": len(items), "latest_id": int(items[0].get("id") or 0) if items else 0}
 
 
-def _watch_fetch(state: dict[str, Any], gh_cli: str, host: str, endpoint: str, kind: str) -> Any:
+def _watch_fetch(
+    state: dict[str, Any],
+    gh_cli: str,
+    host: str,
+    endpoint: str,
+    kind: str,
+    *,
+    actions_runs_endpoint: str = "",
+) -> Any:
     """Fetch one endpoint with its stored ETag and return the stored or fresh summary."""
     slot = state["http"].get(endpoint) if isinstance(state["http"].get(endpoint), dict) else {}
     status, etag, data = _watch_rest_get(
@@ -11327,6 +11562,19 @@ def _watch_fetch(state: dict[str, Any], gh_cli: str, host: str, endpoint: str, k
         return slot["summary"]
     if status == 304:
         _, etag, data = _watch_rest_get(gh_cli, endpoint, host=host, etag="")
+    if kind == "check_runs" and actions_runs_endpoint and isinstance(data, dict):
+        raw_runs = [r for r in (data.get("check_runs") or []) if isinstance(r, dict)]
+        if _needs_suite_workflow_lookup(raw_runs):
+            suite_workflows: dict[int, str] = {}
+            try:
+                _, _, runs_data = _watch_rest_get(gh_cli, actions_runs_endpoint, host=host)
+                suite_workflows = _suite_workflows_from_actions_runs(runs_data)
+            except (RuntimeError, OSError, ValueError):
+                suite_workflows = {}
+            data = {
+                **data,
+                "check_runs": _apply_rest_suite_workflows(raw_runs, suite_workflows),
+            }
     summary = _watch_summarize(kind, data)
     state["http"][endpoint] = {"etag": etag, "summary": summary}
     return summary
@@ -11346,7 +11594,12 @@ def _watch_fingerprint(
     num = int(pull["number"])
     sha = str(pull["head_oid"])
     checks = _watch_fetch(
-        state, gh_cli, remote.host, f"{base}/commits/{sha}/check-runs?per_page=100", "check_runs"
+        state,
+        gh_cli,
+        remote.host,
+        f"{base}/commits/{sha}/check-runs?per_page=100",
+        "check_runs",
+        actions_runs_endpoint=f"{base}/actions/runs?head_sha={sha}&per_page=100",
     )
     status = _watch_fetch(state, gh_cli, remote.host, f"{base}/commits/{sha}/status", "status")
     reviews = _watch_fetch(
@@ -11434,7 +11687,9 @@ def _watch_diff(
             c_checks["total"] > 0
             and c_checks["pending"] == 0
             and (
-                int(p_checks.get("pending") or 0) > 0 or p_checks.get("total") != c_checks["total"]
+                int(p_checks.get("pending") or 0) > 0
+                or int(p_checks.get("failed") or 0) > 0
+                or p_checks.get("total") != c_checks["total"]
             )
         ):
             add("checks_finished", f"All {c_checks['total']} CI check(s) finished.")
@@ -13320,6 +13575,18 @@ def _read_existing_ci_failure_ids(repo_root: Path, repo_slug: str) -> set[str]:
     return seen
 
 
+def _is_failing_deduped_check_context(chk: dict[str, Any]) -> bool:
+    kind, _ = _check_context_kind_and_name(chk)
+    if (
+        kind == "CheckRun"
+        and "status" in chk
+        and str(chk.get("status") or "").upper() != "COMPLETED"
+    ):
+        return False
+    concl = str(chk.get("conclusion") or chk.get("state") or "").upper()
+    return concl in {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}
+
+
 def _fetch_pr_ci_failure_details(
     remote: RemoteRepoInfo, pr_num: int, *, gh_cli: str
 ) -> tuple[dict[str, Any], dict[str, str]]:
@@ -13341,9 +13608,8 @@ def _fetch_pr_ci_failure_details(
     node = json.loads(pr_raw)
     logs_by_check: dict[str, str] = {}
     seen_runs: dict[str, str] = {}
-    for chk in node.get("statusCheckRollup") or []:
-        concl = str(chk.get("conclusion") or chk.get("state") or "").upper()
-        if concl not in {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}:
+    for chk in deduplicate_check_contexts(node.get("statusCheckRollup") or []):
+        if not _is_failing_deduped_check_context(chk):
             continue
         name = str(chk.get("name") or chk.get("context") or "ci-check")
         url = str(chk.get("detailsUrl") or chk.get("targetUrl") or "")
@@ -13446,11 +13712,11 @@ def _ingest_pr_ci_failures(
         if m_br:
             resolved_issue = int(m_br.group("num"))
 
-    failing_checks = []
-    for chk in pr_node.get("statusCheckRollup") or []:
-        concl = str(chk.get("conclusion") or chk.get("state") or "").upper()
-        if concl in {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}:
-            failing_checks.append(chk)
+    failing_checks = [
+        chk
+        for chk in deduplicate_check_contexts(pr_node.get("statusCheckRollup") or [])
+        if _is_failing_deduped_check_context(chk)
+    ]
 
     ci_path = _ci_failures_file_path(repo_root, ci_file, ensure_dir=True)
     now_iso = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")

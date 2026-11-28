@@ -723,6 +723,16 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         )
         self.assertEqual(code_b, 2)
         self.assertIn("board sidecar", err_b.lower())
+        self.assertIn("Review & clean up…", err_b)
+        self.assertEqual(_snapshot_tree(self.base), snap_before)
+
+        code_bj, out_bj, _ = self._run_audit(
+            "--remove", "--report-fingerprint", fp1, "--json", seam_js_opts=board_up_seam
+        )
+        self.assertEqual(code_bj, 2)
+        payload_bj = json.loads(out_bj)
+        self.assertEqual(payload_bj["ok"], False)
+        self.assertIn("Review & clean up…", payload_bj["errors"][0]["message"])
         self.assertEqual(_snapshot_tree(self.base), snap_before)
 
         # 2. Live swarm on billing with #42 named only on its board -> lists #42, refuses.

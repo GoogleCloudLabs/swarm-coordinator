@@ -16632,12 +16632,14 @@ export function removeProjectData(
     };
   }
 
-  // Step 3: Copy each file to be changed beside the original with the time in its name.
+  // Step 3 & 4: Copy each file to be changed beside the original with the time in its name,
+  // and check each copy by hash before making the next copy or writing anything.
   const copies = [];
   for (const plan of plans) {
+    let copyRec;
     try {
       const copyPath = writeCopyNeverOverwrite(plan.targetPath, plan.origBuf, plan.origMode, now);
-      const copyRec = { original: plan.targetPath, copy: copyPath, sha256: plan.origSha256 };
+      copyRec = { original: plan.targetPath, copy: copyPath, sha256: plan.origSha256 };
       copies.push(copyRec);
       if (typeof ioHooks?.afterCopy === 'function') {
         ioHooks.afterCopy(copyRec);
@@ -16661,10 +16663,6 @@ export function removeProjectData(
         ],
       };
     }
-  }
-
-  // Step 4: Check each copy by hash.
-  for (const copyRec of copies) {
     let actualSha = '';
     try {
       actualSha = createHash('sha256').update(readFileSync(copyRec.copy)).digest('hex');

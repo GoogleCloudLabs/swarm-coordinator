@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -953,23 +954,37 @@ class AuditProjectDataTests(unittest.TestCase):
         mark_lines = [ln for ln in out.splitlines() if "MarkKey" in ln]
         self.assertEqual(len(mark_lines), 1, out)
 
-        # Help must expose no unguarded write options, and --remove requires --report-fingerprint
+        # Help must expose the exact option set (no unguarded write options)
         help_res = subprocess.run(
             ["python3", str(Path(self.cli.__file__)), "audit-project-data", "--help"],
             capture_output=True,
             text=True,
             check=True,
         )
-        for bad_flag in ("--fix", "--delete", "--clean", "--write", "--apply"):
+        for bad_flag in ("--fix", "--delete", "--clean", "--write", "--apply", "--force"):
             self.assertNotIn(bad_flag, help_res.stdout)
-        self.assertIn("--remove", help_res.stdout)
-        before_no_fp = _snapshot_tree(self.billing)
+        found_opts = set(re.findall(r"(?<![A-Za-z0-9-])--?[A-Za-z0-9-]+", help_res.stdout))
+        self.assertEqual(
+            found_opts,
+            {
+                "-h",
+                "--help",
+                "--repo-dir",
+                "--config-file",
+                "--json",
+                "--remove",
+                "--report-fingerprint",
+                "--remove-mark",
+                "--remove-lane",
+            },
+        )
+        before_no_fp = _snapshot_tree(self.base)
         code_no_fp, _, err_no_fp = run_cli(
             self.cli, ["audit-project-data", "--repo-dir", str(wt_dir), "--remove"]
         )
         self.assertEqual(code_no_fp, 2)
         self.assertIn("--report-fingerprint", err_no_fp)
-        self.assertEqual(_snapshot_tree(self.billing), before_no_fp)
+        self.assertEqual(_snapshot_tree(self.base), before_no_fp)
 
     def test_b1_unreadable_settings_git_config_and_runtime_dir_exit_2(self) -> None:
         # (a) tickets_dir override in coordinator.json protects #5; corrupt or chmod-000

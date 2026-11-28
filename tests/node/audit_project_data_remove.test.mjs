@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // Failing behavioral tests (Gate 2) for audit-project-data removal step:
-// reportFingerprint, removeProjectData ordering, board-up seams, byte-for-byte
-// preservation, failure recovery, named marks, and named work lanes.
+// reportFingerprint, removeProjectData, runAuditCli, default process probe,
+// exact byte-for-byte preservation, mid-window mutation seams, and failure recovery.
 
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
 import test from 'node:test';
@@ -33,10 +33,34 @@ process.on('exit', () => fs.rmSync(work, { recursive: true, force: true }));
 
 const SWARM_ORDERS = 'aaaaaaaa-1111-4111-8111-111111111111';
 const SWARM_BILLING = 'bbbbbbbb-2222-4222-8222-222222222222';
+const SWARM_UNKNOWN = 'cccccccc-3333-4333-8333-333333333333';
 const SWARM_GONE = 'dddddddd-4444-4444-8444-444444444444';
 const OLD_SHARED_FILE = path.join(TEST_DATA_DIR, 'operator_state.json');
 
-const sha256File = (p) => createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+const sha256Buf = (buf) => createHash('sha256').update(buf).digest('hex');
+const sha256File = (p) => sha256Buf(fs.readFileSync(p));
+
+function snapshotTree(...dirs) {
+  const out = {};
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    const stDir = fs.lstatSync(dir);
+    out[dir] = ['dir', ''];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, ent.name);
+      if (ent.isSymbolicLink()) {
+        out[full] = ['symlink', fs.readlinkSync(full)];
+      } else if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile()) {
+        out[full] = ['file', `${sha256File(full)}:${fs.lstatSync(full).mode}`];
+      }
+    }
+    void stDir;
+  };
+  dirs.forEach(walk);
+  return out;
+}
 
 function makeProject(name, slug = `acme-org/${name}`) {
   const repoDir = path.join(work, `${name}-${Math.random().toString(16).slice(2, 8)}`);
@@ -63,31 +87,50 @@ function makeSwarm(id, repoDir, { members = null, msgs = null } = {}) {
       },
     })
   );
-  const lines = msgs || [
-    {
-      seq: 1,
-      ts: '2026-11-01T10:00:00Z',
-      agent: 'coordinator',
-      kind: 'brief',
-      text: `Working in WORKSPACE_PATH: ${repoDir}`,
-    },
-  ];
-  fs.writeFileSync(path.join(sdir, 'board.jsonl'), `${lines.map((m) => JSON.stringify(m)).join('\n')}\n`);
-  return sdir;
-}
-
-function listRuntimeNames(repoDir) {
-  const rt = path.join(repoDir, '.agents', 'coordinator', 'runtime');
-  return fs.existsSync(rt) ? fs.readdirSync(rt).sort() : [];
+  const lines =
+    msgs !== null
+      ? msgs
+      : repoDir
+      ? [
+          {
+            seq: 1,
+            ts: '2026-11-01T10:00:00Z',
+            agent: 'coordinator',
+            kind: 'brief',
+            text: `Working in WORKSPACE_PATH: ${repoDir}`,
+          },
+        ]
+      : [];
+  fs.writeFileSync(path.join(sdir, 'board.jsonl'), lines.length ? `${lines.map((m) => JSON.stringify(m)).join('\n')}\n` : '');
+  return path.join(TEST_HOME, '.gemini', 'host-app', 'brain', id);
 }
 
 const cleanProcesses = () => ({ ok: true, processes: [] });
+const fixedClock = (iso = '2026-11-28T01:00:00.000Z') => () => new Date(iso);
 
-test('AC1/AC3/AC4: reportFingerprint changes across projects, findings, kept-by-hand, and target bytes', () => {
+test('AC1/AC3/Condition4/Item10: default probe shape, clean fingerprint, cross-project/evidence/banner/mark fingerprint invalidation', () => {
+  // Item 10: default process probe returns own process in exact expected shape without starting anything.
+  const probe = board.detectRunningBoardProcesses();
+  assert.equal(probe.ok, true);
+  assert.equal(Array.isArray(probe.processes), true);
+  const selfProc = probe.processes.find((p) => p.pid === process.pid);
+  assert.ok(selfProc, 'default process probe must include current process.pid');
+  assert.equal(typeof selfProc.cmdline, 'string');
+  assert.equal(typeof selfProc.cwd, 'string');
+  assert.equal(typeof selfProc.env, 'object');
+  assert.equal(selfProc.env.HOME, TEST_HOME);
+  assert.equal(selfProc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR, TEST_DATA_DIR);
+
   const billing = makeProject('billing-fp', 'acme-org/billing-web');
   const orders = makeProject('orders-fp', 'acme-org/orders-api');
   const brt = path.join(billing, '.agents', 'coordinator', 'runtime');
   const ort = path.join(orders, '.agents', 'coordinator', 'runtime');
+
+  // Item 8: clean project still produces a valid reportFingerprint.
+  const cleanRep = board.auditProjectData(billing);
+  assert.equal(cleanRep.ok, true);
+  assert.equal(cleanRep.hasFindings, false);
+  assert.match(cleanRep.reportFingerprint, /^[0-9a-f]{64}$/);
 
   fs.writeFileSync(
     path.join(brt, 'transitions.jsonl'),
@@ -97,59 +140,85 @@ test('AC1/AC3/AC4: reportFingerprint changes across projects, findings, kept-by-
     path.join(ort, 'transitions.jsonl'),
     `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
   );
-
   const ledgerText = [
     JSON.stringify({ ledgerFormat: 2, rows: 3, legacyImportedSlugs: [] }),
     JSON.stringify({ key: 'acme-org/billing-web#11', repoSlug: 'acme-org/billing-web', issue: 11, title: 'Evidenced' }),
     JSON.stringify({ key: 'acme-org/orders-api#11', repoSlug: 'acme-org/orders-api', issue: 11, title: 'Check by hand' }),
-    JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign' }),
+    JSON.stringify({ key: 'acme-org/billing-web#102', repoSlug: 'acme-org/billing-web', issue: 102, title: 'Unbacked' }),
   ].join('\n') + '\n';
   fs.writeFileSync(path.join(brt, 'board_ledger.jsonl'), ledgerText);
   fs.writeFileSync(path.join(ort, 'board_ledger.jsonl'), ledgerText);
-
-  const repB1 = board.auditProjectData(billing);
-  const repB2 = board.auditProjectData(billing);
-  const repO = board.auditProjectData(orders);
-
-  assert.equal(typeof repB1.reportFingerprint, 'string');
-  assert.match(repB1.reportFingerprint, /^[0-9a-f]{64}$/);
-  assert.equal(repB1.reportFingerprint, repB2.reportFingerprint);
-  assert.notEqual(repB1.reportFingerprint, repO.reportFingerprint);
-
-  // Changing the "check by hand" row changes the fingerprint.
-  const ledgerChangedHand = [
-    JSON.stringify({ ledgerFormat: 2, rows: 3, legacyImportedSlugs: [] }),
-    JSON.stringify({ key: 'acme-org/billing-web#11', repoSlug: 'acme-org/billing-web', issue: 11, title: 'Evidenced' }),
-    JSON.stringify({ key: 'acme-org/orders-api#11', repoSlug: 'acme-org/orders-api', issue: 11, title: 'Edited hand' }),
-    JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign' }),
-  ].join('\n') + '\n';
-  fs.writeFileSync(path.join(brt, 'board_ledger.jsonl'), ledgerChangedHand);
-  const repB3 = board.auditProjectData(billing);
-  assert.notEqual(repB3.reportFingerprint, repB1.reportFingerprint);
-
-  // Using orders' fingerprint on billing is refused and leaves runtime untouched.
-  const beforeRt = listRuntimeNames(billing);
-  const res = board.removeProjectData(billing, {
-    reportFingerprint: repO.reportFingerprint,
-    processProbe: cleanProcesses,
-  });
-  assert.equal(res.ok, false);
-  assert.match(res.errors[0].message, /fingerprint|changed|report/i);
-  assert.deepEqual(listRuntimeNames(billing), beforeRt);
-});
-
-test('AC2/AC4/AC5/AC8/AC9/AC12: removes only removable rows & banners, keeps bytes/order/newline/unknowns/hand/marks/lanes', () => {
-  const billing = makeProject('billing-exact', 'acme-org/billing-web');
-  const orders = makeProject('orders-exact', 'acme-org/orders-api');
-  makeSwarm(SWARM_ORDERS, orders);
-  makeSwarm(SWARM_BILLING, billing);
   fs.writeFileSync(
-    OLD_SHARED_FILE,
+    path.join(brt, 'operator_state.json'),
     JSON.stringify({
       pausedIssues: {},
       dismissedEscalations: {},
       promotedPitfalls: { 'latency:idle_handoff': true },
       scorecardActions: {},
+    })
+  );
+
+  const repB1 = board.auditProjectData(billing);
+  const repB2 = board.auditProjectData(billing);
+  const repO = board.auditProjectData(orders);
+  assert.equal(repB1.reportFingerprint, repB2.reportFingerprint);
+  assert.notEqual(repB1.reportFingerprint, repO.reportFingerprint);
+
+  // Condition 4: adding evidence for #102 changes fingerprint and invalidates repB1.
+  fs.appendFileSync(
+    path.join(brt, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:01:00Z', issue: 102, event: 'PLAN_APPROVED' })}\n`
+  );
+  const repAfterEv = board.auditProjectData(billing);
+  assert.notEqual(repAfterEv.reportFingerprint, repB1.reportFingerprint);
+
+  // Adding a banner changes fingerprint.
+  fs.writeFileSync(
+    path.join(brt, 'operator_state.json'),
+    JSON.stringify({
+      pausedIssues: {},
+      dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true },
+      promotedPitfalls: { 'latency:idle_handoff': true },
+      scorecardActions: {},
+    })
+  );
+  const repAfterBanner = board.auditProjectData(billing);
+  assert.notEqual(repAfterBanner.reportFingerprint, repAfterEv.reportFingerprint);
+
+  // Changing old shared file (scorecardMarks) changes fingerprint.
+  fs.writeFileSync(OLD_SHARED_FILE, JSON.stringify({ promotedPitfalls: { 'latency:idle_handoff': true } }));
+  try {
+    const repAfterOld = board.auditProjectData(billing);
+    assert.notEqual(repAfterOld.reportFingerprint, repAfterBanner.reportFingerprint);
+
+    const snapBefore = snapshotTree(work, path.dirname(TEST_HOME));
+    // Missing / empty / whitespace / cross-project / stale fingerprints all refuse and touch nothing.
+    for (const badFp of [undefined, '', '   ', 'not-hex', repO.reportFingerprint, repB1.reportFingerprint]) {
+      const res = board.removeProjectData(billing, {
+        reportFingerprint: badFp,
+        processProbe: cleanProcesses,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.copies.length, 0);
+      assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
+    }
+  } finally {
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+  }
+});
+
+test('AC2/AC4/AC5/AC6/AC8/AC9/AC12/Item2/Item11/Item12/Item13: byte-for-byte keeping (invalid UTF-8, blank line, trailing newline present/absent, last line removed, exact removed list, same-second copies)', () => {
+  const billing = makeProject('billing-exact', 'acme-org/billing-web');
+  const orders = makeProject('orders-exact', 'acme-org/orders-api');
+  const sOrders = makeSwarm(SWARM_ORDERS, orders);
+  const sBilling = makeSwarm(SWARM_BILLING, billing);
+  fs.writeFileSync(
+    OLD_SHARED_FILE,
+    JSON.stringify({
+      pausedIssues: {},
+      dismissedEscalations: {},
+      promotedPitfalls: { 'latency:idle_handoff': true, 'shared-key': true },
+      scorecardActions: { 'distill_ci_failure::73': { state: 'done' }, 'shared-key': { state: 'done' } },
     })
   );
 
@@ -160,428 +229,668 @@ test('AC2/AC4/AC5/AC8/AC9/AC12: removes only removable rows & banners, keeps byt
       `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
     );
 
-    // Deliberately non-standard key order, extra unknown fields, malformed line, and NO trailing newline.
-    const headerLine = '{"ledgerFormat":2,"rows":5,"legacyImportedSlugs":[]}';
-    const keepEvidenced = '{"zExtra":"keep-me","issue":11,"repoSlug":"acme-org/billing-web","key":"acme-org/billing-web#11","title":"Evidenced"}';
-    const keepHand = '{"customMeta":{"b":2,"a":1},"issue":11,"repoSlug":"acme-org/orders-api","key":"acme-org/orders-api#11","title":"Check by hand"}';
-    const keepLane = '{"key":"acme-org/billing-web#9111111","repoSlug":"acme-org/billing-web","issue":9111111,"title":"Workstream nit-old","workerMaxSteps":{"dev-nit-old":3}}';
-    const malformedLine = '{broken json line kept verbatim';
-    const dropForeign = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101,"title":"Drop foreign"}';
-    const dropNoEv = '{"key":"acme-org/billing-web#102","repoSlug":"acme-org/billing-web","issue":102,"title":"Drop unbacked"}';
+    // Ledger with non-empty legacyImportedSlugs, blank line, invalid UTF-8 byte in malformed line,
+    // unknown fields, check-by-hand row, unnamed work lane, and last line removed (NO trailing newline).
+    const headerBuf = Buffer.from('{"ledgerFormat":2,"rows":5,"legacyImportedSlugs":["acme-org/billing-web"]}\n');
+    const keepEvBuf = Buffer.from('{"zExtra":"keep-me","issue":11,"repoSlug":"acme-org/billing-web","key":"acme-org/billing-web#11","title":"Evidenced"}\n');
+    const blankBuf = Buffer.from('\n');
+    const badUtf8Buf = Buffer.concat([Buffer.from('{bad-bytes-'), Buffer.from([0xff, 0xfe]), Buffer.from('\n')]);
+    const dropForeignBuf = Buffer.from('{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101,"title":"Foreign"}\n');
+    const keepHandBuf = Buffer.from('{"customMeta":{"b":2,"a":1},"issue":11,"repoSlug":"acme-org/orders-api","key":"acme-org/orders-api#11","title":"Check by hand"}\n');
+    const keepLaneBuf = Buffer.from('{"key":"acme-org/billing-web#9111111","repoSlug":"acme-org/billing-web","issue":9111111,"title":"Workstream nit-old","workerMaxSteps":{"dev-nit-old":3}}\n');
+    const dropLastNoEvBuf = Buffer.from('{"key":"acme-org/billing-web#102","repoSlug":"acme-org/billing-web","issue":102,"title":"Drop last"}'); // NO trailing newline
 
-    const origLedger = [
-      headerLine,
-      keepEvidenced,
-      malformedLine,
-      dropForeign,
-      keepHand,
-      dropNoEv,
-      keepLane,
-    ].join('\n'); // intentionally NO trailing newline
+    const origLedgerBuf = Buffer.concat([
+      headerBuf,
+      keepEvBuf,
+      blankBuf,
+      badUtf8Buf,
+      dropForeignBuf,
+      keepHandBuf,
+      keepLaneBuf,
+      dropLastNoEvBuf,
+    ]);
     const ledgerPath = path.join(rt, 'board_ledger.jsonl');
-    fs.writeFileSync(ledgerPath, origLedger);
+    fs.writeFileSync(ledgerPath, origLedgerBuf);
 
-    // Deliberate custom 4-space indent, custom key order, unknown field, NO trailing newline.
-    const origOpState = [
+    // State file with 4-space indent, custom top-level key order, unknown field, all 5 banner kinds,
+    // and last banner in dismissedEscalations removed, NO trailing newline.
+    const origOpStr = [
       '{',
       '    "customTopField": { "z": 1, "a": 2 },',
       '    "pausedIssues": { "11": { "reason": "hold" } },',
       '    "dismissedEscalations": {',
       `        "${SWARM_BILLING}:board:1": true,`,
       `        "${SWARM_ORDERS}:err:dev-7:1": true,`,
+      '        "local-billing-web:board:2": true,',
+      '        "local-orders-api:board:4": true,',
+      '        "no-colon-banner": true,',
       `        "${SWARM_GONE}:board:9": true`,
       '    },',
       '    "promotedPitfalls": {',
       '        "latency:idle_handoff": true,',
+      '        "shared-key": true,',
       '        "billing-only": true',
       '    },',
-      '    "scorecardActions": {}',
+      '    "scorecardActions": {',
+      '        "distill_ci_failure::73": { "state": "done" },',
+      '        "shared-key": { "state": "done" }',
+      '    }',
       '}',
-    ].join('\n'); // intentionally NO trailing newline
+    ].join('\n');
     const opPath = path.join(rt, 'operator_state.json');
-    fs.writeFileSync(opPath, origOpState);
+    fs.writeFileSync(opPath, origOpStr);
 
-    const ledgerHashBefore = sha256File(ledgerPath);
+    // Pre-create a sentinel file at the exact timestamped name to prove existing .bak files are NEVER overwritten!
+    const sentinelBak = path.join(rt, 'board_ledger.jsonl.2026-11-28T01-00-00Z.bak');
+    const sentinelBytes = Buffer.from('preexisting-backup-do-not-overwrite\n');
+    fs.writeFileSync(sentinelBak, sentinelBytes);
+
+    const ledgerHashBefore = sha256Buf(origLedgerBuf);
     const opHashBefore = sha256File(opPath);
+    const rep1 = board.auditProjectData(billing);
 
-    const report = board.auditProjectData(billing);
-    assert.equal(report.ok, true);
-
-    const res = board.removeProjectData(billing, {
-      reportFingerprint: report.reportFingerprint,
+    const res1 = board.removeProjectData(billing, {
+      reportFingerprint: rep1.reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:00:00.000Z'),
     });
-    assert.equal(res.ok, true, JSON.stringify(res.errors));
-    assert.equal(res.copies.length, 2);
-    for (const c of res.copies) {
+    assert.equal(res1.ok, true, JSON.stringify(res1.errors));
+    assert.equal(sha256File(sentinelBak), sha256Buf(sentinelBytes));
+    assert.deepEqual(
+      new Set(res1.copies.map((c) => c.original)),
+      new Set([ledgerPath, opPath])
+    );
+    for (const c of res1.copies) {
       assert.equal(path.dirname(c.copy), rt);
+      assert.match(path.basename(c.copy), /2026-11-28T01-00-00Z/);
       assert.equal(fs.existsSync(c.copy), true);
-      if (c.original === ledgerPath) assert.equal(sha256File(c.copy), ledgerHashBefore);
-      if (c.original === opPath) assert.equal(sha256File(c.copy), opHashBefore);
     }
+    const ledgerCopy1 = res1.copies.find((c) => c.original === ledgerPath).copy;
+    const opCopy1 = res1.copies.find((c) => c.original === opPath).copy;
+    assert.notEqual(ledgerCopy1, sentinelBak);
+    assert.equal(sha256File(ledgerCopy1), ledgerHashBefore);
+    assert.equal(sha256File(opCopy1), opHashBefore);
 
-    // Ledger keeps exact raw bytes of every unremoved line, malformed line, order, and absence of trailing newline.
-    const afterLedger = fs.readFileSync(ledgerPath, 'utf-8');
-    assert.equal(afterLedger.endsWith('\n'), false);
-    const afterLines = afterLedger.split('\n');
-    assert.equal(afterLines.length, 5);
-    assert.equal(JSON.parse(afterLines[0]).rows, 3);
-    assert.equal(afterLines[1], keepEvidenced);
-    assert.equal(afterLines[2], malformedLine);
-    assert.equal(afterLines[3], keepHand);
-    assert.equal(afterLines[4], keepLane);
+    // Exact removed items & reasons check.
+    assert.deepEqual(
+      res1.removedItems.historyRows.map((r) => [r.key, r.reasonCode]),
+      [
+        ['acme-org/orders-api#101', 'another_project'],
+        ['acme-org/billing-web#102', 'no_evidence'],
+      ]
+    );
+    assert.deepEqual(
+      res1.removedItems.dismissedBanners.map((b) => [b.key, b.reasonCode]),
+      [
+        [`${SWARM_ORDERS}:err:dev-7:1`, 'other_project_swarm'],
+        [`${SWARM_GONE}:board:9`, 'unknown_swarm'],
+        ['local-orders-api:board:4', 'other_project_swarm'],
+        ['no-colon-banner', 'missing_owner'],
+      ]
+    );
+    assert.deepEqual(res1.removedItems.scorecardMarks, []);
+    assert.deepEqual(res1.removedItems.workLanes, []);
 
-    // Operator state keeps exact formatting, key order, unknown fields, own banners, unrequested marks, and no trailing newline.
-    const afterOp = fs.readFileSync(opPath, 'utf-8');
-    assert.equal(afterOp.endsWith('\n'), false);
-    assert.equal(afterOp.includes('    "customTopField": { "z": 1, "a": 2 },'), true);
-    assert.equal(afterOp.includes('    "pausedIssues": { "11": { "reason": "hold" } },'), true);
-    assert.equal(afterOp.includes(`"${SWARM_BILLING}:board:1": true`), true);
-    assert.equal(afterOp.includes(`"${SWARM_ORDERS}:err:dev-7:1"`), false);
-    assert.equal(afterOp.includes(`"${SWARM_GONE}:board:9"`), false);
-    assert.equal(afterOp.includes('"latency:idle_handoff": true'), true);
-    assert.equal(afterOp.includes('"billing-only": true'), true);
+    // Exact byte-for-byte ledger result (notice trailing newline absent as in original when last line dropped!).
+    const expectedHeader1 = Buffer.from('{"ledgerFormat":2,"rows":3,"legacyImportedSlugs":["acme-org/billing-web"]}\n');
+    const expectedLedger1 = Buffer.concat([
+      expectedHeader1,
+      keepEvBuf,
+      blankBuf,
+      badUtf8Buf,
+      keepHandBuf,
+      Buffer.from('{"key":"acme-org/billing-web#9111111","repoSlug":"acme-org/billing-web","issue":9111111,"title":"Workstream nit-old","workerMaxSteps":{"dev-nit-old":3}}'),
+    ]);
+    assert.equal(Buffer.compare(fs.readFileSync(ledgerPath), expectedLedger1), 0);
 
-    // Second run on fresh report removes nothing and makes NO second set of copies.
-    const report2 = board.auditProjectData(billing);
+    // Exact byte-for-byte state result.
+    const expectedOp1 = [
+      '{',
+      '    "customTopField": { "z": 1, "a": 2 },',
+      '    "pausedIssues": { "11": { "reason": "hold" } },',
+      '    "dismissedEscalations": {',
+      `        "${SWARM_BILLING}:board:1": true,`,
+      '        "local-billing-web:board:2": true',
+      '    },',
+      '    "promotedPitfalls": {',
+      '        "latency:idle_handoff": true,',
+      '        "shared-key": true,',
+      '        "billing-only": true',
+      '    },',
+      '    "scorecardActions": {',
+      '        "distill_ci_failure::73": { "state": "done" },',
+      '        "shared-key": { "state": "done" }',
+      '    }',
+      '}',
+    ].join('\n');
+    assert.equal(fs.readFileSync(opPath, 'utf-8'), expectedOp1);
+
+    // Item 16: Second run on fresh report changes nothing and makes NO copies; first fingerprint refused.
+    const snapBefore2 = snapshotTree(work, path.dirname(TEST_HOME));
+    const rep2 = board.auditProjectData(billing);
     const res2 = board.removeProjectData(billing, {
-      reportFingerprint: report2.reportFingerprint,
+      reportFingerprint: rep2.reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:00:00.000Z'),
     });
     assert.equal(res2.ok, true);
+    assert.equal(res2.removed, false);
     assert.equal(res2.copies.length, 0);
-    assert.equal(
-      fs.readdirSync(rt).filter((n) => n.endsWith('.bak')).length,
-      2
-    );
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore2);
 
-    // Named mark + named lane remove only the named items.
+    const resStale = board.removeProjectData(billing, {
+      reportFingerprint: rep1.reportFingerprint,
+      processProbe: cleanProcesses,
+    });
+    assert.equal(resStale.ok, false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore2);
+
+    // Same-second run with named marks + lane + also removing all remaining banners via fresh edit:
+    // creates distinct .bak files and never overwrites ledgerCopy1 / opCopy1 / sentinelBak!
     const res3 = board.removeProjectData(billing, {
-      reportFingerprint: report2.reportFingerprint,
-      removeMarks: ['promotedPitfalls:latency:idle_handoff'],
+      reportFingerprint: rep2.reportFingerprint,
+      removeMarks: [
+        'promotedPitfalls:latency:idle_handoff',
+        'scorecardActions:distill_ci_failure::73',
+        'promotedPitfalls:shared-key',
+      ],
       removeLanes: ['nit-old'],
       processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:00:00.000Z'),
     });
     assert.equal(res3.ok, true, JSON.stringify(res3.errors));
     assert.equal(res3.copies.length, 2);
-    const afterOp3 = JSON.parse(fs.readFileSync(opPath, 'utf-8'));
-    assert.equal('latency:idle_handoff' in afterOp3.promotedPitfalls, false);
-    assert.equal(afterOp3.promotedPitfalls['billing-only'], true);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('nit-old'), false);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes(keepEvidenced), true);
+    assert.equal(sha256File(sentinelBak), sha256Buf(sentinelBytes));
+    assert.equal(sha256File(ledgerCopy1), ledgerHashBefore);
+    assert.equal(sha256File(opCopy1), opHashBefore);
+
+    const expectedOp3 = [
+      '{',
+      '    "customTopField": { "z": 1, "a": 2 },',
+      '    "pausedIssues": { "11": { "reason": "hold" } },',
+      '    "dismissedEscalations": {',
+      `        "${SWARM_BILLING}:board:1": true,`,
+      '        "local-billing-web:board:2": true',
+      '    },',
+      '    "promotedPitfalls": {',
+      '        "billing-only": true',
+      '    },',
+      '    "scorecardActions": {',
+      '        "shared-key": { "state": "done" }',
+      '    }',
+      '}',
+    ].join('\n');
+    assert.equal(fs.readFileSync(opPath, 'utf-8'), expectedOp3);
+
+    // Exact final ledger with trailing newline preserved from keepHandBuf.
+    const expectedLedger3 = Buffer.concat([
+      Buffer.from('{"ledgerFormat":2,"rows":2,"legacyImportedSlugs":["acme-org/billing-web"]}\n'),
+      keepEvBuf,
+      blankBuf,
+      badUtf8Buf,
+      Buffer.from('{"customMeta":{"b":2,"a":1},"issue":11,"repoSlug":"acme-org/orders-api","key":"acme-org/orders-api#11","title":"Check by hand"}'),
+    ]);
+    assert.equal(Buffer.compare(fs.readFileSync(ledgerPath), expectedLedger3), 0);
   } finally {
     fs.rmSync(OLD_SHARED_FILE, { force: true });
+    fs.rmSync(sOrders, { recursive: true, force: true });
+    fs.rmSync(sBilling, { recursive: true, force: true });
   }
 });
 
-test('AC5/Ruling2: unknown or check-by-hand lane or mark is refused by name and leaves runtime clean', () => {
-  const billing = makeProject('billing-bad-names', 'acme-org/billing-web');
-  const orders = makeProject('orders-bad-names', 'acme-org/orders-api');
-  makeSwarm(SWARM_BILLING, billing, {
+test('AC5/Item6/Item11: removing ALL banners leaves valid empty object and refuses ambiguous/invalid/unlisted mark or lane names', () => {
+  const billing = makeProject('billing-names', 'acme-org/billing-web');
+  const sBilling = makeSwarm(SWARM_BILLING, billing, {
     members: {
       coordinator: { conversation_id: SWARM_BILLING, role: 'coordinator', killed: false },
       'dev-nit-billing': { conversation_id: '22222222-2222-4222-8222-222222222222', role: 'dev', killed: true },
     },
     msgs: [
-      {
-        seq: 1,
-        ts: '2026-11-01T10:00:00Z',
-        agent: 'coordinator',
-        kind: 'brief',
-        text: `@dev-nit-billing WORKSPACE_PATH: ${billing}`,
-      },
+      { seq: 1, ts: '2026-11-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `@dev-nit-billing WORKSPACE_PATH: ${billing}` },
     ],
   });
-  const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
   fs.writeFileSync(
-    path.join(rt, 'board_ledger.jsonl'),
-    [
-      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
-      JSON.stringify({
-        key: 'acme-org/orders-api#9111111',
-        repoSlug: 'acme-org/orders-api',
-        issue: 9111111,
-        title: 'Workstream nit-billing',
-        workerMaxSteps: { 'dev-nit-billing': 3 },
-      }),
-    ].join('\n') + '\n'
+    OLD_SHARED_FILE,
+    JSON.stringify({
+      promotedPitfalls: { 'shared-key': true, 'unique-mark': true },
+      scorecardActions: { 'shared-key': { state: 'done' } },
+    })
   );
-  const report = board.auditProjectData(billing);
-  assert.equal(report.nameDiffersWithEvidence.length, 1);
-  const beforeRt = listRuntimeNames(billing);
 
-  const badLaneRes = board.removeProjectData(billing, {
-    reportFingerprint: report.reportFingerprint,
-    removeLanes: ['nit-billing'],
-    processProbe: cleanProcesses,
-  });
-  assert.equal(badLaneRes.ok, false);
-  assert.match(badLaneRes.errors[0].message, /nit-billing/);
-  assert.deepEqual(listRuntimeNames(billing), beforeRt);
+  try {
+    const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
+    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+    const opPath = path.join(rt, 'operator_state.json');
+    fs.writeFileSync(
+      ledgerPath,
+      [
+        JSON.stringify({ ledgerFormat: 2, rows: 3, legacyImportedSlugs: [] }),
+        JSON.stringify({ key: 'acme-org/orders-api#9111111', repoSlug: 'acme-org/orders-api', issue: 9111111, title: 'Workstream nit-billing', workerMaxSteps: { 'dev-nit-billing': 3 } }),
+        JSON.stringify({ key: 'acme-org/billing-web#9222222', repoSlug: 'acme-org/billing-web', issue: 9222222, title: 'Workstream nit-valid', workerMaxSteps: { 'dev-nit-valid': 2 } }),
+        JSON.stringify({ key: 'acme-org/billing-web#9333333', repoSlug: 'acme-org/billing-web', issue: 9333333, title: 'Workstream nit-two', workerMaxSteps: { 'dev-nit-two': 4 } }),
+      ].join('\n') + '\n'
+    );
+    fs.writeFileSync(
+      opPath,
+      [
+        '{',
+        '  "dismissedEscalations": {',
+        `    "${SWARM_GONE}:board:1": true,`,
+        `    "${SWARM_GONE}:board:2": true`,
+        '  },',
+        '  "promotedPitfalls": {',
+        '    "shared-key": true,',
+        '    "unique-mark": true,',
+        '    "billing-only": true',
+        '  },',
+        '  "scorecardActions": {',
+        '    "shared-key": { "state": "done" }',
+        '  }',
+        '}',
+        '',
+      ].join('\n')
+    );
 
-  const badMarkRes = board.removeProjectData(billing, {
-    reportFingerprint: report.reportFingerprint,
-    removeMarks: ['promotedPitfalls:not-listed'],
-    processProbe: cleanProcesses,
-  });
-  assert.equal(badMarkRes.ok, false);
-  assert.match(badMarkRes.errors[0].message, /not-listed/);
-  assert.deepEqual(listRuntimeNames(billing), beforeRt);
-  assert.ok(orders);
+    const rep = board.auditProjectData(billing);
+    const snapBefore = snapshotTree(work, path.dirname(TEST_HOME));
+
+    const badRequests = [
+      { removeLanes: ['nit-billing'] }, // in check-by-hand group
+      { removeLanes: ['nit-nowhere'] }, // named nowhere
+      { removeLanes: ['nit-valid', 'nit-nowhere'] }, // one valid + one invalid -> refuse whole run
+      { removeMarks: ['promotedPitfalls:billing-only'] }, // exists in project file, not in audit list
+      { removeMarks: ['shared-key'] }, // ambiguous bare key (in both fields)
+      { removeMarks: ['unique-mark', 'billing-only'] }, // one valid + one invalid -> refuse whole run
+    ];
+    for (const req of badRequests) {
+      const r = board.removeProjectData(billing, {
+        reportFingerprint: rep.reportFingerprint,
+        processProbe: cleanProcesses,
+        ...req,
+      });
+      assert.equal(r.ok, false);
+      assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
+    }
+
+    // Remove all banners + two lanes + unique bare mark -> exact state text with empty dismissedEscalations {}.
+    const ok = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      removeLanes: ['nit-valid', 'nit-two'],
+      removeMarks: ['unique-mark'],
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+    });
+    assert.equal(ok.ok, true, JSON.stringify(ok.errors));
+    const expectedOp = [
+      '{',
+      '  "dismissedEscalations": {},',
+      '  "promotedPitfalls": {',
+      '    "shared-key": true,',
+      '    "billing-only": true',
+      '  },',
+      '  "scorecardActions": {',
+      '    "shared-key": { "state": "done" }',
+      '  }',
+      '}',
+      '',
+    ].join('\n');
+    assert.equal(fs.readFileSync(opPath, 'utf-8'), expectedOp);
+  } finally {
+    fs.rmSync(OLD_SHARED_FILE, { force: true });
+    fs.rmSync(sBilling, { recursive: true, force: true });
+  }
 });
 
-test('AC7/AC10/Condition7: board-up seam refuses same-data-dir board, unknown process list, and live swarm, but ignores self, test runner, and other data dir', () => {
+test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, live swarm protection of #42, other-project live swarm allowed, unreadable target files', () => {
   const billing = makeProject('billing-boardup', 'acme-org/billing-web');
+  const orders = makeProject('orders-boardup', 'acme-org/orders-api');
   const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
   const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+  const opPath = path.join(rt, 'operator_state.json');
   fs.writeFileSync(
     ledgerPath,
     [
-      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
       JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
+      JSON.stringify({ key: 'acme-org/billing-web#42', repoSlug: 'acme-org/billing-web', issue: 42 }),
     ].join('\n') + '\n'
   );
-  const ledgerHash = sha256File(ledgerPath);
-  const report = board.auditProjectData(billing);
-  const beforeRt = listRuntimeNames(billing);
+  fs.writeFileSync(opPath, '{"dismissedEscalations":{}}\n');
 
-  // 1. Self PID, test runner, and board of another data folder do NOT block removal.
-  const ignoredProcs = () => ({
-    ok: true,
-    processes: [
-      { pid: process.pid, cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs`, env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR } },
-      { pid: 999901, cmdline: 'node --test tests/node/audit_project_data_remove.test.mjs', env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR } },
-      { pid: 999902, cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs --audit-project-data --repo-dir ${billing}`, env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR } },
-      { pid: 999903, cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs`, env: { HOME: '/tmp/other-home', ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/tmp/other-data-dir' } },
-    ],
+  const sOrdersLive = makeSwarm(SWARM_ORDERS, orders, {
+    members: {
+      coordinator: { conversation_id: SWARM_ORDERS, role: 'coordinator', killed: false },
+      'dev-99': { conversation_id: '55555555-5555-4555-8555-555555555555', role: 'dev', killed: false },
+    },
   });
 
-  // 2. Same data folder board sidecar refuses and leaves runtime untouched.
-  const sameDataBoard = () => ({
-    ok: true,
-    processes: [
-      {
-        pid: 999904,
-        cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs`,
-        cwd: REPO_ROOT,
-        env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR },
+  try {
+    const rep = board.auditProjectData(billing);
+    const snapBefore = snapshotTree(work, path.dirname(TEST_HOME));
+
+    // Serving board from another install path with SAME data folder -> refuses.
+    const sameDataOtherInstall = () => ({
+      ok: true,
+      processes: [
+        {
+          pid: 999904,
+          uid: process.getuid(),
+          cmdline: 'node /opt/other-install/sidecars/board/main.mjs',
+          cwd: '/opt/other-install/sidecars/board',
+          env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR },
+        },
+      ],
+    });
+    const rSameData = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: sameDataOtherInstall,
+    });
+    assert.equal(rSameData.ok, false);
+    assert.match(rSameData.errors[0].message, /board sidecar.*running/i);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
+
+    // Serving board of ANOTHER data folder that IS bound to this project -> refuses.
+    const otherDataBound = () => ({
+      ok: true,
+      processes: [
+        {
+          pid: 999905,
+          uid: process.getuid(),
+          cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs`,
+          cwd: billing,
+          env: { HOME: '/tmp/other-home', ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/tmp/other-data', COORDINATOR_TARGET_REPO: billing },
+        },
+      ],
+    });
+    const rOtherBound = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: otherDataBound,
+    });
+    assert.equal(rOtherBound.ok, false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
+
+    // Process whose environ could not be read -> refuses.
+    const rUnreadableEnv = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: () => ({
+        ok: true,
+        processes: [
+          {
+            pid: 999906,
+            uid: process.getuid(),
+            cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs`,
+            cwd: '',
+            env: null,
+            envError: 'EACCES',
+          },
+        ],
+      }),
+    });
+    assert.equal(rUnreadableEnv.ok, false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
+
+    // Unreadable process list -> refuses.
+    const rProcErr = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: () => ({ ok: false, error: 'Cannot read /proc' }),
+    });
+    assert.equal(rProcErr.ok, false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
+
+    // Live swarm whose project is unknown -> refuses.
+    const sUnknown = makeSwarm(SWARM_UNKNOWN, '', {
+      members: {
+        coordinator: { conversation_id: SWARM_UNKNOWN, role: 'coordinator', killed: false },
+        'dev-8': { conversation_id: '66666666-6666-4666-8666-666666666666', role: 'dev', killed: false },
       },
-    ],
-  });
-  const resBoardUp = board.removeProjectData(billing, {
-    reportFingerprint: report.reportFingerprint,
-    processProbe: sameDataBoard,
-  });
-  assert.equal(resBoardUp.ok, false);
-  assert.match(resBoardUp.errors[0].message, /board.*up|running/i);
-  assert.equal(sha256File(ledgerPath), ledgerHash);
-  assert.deepEqual(listRuntimeNames(billing), beforeRt);
+      msgs: [{ seq: 1, ts: '2026-11-01T10:00:00Z', agent: 'coordinator', text: 'Working without repo path' }],
+    });
+    const repUnk = board.auditProjectData(billing);
+    const snapUnk = snapshotTree(work, path.dirname(TEST_HOME));
+    const rUnk = board.removeProjectData(billing, {
+      reportFingerprint: repUnk.reportFingerprint,
+      processProbe: cleanProcesses,
+    });
+    assert.equal(rUnk.ok, false);
+    assert.match(rUnk.errors[0].message, new RegExp(SWARM_UNKNOWN));
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapUnk);
+    fs.rmSync(sUnknown, { recursive: true, force: true });
 
-  // 3. Unreadable process list refuses and leaves runtime untouched.
-  const resProcErr = board.removeProjectData(billing, {
-    reportFingerprint: report.reportFingerprint,
-    processProbe: () => ({ ok: false, error: 'Cannot read /proc' }),
-  });
-  assert.equal(resProcErr.ok, false);
-  assert.match(resProcErr.errors[0].message, /process|\/proc/i);
-  assert.equal(sha256File(ledgerPath), ledgerHash);
-  assert.deepEqual(listRuntimeNames(billing), beforeRt);
+    // Live native swarm on billing with #42 named ONLY on its board: audit lists #42, removal refuses, #42 stays byte-identical.
+    const sBillingLive = makeSwarm(SWARM_BILLING, billing, {
+      members: {
+        coordinator: { conversation_id: SWARM_BILLING, role: 'coordinator', killed: false },
+        'dev-42': { conversation_id: '77777777-7777-4777-8777-777777777777', role: 'dev', killed: false, wake_mode: 'working' },
+      },
+      msgs: [{ seq: 1, ts: '2026-11-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#42] @dev-42 WORKSPACE_PATH: ${billing}` }],
+    });
+    const repLive = board.auditProjectData(billing);
+    assert.equal(repLive.historyRows.some((r) => r.issue === 42), true);
+    const snapLive = snapshotTree(work, path.dirname(TEST_HOME));
+    const rLive = board.removeProjectData(billing, {
+      reportFingerprint: repLive.reportFingerprint,
+      processProbe: cleanProcesses,
+    });
+    assert.equal(rLive.ok, false);
+    assert.match(rLive.errors[0].message, new RegExp(SWARM_BILLING));
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapLive);
 
-  // 4. Live native swarm on this project refuses the whole run, names the swarm, and says to run again when ended.
-  makeSwarm(SWARM_BILLING, billing, {
-    members: {
-      coordinator: { conversation_id: SWARM_BILLING, role: 'coordinator', killed: false },
-      'dev-42': { conversation_id: '33333333-3333-4333-8333-333333333333', role: 'dev', killed: false, wake_mode: 'working' },
-    },
-    msgs: [
-      { seq: 1, ts: '2026-11-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#42] @dev-42 WORKSPACE_PATH: ${billing}` },
-    ],
-  });
-  const repWithSwarm = board.auditProjectData(billing);
-  const resSwarmUp = board.removeProjectData(billing, {
-    reportFingerprint: repWithSwarm.reportFingerprint,
-    processProbe: ignoredProcs,
-  });
-  assert.equal(resSwarmUp.ok, false);
-  assert.match(resSwarmUp.errors[0].message, new RegExp(SWARM_BILLING));
-  assert.match(resSwarmUp.errors[0].message, /ended|finish|after/i);
-  assert.equal(sha256File(ledgerPath), ledgerHash);
-  assert.deepEqual(listRuntimeNames(billing), beforeRt);
+    // Unreadable members.json on own swarm -> refuses.
+    if (process.getuid() !== 0) {
+      const mPath = path.join(sBillingLive, '.system_generated', 'swarm', 'members.json');
+      fs.chmodSync(mPath, 0o000);
+      try {
+        const rMemErr = board.removeProjectData(billing, {
+          reportFingerprint: repLive.reportFingerprint,
+          processProbe: cleanProcesses,
+        });
+        assert.equal(rMemErr.ok, false);
+      } finally {
+        fs.chmodSync(mPath, 0o644);
+      }
+    }
+    fs.rmSync(sBillingLive, { recursive: true, force: true });
 
-  // Retire the swarm, then ignoredProcs allows removal to succeed.
-  makeSwarm(SWARM_BILLING, billing, {
-    members: {
-      coordinator: { conversation_id: SWARM_BILLING, role: 'coordinator', killed: false },
-      'dev-42': { conversation_id: '33333333-3333-4333-8333-333333333333', role: 'dev', killed: true },
-    },
-  });
-  const repAfterRetire = board.auditProjectData(billing);
-  const resOk = board.removeProjectData(billing, {
-    reportFingerprint: repAfterRetire.reportFingerprint,
-    processProbe: ignoredProcs,
-  });
-  assert.equal(resOk.ok, true, JSON.stringify(resOk.errors));
+    // Live local board in project runtime -> refuses.
+    fs.writeFileSync(path.join(rt, 'members.json'), JSON.stringify({ title: 'Local', members: { 'dev-5': { role: 'dev', killed: false } } }));
+    fs.writeFileSync(path.join(rt, 'board.jsonl'), `${JSON.stringify({ seq: 1, time: '2026-11-01 10:00:00 UTC', agent: 'dev-5', text: '[#42] working' })}\n`);
+    const repLocal = board.auditProjectData(billing);
+    const snapLocal = snapshotTree(work, path.dirname(TEST_HOME));
+    const rLocal = board.removeProjectData(billing, {
+      reportFingerprint: repLocal.reportFingerprint,
+      processProbe: cleanProcesses,
+    });
+    assert.equal(rLocal.ok, false);
+    assert.match(rLocal.errors[0].message, /local-/);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapLocal);
+    fs.rmSync(path.join(rt, 'members.json'));
+    fs.rmSync(path.join(rt, 'board.jsonl'));
+
+    // Control: one-shot CLI self, test runner, and another-data-folder unrelated board + live swarm on OTHER known project (orders-api) do NOT block!
+    const ignoredProcs = () => ({
+      ok: true,
+      processes: [
+        { pid: process.pid, uid: process.getuid(), cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs --audit-project-data --repo-dir ${billing}`, cwd: REPO_ROOT, env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR } },
+        { pid: 999901, uid: process.getuid(), cmdline: 'node --test tests/node/audit_project_data_remove.test.mjs', cwd: REPO_ROOT, env: { HOME: TEST_HOME, ANTIGRAVITY_EXECUTABLE_DATA_DIR: TEST_DATA_DIR } },
+        { pid: 999903, uid: process.getuid(), cmdline: `node ${REPO_ROOT}/sidecars/board/main.mjs`, cwd: '/tmp/other-cwd', env: { HOME: '/tmp/other-home', ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/tmp/other-data-dir' } },
+      ],
+    });
+    const repCtrl = board.auditProjectData(billing);
+    const rCtrl = board.removeProjectData(billing, {
+      reportFingerprint: repCtrl.reportFingerprint,
+      processProbe: ignoredProcs,
+      now: fixedClock(),
+    });
+    assert.equal(rCtrl.ok, true, JSON.stringify(rCtrl.errors));
+  } finally {
+    fs.rmSync(sOrdersLive, { recursive: true, force: true });
+  }
 });
 
-test('AC13/Condition6: copy check failure, first write failure, and second write failure after first rename', () => {
-  // (a) Copy hash check fails: copy stays on disk and is reported, both originals byte-identical, fresh re-run finishes cleanly.
-  {
-    const proj = makeProject('fail-copy', 'acme-org/billing-web');
+test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, evidence) and failure recovery (copy check, write1, write2 after rename1)', () => {
+  const makeFixture = (tag) => {
+    const proj = makeProject(`fail-${tag}`, 'acme-org/billing-web');
     const rt = path.join(proj, '.agents', 'coordinator', 'runtime');
     const ledgerPath = path.join(rt, 'board_ledger.jsonl');
     const opPath = path.join(rt, 'operator_state.json');
-    fs.writeFileSync(
-      ledgerPath,
-      [
-        JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
-        JSON.stringify({ key: 'acme-org/billing-web#11', repoSlug: 'acme-org/billing-web', issue: 11 }),
-        JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
-      ].join('\n') + '\n'
-    );
-    fs.writeFileSync(
-      path.join(rt, 'transitions.jsonl'),
-      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
-    );
-    fs.writeFileSync(
-      opPath,
-      JSON.stringify({ dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true } }, null, 2) + '\n'
-    );
-    const ledgerHash = sha256File(ledgerPath);
-    const opHash = sha256File(opPath);
-    const rep = board.auditProjectData(proj);
+    const trPath = path.join(rt, 'transitions.jsonl');
+    const trLine1 = `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`;
+    const ledgerHead = '{"ledgerFormat":2,"rows":3,"legacyImportedSlugs":[]}\n';
+    const ledgerKeep = '{"key":"acme-org/billing-web#11","repoSlug":"acme-org/billing-web","issue":11}\n';
+    const ledgerDrop1 = '{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n';
+    const ledgerDrop2 = '{"key":"acme-org/billing-web#102","repoSlug":"acme-org/billing-web","issue":102}\n';
+    const opText = `{\n  "dismissedEscalations": {\n    "${SWARM_GONE}:board:9": true\n  }\n}\n`;
+    fs.writeFileSync(trPath, trLine1);
+    fs.writeFileSync(ledgerPath, ledgerHead + ledgerKeep + ledgerDrop1 + ledgerDrop2);
+    fs.writeFileSync(opPath, opText);
+    return { proj, rt, ledgerPath, opPath, trPath, ledgerHead, ledgerKeep, ledgerDrop1, ledgerDrop2, opText };
+  };
 
-    const failRes = board.removeProjectData(proj, {
+  // Item 1: Mid-window mutations AFTER re-audit and BEFORE rename (via ioHooks.afterAudit):
+  // (1a) append row to ledger, (1b) mutate operator_state.json, (1c) add transition evidence for #102.
+  for (const kind of ['ledger', 'state', 'evidence']) {
+    const f = makeFixture(`mid-${kind}`);
+    const rep = board.auditProjectData(f.proj);
+    let midBytes;
+    const res = board.removeProjectData(f.proj, {
       reportFingerprint: rep.reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        afterAudit() {
+          if (kind === 'ledger') {
+            const extra = '{"key":"acme-org/billing-web#77","repoSlug":"acme-org/billing-web","issue":77}\n';
+            fs.appendFileSync(f.ledgerPath, extra);
+            midBytes = fs.readFileSync(f.ledgerPath);
+          } else if (kind === 'state') {
+            fs.writeFileSync(f.opPath, `{\n  "dismissedEscalations": {\n    "${SWARM_GONE}:board:9": true,\n    "${SWARM_GONE}:board:10": true\n  }\n}\n`);
+            midBytes = fs.readFileSync(f.opPath);
+          } else {
+            fs.appendFileSync(f.trPath, `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:02:00Z', issue: 102, event: 'PLAN_APPROVED' })}\n`);
+            midBytes = fs.readFileSync(f.ledgerPath);
+          }
+        },
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.equal(fs.readFileSync(kind === 'state' ? f.opPath : f.ledgerPath).equals(midBytes), true);
+    assert.equal(fs.readdirSync(f.rt).some((n) => n.includes('.tmp') || n.includes('.lock')), false);
+  }
+
+  // Item 15(a): copy check failure.
+  {
+    const f = makeFixture('copy-chk');
+    const ledgerOrig = fs.readFileSync(f.ledgerPath);
+    const opOrig = fs.readFileSync(f.opPath);
+    const rep = board.auditProjectData(f.proj);
+    const r = board.removeProjectData(f.proj, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
       ioHooks: {
         afterCopy(copyRec) {
-          fs.appendFileSync(copyRec.copy, 'corrupt');
+          fs.appendFileSync(copyRec.copy, 'corrupted');
         },
       },
     });
-    assert.equal(failRes.ok, false);
-    assert.equal(failRes.copies.length >= 1, true);
-    for (const c of failRes.copies) assert.equal(fs.existsSync(c.copy), true);
-    assert.equal(sha256File(ledgerPath), ledgerHash);
-    assert.equal(sha256File(opPath), opHash);
-    assert.equal(fs.readdirSync(rt).some((n) => n.includes('.tmp.')), false);
+    assert.equal(r.ok, false);
+    assert.equal(r.copies.length >= 1, true);
+    assert.match(r.errors[0].message, new RegExp(path.basename(r.copies[0].copy).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(fs.readFileSync(f.ledgerPath).equals(ledgerOrig), true);
+    assert.equal(fs.readFileSync(f.opPath).equals(opOrig), true);
+    const rtFiles = fs.readdirSync(f.rt).sort();
+    assert.deepEqual(
+      rtFiles.filter((n) => n.endsWith('.bak')).sort(),
+      r.copies.map((c) => path.basename(c.copy)).sort()
+    );
+    assert.equal(rtFiles.some((n) => n.includes('.tmp') || n.includes('.lock')), false);
 
-    const repRetry = board.auditProjectData(proj);
-    const retryRes = board.removeProjectData(proj, {
-      reportFingerprint: repRetry.reportFingerprint,
+    const retry = board.removeProjectData(f.proj, {
+      reportFingerprint: board.auditProjectData(f.proj).reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:01:00.000Z'),
     });
-    assert.equal(retryRes.ok, true, JSON.stringify(retryRes.errors));
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('billing-web#11'), true);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('orders-api#101'), false);
+    assert.equal(retry.ok, true, JSON.stringify(retry.errors));
+    assert.equal(fs.readFileSync(f.ledgerPath, 'utf-8'), '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + f.ledgerKeep);
+    assert.equal(fs.readFileSync(f.opPath, 'utf-8'), '{\n  "dismissedEscalations": {}\n}\n');
   }
 
-  // (b) Write of first file fails: copies stay on disk, both originals byte-identical, no temp files, fresh re-run finishes cleanly.
+  // Item 15(b): first write fails -> 2 copies kept, both originals byte-identical, fresh retry finishes cleanly & earlier copies still match pre-run hashes.
   {
-    const proj = makeProject('fail-write1', 'acme-org/billing-web');
-    const rt = path.join(proj, '.agents', 'coordinator', 'runtime');
-    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
-    const opPath = path.join(rt, 'operator_state.json');
-    fs.writeFileSync(
-      ledgerPath,
-      [
-        JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
-        JSON.stringify({ key: 'acme-org/billing-web#11', repoSlug: 'acme-org/billing-web', issue: 11 }),
-        JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
-      ].join('\n') + '\n'
-    );
-    fs.writeFileSync(
-      path.join(rt, 'transitions.jsonl'),
-      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
-    );
-    fs.writeFileSync(
-      opPath,
-      JSON.stringify({ dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true } }, null, 2) + '\n'
-    );
-    const ledgerHash = sha256File(ledgerPath);
-    const opHash = sha256File(opPath);
-    const rep = board.auditProjectData(proj);
-
-    const fail1 = board.removeProjectData(proj, {
+    const f = makeFixture('write1');
+    const ledgerOrig = fs.readFileSync(f.ledgerPath);
+    const opOrig = fs.readFileSync(f.opPath);
+    const rep = board.auditProjectData(f.proj);
+    const r = board.removeProjectData(f.proj, {
       reportFingerprint: rep.reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock(),
       ioHooks: {
         beforeRename(targetPath) {
-          if (targetPath === ledgerPath) throw new Error('simulated disk full on first write');
+          if (targetPath === f.ledgerPath) throw new Error('disk full on board_ledger.jsonl');
         },
       },
     });
-    assert.equal(fail1.ok, false);
-    assert.equal(fail1.copies.length, 2);
-    for (const c of fail1.copies) assert.equal(fs.existsSync(c.copy), true);
-    assert.equal(sha256File(ledgerPath), ledgerHash);
-    assert.equal(sha256File(opPath), opHash);
-    assert.equal(fs.readdirSync(rt).some((n) => n.includes('.tmp.')), false);
+    assert.equal(r.ok, false);
+    assert.equal(r.copies.length, 2);
+    assert.match(r.errors[0].message, /board_ledger\.jsonl/);
+    assert.equal(fs.readFileSync(f.ledgerPath).equals(ledgerOrig), true);
+    assert.equal(fs.readFileSync(f.opPath).equals(opOrig), true);
+    const cLedger1 = r.copies.find((c) => c.original === f.ledgerPath).copy;
+    const cOp1 = r.copies.find((c) => c.original === f.opPath).copy;
+    assert.equal(sha256File(cLedger1), sha256Buf(ledgerOrig));
+    assert.equal(sha256File(cOp1), sha256Buf(opOrig));
 
-    const repRetry = board.auditProjectData(proj);
-    const ok1 = board.removeProjectData(proj, {
-      reportFingerprint: repRetry.reportFingerprint,
+    const retry = board.removeProjectData(f.proj, {
+      reportFingerprint: board.auditProjectData(f.proj).reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:01:00.000Z'),
     });
-    assert.equal(ok1.ok, true, JSON.stringify(ok1.errors));
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('billing-web#11'), true);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('orders-api#101'), false);
-    assert.equal(fs.readFileSync(opPath, 'utf-8').includes(SWARM_GONE), false);
+    assert.equal(retry.ok, true, JSON.stringify(retry.errors));
+    assert.equal(sha256File(cLedger1), sha256Buf(ledgerOrig));
+    assert.equal(sha256File(cOp1), sha256Buf(opOrig));
+    assert.equal(fs.readFileSync(f.ledgerPath, 'utf-8'), '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + f.ledgerKeep);
+    assert.equal(fs.readFileSync(f.opPath, 'utf-8'), '{\n  "dismissedEscalations": {}\n}\n');
   }
 
-  // (c) Write of second file fails AFTER first file has been renamed:
-  // first file is updated, second file is untouched, both copies stay and are reported,
-  // fresh re-run finishes second file without touching kept row or re-copying first file.
+  // Item 15(c): second write fails AFTER first rename -> ledger updated, state untouched, both copies kept and printed, fresh retry updates only state without re-copying ledger.
   {
-    const proj = makeProject('fail-write2', 'acme-org/billing-web');
-    const rt = path.join(proj, '.agents', 'coordinator', 'runtime');
-    const ledgerPath = path.join(rt, 'board_ledger.jsonl');
-    const opPath = path.join(rt, 'operator_state.json');
-    fs.writeFileSync(
-      ledgerPath,
-      [
-        JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
-        JSON.stringify({ key: 'acme-org/billing-web#11', repoSlug: 'acme-org/billing-web', issue: 11 }),
-        JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
-      ].join('\n') + '\n'
-    );
-    fs.writeFileSync(
-      path.join(rt, 'transitions.jsonl'),
-      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
-    );
-    fs.writeFileSync(
-      opPath,
-      JSON.stringify({ dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true } }, null, 2) + '\n'
-    );
-    const opHash = sha256File(opPath);
-    const rep = board.auditProjectData(proj);
-
-    const fail2 = board.removeProjectData(proj, {
+    const f = makeFixture('write2');
+    const ledgerOrig = fs.readFileSync(f.ledgerPath);
+    const opOrig = fs.readFileSync(f.opPath);
+    const rep = board.auditProjectData(f.proj);
+    const r = board.removeProjectData(f.proj, {
       reportFingerprint: rep.reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock(),
       ioHooks: {
         beforeRename(targetPath) {
-          if (targetPath === opPath) throw new Error('simulated failure on second rename');
+          if (targetPath === f.opPath) throw new Error('disk full on operator_state.json');
         },
       },
     });
-    assert.equal(fail2.ok, false);
-    assert.equal(fail2.copies.length, 2);
-    for (const c of fail2.copies) assert.equal(fs.existsSync(c.copy), true);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('billing-web#11'), true);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('orders-api#101'), false);
-    assert.equal(sha256File(opPath), opHash);
-    assert.equal(fs.readdirSync(rt).some((n) => n.includes('.tmp.')), false);
+    assert.equal(r.ok, false);
+    assert.equal(r.copies.length, 2);
+    assert.match(r.errors[0].message, /operator_state\.json/);
+    const cLedger1 = r.copies.find((c) => c.original === f.ledgerPath).copy;
+    const cOp1 = r.copies.find((c) => c.original === f.opPath).copy;
+    assert.equal(sha256File(cLedger1), sha256Buf(ledgerOrig));
+    assert.equal(sha256File(cOp1), sha256Buf(opOrig));
+    assert.equal(fs.readFileSync(f.ledgerPath, 'utf-8'), '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + f.ledgerKeep);
+    assert.equal(fs.readFileSync(f.opPath).equals(opOrig), true);
 
-    const repRetry = board.auditProjectData(proj);
-    const ok2 = board.removeProjectData(proj, {
-      reportFingerprint: repRetry.reportFingerprint,
+    const retry = board.removeProjectData(f.proj, {
+      reportFingerprint: board.auditProjectData(f.proj).reportFingerprint,
       processProbe: cleanProcesses,
+      now: fixedClock('2026-11-28T01:01:00.000Z'),
     });
-    assert.equal(ok2.ok, true, JSON.stringify(ok2.errors));
-    assert.equal(ok2.copies.length, 1);
-    assert.equal(ok2.copies[0].original, opPath);
-    assert.equal(fs.readFileSync(ledgerPath, 'utf-8').includes('billing-web#11'), true);
-    assert.equal(fs.readFileSync(opPath, 'utf-8').includes(SWARM_GONE), false);
+    assert.equal(retry.ok, true, JSON.stringify(retry.errors));
+    assert.equal(retry.copies.length, 1);
+    assert.equal(retry.copies[0].original, f.opPath);
+    assert.equal(sha256File(cLedger1), sha256Buf(ledgerOrig));
+    assert.equal(sha256File(cOp1), sha256Buf(opOrig));
+    assert.equal(fs.readFileSync(f.ledgerPath, 'utf-8'), '{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n' + f.ledgerKeep);
+    assert.equal(fs.readFileSync(f.opPath, 'utf-8'), '{\n  "dismissedEscalations": {}\n}\n');
   }
 });

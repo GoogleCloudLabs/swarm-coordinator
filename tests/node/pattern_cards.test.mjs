@@ -106,7 +106,10 @@ test('a pull request joins a card only when it shares changed files or distincti
   assert.equal(card.suggestedRule, '');
   assert.equal(card.rec.verdict, 'analyze');
   assert.match(card.rec.why, /PR #12/);
-  assert.match(card.rec.why, /no finding/);
+  assert.match(card.rec.why, /asked for changes/i);
+  assert.match(card.rec.why, /not written down/i);
+  assert.match(card.rec.why, /review comment/i);
+  assert.doesNotMatch(card.rec.why, /no finding on record/i);
   assert.equal(sc.operatorBrief.some((c) => c.candidateKey === card.key), false);
 });
 
@@ -192,7 +195,10 @@ test('a round label, a cause name or an empty reason is never offered as a rule'
   assert.equal(card.suggestedRule, '');
   assert.equal(card.lintable, false);
   assert.equal(card.rec.verdict, 'analyze');
-  assert.match(card.rec.why, /no finding was recorded/);
+  assert.match(card.rec.why, /asked for changes/i);
+  assert.match(card.rec.why, /not written down/i);
+  assert.match(card.rec.why, /review comment/i);
+  assert.doesNotMatch(card.rec.why, /no finding on record|no finding was recorded/i);
   assert.doesNotMatch(JSON.stringify(card), /Round 1|Round 2|BOT_BLOCKER/);
   assert.doesNotMatch(JSON.stringify(sc.operatorBrief), /Round 1|Round 2|BOT_BLOCKER/);
   // With no rows at all for the cause there is no generic rule text either.
@@ -373,7 +379,8 @@ test('the page shows each pull request with its finding, the inferred area, and 
   assert.match(html, /In inferred:server: Empty cart makes the handler return 500 \(seen in PR #81, PR #82\)\./);
   // The card with no rule: each pull request is still listed, and nothing is offered.
   assert.match(html, /PR #83: Refund retry skips the idempotency key/);
-  assert.match(html, /PR #84: no finding on record/);
+  assert.match(html, /PR #84: finding not recorded/);
+  assert.doesNotMatch(html, /no finding on record/i);
   assert.match(html, /No rule is offered/);
   assert.equal((html.match(/data-promote-pitfall=/g) || []).length, 1);
   assert.equal((html.match(/data-copy-pitfall=/g) || []).length, 1);
@@ -457,6 +464,405 @@ test('Gate 2 TESTS_CHANGES_NEEDED causes never leak into bounceOrigins or Gate 4
     // Non-Latin findings in Cyrillic and CJK scripts count as findings just like in Python.
     assert.ok(findingText('Round 1: Цикл повтора теряет последний элемент при полной очереди'));
     assert.ok(findingText('Round 1: 重试循环在队列满时丢失最后一项'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Runs the real renderScorecard() + click listener in sidecars/board/app.js and forwards
+// any "Ask Coordinator to Analyze" action through real board.executeOperatorAction().
+async function runRealAnalyzeFromCard(sc, { cardIndex = 0, repoSlug = SLUG } = {}) {
+  const appJs = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
+  const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
+  const linkMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
+  assert.ok(scMatch && linkMatch, 'Expected renderScorecard and linkifyRepoRefs in app.js');
+  const escFn = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const listeners = [];
+  const root = {
+    innerHTML: '',
+    querySelectorAll(sel) {
+      const attr = /^\[([a-z-]+)\]$/.exec(sel)?.[1];
+      if (!attr) return [];
+      return [...root.innerHTML.matchAll(new RegExp(`${attr}="([^"]*)"`, 'g'))].map((m) => ({
+        getAttribute: (name) => (name === attr ? m[1] : null),
+        addEventListener: (ev, cb) => listeners.push({ attr, value: m[1], ev, cb }),
+      }));
+    },
+  };
+  const ui = {
+    activeView: 'scorecard',
+    scorecardWindow: 'all',
+    scorePanelsExpanded: { latency: true, ciFailures: true, humanEscapes: true, pitfalls: true },
+    lastScorecard: {
+      repo: { repoSlug, webBaseUrl: `https://github.com/${repoSlug}` },
+      ...sc,
+    },
+  };
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-analyze-ui-'));
+  fs.mkdirSync(path.join(tmpDir, '.agents', 'coordinator'), { recursive: true });
+  const prevDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+  process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = path.join(tmpDir, 'data');
+  const sentMsgs = [];
+  const dispatchedPayloads = [];
+  try {
+    const ctx = {
+      snap: {
+        repo: { repoSlug, repoRoot: tmpDir, ghCli: 'gh' },
+        swarm: { id: '11111111-2222-3333-4444-555555555555', mode: 'swarm' },
+        tickets: [],
+        daemons: [],
+      },
+      sendToConversation: (_convId, msg) => sentMsgs.push(msg),
+    };
+    const render = new Function(
+      'document',
+      'ui',
+      'esc',
+      'tipAttr',
+      'safeHref',
+      'currentWebBaseUrl',
+      'renderIssueRefLink',
+      'openFileInHost',
+      'syncUrlQuery',
+      'pollScorecard',
+      'copyTextToClipboard',
+      'showToast',
+      'postOperatorAction',
+      'syncTooltipAtPointer',
+      `${linkMatch[0]}; ${scMatch[0]}; return renderScorecard;`
+    )(
+      { getElementById: (id) => (id === 'scorecard-root' ? root : null) },
+      ui,
+      escFn,
+      (t, b) => `data-tip-title="${escFn(t)}" data-tip="${escFn(b)}"`,
+      (u) => u || '#',
+      () => `https://github.com/${repoSlug}`,
+      ({ issue }) => `#${issue}`,
+      () => {},
+      () => {},
+      async () => {},
+      async () => true,
+      () => {},
+      async (payload) => {
+        dispatchedPayloads.push(payload);
+        const res = await board.executeOperatorAction(payload, ctx);
+        return Boolean(res?.ok);
+      },
+      () => {}
+    );
+    render();
+    const html = root.innerHTML;
+    const btn = listeners.find(
+      (l) => l.attr === 'data-analyze-item' && l.value === `pitfallCandidates:${cardIndex}`
+    );
+    if (btn) await btn.cb();
+    return { html, sentMsgs, dispatchedPayloads };
+  } finally {
+    if (prevDataDir === undefined) delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prevDataDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+test('two-label issues choose the label matching most changed files and carry area provenance into Needs Analysis', async () => {
+  const { inferTicketFromSignals } = board;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-multi-area-'));
+  try {
+    const store = new LedgerStore({ ledgerPath: path.join(dir, 'ledger.jsonl') });
+    // Ticket 1 has two labels (area:docs listed after area:cli, and area:cli sorts first),
+    // while all changed files are docs -> must land in area:docs.
+    const makeTicket = (issue, pr, labels, files) =>
+      inferTicketFromSignals({
+        issue,
+        webBaseUrl: `https://github.com/${SLUG}`,
+        ghIssue: { number: issue, title: `Ticket ${issue}`, state: 'CLOSED', labels },
+        pr: { number: pr, title: `PR ${pr}`, is_draft: false, state: 'MERGED', changed_files: files },
+        events: [],
+        issueTransitions: [
+          { seq: issue * 10 + 1, ts: at(1), issue, pr, event: 'ADV_CHANGES_NEEDED', origin: 'CODE_BUG', reason: 'Round 1' },
+          { seq: issue * 10 + 2, ts: at(2), issue, pr, event: 'MERGED' },
+        ],
+        issueWorkers: [],
+      });
+
+    // Simulate Gate 1 before changed files exist, then Gate 6 with docs files: ledger updates area.
+    const early = makeTicket(201, 601, ['area:cli', 'area:docs'], []);
+    store.recordSnapshot({ repoSlug: SLUG, nowMs: T0, tickets: [early] });
+    assert.equal(store.getTicketRecords({ repoSlug: SLUG }).find((r) => r.issue === 201).area, 'area:cli');
+
+    const docsFiles = ['docs/triage.md', 'README.md'];
+    const t201 = makeTicket(201, 601, ['area:cli', 'area:docs'], docsFiles);
+    const t202 = makeTicket(202, 602, ['area:docs', 'area:cli'], ['docs/code-map.md', 'docs/triage.md']);
+    assert.equal(t201.area, 'area:docs');
+    assert.equal(t202.area, 'area:docs');
+    store.recordSnapshot({ repoSlug: SLUG, nowMs: T0 + 60_000, tickets: [t201, t202] });
+
+    const rows = store.getTicketRecords({ repoSlug: SLUG });
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [
+        change(201, 601, 'Round 1'),
+        change(202, 602, 'Round 1'),
+      ],
+    });
+    assert.equal(sc.byArea.length, 1);
+    assert.equal(sc.byArea[0].area, 'area:docs');
+    assert.equal(sc.byArea[0].tickets, 2);
+    assert.equal(sc.pitfallCandidates.length, 1);
+    const card = sc.pitfallCandidates[0];
+    assert.equal(card.area, 'area:docs');
+    assert.equal(card.areaInferred, false);
+    assert.equal(card.areaSource, 'changed_files');
+    assert.deepEqual(card.otherAreaLabels, ['area:cli']);
+
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.equal(sentMsgs.length, 1);
+    assert.match(sentMsgs[0], /area from issue labels, chosen by changed files/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('multi-area tie, no-match, folder-segment, single-label, zero-label, and multi-ticket PR edge cases', async () => {
+  // 1. Folder-segment match: area:billing matches server/billing/refund.py even though inferAreaSlug -> server.
+  const folderWinner = resolveRecordArea({
+    area: 'area:alpha',
+    areas: ['area:alpha', 'area:billing'],
+    changedFiles: ['server/billing/refund.py'],
+  });
+  assert.equal(folderWinner, 'area:billing');
+
+  // 2. Single-file inferAreaSlug match: area:frontend matches web/src/App.tsx / Button.tsx.
+  const inferWinner = resolveRecordArea({
+    area: 'area:alpha',
+    areas: ['area:alpha', 'area:frontend'],
+    changedFiles: ['components/Button.tsx'],
+  });
+  assert.equal(inferWinner, 'area:frontend');
+
+  // 3. Tie & no-match: lexicographically first label wins, provenance says files did not decide + names other labels.
+  for (const [label, files] of [
+    ['tie', ['docs/a.md', 'cli/b.py']],
+    ['no-match', ['scripts/check.sh']],
+  ]) {
+    const rows = [
+      bounced(211, 711, files, { area: 'area:docs', areas: ['area:docs', 'area:cli'] }),
+      bounced(212, 712, files, { area: 'area:docs', areas: ['area:docs', 'area:cli'] }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(211, 711, 'Round 1'), change(212, 712, 'Round 1')],
+    });
+    const card = sc.pitfallCandidates[0];
+    assert.equal(card.area, 'area:cli', label);
+    assert.equal(card.areaSource, 'tie_lexicographic', label);
+    assert.deepEqual(card.otherAreaLabels, ['area:docs'], label);
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(sentMsgs[0], /area from issue labels \(files did not decide; other labels: area:docs\)/i, label);
+  }
+
+  // 4. Single-label issue keeps its label even when files sit elsewhere, and prompt says "area from issue label".
+  {
+    const rows = [
+      bounced(221, 721, ['server/billing/refund.py'], { area: 'area:docs' }),
+      bounced(222, 722, ['server/billing/refund.py'], { area: 'area:docs' }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(221, 721, 'Round 1'), change(222, 722, 'Round 1')],
+    });
+    assert.equal(sc.pitfallCandidates[0].area, 'area:docs');
+    assert.equal(sc.pitfallCandidates[0].areaSource, 'issue_label');
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(sentMsgs[0], /area from issue label\b/i);
+    assert.doesNotMatch(sentMsgs[0], /files did not decide|chosen by changed files/i);
+  }
+
+  // 5. Zero-label issue keeps inferred-from-files fallback and prompt says "area guessed from changed files",
+  // and falls back to repo-wide when neither labels nor files give an area.
+  {
+    const rows = [
+      bounced(231, 731, ['server/api/handler.py'], { area: 'unscoped' }),
+      bounced(232, 732, ['server/api/handler.py'], { area: 'unscoped' }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(231, 731, 'Round 1'), change(232, 732, 'Round 1')],
+    });
+    assert.equal(sc.pitfallCandidates[0].area, 'inferred:server');
+    assert.equal(sc.pitfallCandidates[0].areaSource, 'inferred');
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(sentMsgs[0], /area guessed from changed files/i);
+  }
+  {
+    const rows = [
+      bounced(233, 733, ['scripts/check.sh'], { area: 'unscoped' }),
+      bounced(234, 734, ['scripts/check.sh'], { area: 'unscoped' }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(233, 733, 'Round 1'), change(234, 734, 'Round 1')],
+    });
+    const card = sc.pitfallCandidates[0];
+    assert.equal(card.area, 'repo-wide');
+    assert.equal(card.areaInferred, true);
+    assert.equal(card.areaSource, 'repo_wide');
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(sentMsgs[0], /no area label or matching changed files \(repo-wide\)/i);
+    assert.doesNotMatch(sentMsgs[0], /area from issue label/i);
+  }
+
+  // 6. Multi-ticket PR and mixed-member cluster edge cases:
+  // (a) Compound PR closes one area:billing ticket and one area:docs ticket, all files in docs/ -> area:docs.
+  // (b) Compound PR closes one multi-label [area:billing, area:docs] ticket and one [area:docs] ticket, files in server/billing/ -> area:billing.
+  // (c) Mixed cluster where one PR has a single label (area:cli) and the other has two labels (area:docs, area:cli)
+  //     with an unmatched file (scripts/check.sh -> tie_lexicographic), tested in both PR-number orders.
+  {
+    const rows = [
+      bounced(241, 741, ['docs/triage.md'], { area: 'area:billing' }),
+      bounced(242, 741, ['docs/triage.md'], { area: 'area:docs' }),
+      bounced(243, 742, ['docs/triage.md'], { area: 'area:docs' }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(241, 741, 'Round 1'), change(243, 742, 'Round 1')],
+    });
+    assert.equal(sc.pitfallCandidates.length, 1);
+    assert.equal(sc.pitfallCandidates[0].area, 'area:docs');
+    assert.equal(sc.pitfallCandidates[0].areaSource, 'changed_files');
+    assert.deepEqual(sc.pitfallCandidates[0].otherAreaLabels, ['area:billing']);
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(sentMsgs[0], /area from issue labels, chosen by changed files/i);
+  }
+  {
+    const rows = [
+      bounced(251, 751, ['server/billing/refund.py'], { area: 'area:docs', areas: ['area:billing', 'area:docs'] }),
+      bounced(252, 751, ['server/billing/refund.py'], { area: 'area:docs' }),
+      bounced(253, 752, ['server/billing/refund.py'], { area: 'area:billing' }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(251, 751, 'Round 1'), change(253, 752, 'Round 1')],
+    });
+    assert.equal(sc.pitfallCandidates.length, 1);
+    assert.equal(sc.pitfallCandidates[0].area, 'area:billing');
+    assert.equal(sc.pitfallCandidates[0].areaSource, 'changed_files');
+    assert.deepEqual(sc.pitfallCandidates[0].otherAreaLabels, ['area:docs']);
+  }
+  for (const [label, multiPr, singlePr] of [
+    ['multi-label first', 801, 802],
+    ['single-label first', 804, 803],
+  ]) {
+    const rows = [
+      bounced(255, multiPr, ['scripts/check.sh'], { area: 'area:docs', areas: ['area:docs', 'area:cli'] }),
+      bounced(256, singlePr, ['scripts/check.sh'], { area: 'area:cli' }),
+    ];
+    const sc = computeScorecard(rows, {
+      repoSlug: SLUG,
+      transitions: [change(255, multiPr, 'Round 1'), change(256, singlePr, 'Round 1')],
+    });
+    assert.equal(sc.pitfallCandidates.length, 1, label);
+    const card = sc.pitfallCandidates[0];
+    assert.equal(card.area, 'area:cli', label);
+    assert.equal(card.areaSource, 'tie_lexicographic', label);
+    assert.deepEqual(card.otherAreaLabels, ['area:docs'], label);
+    const { sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(sentMsgs[0], /area from issue labels \(files did not decide; other labels: area:docs\)/i, label);
+  }
+});
+
+test('label-only change-request reasons say finding not recorded and explain review asked for changes', async () => {
+  const rows = [bounced(261, 761, REFUND), bounced(262, 762, REFUND), bounced(263, 763, REFUND)];
+  const transitions = [
+    change(261, 761, 'Round 1'),
+    change(262, 762, 'BOT_BLOCKER'),
+    change(263, 763, '5 review threads'),
+  ];
+  const sc = computeScorecard(rows, { repoSlug: SLUG, transitions });
+  const card = sc.pitfallCandidates[0];
+  assert.doesNotMatch(card.rec.why, /no finding on record|no finding was recorded/i);
+  assert.match(card.rec.why, /asked for changes/i);
+  assert.match(card.rec.why, /not written down/i);
+  assert.match(card.rec.why, /review comment/i);
+
+  const { html, sentMsgs } = await runRealAnalyzeFromCard(sc);
+  assert.match(html, /PR #761[^<]*<\/a>: finding not recorded/);
+  assert.match(html, /PR #762[^<]*<\/a>: finding not recorded/);
+  assert.match(html, /PR #763[^<]*<\/a>: finding not recorded/);
+  assert.doesNotMatch(html, /no finding on record/i);
+  assert.equal(sentMsgs.length, 1);
+  assert.doesNotMatch(sentMsgs[0], /no finding on record/i);
+  assert.match(sentMsgs[0], /asked for changes/i);
+  assert.match(sentMsgs[0], /not written down/i);
+  assert.match(sentMsgs[0], /review comment/i);
+});
+
+test('rows only in runtime/archive.jsonl carry their finding into the card and Needs Analysis prompt', async () => {
+  const { buildRepoScorecard } = board;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-archive-findings-'));
+  try {
+    const runtimeDir = path.join(dir, '.agents', 'coordinator', 'runtime');
+    fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, '.git', 'config'),
+      `[remote "origin"]\n\turl = https://github.com/${SLUG}.git\n`,
+      'utf8'
+    );
+    // Only archive.jsonl exists; transitions.jsonl is absent.
+    const archived = [
+      {
+        archive_kind: 'transition',
+        seq: 1,
+        ts: at(10),
+        issue: 271,
+        pr: 771,
+        event: 'ADV_CHANGES_NEEDED',
+        origin: 'CODE_BUG',
+        reason: 'Round 1: Refund retry skips the idempotency key',
+      },
+      {
+        archive_kind: 'transition',
+        seq: 2,
+        ts: at(20),
+        issue: 272,
+        pr: 772,
+        event: 'ADV_CHANGES_NEEDED',
+        origin: 'CODE_BUG',
+        reason: 'Round 1: Ledger rounding loses a cent on split payments',
+      },
+    ];
+    fs.writeFileSync(
+      path.join(runtimeDir, 'archive.jsonl'),
+      archived.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8'
+    );
+
+    const records = [bounced(271, 771, REFUND), bounced(272, 772, REFUND)];
+    const sc = buildRepoScorecard({ repoRoot: dir, repoSlug: SLUG, records });
+    assert.equal(sc.pitfallCandidates.length, 1);
+    const card = sc.pitfallCandidates[0];
+    assert.equal(card.rec.verdict, 'analyze');
+    assert.deepEqual(
+      card.prFindings.map((f) => [f.pr, f.text]),
+      [
+        [771, 'Refund retry skips the idempotency key'],
+        [772, 'Ledger rounding loses a cent on split payments'],
+      ]
+    );
+
+    const { html, sentMsgs } = await runRealAnalyzeFromCard(sc);
+    assert.match(html, /PR #771[^<]*<\/a>: Refund retry skips the idempotency key/);
+    assert.match(html, /PR #772[^<]*<\/a>: Ledger rounding loses a cent on split payments/);
+    assert.equal(sentMsgs.length, 1);
+    assert.match(sentMsgs[0], /Refund retry skips the idempotency key/);
+    assert.match(sentMsgs[0], /Ledger rounding loses a cent on split payments/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

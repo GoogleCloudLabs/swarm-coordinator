@@ -40,7 +40,7 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _snapshot_tree(*roots: Path) -> dict[str, tuple[str, str, int]]:
-    """Capture (kind, sha256-or-link-target, mode) across every file, dir, and symlink."""
+    """Capture (kind, sha256-or-link-target-or-unreadable, mode) across every entry."""
     out: dict[str, tuple[str, str, int]] = {}
     for root in roots:
         if not root.exists():
@@ -56,7 +56,11 @@ def _snapshot_tree(*roots: Path) -> dict[str, tuple[str, str, int]]:
                 elif p.is_dir():
                     out[str(p)] = ("dir", "", st.st_mode)
                 else:
-                    out[str(p)] = ("file", _sha256_bytes(p.read_bytes()), st.st_mode)
+                    try:
+                        val = _sha256_bytes(p.read_bytes())
+                    except PermissionError:
+                        val = f"unreadable:{st.st_size}"
+                    out[str(p)] = ("file", val, st.st_mode)
     return out
 
 
@@ -396,13 +400,16 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         rt = self.billing / ".agents" / "coordinator" / "runtime"
         rt.mkdir(parents=True, exist_ok=True)
         ledger_path = rt / "board_ledger.jsonl"
-        ledger_path.write_text(
+        orig_ledger = (
             json.dumps({"ledgerFormat": 2, "rows": 1, "legacyImportedSlugs": []})
             + "\n"
             + json.dumps(_ledger_row("acme-org/orders-api", 101))
-            + "\n",
-            encoding="utf-8",
-        )
+            + "\n"
+        ).encode()
+        ledger_path.write_bytes(orig_ledger)
+        op_path = rt / "operator_state.json"
+        orig_op = json.dumps({"dismissedEscalations": {f"{SWARM_GONE}:board:9": True}}).encode()
+        op_path.write_bytes(orig_op)
         _, out_b, _ = self._run_audit("--json")
         fp_b = json.loads(out_b)["reportFingerprint"]
 
@@ -424,8 +431,10 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         self.assertIn("fingerprint", err_o.lower())
         self.assertEqual(_snapshot_tree(self.base), snap_o)
 
-        # Mid-window mutation via seam (after audit, before rename): appended row survives, exit 2.
+        # Mid-window mutation via seam (after audit, before rename): both files keep exact bytes,
+        # zero copies, exact runtime listing, exit 2.
         extra = '{"key":"acme-org/billing-web#77","repoSlug":"acme-org/billing-web","issue":77}\n'
+        mid_ledger = orig_ledger + extra.encode()
         seam_sync = (
             "{ processProbe: () => ({ ok: true, processes: [] }), "
             "ioHooks: { afterAudit() { "
@@ -434,11 +443,23 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             "} } }"
         )
         code_m, out_m, err_m = self._run_audit(
-            "--remove", "--report-fingerprint", fp_b, seam_js_opts=seam_sync
+            "--remove", "--report-fingerprint", fp_b, "--json", seam_js_opts=seam_sync
         )
         self.assertEqual(code_m, 2)
-        self.assertIn("changed", (out_m + err_m).lower())
-        self.assertIn('"issue":77', ledger_path.read_text(encoding="utf-8"))
+        payload_m = json.loads(out_m)
+        self.assertFalse(payload_m["ok"])
+        self.assertEqual(payload_m.get("copies", []), [])
+        self.assertRegex(
+            payload_m["errors"][0]["message"],
+            r"(?i)changed between|modified between|changed since",
+        )
+        self.assertEqual(ledger_path.read_bytes(), mid_ledger)
+        self.assertEqual(op_path.read_bytes(), orig_op)
+        self.assertEqual(
+            sorted(p.name for p in rt.iterdir()),
+            ["board_ledger.jsonl", "operator_state.json"],
+        )
+        _ = err_m
 
     def test_ac5_and_ruling2_named_marks_and_lanes_including_ambiguous_and_unlisted(self) -> None:
         rt = self.billing / ".agents" / "coordinator" / "runtime"
@@ -668,7 +689,10 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             seam_js_opts="{ processProbe: () => ({ ok: true, processes: [] }) }",
         )
         self.assertEqual(code_sw, 2)
-        self.assertIn(SWARM_BILLING, err_sw)
+        self.assertRegex(
+            err_sw,
+            rf"(?i){re.escape(SWARM_BILLING)}.*run.*again.*when.*(?:ended|finished)",
+        )
         self.assertEqual(_snapshot_tree(self.base), snap_sw)
 
         # Retire swarm, then test corrupt operator_state.json and chmod 000 on target files.
@@ -701,6 +725,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
                 self.assertEqual(_snapshot_tree(self.base), snap_perm)
             finally:
                 op_path.chmod(0o644)
+            self.assertEqual(op_path.read_text(encoding="utf-8"), '{"dismissedEscalations":{}}\n')
 
     def test_ac10_linked_worktree_removal_writes_only_in_main_runtime(self) -> None:
         wt_dir = self.base / "billing-wt"
@@ -779,6 +804,10 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         self.assertEqual(len(baks), 2)
         for bak in baks:
             self.assertIn(str(bak), combined)
+        self.assertEqual(
+            sorted(p.name for p in rt.iterdir()),
+            sorted(["board_ledger.jsonl", "operator_state.json", baks[0].name, baks[1].name]),
+        )
         self.assertEqual(op_path.read_bytes(), orig_op)
 
 

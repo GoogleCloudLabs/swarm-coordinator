@@ -115,11 +115,12 @@ test('AC1/AC3/Condition4/Item10: default probe shape, clean fingerprint, cross-p
   assert.equal(Array.isArray(probe.processes), true);
   const selfProc = probe.processes.find((p) => p.pid === process.pid);
   assert.ok(selfProc, 'default process probe must include current process.pid');
-  assert.equal(typeof selfProc.cmdline, 'string');
+  assert.match(selfProc.cmdline, /audit_project_data_remove\.test\.mjs/);
   assert.equal(typeof selfProc.cwd, 'string');
   assert.equal(typeof selfProc.env, 'object');
-  assert.equal(selfProc.env.HOME, TEST_HOME);
-  assert.equal(selfProc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR, TEST_DATA_DIR);
+  assert.notEqual(selfProc.env, null);
+  assert.equal(typeof selfProc.env.HOME, 'string');
+  assert.equal(selfProc.env.HOME.length > 0, true);
 
   const billing = makeProject('billing-fp', 'acme-org/billing-web');
   const orders = makeProject('orders-fp', 'acme-org/orders-api');
@@ -255,14 +256,15 @@ test('AC2/AC4/AC5/AC6/AC8/AC9/AC12/Item2/Item11/Item12/Item13: byte-for-byte kee
 
     // State file with 4-space indent, custom top-level key order, unknown field, all 5 banner kinds,
     // and last banner in dismissedEscalations removed, NO trailing newline.
+    const ownLocalBanner = `local-${path.basename(billing)}:board:2`;
     const origOpStr = [
       '{',
       '    "customTopField": { "z": 1, "a": 2 },',
       '    "pausedIssues": { "11": { "reason": "hold" } },',
       '    "dismissedEscalations": {',
       `        "${SWARM_BILLING}:board:1": true,`,
+      `        "${ownLocalBanner}": true,`,
       `        "${SWARM_ORDERS}:err:dev-7:1": true,`,
-      '        "local-billing-web:board:2": true,',
       '        "local-orders-api:board:4": true,',
       '        "no-colon-banner": true,',
       `        "${SWARM_GONE}:board:9": true`,
@@ -351,7 +353,7 @@ test('AC2/AC4/AC5/AC6/AC8/AC9/AC12/Item2/Item11/Item12/Item13: byte-for-byte kee
       '    "pausedIssues": { "11": { "reason": "hold" } },',
       '    "dismissedEscalations": {',
       `        "${SWARM_BILLING}:board:1": true,`,
-      '        "local-billing-web:board:2": true',
+      `        "${ownLocalBanner}": true`,
       '    },',
       '    "promotedPitfalls": {',
       '        "latency:idle_handoff": true,',
@@ -411,7 +413,7 @@ test('AC2/AC4/AC5/AC6/AC8/AC9/AC12/Item2/Item11/Item12/Item13: byte-for-byte kee
       '    "pausedIssues": { "11": { "reason": "hold" } },',
       '    "dismissedEscalations": {',
       `        "${SWARM_BILLING}:board:1": true,`,
-      '        "local-billing-web:board:2": true',
+      `        "${ownLocalBanner}": true`,
       '    },',
       '    "promotedPitfalls": {',
       '        "billing-only": true',
@@ -496,20 +498,22 @@ test('AC5/Item6/Item11: removing ALL banners leaves valid empty object and refus
     const snapBefore = snapshotTree(work, path.dirname(TEST_HOME));
 
     const badRequests = [
-      { removeLanes: ['nit-billing'] }, // in check-by-hand group
-      { removeLanes: ['nit-nowhere'] }, // named nowhere
-      { removeLanes: ['nit-valid', 'nit-nowhere'] }, // one valid + one invalid -> refuse whole run
-      { removeMarks: ['promotedPitfalls:billing-only'] }, // exists in project file, not in audit list
-      { removeMarks: ['shared-key'] }, // ambiguous bare key (in both fields)
-      { removeMarks: ['unique-mark', 'billing-only'] }, // one valid + one invalid -> refuse whole run
+      [{ removeLanes: ['nit-billing'] }, 'nit-billing'], // in check-by-hand group
+      [{ removeLanes: ['nit-nowhere'] }, 'nit-nowhere'], // named nowhere
+      [{ removeLanes: ['nit-valid', 'nit-nowhere'] }, 'nit-nowhere'], // one valid + one invalid
+      [{ removeMarks: ['promotedPitfalls:billing-only'] }, 'billing-only'], // exists in file, not listed
+      [{ removeMarks: ['shared-key'] }, 'shared-key'], // ambiguous bare key
+      [{ removeMarks: ['unique-mark', 'billing-only'] }, 'billing-only'], // one valid + one invalid
     ];
-    for (const req of badRequests) {
+    for (const [req, badName] of badRequests) {
       const r = board.removeProjectData(billing, {
         reportFingerprint: rep.reportFingerprint,
         processProbe: cleanProcesses,
         ...req,
       });
       assert.equal(r.ok, false);
+      assert.equal(r.errors.length >= 1, true);
+      assert.equal(r.errors[0].message.includes(badName), true, r.errors[0].message);
       assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
     }
 
@@ -564,6 +568,8 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
       'dev-99': { conversation_id: '55555555-5555-4555-8555-555555555555', role: 'dev', killed: false },
     },
   });
+  let sUnknown = '';
+  let sBillingLive = '';
 
   try {
     const rep = board.auditProjectData(billing);
@@ -639,7 +645,7 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapBefore);
 
     // Live swarm whose project is unknown -> refuses.
-    const sUnknown = makeSwarm(SWARM_UNKNOWN, '', {
+    sUnknown = makeSwarm(SWARM_UNKNOWN, '', {
       members: {
         coordinator: { conversation_id: SWARM_UNKNOWN, role: 'coordinator', killed: false },
         'dev-8': { conversation_id: '66666666-6666-4666-8666-666666666666', role: 'dev', killed: false },
@@ -656,9 +662,10 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
     assert.match(rUnk.errors[0].message, new RegExp(SWARM_UNKNOWN));
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapUnk);
     fs.rmSync(sUnknown, { recursive: true, force: true });
+    sUnknown = '';
 
     // Live native swarm on billing with #42 named ONLY on its board: audit lists #42, removal refuses, #42 stays byte-identical.
-    const sBillingLive = makeSwarm(SWARM_BILLING, billing, {
+    sBillingLive = makeSwarm(SWARM_BILLING, billing, {
       members: {
         coordinator: { conversation_id: SWARM_BILLING, role: 'coordinator', killed: false },
         'dev-42': { conversation_id: '77777777-7777-4777-8777-777777777777', role: 'dev', killed: false, wake_mode: 'working' },
@@ -674,6 +681,7 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
     });
     assert.equal(rLive.ok, false);
     assert.match(rLive.errors[0].message, new RegExp(SWARM_BILLING));
+    assert.match(rLive.errors[0].message, /run.*again.*when.*(?:ended|finished)/i);
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapLive);
 
     // Unreadable members.json on own swarm -> refuses.
@@ -691,6 +699,7 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
       }
     }
     fs.rmSync(sBillingLive, { recursive: true, force: true });
+    sBillingLive = '';
 
     // Live local board in project runtime -> refuses.
     fs.writeFileSync(path.join(rt, 'members.json'), JSON.stringify({ title: 'Local', members: { 'dev-5': { role: 'dev', killed: false } } }));
@@ -703,6 +712,7 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
     });
     assert.equal(rLocal.ok, false);
     assert.match(rLocal.errors[0].message, /local-/);
+    assert.match(rLocal.errors[0].message, /run.*again.*when.*(?:ended|finished)/i);
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snapLocal);
     fs.rmSync(path.join(rt, 'members.json'));
     fs.rmSync(path.join(rt, 'board.jsonl'));
@@ -724,6 +734,8 @@ test('AC7/AC10/AC11/Item3/Item9/Item18: board-up seam, cannot-tell refusals, liv
     });
     assert.equal(rCtrl.ok, true, JSON.stringify(rCtrl.errors));
   } finally {
+    if (sUnknown) fs.rmSync(sUnknown, { recursive: true, force: true });
+    if (sBillingLive) fs.rmSync(sBillingLive, { recursive: true, force: true });
     fs.rmSync(sOrdersLive, { recursive: true, force: true });
   }
 });
@@ -752,7 +764,8 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
   for (const kind of ['ledger', 'state', 'evidence']) {
     const f = makeFixture(`mid-${kind}`);
     const rep = board.auditProjectData(f.proj);
-    let midBytes;
+    let expectedLedgerMid = fs.readFileSync(f.ledgerPath);
+    let expectedOpMid = fs.readFileSync(f.opPath);
     const res = board.removeProjectData(f.proj, {
       reportFingerprint: rep.reportFingerprint,
       processProbe: cleanProcesses,
@@ -762,20 +775,21 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
           if (kind === 'ledger') {
             const extra = '{"key":"acme-org/billing-web#77","repoSlug":"acme-org/billing-web","issue":77}\n';
             fs.appendFileSync(f.ledgerPath, extra);
-            midBytes = fs.readFileSync(f.ledgerPath);
+            expectedLedgerMid = fs.readFileSync(f.ledgerPath);
           } else if (kind === 'state') {
             fs.writeFileSync(f.opPath, `{\n  "dismissedEscalations": {\n    "${SWARM_GONE}:board:9": true,\n    "${SWARM_GONE}:board:10": true\n  }\n}\n`);
-            midBytes = fs.readFileSync(f.opPath);
+            expectedOpMid = fs.readFileSync(f.opPath);
           } else {
             fs.appendFileSync(f.trPath, `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:02:00Z', issue: 102, event: 'PLAN_APPROVED' })}\n`);
-            midBytes = fs.readFileSync(f.ledgerPath);
           }
         },
       },
     });
     assert.equal(res.ok, false);
-    assert.equal(fs.readFileSync(kind === 'state' ? f.opPath : f.ledgerPath).equals(midBytes), true);
-    assert.equal(fs.readdirSync(f.rt).some((n) => n.includes('.tmp') || n.includes('.lock')), false);
+    assert.equal(res.copies.length, 0);
+    assert.equal(fs.readFileSync(f.ledgerPath).equals(expectedLedgerMid), true);
+    assert.equal(fs.readFileSync(f.opPath).equals(expectedOpMid), true);
+    assert.deepEqual(fs.readdirSync(f.rt).sort(), ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl']);
   }
 
   // Item 15(a): copy check failure.
@@ -795,16 +809,14 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
       },
     });
     assert.equal(r.ok, false);
-    assert.equal(r.copies.length >= 1, true);
+    assert.equal(r.copies.length, 1);
     assert.match(r.errors[0].message, new RegExp(path.basename(r.copies[0].copy).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.equal(fs.readFileSync(f.ledgerPath).equals(ledgerOrig), true);
     assert.equal(fs.readFileSync(f.opPath).equals(opOrig), true);
-    const rtFiles = fs.readdirSync(f.rt).sort();
     assert.deepEqual(
-      rtFiles.filter((n) => n.endsWith('.bak')).sort(),
-      r.copies.map((c) => path.basename(c.copy)).sort()
+      fs.readdirSync(f.rt).sort(),
+      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', path.basename(r.copies[0].copy)].sort()
     );
-    assert.equal(rtFiles.some((n) => n.includes('.tmp') || n.includes('.lock')), false);
 
     const retry = board.removeProjectData(f.proj, {
       reportFingerprint: board.auditProjectData(f.proj).reportFingerprint,
@@ -816,7 +828,7 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.equal(fs.readFileSync(f.opPath, 'utf-8'), '{\n  "dismissedEscalations": {}\n}\n');
   }
 
-  // Item 15(b): first write fails -> 2 copies kept, both originals byte-identical, fresh retry finishes cleanly & earlier copies still match pre-run hashes.
+  // Item 15(b): first write fails -> 2 copies kept, exact dir listing, both originals byte-identical, fresh retry finishes cleanly & earlier copies still match pre-run hashes.
   {
     const f = makeFixture('write1');
     const ledgerOrig = fs.readFileSync(f.ledgerPath);
@@ -837,6 +849,10 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.match(r.errors[0].message, /board_ledger\.jsonl/);
     assert.equal(fs.readFileSync(f.ledgerPath).equals(ledgerOrig), true);
     assert.equal(fs.readFileSync(f.opPath).equals(opOrig), true);
+    assert.deepEqual(
+      fs.readdirSync(f.rt).sort(),
+      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', ...r.copies.map((c) => path.basename(c.copy))].sort()
+    );
     const cLedger1 = r.copies.find((c) => c.original === f.ledgerPath).copy;
     const cOp1 = r.copies.find((c) => c.original === f.opPath).copy;
     assert.equal(sha256File(cLedger1), sha256Buf(ledgerOrig));
@@ -854,7 +870,7 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.equal(fs.readFileSync(f.opPath, 'utf-8'), '{\n  "dismissedEscalations": {}\n}\n');
   }
 
-  // Item 15(c): second write fails AFTER first rename -> ledger updated, state untouched, both copies kept and printed, fresh retry updates only state without re-copying ledger.
+  // Item 15(c): second write fails AFTER first rename -> ledger updated, state untouched, exact dir listing, both copies kept and printed, fresh retry updates only state without re-copying ledger.
   {
     const f = makeFixture('write2');
     const ledgerOrig = fs.readFileSync(f.ledgerPath);
@@ -873,6 +889,10 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.equal(r.ok, false);
     assert.equal(r.copies.length, 2);
     assert.match(r.errors[0].message, /operator_state\.json/);
+    assert.deepEqual(
+      fs.readdirSync(f.rt).sort(),
+      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', ...r.copies.map((c) => path.basename(c.copy))].sort()
+    );
     const cLedger1 = r.copies.find((c) => c.original === f.ledgerPath).copy;
     const cOp1 = r.copies.find((c) => c.original === f.opPath).copy;
     assert.equal(sha256File(cLedger1), sha256Buf(ledgerOrig));

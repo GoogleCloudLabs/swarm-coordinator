@@ -73,9 +73,7 @@ class NotSetUpScorecardCliTests(unittest.TestCase):
 
             json_buf = io.StringIO()
             with redirect_stdout(json_buf):
-                self.assertEqual(
-                    self.cli.main(["--repo-dir", str(repo), "scorecard", "--json"]), 0
-                )
+                self.assertEqual(self.cli.main(["--repo-dir", str(repo), "scorecard", "--json"]), 0)
             card = json.loads(json_buf.getvalue())
             notices = [w for w in card["dataWarnings"] if w.get("kind") == "not_set_up"]
             self.assertEqual(len(notices), 1, card["dataWarnings"])
@@ -107,13 +105,12 @@ class NotSetUpScorecardCliTests(unittest.TestCase):
 
             json_buf = io.StringIO()
             with redirect_stdout(json_buf):
-                self.assertEqual(
-                    self.cli.main(["--repo-dir", str(repo), "scorecard", "--json"]), 0
-                )
+                self.assertEqual(self.cli.main(["--repo-dir", str(repo), "scorecard", "--json"]), 0)
             warnings = json.loads(json_buf.getvalue())["dataWarnings"]
-            self.assertEqual([(w["kind"], w["level"], w["closable"]) for w in warnings], [
-                ("unreadable", "warning", False)
-            ])
+            self.assertEqual(
+                [(w["kind"], w["level"], w["closable"]) for w in warnings],
+                [("unreadable", "warning", False)],
+            )
 
 
 if __name__ == "__main__":

@@ -4269,6 +4269,131 @@ function renderScorecard() {
     `
     : '';
 
+  const formatTokens = (n) => Math.round(Number(n || 0)).toLocaleString('en-US');
+  const tokensInfo = k.tokens || null;
+  const tokensKnown = Boolean(tokensInfo && tokensInfo.known);
+  const tokenPanelHtml = !tokensKnown
+    ? `<div class="kpi-sub" data-token-use-unknown="1" style="margin:6px 2px 0;">Token use is not known.</div>`
+    : (() => {
+        const noRec = Number(tokensInfo.noRecordCount || 0);
+        const noRecTxt = noRec > 0 ? ` · ${noRec} no record` : '';
+        const roleRows = [
+          ['Developer', tokensInfo.byRole?.developer],
+          ['Test Reviewer', tokensInfo.byRole?.testReviewer],
+          ['Code Reviewer', tokensInfo.byRole?.codeReviewer],
+        ]
+          .map(([label, r]) => {
+            const n = Number(r?.unitCount || 0);
+            const medUnc = n > 0 ? formatTokens(r.uncached?.median) : '—';
+            const p90Unc = n > 0 ? formatTokens(r.uncached?.p90) : '—';
+            const medCache = n > 0 ? formatTokens(r.cacheRead?.median) : '—';
+            const p90Cache = n > 0 ? formatTokens(r.cacheRead?.p90) : '—';
+            const totIn = n > 0 ? formatTokens(r.input_tokens) : '—';
+            const totOut = n > 0 ? formatTokens(r.output_tokens) : '—';
+            const totUnc = n > 0 ? formatTokens(r.uncached_tokens) : '—';
+            const totCache = n > 0 ? formatTokens(r.cache_read_tokens) : '—';
+            return `
+              <tr>
+                <td><strong>${esc(label)}</strong></td>
+                <td class="mono">${n}</td>
+                <td class="mono">${medUnc} <span style="color:var(--muted-foreground,#94a3b8)">(p90 ${p90Unc})</span></td>
+                <td class="mono">${medCache} <span style="color:var(--muted-foreground,#94a3b8)">(p90 ${p90Cache})</span></td>
+                <td class="mono">${totIn}</td>
+                <td class="mono">${totOut}</td>
+                <td class="mono">${totUnc}</td>
+                <td class="mono">${totCache}</td>
+              </tr>
+            `;
+          })
+          .join('');
+        const daemonRow = (label, d) => {
+          if (!d || !d.known) {
+            return `<tr><td><strong>${esc(label)}</strong></td><td class="mono" colspan="4" style="color:var(--muted-foreground,#94a3b8)">no record</td></tr>`;
+          }
+          return `
+            <tr>
+              <td><strong>${esc(label)}</strong></td>
+              <td class="mono">${formatTokens(d.uncached_tokens)}</td>
+              <td class="mono">${formatTokens(d.input_tokens)}</td>
+              <td class="mono">${formatTokens(d.output_tokens)}</td>
+              <td class="mono">${formatTokens(d.cache_read_tokens)}</td>
+            </tr>
+          `;
+        };
+        return `
+      <section id="score-panel-tokens" class="score-panel">
+        <div class="review-queue-head">
+          <h2 ${tipAttr(
+            'Token Use per Merged Unit & Role',
+            'Uncached tokens (input + output) and cache reads shown separately per merged unit (without double-counting bundled tickets). Missing records are excluded from medians/p90s and counted as "no record". Coordinator and PR Manager totals are shown apart.'
+          )}>Token Use (${tokensInfo.recordedUnitCount} of ${tokensInfo.mergedUnitCount} merged units${noRecTxt})</h2>
+          <span style="font-size:11.5px; color:var(--muted-foreground,#94a3b8)">Totals: ${formatTokens(tokensInfo.totals?.input_tokens)} in · ${formatTokens(tokensInfo.totals?.output_tokens)} out · ${formatTokens(tokensInfo.totals?.uncached_tokens)} uncached · ${formatTokens(tokensInfo.totals?.cache_read_tokens)} cache read</span>
+        </div>
+        <div id="score-token-roles">
+          <table class="score-table">
+            <thead>
+              <tr>
+                <th>Worker Role</th>
+                <th>Units</th>
+                <th>Uncached / Unit</th>
+                <th>Cache Read / Unit</th>
+                <th>Input Total</th>
+                <th>Output Total</th>
+                <th>Uncached Total</th>
+                <th>Cache Read Total</th>
+              </tr>
+            </thead>
+            <tbody>${roleRows}</tbody>
+          </table>
+        </div>
+        <div id="score-token-daemons" style="margin-top:10px;">
+          <p style="font-size:12px; font-weight:600; margin:0 0 4px; color:var(--muted-foreground,#94a3b8)">Standing Daemons (apart — never spread over tickets)</p>
+          <table class="score-table">
+            <thead>
+              <tr>
+                <th>Daemon</th>
+                <th>Uncached</th>
+                <th>Input</th>
+                <th>Output</th>
+                <th>Cache Read</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${daemonRow('Coordinator', tokensInfo.coordinator)}
+              ${daemonRow('PR Manager (pr-mgr)', tokensInfo.prMgr)}
+            </tbody>
+          </table>
+        </div>
+      </section>
+        `;
+      })();
+  const tokenKpiCardsHtml = tokensKnown
+    ? (() => {
+        const noRec = Number(tokensInfo.noRecordCount || 0);
+        const noRecNote = noRec > 0 ? ` · ${noRec} no record` : '';
+        const uN = Number(tokensInfo.uncached?.n || 0);
+        const cN = Number(tokensInfo.cacheRead?.n || 0);
+        return `
+      <div class="kpi-card" ${tipAttr(
+        'Uncached Tokens per Merged Unit',
+        'Median and 90th percentile of (input_tokens + output_tokens) per merged unit in this window. Bundled tickets on one PR count once; missing records are excluded.'
+      )}>
+        <div class="telemetry-label">Uncached Tokens</div>
+        <div class="kpi-value mono">${uN > 0 ? formatTokens(tokensInfo.uncached.median) : '—'}</div>
+        <div class="kpi-sub">median · p90 ${uN > 0 ? formatTokens(tokensInfo.uncached.p90) : '—'} · n=${uN} merged units${noRecNote}</div>
+      </div>
+      <div class="kpi-card" ${tipAttr(
+        'Cache Reads per Merged Unit',
+        'Median and 90th percentile of cache_read_tokens per merged unit in this window, shown separately from uncached spend.'
+      )}>
+        <div class="telemetry-label">Cache Reads</div>
+        <div class="kpi-value mono">${cN > 0 ? formatTokens(tokensInfo.cacheRead.median) : '—'}</div>
+        <div class="kpi-sub">median · p90 ${cN > 0 ? formatTokens(tokensInfo.cacheRead.p90) : '—'} · n=${cN} merged units${noRecNote}</div>
+      </div>
+        `;
+      })()
+    : '';
+
   root.innerHTML = `
     ${windowHeaderHtml}
 
@@ -4407,6 +4532,7 @@ function renderScorecard() {
         <div class="kpi-sub">${statSub(workerStepStat, '', 'tickets')}</div>
         <div class="kpi-sub" style="color:${k.totalQuota429s > 0 ? 'var(--tone-amber)' : 'inherit'}">429 quota hits: ${k.totalQuota429s || 0}</div>
       </div>
+      ${tokenKpiCardsHtml}
     </section>
 
     ${
@@ -4414,6 +4540,8 @@ function renderScorecard() {
         ? `<div class="kpi-sub" style="color:var(--tone-amber); margin:6px 2px 0;">⚠ ${esc(sc.humanEscapeNote)}</div>`
         : ''
     }
+
+    ${tokenPanelHtml}
 
     ${latencyHtml}
     ${ciFailuresHtml}
@@ -4547,6 +4675,7 @@ function renderScorecard() {
               <th>Gate 4 Clean</th>
               <th>Adv Rounds</th>
               <th>Human Escape</th>
+              <th>Median Tokens</th>
             </tr>
           </thead>
           <tbody>
@@ -4560,6 +4689,11 @@ function renderScorecard() {
                 <td class="mono">${pctText(f.gate4CleanPct)}${sampleNote(f.gate4N)}</td>
                 <td class="mono">${roundsCell(f.advRounds)}</td>
                 <td class="mono" style="color:${escapeTone(f)}">${escapeCell(f)}</td>
+                <td class="mono">${
+                  f.tokensKnown && typeof f.medianUncachedTokens === 'number'
+                    ? `${formatTokens(f.medianUncachedTokens)} uncached · ${formatTokens(f.medianCacheReadTokens || 0)} cache`
+                    : '—'
+                }</td>
               </tr>
             `
               )

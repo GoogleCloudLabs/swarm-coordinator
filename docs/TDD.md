@@ -454,15 +454,15 @@ So the board sends one page with everything in it. `buildBoardHtml()` puts `styl
 
 A fourth route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
 
-To stay cheap, the board reads a file again only when its size or its time of change is different. Of a worker's transcript it reads only the last 128 KiB. Calls to the command-line tool run in the background, and each answer is kept for 15 to 60 seconds.
+To stay cheap, the board reads a file again only when its size or its time of change is different. For a worker's live activity and tail it reads only the last 128 KiB of its transcript; for token counts (`input_tokens`, `output_tokens`, `cache_read_tokens`), it reads incrementally from byte 0 cached by byte offset (handling partial trailing lines and resetting on truncation or file replacement). Calls to the command-line tool run in the background, and each answer is kept for 15 to 60 seconds.
 
 ### 7.2 The board history
 
 `buildFullState` joins the archived records with the live ones, then saves a row for each ticket to `runtime/board_ledger.jsonl`. This happens ahead of the step that hides old merged cards, so their history is saved first.
 
 - A row is saved at once when a ticket changes in a way that lasts: its gate, its rounds, the causes of a bounce, its pull request number, its files, its title.
-- Step counts and timers move on every refresh. Those are saved at most once a minute.
-- Counts never go down. The history store keeps the highest value it has seen for steps, quota errors, test rounds, review rounds, bounces, time in each step, working time in each gate, and time spent waiting for a person.
+- Step counts, timers, and per-worker token counts (`workerTokenUsage`) move on every refresh. Those are saved at most once a minute.
+- Counts never go down. The history store keeps the highest value it has seen for steps, quota errors, test rounds, review rounds, bounces, time in each step, working time in each gate, time spent waiting for a person, and token counts per worker conversation. Standing daemon tokens (`coordinator` and `prMgr`) are persisted separately in `daemonTokensBySlug` on the header line and are never spread over ticket rows. Missing token fields stay absent ("no record") and are never counted as zero or estimated from step counts.
 
 ### 7.3 Details of the page
 

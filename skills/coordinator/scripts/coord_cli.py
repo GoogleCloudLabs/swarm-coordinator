@@ -15996,6 +15996,46 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
         f"Paused or offline: median {paused.get('median', 0)}m, "
         f"p90 {paused.get('p90', 0)}m (n={paused.get('n', 0)})."
     )
+    tokens = kpis.get("tokens") or {}
+    if not tokens.get("known"):
+        print("Token use: not known.")
+    else:
+        unc = tokens.get("uncached") or {}
+        cache = tokens.get("cacheRead") or {}
+        no_rec = int(tokens.get("noRecordCount") or 0)
+        no_rec_note = f"; {no_rec} no record" if no_rec > 0 else ""
+        print(
+            f"Token use per merged unit: median {int(round(unc.get('median') or 0)):,} uncached "
+            f"(p90 {int(round(unc.get('p90') or 0)):,}), "
+            f"median {int(round(cache.get('median') or 0)):,} cache read "
+            f"(p90 {int(round(cache.get('p90') or 0)):,}, n={int(unc.get('n') or 0)}{no_rec_note})."
+        )
+        tots = tokens.get("totals") or {}
+        roles = tokens.get("byRole") or {}
+        print(
+            f"Token totals: input {int(tots.get('input_tokens') or 0):,}, "
+            f"output {int(tots.get('output_tokens') or 0):,}, "
+            f"cache_read {int(tots.get('cache_read_tokens') or 0):,}, "
+            f"uncached {int(tots.get('uncached_tokens') or 0):,} "
+            f"(dev {int((roles.get('developer') or {}).get('uncached_tokens') or 0):,}, "
+            f"test-rev {int((roles.get('testReviewer') or {}).get('uncached_tokens') or 0):,}, "
+            f"adv-rev {int((roles.get('codeReviewer') or {}).get('uncached_tokens') or 0):,})."
+        )
+        coord_tok = tokens.get("coordinator")
+        prmgr_tok = tokens.get("prMgr")
+        coord_txt = (
+            f"{int(coord_tok.get('uncached_tokens') or 0):,} uncached "
+            f"({int(coord_tok.get('cache_read_tokens') or 0):,} cache read)"
+            if coord_tok and coord_tok.get("known")
+            else "no record"
+        )
+        prmgr_txt = (
+            f"{int(prmgr_tok.get('uncached_tokens') or 0):,} uncached "
+            f"({int(prmgr_tok.get('cache_read_tokens') or 0):,} cache read)"
+            if prmgr_tok and prmgr_tok.get("known")
+            else "no record"
+        )
+        print(f"Daemon tokens (apart): coordinator {coord_txt}; pr-mgr {prmgr_txt}.")
     if esc.get("followUps"):
         print(f"Follow-ups after an approval: {esc.get('followUps')} (not in the escape rate).")
     if esc.get("unclassified"):

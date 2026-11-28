@@ -461,6 +461,71 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
         )
         _ = err_m
 
+    def test_ac3_after_copy_before_rename_change_refuses_and_keeps_copies(self) -> None:
+        for kind in ("ledger", "state"):
+            proj = make_repo(
+                self.base / f"after-copy-{kind}",
+                remote_url="https://github.com/acme-org/billing-web.git",
+            )
+            rt = proj / ".agents" / "coordinator" / "runtime"
+            rt.mkdir(parents=True, exist_ok=True)
+            ledger_path = rt / "board_ledger.jsonl"
+            op_path = rt / "operator_state.json"
+            orig_ledger = (
+                b'{"ledgerFormat":2,"rows":1,"legacyImportedSlugs":[]}\n'
+                b'{"key":"acme-org/orders-api#101","repoSlug":"acme-org/orders-api","issue":101}\n'
+            )
+            orig_op = json.dumps(
+                {"dismissedEscalations": {f"{SWARM_GONE}:board:9": True}}, indent=2
+            ).encode()
+            ledger_path.write_bytes(orig_ledger)
+            op_path.write_bytes(orig_op)
+
+            _, out_r, _ = self._run_audit("--json", repo=proj)
+            fp = json.loads(out_r)["reportFingerprint"]
+
+            extra = (
+                '{"key":"acme-org/billing-web#78","repoSlug":"acme-org/billing-web","issue":78}\n'
+            )
+            new_op = json.dumps(
+                {
+                    "dismissedEscalations": {
+                        f"{SWARM_GONE}:board:9": True,
+                        f"{SWARM_GONE}:board:11": True,
+                    }
+                },
+                indent=2,
+            )
+            target_str = json.dumps(str(ledger_path if kind == "ledger" else op_path))
+            payload_str = json.dumps(extra if kind == "ledger" else new_op)
+            op_fn = "appendFileSync" if kind == "ledger" else "writeFileSync"
+            seam = (
+                "{ processProbe: () => ({ ok: true, processes: [] }), "
+                "ioHooks: { beforeRename() { "
+                "const nfs = process.getBuiltinModule('node:fs'); "
+                f"if (!globalThis.__mut_{kind}) {{ globalThis.__mut_{kind} = true; "
+                f"nfs.{op_fn}({target_str}, {payload_str}); }} "
+                "} } }"
+            )
+            code, out, err = self._run_audit(
+                "--remove", "--report-fingerprint", fp, repo=proj, seam_js_opts=seam
+            )
+            self.assertEqual(code, 2)
+            combined = out + "\n" + err
+            self.assertRegex(combined, r"(?i)changed|modified")
+            baks = sorted(p for p in rt.iterdir() if p.name.endswith(".bak"))
+            self.assertEqual(len(baks), 2)
+            for bak in baks:
+                self.assertIn(str(bak), combined)
+            expected_ledger = orig_ledger + extra.encode() if kind == "ledger" else orig_ledger
+            expected_op = new_op.encode() if kind == "state" else orig_op
+            self.assertEqual(ledger_path.read_bytes(), expected_ledger)
+            self.assertEqual(op_path.read_bytes(), expected_op)
+            self.assertEqual(
+                sorted(p.name for p in rt.iterdir()),
+                sorted(["board_ledger.jsonl", "operator_state.json", baks[0].name, baks[1].name]),
+            )
+
     def test_ac5_and_ruling2_named_marks_and_lanes_including_ambiguous_and_unlisted(self) -> None:
         rt = self.billing / ".agents" / "coordinator" / "runtime"
         rt.mkdir(parents=True, exist_ok=True)

@@ -792,6 +792,52 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.deepEqual(fs.readdirSync(f.rt).sort(), ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl']);
   }
 
+  // After-copy, before-rename original changes (via ioHooks.beforeRename):
+  // (a) append a row to board_ledger.jsonl, (b) change operator_state.json.
+  // Both must refuse, keep the changed bytes on disk (nothing removed from either file),
+  // keep both copies on disk and report them, with exact folder listing.
+  for (const kind of ['ledger', 'state']) {
+    const f = makeFixture(`after-copy-${kind}`);
+    const ledgerOrig = fs.readFileSync(f.ledgerPath);
+    const opOrig = fs.readFileSync(f.opPath);
+    const rep = board.auditProjectData(f.proj);
+    let expectedLedgerAfter = ledgerOrig;
+    let expectedOpAfter = opOrig;
+    let mutated = false;
+    const res = board.removeProjectData(f.proj, {
+      reportFingerprint: rep.reportFingerprint,
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforeRename() {
+          if (mutated) return;
+          mutated = true;
+          if (kind === 'ledger') {
+            const extra = '{"key":"acme-org/billing-web#78","repoSlug":"acme-org/billing-web","issue":78}\n';
+            fs.appendFileSync(f.ledgerPath, extra);
+            expectedLedgerAfter = fs.readFileSync(f.ledgerPath);
+          } else {
+            fs.writeFileSync(f.opPath, `{\n  "dismissedEscalations": {\n    "${SWARM_GONE}:board:9": true,\n    "${SWARM_GONE}:board:11": true\n  }\n}\n`);
+            expectedOpAfter = fs.readFileSync(f.opPath);
+          }
+        },
+      },
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.errors[0].message, /changed|modified/i);
+    assert.equal(res.copies.length, 2);
+    const cLedger = res.copies.find((c) => c.original === f.ledgerPath).copy;
+    const cOp = res.copies.find((c) => c.original === f.opPath).copy;
+    assert.equal(sha256File(cLedger), sha256Buf(ledgerOrig));
+    assert.equal(sha256File(cOp), sha256Buf(opOrig));
+    assert.equal(fs.readFileSync(f.ledgerPath).equals(expectedLedgerAfter), true);
+    assert.equal(fs.readFileSync(f.opPath).equals(expectedOpAfter), true);
+    assert.deepEqual(
+      fs.readdirSync(f.rt).sort(),
+      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', path.basename(cLedger), path.basename(cOp)].sort()
+    );
+  }
+
   // Item 15(a): copy check failure.
   {
     const f = makeFixture('copy-chk');

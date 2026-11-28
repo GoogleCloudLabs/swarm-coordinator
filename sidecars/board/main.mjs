@@ -338,9 +338,24 @@ export function findAppDataDirs() {
   }
   candidates.push(join(HOME, '.gemini', 'antigravity'));
 
+  const homeNorm = resolve(HOME);
+  const homeReal = safeRealpath(homeNorm);
+  const isHomeOrAncestor = (dir) => {
+    const r = resolve(String(dir || ''));
+    const real = safeRealpath(r);
+    return (
+      !r ||
+      r === dirname(r) ||
+      r === homeNorm ||
+      real === homeReal ||
+      homeNorm.startsWith(`${r}${sep}`) ||
+      homeReal.startsWith(`${real}${sep}`)
+    );
+  };
+
   const out = [];
   for (const c of candidates) {
-    if (!out.includes(c) && existsSync(join(c, 'brain'))) {
+    if (!isHomeOrAncestor(c) && !out.includes(c) && existsSync(join(c, 'brain'))) {
       out.push(c);
     }
   }
@@ -1718,11 +1733,25 @@ const gitRootCache = new Map();
 const GIT_ROOT_CACHE_TTL_MS = 5000;
 
 function allAppDataRoots(extraAppDataDirs = null) {
+  const homeNorm = resolve(HOME);
+  const homeReal = safeRealpath(homeNorm);
+  const isHomeOrAncestor = (dir) => {
+    const r = resolve(String(dir || ''));
+    const real = safeRealpath(r);
+    return (
+      !r ||
+      r === dirname(r) ||
+      r === homeNorm ||
+      real === homeReal ||
+      homeNorm.startsWith(`${r}${sep}`) ||
+      homeReal.startsWith(`${real}${sep}`)
+    );
+  };
   const out = [];
   const add = (dir) => {
-    if (!dir) return;
+    if (!dir || isHomeOrAncestor(dir)) return;
     for (const candidate of [resolve(String(dir)), safeRealpath(resolve(String(dir)))]) {
-      if (candidate && !out.includes(candidate)) out.push(candidate);
+      if (candidate && !isHomeOrAncestor(candidate) && !out.includes(candidate)) out.push(candidate);
     }
   };
   for (const d of findAppDataDirs()) add(d);
@@ -2631,6 +2660,7 @@ const IGNORED_PATH_SEG_RE =
   /\/(?:\.gemini|\.antigravity|memory|\.local\/bin|\.cache|node_modules)\b|^\/google\/bin\//;
 const IGNORED_GENERAL_NON_HOST_SEG_RE =
   /\/(?:memory|\.local\/bin|\.cache|node_modules)\b|^\/google\/bin\//;
+const HOST_DATA_NAME_RE = /\/(?:\.gemini|\.antigravity)\b/;
 
 // ---------------------------------------------------------------------------
 // What the host knows about a conversation
@@ -2887,16 +2917,8 @@ function projectRootFromText(rawPath, opts = {}) {
     pluginFolders = new Set([PLUGIN_ROOT, safeRealpath(PLUGIN_ROOT), resolveMainGitRoot(PLUGIN_ROOT) || PLUGIN_ROOT]);
   }
   if (pluginFolders.has(root)) return '';
-  const inIgnoredOrAppData =
-    IGNORED_PATH_SEG_RE.test(root) || isAppDataPath(root, opts?.appDataDirs);
-  if (inIgnoredOrAppData) {
-    if (!runtimeStateDir(root)) return '';
-  } else if (IGNORED_PATH_SEG_RE.test(cleaned)) {
-    const resolvedCleaned = safeRealpath(resolve(cleaned));
-    const isWorktreeOrClone =
-      resolvedCleaned !== root && !resolvedCleaned.startsWith(`${root}${sep}`);
-    if (!isWorktreeOrClone && !runtimeStateDir(root)) return '';
-  }
+  const inHostAppData = HOST_DATA_NAME_RE.test(root) || isAppDataPath(root, opts?.appDataDirs);
+  if (inHostAppData && !runtimeStateDir(root)) return '';
   return root;
 }
 
@@ -2916,9 +2938,9 @@ function projectRootFromTranscript(tr, opts = {}) {
 
 function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
   const priorityPatterns = [
-    /WORKSPACE_PATH:\s*([^\s"'`]+)/g,
-    /--repo(?:-dir)?[=\s]+([^\s"'`]+)/g,
-    /((?:~\/|\/)[^\s"'`):]+?\/\.coord-worktrees\/[^\s"'`):]+)/g,
+    /WORKSPACE_PATH\*{0,2}:\*{0,2}\s*['"`(\[]?([^\s"'`):,;<>\]]+)/g,
+    /--repo(?:-dir)?[=\s]+['"`(\[]?([^\s"'`):,;<>\]]+)/g,
+    /((?:~\/|\/)[^\s"'`):,;<>\]]+?\/\.coord-worktrees\/[^\s/"'`):,;<>\]]+)/g,
   ];
   const statedWorkFolderPaths = new Set();
   // A message that states the work folder outright is believed first. A stated work
@@ -3051,10 +3073,7 @@ function inferRepoRootFromSwarm(swarm, boardMsgs, enrichedMembers = {}, opts = {
   }
 
   if (process.env.COORDINATOR_TARGET_REPO) {
-    const envRoot = resolveMainGitRoot(resolve(process.env.COORDINATOR_TARGET_REPO), {
-      ...pathOpts,
-      mustExist: true,
-    });
+    const envRoot = projectRootOfFolder(resolve(process.env.COORDINATOR_TARGET_REPO), pathOpts);
     if (envRoot) return envRoot;
   }
 
@@ -3282,10 +3301,7 @@ export function listSwarms(currentConvId = '', explicitRepoDir = '', opts = {}) 
   }
   if (!opts?.skipEnvRepo && process.env.COORDINATOR_TARGET_REPO) {
     localRepoCandidates.push(
-      resolveMainGitRoot(resolve(process.env.COORDINATOR_TARGET_REPO), {
-        appDataDirs,
-        mustExist: true,
-      })
+      projectRootOfFolder(resolve(process.env.COORDINATOR_TARGET_REPO), { appDataDirs })
     );
   }
   localRepoCandidates.push(...transcriptRepoCandidates);
@@ -12699,7 +12715,11 @@ function buildFullStateWithoutVersion(
     // the answer is empty and no project's files are read or written.
     const fallbackRepoRoot =
       convProjectRoot ||
-      (fixture || noProjectReason ? '' : projectRootOfFolder(process.env.COORDINATOR_TARGET_REPO || ''));
+      (fixture || noProjectReason
+        ? ''
+        : projectRootOfFolder(process.env.COORDINATOR_TARGET_REPO || '', {
+            appDataDirs: runtimeAppDataDirs,
+          }));
     const rc = getRepoCache(fallbackRepoRoot);
     if (fallbackRepoRoot && !fixture) rc.viewOnly = true;
     if (fallbackRepoRoot && mayRefresh) {

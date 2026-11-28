@@ -408,13 +408,26 @@ test('AC4, AC5, Cond 1: host app data folders discovered via ANTIGRAVITY_EXECUTA
   const snapWs = buildFullState({ requestedSwarmId: sWs }, null, { convLookup: lookup, noRefresh: true });
   assert.equal(snapWs.projectUnknown, true);
   assert.equal(snapWs.activeRepoRoot, '');
-  assert.deepEqual(snapWs.tickets, []);
+  assert.equal(snapWs.repo.repoRoot, '');
+  assert.equal(snapWs.repo.repoSlug, '');
+  assert.equal(snapWs.repo.webBaseUrl, '');
   assert.deepEqual(snapWs.dataWarnings, []);
   assert.deepEqual(getDataWarnings(brainScratch), []);
   assert.deepEqual(
     getLedgerStore(brainScratch).getTicketRecords({ repoSlug: 'acme-org/scratch-repo' }),
     []
   );
+  // Opening a page targeting brainScratch directly also yields projectUnknown and holds nothing
+  // in the state cache or memory.
+  const scratchPage = buildFullState(
+    { currentConvId: uniqueId(), explicitRepoDir: brainScratch },
+    null,
+    { convLookup: lookup, noRefresh: true }
+  );
+  assert.equal(scratchPage.projectUnknown, true);
+  assert.equal(scratchPage.activeRepoRoot, '');
+  assert.deepEqual(scratchPage.dataWarnings, []);
+  assert.deepEqual(getDataWarnings(brainScratch), []);
 
   // AC4 memory check: rewrite sWs so it names no folder -> still unknown, nothing remembered.
   writeSwarm(envAppData, sWs, [{ text: '[#5] working' }]);
@@ -639,6 +652,7 @@ test('AC8: deleted paths, gone origin/gitdir targets, and dangling symlinks neve
   const ephemeralWt = path.join(tmp, 'wt-ephemeral');
   git(realRepo, 'worktree', 'add', '-q', '-b', 'feat/temp-8', ephemeralWt);
   writeSwarm(envAppData, swarmMem, [{ text: `[#8] @dev-8 WORKSPACE_PATH: ${ephemeralWt}` }]);
+  invalidateStateSnapshotCache();
   assert.equal(
     buildFullState({ requestedSwarmId: swarmMem }, null, opts).activeRepoRoot,
     realRepo

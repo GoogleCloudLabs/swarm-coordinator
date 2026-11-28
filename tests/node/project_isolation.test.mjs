@@ -455,6 +455,7 @@ test('the plugin folder is never taken as a project because of text in a message
 
   // The same kinds of text naming a real project are still believed.
   writeBoard([`[#7] read the skill file at ${path.join(REPO_ROOT, 'skills', 'coordinator', 'SKILL.md')} once more`]);
+  fs.writeFileSync(path.join(projectA, 'README.md'), '');
   writeTranscript(path.join(projectA, 'README.md'));
   assert.equal(swarms()[0].repoRoot, projectA);
   writeBoard([`[#7] @dev-7 WORKSPACE_PATH: ${projectA} and then --repo-dir ${REPO_ROOT}`]);

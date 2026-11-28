@@ -604,10 +604,60 @@ test('AC8: deleted paths, gone origin/gitdir targets, and dangling symlinks neve
     assert.equal(
       listSwarms('', '').find((s) => s.id === testSwarm)?.repoRoot,
       '',
-      `must not walk up or resolve bad path: ${badPath}`
+      `must not walk up or resolve bad WORKSPACE_PATH: ${badPath}`
+    );
+    const repoDirSwarm = uniqueId();
+    writeSwarm(envAppData, repoDirSwarm, [
+      { text: `[#8] ran coord_cli.py --repo-dir ${badPath} prs` },
+    ]);
+    invalidateStateSnapshotCache();
+    assert.equal(
+      listSwarms('', '').find((s) => s.id === repoDirSwarm)?.repoRoot,
+      '',
+      `must not walk up or resolve bad --repo-dir: ${badPath}`
     );
     assert.equal(resolveWorkspaceRepoDir(badPath), '', `workspaceUri must reject: ${badPath}`);
   }
+  const goneCoordWt = path.join(parentRepo, '.coord-worktrees', 'gone-wt');
+  const coordWtSwarm = uniqueId();
+  writeSwarm(envAppData, coordWtSwarm, [{ text: `[#8] @dev-8 working in ${goneCoordWt}` }]);
+  invalidateStateSnapshotCache();
+  assert.equal(
+    listSwarms('', '').find((s) => s.id === coordWtSwarm)?.repoRoot,
+    '',
+    'must not walk up from missing .coord-worktrees work folder'
+  );
+
+  // Check 9: a file path in ordinary text of a message or in a transcript still names its
+  // project when the file is not on disk, while the same path under appData names nothing.
+  const uncreatedInReal = path.join(realRepo, 'src', 'on-branch-only.ts');
+  const sOrdMsg = uniqueId();
+  writeSwarm(envAppData, sOrdMsg, [{ text: `[#9] updated ${uncreatedInReal}` }]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sOrdMsg)?.repoRoot, realRepo);
+
+  const sOrdTr = uniqueId();
+  writeSwarm(envAppData, sOrdTr, []);
+  writeTranscript(envAppData, sOrdTr, [path.join(realRepo, 'docs', 'uncreated.md')]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sOrdTr)?.repoRoot, realRepo);
+
+  const brainScratchUninit = makeGitProject(
+    path.join(envAppData, 'brain', 'conv-uncreated', 'scratch-uninit'),
+    'acme-org/scratch-uninit',
+    { setUp: false }
+  );
+  const uncreatedInAppData = path.join(brainScratchUninit, 'src', 'on-branch-only.ts');
+  const sAppOrdMsg = uniqueId();
+  writeSwarm(envAppData, sAppOrdMsg, [{ text: `[#9] updated ${uncreatedInAppData}` }]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sAppOrdMsg)?.repoRoot, '');
+
+  const sAppOrdTr = uniqueId();
+  writeSwarm(envAppData, sAppOrdTr, []);
+  writeTranscript(envAppData, sAppOrdTr, [uncreatedInAppData]);
+  invalidateStateSnapshotCache();
+  assert.equal(listSwarms('', '').find((s) => s.id === sAppOrdTr)?.repoRoot, '');
 
   // Exact fault + backward scan rule (in-process AND in a fresh board process):
   // Earlier message: realRepo. Newest message: a linked worktree inside parentRepo that existed,

@@ -1769,14 +1769,16 @@ function resolveMainGitRoot(startPath, opts = {}) {
   // board would take its own folder for the swarm's project.
   if (!isAbsolute(cleaned)) return null;
   const resolvedStart = resolve(cleaned);
-  // A path that no longer exists (or a dangling symlink) names no project and must never
-  // walk up to one of its parent folders.
-  if (!existsSync(resolvedStart)) return null;
+  const mustExist = Boolean(opts?.mustExist);
+  // A stated work folder that no longer exists (or a dangling symlink) names no project
+  // and must never walk up to one of its parent folders.
+  if (mustExist && !existsSync(resolvedStart)) return null;
   const nowTs = Date.now();
   const cached = gitRootCache.get(cleaned);
   if (
     cached &&
     nowTs - cached.ts < GIT_ROOT_CACHE_TTL_MS &&
+    !mustExist &&
     !opts?.appDataDirs &&
     (!cached.root || existsSync(cached.root))
   ) {
@@ -1851,7 +1853,7 @@ function resolveMainGitRoot(startPath, opts = {}) {
     if (parent === cur) break;
     cur = parent;
   }
-  if (!opts?.appDataDirs) {
+  if (!mustExist && !opts?.appDataDirs) {
     gitRootCache.set(cleaned, { ts: nowTs, root: foundRoot });
   }
   return foundRoot;
@@ -2878,6 +2880,7 @@ let pluginFolders = null;
 function projectRootFromText(rawPath, opts = {}) {
   const cleaned = cleanCandidateFsPath(rawPath);
   if (!cleaned) return '';
+  if (opts?.mustExist && (!isAbsolute(cleaned) || !existsSync(resolve(cleaned)))) return '';
   const root = resolveMainGitRoot(cleaned, opts);
   if (!root) return '';
   if (!pluginFolders) {
@@ -2917,14 +2920,18 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
     /--repo(?:-dir)?[=\s]+([^\s"'`]+)/g,
     /((?:~\/|\/)[^\s"'`):]+?\/\.coord-worktrees\/[^\s"'`):]+)/g,
   ];
-  // A message that states the work folder outright is believed first.
+  const statedWorkFolderPaths = new Set();
+  // A message that states the work folder outright is believed first. A stated work
+  // folder that no longer exists names no project and is never walked up in the general pass.
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
     const txt = String(boardMsgs[i]?.text || '');
     for (const re of priorityPatterns) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(txt)) !== null) {
-        const root = projectRootFromText(m[1], opts);
+        const cand = cleanCandidateFsPath(m[1]);
+        if (cand) statedWorkFolderPaths.add(cand);
+        const root = projectRootFromText(cand, { ...opts, mustExist: true });
         if (root) return root;
       }
     }
@@ -2938,7 +2945,9 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
     let m;
     while ((m = generalPathRe.exec(txt)) !== null) {
       const cand = cleanCandidateFsPath(m[0]);
-      if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand)) continue;
+      if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || statedWorkFolderPaths.has(cand)) {
+        continue;
+      }
       const root = projectRootFromText(cand, opts);
       if (root) return root;
     }
@@ -3042,7 +3051,10 @@ function inferRepoRootFromSwarm(swarm, boardMsgs, enrichedMembers = {}, opts = {
   }
 
   if (process.env.COORDINATOR_TARGET_REPO) {
-    const envRoot = resolveMainGitRoot(resolve(process.env.COORDINATOR_TARGET_REPO), pathOpts);
+    const envRoot = resolveMainGitRoot(resolve(process.env.COORDINATOR_TARGET_REPO), {
+      ...pathOpts,
+      mustExist: true,
+    });
     if (envRoot) return envRoot;
   }
 
@@ -3269,7 +3281,12 @@ export function listSwarms(currentConvId = '', explicitRepoDir = '', opts = {}) 
     localRepoCandidates.push(projectRootOfFolder(explicitRepoDir, { appDataDirs }));
   }
   if (!opts?.skipEnvRepo && process.env.COORDINATOR_TARGET_REPO) {
-    localRepoCandidates.push(resolveMainGitRoot(resolve(process.env.COORDINATOR_TARGET_REPO)));
+    localRepoCandidates.push(
+      resolveMainGitRoot(resolve(process.env.COORDINATOR_TARGET_REPO), {
+        appDataDirs,
+        mustExist: true,
+      })
+    );
   }
   localRepoCandidates.push(...transcriptRepoCandidates);
   // The folder the board process runs in is no project of anyone's: only a folder a

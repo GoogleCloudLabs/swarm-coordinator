@@ -26,6 +26,15 @@ An issue has a kind too (`bug`, `enhancement`, `documentation`). It has one area
 | `area:ci` | Tests, the check scripts, the workflows and the release tooling. |
 | `area:docs` | The README, the changelog and the pages under `docs/`. |
 
+### Decisions on multiple area labels
+
+- An issue with one `area:*` label is filed under that label.
+- An issue with two or more `area:*` labels is counted once, under the one of its own `area:*` labels that matches most of the files changed in the fix. A label matches a file when:
+  - its area slug (after `area:`) is a folder segment in the file's path, or
+  - the single-file area guess from the path gives the same slug.
+- When no label matches any changed file, or two or more labels tie for the highest number of matched files, the label that sorts first by name (lexicographically) is used, and the Needs Analysis prompt states that the files did not decide and names the other labels.
+- The chosen area is always one of the issue's own `area:*` labels; an issue with zero `area:*` labels falls back to a guess from changed files (`inferred:<slug>`) or `repo-wide`.
+
 The label `no-issue-needed` is for pull requests only. A pull request that has it passes the linked-issue check with no issue to close.
 
 ## When an issue is ready

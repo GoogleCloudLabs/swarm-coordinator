@@ -7245,8 +7245,10 @@ export function inferTicketFromSignals({
 
   const resolvedEpic =
     epicLabel || (ghIssue?.labels?.find((l) => l.startsWith('area:') || l.startsWith('epic:')) || '');
-  // The area label on its own, so an epic label or number never hides it.
-  const resolvedArea = ghIssue?.labels?.find((l) => isExplicitAreaLabel(l)) || '';
+  // Area label(s) on the issue; when 2+ exist, choose the one matching most changed files once
+  // `ticketChangedFiles` is assembled below.
+  const ghAreaLabels = explicitAreaLabels(ghIssue?.labels || []);
+  const issueAreaLabels = ghAreaLabels.length > 0 ? ghAreaLabels : recordAreaLabels(prevLedgerRecord);
 
   let effectiveMergedAtMs = latestBoardMergeMs || 0;
   if (gate === 6 && effectiveMergedAtMs <= 0) {
@@ -7451,6 +7453,8 @@ export function inferTicketFromSignals({
     }
   }
   const ticketChangedFiles = [...changedFileSet].sort();
+  const areaChoice = chooseAreaFromLabels(issueAreaLabels, ticketChangedFiles);
+  const resolvedArea = areaChoice.area;
 
   const gateDurationsMin = {};
   if (prevLedgerRecord?.activeGateDurationsMs) {
@@ -7505,6 +7509,9 @@ export function inferTicketFromSignals({
         (isPrBackedTicket ? pr?.url || `${webBaseUrl}/pull/${issue}` : `${webBaseUrl}/issues/${issue}`),
     epic: resolvedEpic,
     area: resolvedArea,
+    areas: areaChoice.areas,
+    areaSource: areaChoice.areaSource,
+    otherAreaLabels: areaChoice.otherAreaLabels,
     gate,
     mergedAtMs: effectiveMergedAtMs,
     stageEnteredAtMs,
@@ -8642,9 +8649,19 @@ export class LedgerStore {
       const reapedSteps =
         workers.length > 0 && workers.every((w) => Boolean(w?.killed)) ? steps : 0;
 
-      // Only an area:* label is saved as the area. An epic label or number is not one.
-      const area =
-        [t.area, t.epic, prev?.area].find((label) => isExplicitAreaLabel(label)) || 'unscoped';
+      const changedFileSet = new Set(Array.isArray(prev?.changedFiles) ? prev.changedFiles : []);
+      for (const f of Array.isArray(t.changedFiles) ? t.changedFiles : []) {
+        if (f) changedFileSet.add(String(f));
+      }
+      const changedFiles = [...changedFileSet].sort();
+
+      // Only area:* labels are saved as area/areas. An epic label or number is not one.
+      const incomingAreas = explicitAreaLabels(t.areas);
+      const fallbackAreas =
+        incomingAreas.length > 0 ? incomingAreas : explicitAreaLabels([t.area, t.epic]);
+      const prevAreas = recordAreaLabels(prev);
+      const areas = fallbackAreas.length > 0 ? fallbackAreas : prevAreas;
+      const area = areas.length > 0 ? chooseAreaFromLabels(areas, changedFiles).area : 'unscoped';
       const gate = Number(t.gate || 1);
       const merged = gate === 6 || Boolean(prev?.merged);
       const fastTrack = Boolean(t.fastTrack || prev?.fastTrack);
@@ -8675,11 +8692,6 @@ export class LedgerStore {
           ? 'human_wait'
           : 'dev';
 
-      const changedFileSet = new Set(Array.isArray(prev?.changedFiles) ? prev.changedFiles : []);
-      for (const f of Array.isArray(t.changedFiles) ? t.changedFiles : []) {
-        if (f) changedFileSet.add(String(f));
-      }
-      const changedFiles = [...changedFileSet].sort();
       // The PR a ticket shipped in. Several tickets can share one compound PR, and the
       // Scorecard counts repeat patterns per PR, not per ticket.
       const prNumber =
@@ -8708,6 +8720,7 @@ export class LedgerStore {
         merged,
         fastTrack,
         area,
+        areas,
         devModel,
         advModel,
         devFamily,
@@ -8760,6 +8773,7 @@ export class LedgerStore {
           workerQuota429,
           subPhaseMs: updatedSubPhaseMs,
           changedFiles,
+          areas,
           prNumber,
         };
         if (lastingChange || !prev.seenOnBoard) {
@@ -8871,6 +8885,7 @@ export class LedgerStore {
         issue,
         title: resolvedTitle,
         area,
+        areas,
         gate,
         merged,
         fastTrack,
@@ -9102,14 +9117,120 @@ export function inferAreaSlug(paths = [], title = '') {
 }
 
 function isExplicitAreaLabel(area) {
-  return typeof area === 'string' && area.toLowerCase().startsWith('area:');
+  return typeof area === 'string' && area.trim().toLowerCase().startsWith('area:');
 }
 
-// The area a ticket is grouped under: its area:* label, else a guess from its files
+function compareLexicographically(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function explicitAreaLabels(rawLabels) {
+  const list = Array.isArray(rawLabels) ? rawLabels : rawLabels ? [rawLabels] : [];
+  const seenLower = new Set();
+  const out = [];
+  for (const raw of list) {
+    const lbl = typeof raw === 'string' ? raw.trim() : '';
+    if (!lbl.toLowerCase().startsWith('area:')) continue;
+    const key = lbl.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    out.push(lbl);
+  }
+  return out;
+}
+
+function recordAreaLabels(record) {
+  if (!record || typeof record !== 'object') return [];
+  const combined = [
+    ...(Array.isArray(record.areas) ? record.areas : []),
+    ...(Array.isArray(record.labels) ? record.labels : []),
+    record.area,
+  ];
+  return explicitAreaLabels(combined);
+}
+
+function normalizeMatchFilePath(filePath) {
+  return String(filePath || '').trim().replace(/^(?:\.\/)+/, '').toLowerCase();
+}
+
+// True when the label's slug (after `area:`) is a folder segment of `filePath` or when
+// single-file `inferAreaSlug` returns that slug.
+export function fileMatchesAreaSlug(filePath, slug) {
+  const cleanSlug = String(slug || '').trim().toLowerCase();
+  const norm = normalizeMatchFilePath(filePath);
+  if (!norm || !cleanSlug) return false;
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.slice(0, -1).includes(cleanSlug)) return true;
+  return inferAreaSlug([norm], '') === cleanSlug;
+}
+
+function countAreaLabelFileMatches(label, files) {
+  const slug = String(label || '').trim().slice(5).trim().toLowerCase();
+  if (!slug) return 0;
+  const uniqueFiles = new Set();
+  for (const raw of Array.isArray(files) ? files : []) {
+    const norm = normalizeMatchFilePath(raw);
+    if (norm) uniqueFiles.add(norm);
+  }
+  let count = 0;
+  for (const f of uniqueFiles) {
+    if (fileMatchesAreaSlug(f, slug)) count += 1;
+  }
+  return count;
+}
+
+// Choose one area:* label from an issue's own area:* labels. One label stays as-is; 2+
+// pick the label matching most changed files (folder segment or single-file inferAreaSlug),
+// breaking ties or zero-match cases lexicographically.
+export function chooseAreaFromLabels(rawLabels, files = []) {
+  const labels = explicitAreaLabels(rawLabels);
+  if (labels.length === 0) {
+    return { area: '', areas: [], areaSource: '', otherAreaLabels: [] };
+  }
+  if (labels.length === 1) {
+    return { area: labels[0], areas: labels, areaSource: 'issue_label', otherAreaLabels: [] };
+  }
+  const scored = labels.map((label) => ({
+    label,
+    matches: countAreaLabelFileMatches(label, files),
+  }));
+  scored.sort((a, b) => b.matches - a.matches || compareLexicographically(a.label, b.label));
+  const winner = scored[0];
+  const tiedAtTop = scored.filter((s) => s.matches === winner.matches);
+  const areaSource =
+    winner.matches > 0 && tiedAtTop.length === 1 ? 'changed_files' : 'tie_lexicographic';
+  const otherAreaLabels = labels
+    .filter((l) => l !== winner.label)
+    .sort(compareLexicographically);
+  return { area: winner.label, areas: labels, areaSource, otherAreaLabels };
+}
+
+export function describeAreaProvenance({ area = '', areaSource = '', otherAreaLabels = [] } = {}) {
+  const others = explicitAreaLabels(otherAreaLabels).sort(compareLexicographically);
+  if (areaSource === 'issue_label') return 'area from issue label';
+  if (areaSource === 'changed_files') return 'area from issue labels, chosen by changed files';
+  if (areaSource === 'tie_lexicographic') {
+    return others.length
+      ? `area from issue labels (files did not decide; other labels: ${others.join(', ')})`
+      : 'area from issue labels (files did not decide)';
+  }
+  if (areaSource === 'inferred' || String(area).startsWith('inferred:')) {
+    return 'area guessed from changed files';
+  }
+  if (areaSource === 'repo_wide' || area === 'repo-wide' || area === 'unscoped') {
+    return 'no area label or matching changed files (repo-wide)';
+  }
+  if (isExplicitAreaLabel(area)) return 'area from issue label';
+  return '';
+}
+
+// The area a ticket is grouped under: its area:* label(s), else a guess from its files
 // (written "inferred:<slug>"). An epic label or an epic number is not an area.
 export function resolveRecordArea(record, fallback = 'unscoped') {
-  const raw = String(record?.area || '').trim();
-  if (isExplicitAreaLabel(raw)) return raw;
+  const labels = recordAreaLabels(record);
+  if (labels.length > 0) {
+    return chooseAreaFromLabels(labels, record?.changedFiles || []).area;
+  }
   const slug = inferAreaSlug(record?.changedFiles || [], record?.title || '');
   return slug ? `inferred:${slug}` : fallback;
 }
@@ -11073,7 +11194,7 @@ export function computeScorecard(
     if (!areaMap.has(area)) areaMap.set(area, []);
     areaMap.get(area).push(r);
   }
-  const labeledCount = list.filter((r) => isExplicitAreaLabel(r.area)).length;
+  const labeledCount = list.filter((r) => recordAreaLabels(r).length > 0).length;
   const unlabeledPct = list.length
     ? Math.round(((list.length - labeledCount) / list.length) * 100)
     : 0;
@@ -11205,18 +11326,75 @@ export function computeScorecard(
     pct: totalOrigins > 0 ? Math.round((originTallies[orig] / totalOrigins) * 100) : 0,
   }));
 
-  // The area of an item: the area label most of its tickets carry, else a guess from its
-  // changed files.
+  // The area of an item: its tickets' area:* label(s), using changed files when 2+ labels
+  // exist, else a guess from its changed files.
   const areaOfItem = (item) => {
-    const labelCounts = new Map();
-    for (const r of item.rows) {
-      if (isExplicitAreaLabel(r.area)) labelCounts.set(r.area, (labelCounts.get(r.area) || 0) + 1);
+    const itemFiles = [...item.files];
+    if (item.rows.length === 1) {
+      const onlyRow = item.rows[0];
+      const rowLabels = recordAreaLabels(onlyRow);
+      if (rowLabels.length > 0) {
+        const files = itemFiles.length > 0 ? itemFiles : onlyRow.changedFiles || [];
+        return chooseAreaFromLabels(rowLabels, files);
+      }
+    } else if (item.rows.length > 1) {
+      const ticketCounts = new Map();
+      const allExplicit = new Map();
+      const rowMultiSources = new Map();
+      for (const r of item.rows) {
+        const rowLabels = recordAreaLabels(r);
+        if (rowLabels.length === 0) continue;
+        const files = itemFiles.length > 0 ? itemFiles : r.changedFiles || [];
+        const picked = chooseAreaFromLabels(rowLabels, files);
+        ticketCounts.set(picked.area, (ticketCounts.get(picked.area) || 0) + 1);
+        for (const lbl of rowLabels) {
+          const key = lbl.toLowerCase();
+          if (!allExplicit.has(key)) allExplicit.set(key, lbl);
+        }
+        if (rowLabels.length >= 2) {
+          if (!rowMultiSources.has(picked.area)) rowMultiSources.set(picked.area, new Set());
+          rowMultiSources.get(picked.area).add(picked.areaSource);
+        }
+      }
+      if (allExplicit.size === 1) {
+        const only = [...allExplicit.values()][0];
+        return { area: only, areas: [only], areaSource: 'issue_label', otherAreaLabels: [] };
+      }
+      if (allExplicit.size >= 2) {
+        const allLabels = [...allExplicit.values()];
+        const candidates = allLabels.map((label) => ({
+          label,
+          tickets: ticketCounts.get(label) || 0,
+          fileMatches: countAreaLabelFileMatches(label, itemFiles),
+        }));
+        candidates.sort(
+          (a, b) =>
+            b.tickets - a.tickets ||
+            b.fileMatches - a.fileMatches ||
+            compareLexicographically(a.label, b.label)
+        );
+        const winner = candidates[0];
+        const otherAreaLabels = allLabels
+          .filter((l) => l !== winner.label)
+          .sort(compareLexicographically);
+        const tiedByTickets = candidates.filter((c) => c.tickets === winner.tickets);
+        let areaSource = 'tie_lexicographic';
+        if (tiedByTickets.length >= 2) {
+          const tiedByFiles = tiedByTickets.filter((c) => c.fileMatches === winner.fileMatches);
+          areaSource =
+            winner.fileMatches > 0 && tiedByFiles.length === 1
+              ? 'changed_files'
+              : 'tie_lexicographic';
+        } else if (rowMultiSources.get(winner.label)?.has('changed_files') && !rowMultiSources.get(winner.label)?.has('tie_lexicographic')) {
+          areaSource = 'changed_files';
+        }
+        return { area: winner.label, areas: allLabels, areaSource, otherAreaLabels };
+      }
     }
-    if (labelCounts.size > 0) {
-      return [...labelCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-    }
-    const slug = inferAreaSlug([...item.files], item.rows[0]?.title || '');
-    return slug ? `inferred:${slug}` : 'repo-wide';
+    const slug = inferAreaSlug(itemFiles, item.rows[0]?.title || '');
+    return slug
+      ? { area: `inferred:${slug}`, areas: [], areaSource: 'inferred', otherAreaLabels: [] }
+      : { area: 'repo-wide', areas: [], areaSource: 'repo_wide', otherAreaLabels: [] };
   };
   // What was found on an item's pull request, newest first: the findings of its change
   // requests on record, then what a person wrote in a captured review, then a CI failure.
@@ -11263,7 +11441,16 @@ export function computeScorecard(
   // itself.
   const patternClusters = [];
   const sortedPatternItems = [...patternItems.values()]
-    .map((item) => ({ ...item, area: areaOfItem(item), findings: findingsOfItem(item) }))
+    .map((item) => {
+      const areaInfo = areaOfItem(item);
+      return {
+        ...item,
+        area: areaInfo.area,
+        areaSource: areaInfo.areaSource,
+        otherAreaLabels: areaInfo.otherAreaLabels,
+        findings: findingsOfItem(item),
+      };
+    })
     .sort((a, b) => a.pr - b.pr || a.origin.localeCompare(b.origin));
   for (const item of sortedPatternItems) {
     let placed = false;
@@ -11337,10 +11524,37 @@ export function computeScorecard(
     const checkKind = findingsAgree && kinds.size === 1 ? [...kinds][0] : '';
     const fileCounts = new Map();
     for (const m of members) for (const f of m.sharedFiles) fileCounts.set(f, (fileCounts.get(f) || 0) + 1);
+    const otherAreaSet = new Set();
+    const areaSources = new Set();
+    for (const m of members) {
+      if (m.item.areaSource) areaSources.add(m.item.areaSource);
+      for (const lbl of m.item.otherAreaLabels || []) {
+        if (lbl && lbl !== first.area) otherAreaSet.add(lbl);
+      }
+    }
+    const otherAreaLabels = [...otherAreaSet].sort(compareLexicographically);
+    let areaSource = first.areaSource || '';
+    if (!isExplicitAreaLabel(first.area)) {
+      areaSource = first.area.startsWith('inferred:') ? 'inferred' : 'repo_wide';
+    } else if (areaSources.has('tie_lexicographic')) {
+      areaSource = 'tie_lexicographic';
+    } else if (areaSources.has('changed_files')) {
+      areaSource = 'changed_files';
+    } else {
+      areaSource = 'issue_label';
+    }
+    const areaProvenance = describeAreaProvenance({
+      area: first.area,
+      areaSource,
+      otherAreaLabels,
+    });
     return {
       key: `${first.area}::${first.origin}::pr:${prs[0]}`,
       area: first.area,
       areaInferred: !isExplicitAreaLabel(first.area),
+      areaSource,
+      otherAreaLabels,
+      areaProvenance,
       origin: first.origin,
       originLabel: ORIGIN_LABELS[first.origin],
       count: prs.length,
@@ -11641,13 +11855,13 @@ export function computeScorecard(
     if (!c.evidenceBased) {
       c.rec = analyzeRec(
         c.key,
-        `${c.prCount} PRs were sent back for ${c.originLabel || c.origin}, but no finding was recorded, so it is not clear they share one cause. Have ${refsOf(c)} read before anything is written.`
+        `${c.prCount} PRs were sent back for ${c.originLabel || c.origin}: a review asked for changes, its finding was not written down here, and the review comment on the pull request has it, so it is not clear they share one cause. Read ${refsOf(c)} before anything is written.`
       );
     } else if (!c.findingsAgree) {
       c.rec = analyzeRec(
         c.key,
         without.length
-          ? `${without.join(', ')} ${without.length === 1 ? 'has' : 'have'} no finding on record, so it is not clear these ${c.prCount} PRs share one cause. Have them read before anything is written.`
+          ? `${without.join(', ')} — a review asked for changes, its finding was not written down here, and the review comment on the pull request has it, so it is not clear these ${c.prCount} PRs share one cause. Have them read before anything is written.`
           : `The findings differ from one PR to the next, so this may be more than one problem. Have ${refsOf(c)} read before anything is written.`
       );
     } else if (c.lintable) {
@@ -18713,6 +18927,33 @@ async function executeOperatorActionInner(
     const key = String(body?.key || '').trim();
     const title = oneLine(String(body?.title || 'Scorecard item'), 200);
     const why = oneLine(String(body?.why || ''), 500);
+    const areaProv = oneLine(
+      String(
+        body?.areaProvenance ||
+          (body?.areaSource
+            ? describeAreaProvenance({
+                area: String(body?.area || ''),
+                areaSource: String(body?.areaSource || ''),
+                otherAreaLabels: Array.isArray(body?.otherAreaLabels) ? body.otherAreaLabels : [],
+              })
+            : '')
+      ),
+      200
+    );
+    const provTxt =
+      areaProv && !title.includes(areaProv) && !why.includes(areaProv)
+        ? ` Area source: ${areaProv}.`
+        : '';
+    const findingParts = (Array.isArray(body?.findings) ? body.findings : [])
+      .map((f) => {
+        const prNum = Number(f?.pr || 0);
+        const txt = oneLine(String(f?.text || ''), 160);
+        if (!prNum) return '';
+        return `PR #${prNum}: ${txt || 'finding not recorded'}`;
+      })
+      .filter(Boolean)
+      .slice(0, 8);
+    const findingsTxt = findingParts.length ? ` Recorded findings: ${findingParts.join('; ')}.` : '';
     const nums = (list) => (Array.isArray(list) ? list.map((n) => Number(n)).filter(Boolean) : []);
     const refs = [
       ...nums(body?.prs).map((n) => `PR #${n}`),
@@ -18730,7 +18971,7 @@ async function executeOperatorActionInner(
     if (!req.ok) return req;
     lastRequest = req;
     await deliverCoordinatorMessage(
-      `[Operator UI · Scorecard · Needs Analysis] ${title}.${why ? ` ${why}` : ''}${
+      `[Operator UI · Scorecard · Needs Analysis] ${title}.${provTxt}${why ? ` ${why}` : ''}${findingsTxt}${
         refs.length ? ` Read ${refs.join(', ')}` : ' Read the related tickets and PRs'
       } (review comments, bounce reasons, and the fix commits) and reply with exactly one of: (a) one fast script or lint check that would have caught it, (b) one short [area:<slug>] rule, or (c) no common cause, leave it. Do not change any files yet; wait for the operator to pick. ${reportOutcomeHint(
         req.id

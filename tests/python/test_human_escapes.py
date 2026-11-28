@@ -1162,13 +1162,42 @@ class RecordEscapeTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.cli = load_cli()
 
-    def record(self, node: dict[str, Any]) -> dict[str, Any]:
+    def record(
+        self,
+        node: dict[str, Any],
+        *,
+        issue_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         repo = make_repo(Path(tmp.name) / "repo")
         write_config(repo)
-        answer = {"data": {"repository": {"pullRequest": node}}}
-        with mock.patch.object(self.cli, "gql", return_value=answer):
+        return self._record_in_repo(repo, node, issue_labels=issue_labels)
+
+    def _record_in_repo(
+        self,
+        repo: Path,
+        node: dict[str, Any],
+        *,
+        issue_labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        def fake_gql(query: str, **_: Any) -> dict[str, Any]:
+            if "issue(number:" in query:
+                return {
+                    "data": {
+                        "repository": {
+                            "issue": {
+                                "number": 2,
+                                "labels": {
+                                    "nodes": [{"name": lbl} for lbl in (issue_labels or [])]
+                                },
+                            }
+                        }
+                    }
+                }
+            return {"data": {"repository": {"pullRequest": node}}}
+
+        with mock.patch.object(self.cli, "gql", side_effect=fake_gql):
             code, out, err = run_cli(
                 self.cli, ["--repo-dir", str(repo), "record-escape", "--pr", "12", "--json"]
             )
@@ -1182,6 +1211,7 @@ class RecordEscapeTests(unittest.TestCase):
         threads: list[dict[str, Any]],
         head: str,
         commits: list[int] | None = None,
+        files: list[str] | None = None,
     ) -> dict[str, Any]:
         lgtm = "### Adversarial Review — Round {k} (`{sha}`) — LGTM\n\nVerified."
         extra: dict[str, Any] = {}
@@ -1217,7 +1247,7 @@ class RecordEscapeTests(unittest.TestCase):
             },
             "reviews": {"nodes": reviews},
             "reviewThreads": {"nodes": threads},
-            "files": {"nodes": [{"path": "src/app.py"}]},
+            "files": {"nodes": [{"path": p} for p in (files or ["src/app.py"])]},
         }
 
     def test_an_inline_request_fixed_and_approved_again_is_recorded(self) -> None:
@@ -1306,6 +1336,85 @@ class RecordEscapeTests(unittest.TestCase):
             )
         )
         self.assertTrue(later["recorded"])
+
+    def test_two_area_labels_choose_the_label_matching_most_fix_files(self) -> None:
+        # Both labels on the issue: area:docs matches docs/ and README.md; area:cli sorts
+        # first lexicographically, so only changed-file matching can pick area:docs.
+        res = self.record(
+            self.node(
+                reviews=[],
+                threads=[thread("bob", 20, "The retry loop never backs off, please fix.")],
+                head="bbb2222" + "0" * 33,
+                files=["docs/triage.md", "README.md"],
+            ),
+            issue_labels=["area:cli", "area:docs"],
+        )
+        self.assertEqual(res["escape"]["area"], "area:docs")
+
+        # Folder-segment match: area:billing matches server/billing/refund.py even though
+        # infer_area_slug guesses "server" for .py files.
+        res_folder = self.record(
+            self.node(
+                reviews=[],
+                threads=[thread("bob", 20, "The retry loop never backs off, please fix.")],
+                head="bbb2222" + "0" * 33,
+                files=["server/billing/refund.py"],
+            ),
+            issue_labels=["area:alpha", "area:billing"],
+        )
+        self.assertEqual(res_folder["escape"]["area"], "area:billing")
+
+        # Single-file infer_area_slug match (case-insensitive Area:*): web/src/App.tsx -> frontend.
+        res_infer = self.record(
+            self.node(
+                reviews=[],
+                threads=[thread("bob", 20, "The retry loop never backs off, please fix.")],
+                head="bbb2222" + "0" * 33,
+                files=["components/Button.tsx"],
+            ),
+            issue_labels=["area:alpha", "Area:Frontend"],
+        )
+        self.assertEqual(res_infer["escape"]["area"], "Area:Frontend")
+
+        # Tie (1 match each) and no-match (0 matches each) fall back lexicographically.
+        for files in (["docs/triage.md", "cli/main.py"], ["scripts/check.sh"]):
+            res_tie = self.record(
+                self.node(
+                    reviews=[],
+                    threads=[thread("bob", 20, "The retry loop never backs off, please fix.")],
+                    head="bbb2222" + "0" * 33,
+                    files=files,
+                ),
+                issue_labels=["area:docs", "area:cli"],
+            )
+            self.assertEqual(res_tie["escape"]["area"], "area:cli")
+
+    def test_fix_files_subset_overrides_broader_pr_changed_files_for_area_choice(self) -> None:
+        from _support import commit_file
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = make_repo(Path(tmp.name) / "repo")
+        write_config(repo)
+        adv_oid = commit_file(repo, "docs/guide.md", "# guide\n", "docs before lgtm")
+        head_oid = commit_file(
+            repo, "server/api/refund.py", "def refund():\n    pass\n", "fix server"
+        )
+        # area:docs sorts before area:server lexicographically, and PR changed_files has
+        # two docs files vs one server file. Only fix_files (server/api/refund.py) picks
+        # area:server.
+        node = self.node(
+            reviews=[],
+            threads=[thread("bob", 20, "The retry loop never backs off, please fix.")],
+            head=head_oid,
+            files=["docs/guide.md", "docs/api.md", "server/api/refund.py"],
+        )
+        node["comments"]["nodes"][0]["body"] = (
+            f"### Adversarial Review — Round 1 (`{adv_oid[:7]}`) — LGTM\n\nVerified."
+        )
+        res = self._record_in_repo(repo, node, issue_labels=["area:docs", "area:server"])
+        self.assertEqual(res["escape"]["fix_files"], ["server/api/refund.py"])
+        self.assertEqual(res["escape"]["area"], "area:server")
 
 
 if __name__ == "__main__":

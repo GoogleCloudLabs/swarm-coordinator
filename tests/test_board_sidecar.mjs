@@ -4487,7 +4487,10 @@ test('Every Scorecard item carries its own verdict, reason, and matching action'
   const search = byKey['area:search::SPEC::pr:13'].rec;
   assert.equal(search.verdict, 'analyze');
   assert.equal(search.actionKey, 'analyze_item');
-  assert.match(search.why, /no finding was recorded/);
+  assert.match(search.why, /asked for changes/i);
+  assert.match(search.why, /not written down/i);
+  assert.match(search.why, /review comment/i);
+  assert.doesNotMatch(search.why, /no finding on record/i);
   assert.match(search.why, /PR #13, PR #14/);
   const auth = byKey['area:auth::WEAK_TESTS::pr:15'].rec;
   assert.equal(auth.verdict, 'do');

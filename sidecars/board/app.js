@@ -3527,7 +3527,7 @@ function renderScorecard() {
               .map(
                 (f) =>
                   `${linkifyRepoRefs(`PR #${f.pr}`, webBase)}: ${
-                    f.text ? esc(f.text) : 'no finding on record'
+                    f.text ? esc(f.text) : 'finding not recorded'
                   }`
               )
               .join('<br/>')}</span></div>
@@ -4686,6 +4686,17 @@ function renderScorecard() {
               ? `CI failure on ${item.check_name || `PR #${prNum}`}`
               : `Human review catch on PR #${prNum}`,
           why: item.rec.why,
+          ...(list === 'pitfallCandidates'
+            ? {
+                area: item.area || '',
+                areaSource: item.areaSource || '',
+                otherAreaLabels: Array.isArray(item.otherAreaLabels) ? item.otherAreaLabels : [],
+                areaProvenance: item.areaProvenance || '',
+                findings: Array.isArray(item.prFindings)
+                  ? item.prFindings.map((f) => ({ pr: f.pr, text: f.text || '' }))
+                  : [],
+              }
+            : {}),
           issues: item.issues || (item.issue ? [item.issue] : []),
           prs: item.prs || (prNum ? [prNum] : []),
         },

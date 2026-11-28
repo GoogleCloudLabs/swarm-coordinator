@@ -12081,6 +12081,7 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
             issue_num = sorted(related_issues)[0]
 
     area_label = "unscoped"
+    area_matches: list[str] = []
     if issue_num is not None:
         try:
             iss_resp = gql(
@@ -12106,8 +12107,6 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
                 for lbl in ((iss_node.get("labels") or {}).get("nodes") or [])
             ]
             area_matches = [lbl for lbl in iss_labels if lbl.lower().startswith("area:")]
-            if area_matches:
-                area_label = area_matches[0]
         except (Exception, SystemExit):
             pass
 
@@ -12139,6 +12138,9 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
             diff_files = sorted({ln.strip() for ln in diff_proc.stdout.splitlines() if ln.strip()})
             if diff_files:
                 fix_files = diff_files
+
+    if area_matches:
+        area_label = choose_area_label(area_matches, fix_files or pr_changed_files)
 
     escapes_path = _escapes_file_path(repo_root, args.escapes_file, ensure_dir=True)
     now_iso = _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -14486,6 +14488,54 @@ def infer_area_slug(paths: list[str], title: str = "") -> str:
         if re.search(pattern, title or "", re.IGNORECASE):
             return area
     return ""
+
+
+def file_matches_area_slug(file_path: str, slug: str) -> bool:
+    """Return True when slug is a folder segment of file_path or single-file inference matches."""
+    clean_slug = str(slug or "").strip().lower()
+    norm = str(file_path or "").strip().lower()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or not clean_slug:
+        return False
+    parts = [p for p in norm.split("/") if p]
+    if clean_slug in parts[:-1]:
+        return True
+    return infer_area_slug([norm], "") == clean_slug
+
+
+def choose_area_label(labels: list[str], files: list[str]) -> str:
+    """Pick one area:* label using changed-file matches, breaking ties lexicographically."""
+    seen_lower: set[str] = set()
+    candidates: list[str] = []
+    for raw in labels or []:
+        lbl = str(raw or "").strip()
+        if not lbl.lower().startswith("area:"):
+            continue
+        key = lbl.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            candidates.append(lbl)
+    if not candidates:
+        return ""
+    if len(candidates) == 1:
+        return candidates[0]
+    unique_files: list[str] = []
+    seen_files: set[str] = set()
+    for raw_f in files or []:
+        norm = str(raw_f or "").strip().lower()
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if norm and norm not in seen_files:
+            seen_files.add(norm)
+            unique_files.append(norm)
+
+    def _score(lbl: str) -> tuple[int, str]:
+        slug = lbl[5:].strip().lower()
+        matches = sum(1 for f in unique_files if file_matches_area_slug(f, slug))
+        return (-matches, lbl)
+
+    return min(candidates, key=_score)
 
 
 def audit_pitfalls_markdown(markdown_text: str) -> dict[str, Any]:

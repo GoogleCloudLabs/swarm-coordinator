@@ -1,6 +1,6 @@
 # Code Map
 
-Where things live inside the two largest source files, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
+Where things live inside the main source files and board library modules, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
 
 ## `skills/coordinator/scripts/coord_cli.py`
 
@@ -97,48 +97,54 @@ Reads the plugin version and commit id, builds the subcommand parser, and runs t
 - Starts at: `plugin_version_info`
 - Tests: `tests/python/test_plugin_version.py`, `tests/python/test_code_map.py`
 
-## `sidecars/board/main.mjs`
+## `sidecars/board/lib/runtime.mjs`
 
 ### Plugin Version and Update Check
 
 Reads the plugin version from `plugin.json` and detects when plugin files change on disk.
 
 - Starts at: `readPluginVersion`
-- Tests: `tests/node/plugin_version.test.mjs`
+- Tests: `tests/node/plugin_version.test.mjs`, `tests/node/board_module_split.test.mjs`
 
 ### Runtime Paths, Data Warnings, and Operator State
 
 Finds runtime files, reads JSON lines safely, surfaces file warnings, and loads or saves operator actions.
 
 - Starts at: `findAppDataDirs`
-- Tests: `tests/node/data_notices.test.mjs`, `tests/node/old_state_import.test.mjs`, `tests/node/not_set_up_and_paths.test.mjs`
+- Tests: `tests/node/data_notices.test.mjs`, `tests/node/old_state_import.test.mjs`, `tests/node/not_set_up_and_paths.test.mjs`, `tests/node/board_module_split.test.mjs`
+
+## `sidecars/board/lib/models.mjs`
 
 ### Model Families and Quota Pools
 
 Maps model names to families, groups five-hour and weekly quota windows, and computes cross-family reserve headroom.
 
 - Starts at: `classifyModelFamily`
-- Tests: `tests/node/model_families.test.mjs`
+- Tests: `tests/node/model_families.test.mjs`, `tests/node/board_module_split.test.mjs`
+
+## `sidecars/board/lib/discovery.mjs`
 
 ### Git Repository Discovery and Cached Transcript Readers
 
 Discovers the Git repository and config, parses remote URLs, and summarizes worker transcript steps.
 
 - Starts at: `parseGitRemoteUrl`
-- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`, `tests/node/token_use.test.mjs`
+- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/board_module_split.test.mjs`
 
 ### Swarm Discovery and Active Selection
 
 Lists active and archived swarms, drops shadowed local boards, and selects the swarm for the active project.
 
 - Starts at: `classifySwarmLiveness`
-- Tests: `tests/node/project_isolation.test.mjs`
+- Tests: `tests/node/project_isolation.test.mjs`, `tests/node/board_module_split.test.mjs`
+
+## `sidecars/board/main.mjs`
 
 ### Background Pollers and GitHub REST Cache
 
 Caches GitHub issues and merged pull requests on disk and builds REST requests for background polling.
 
-- Starts at: `isRealTicketTitle`
+- Starts at: `classifyGithubSyncMode`
 - Tests: `tests/node/board.test.mjs`
 
 ### Ticket Gate Inference and Up Next Queue

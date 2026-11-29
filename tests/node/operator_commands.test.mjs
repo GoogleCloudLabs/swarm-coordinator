@@ -66,7 +66,14 @@ test('the command pattern finds real commands and skips prose', () => {
 test('every command named in the board sources is a CLI subcommand', () => {
   const unknown = [];
   let total = 0;
-  for (const file of ['main.mjs', 'app.js', 'demo_fixtures.mjs', 'index.html']) {
+  const libDir = path.join(BOARD_DIR, 'lib');
+  const libFiles = fs
+    .readdirSync(libDir)
+    .filter((name) => name.endsWith('.mjs'))
+    .sort()
+    .map((name) => path.join('lib', name));
+  assert.ok(libFiles.length > 0, 'expected sidecars/board/lib/*.mjs files');
+  for (const file of ['main.mjs', ...libFiles, 'app.js', 'demo_fixtures.mjs', 'index.html']) {
     const text = fs.readFileSync(path.join(BOARD_DIR, file), 'utf-8');
     for (const name of commandsIn(text)) {
       total += 1;

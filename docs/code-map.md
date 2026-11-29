@@ -1,8 +1,8 @@
 # Code Map
 
-Where things live inside the main source files and board library modules, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
+Where things live inside the main source files, coordinator library modules, and board library modules, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
 
-## `skills/coordinator/scripts/coord_cli.py`
+## `skills/coordinator/scripts/coord_lib/config.py`
 
 ### Repository Discovery, Settings, and Project Setup
 
@@ -10,7 +10,9 @@ Finds the Git repository and remote host, reads settings files, and scaffolds `.
 
 - Starts at: `discover_worktree_root`
 - Commands: `init`, `info`
-- Tests: `tests/python/test_repo_location.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_repo_location.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part1.py`
+
+## `skills/coordinator/scripts/coord_lib/backlog.py`
 
 ### Backlog and Ticket Adapters
 
@@ -18,14 +20,16 @@ Reads open tickets from GitHub Issues, local Markdown files, or a custom command
 
 - Starts at: `parse_markdown_ticket_file`
 - Commands: `backlog`, `ticket`
-- Tests: `tests/python/test_ready_labels.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_ready_labels.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part1.py`
 
 ### Plan File Locks and Bundles
 
 Matches ticket edit targets against locked or settled files, groups bundle candidates, and checks main-branch history.
 
 - Starts at: `edit_intent_text`
-- Tests: `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part1.py`
+
+## `skills/coordinator/scripts/coord_cli.py`
 
 ### Pull Request Enrichment and Review Parsing
 

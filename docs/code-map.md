@@ -165,28 +165,59 @@ Builds the Gate 0 Up Next queue, host lane caps, and Gate 5 human review digest.
 - Starts at: `sortHumanReviewQueue`
 - Tests: `tests/node/ready_labels.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
 
-## `sidecars/board/main.mjs`
+## `sidecars/board/lib/scorecard_metrics.mjs`
 
-### Workstreams, Runtime Logs, and Escalation Parsing
+### Runtime Log Parsers, Step Times, Review Facts, and Gate Order
 
-Maps workstream lanes, parses transitions, archives, gate receipts, and gate queues, and extracts operator escalations.
+Parses transition, archive, gate receipt, human escape, and CI failure logs, and computes step times, review facts, token summaries, and gate-order checks.
 
 - Starts at: `isCopyNumberOnlyRow`
-- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`
+- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/gate_order_and_pairing.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
+
+## `sidecars/board/lib/scorecard_insights.mjs`
 
 ### Scorecard Insights and Pitfalls Budget
 
-Classifies script-checkable findings, infers area slugs, and checks `review-pitfalls.md` against its size budget.
+Classifies script-checkable findings, groups repeat-bounce patterns, checks `review-pitfalls.md` against its size budget, and builds the ranked operator brief.
 
 - Starts at: `scriptCheckableKind`
-- Tests: `tests/node/pattern_cards.test.mjs`, `tests/node/board_history.test.mjs`
+- Tests: `tests/node/pattern_cards.test.mjs`, `tests/node/board_history.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
 
-### Step Times, Review Facts, and Scorecard Aggregation
+## `sidecars/board/lib/scorecard.mjs`
 
-Computes stage timings, review pass rates, pitfalls promotion checks, and the full Scorecard summary from recorded history.
+### Scorecard Aggregation
 
-- Starts at: `medianP90`
-- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/gate_order_and_pairing.test.mjs`
+Combines recorded history, reviews, escapes, CI failures, latency bottlenecks, and token usage into the Scorecard summary.
+
+- Starts at: `computeScorecard`
+- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/gate_order_and_pairing.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
+
+## `sidecars/board/lib/project_audit.mjs`
+
+### Project Data Audit and Read Caches
+
+Runs read-only audits of saved ledger rows, dismissed banners, and Scorecard marks using stamp-keyed file caches.
+
+- Starts at: `parseWorkerNameWorkstream`
+- Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
+
+## `sidecars/board/lib/project_audit_remove.mjs`
+
+### Audited Project Data Removal
+
+Checks running board processes and live swarms, creates verified backup copies, and removes audited items while preserving file bytes.
+
+- Starts at: `isProcessAlive`
+- Tests: `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
+
+## `sidecars/board/main.mjs`
+
+### Workstreams, Gate Queues, and Escalation Parsing
+
+Maps workstream lanes, finds worktrees, parses gate queues, and extracts operator escalations.
+
+- Starts at: `workstreamTicketId`
+- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`
 
 ### Board State Assembly and Validation
 

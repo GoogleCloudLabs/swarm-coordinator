@@ -60,11 +60,11 @@ Checks whether a draft pull request meets every Ready rule, promotes it to Ready
 
 ### Local Board and Gate Transitions
 
-Appends validated gate events to `transitions.jsonl` and posts or reads messages on `board.jsonl`.
+Appends validated gate events to `transitions.jsonl` (warning on out-of-order sequences) and posts or reads messages on `board.jsonl`.
 
-- Starts at: `cmd_transition`
+- Starts at: `_read_prior_transitions_for_order_check`
 - Commands: `transition`, `board`
-- Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_gate_order.py`, `tests/python/test_coord_cli.py`
 
 ### Human Escapes and CI Failure Tracking
 
@@ -80,7 +80,7 @@ Tracks operator actions from the Scorecard, proposes area labels, prints the Sco
 
 - Starts at: `cmd_operator_action`
 - Commands: `operator-action`, `label-areas`, `scorecard`, `pitfalls`, `audit-project-data`
-- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`, `tests/python/test_scorecard_token_use.py`
+- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`, `tests/python/test_scorecard_token_use.py`, `tests/python/test_gate_order.py`
 
 ### Model Quota Routing and Reviewer Spawning
 
@@ -160,7 +160,7 @@ Classifies script-checkable findings, infers area slugs, and checks `review-pitf
 Computes stage timings, review pass rates, pitfalls promotion checks, and the full Scorecard summary from recorded history.
 
 - Starts at: `medianP90`
-- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/node/token_use.test.mjs`
+- Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/gate_order_and_pairing.test.mjs`
 
 ### Board State Assembly and Validation
 

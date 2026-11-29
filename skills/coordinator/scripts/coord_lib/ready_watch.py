@@ -564,6 +564,28 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
                     payload["reviewers_requested"] = wanted
                 except RuntimeError as exc:
                     payload["reviewer_request_error"] = str(exc)
+        try:
+            guide_result = cli_attr("publish_reading_guide")(
+                repo_root,
+                cfg,
+                remote,
+                gh_cli,
+                repo_dir,
+                pr_num,
+                post=True,
+                issue_override=issue_num,
+            )
+            payload["reading_guide"] = {
+                "posted": guide_result.get("posted"),
+                "comment_action": guide_result.get("comment_action"),
+                "comment_id": guide_result.get("comment_id"),
+            }
+        except Exception as exc:  # noqa: BLE001 - comment upsert must not block Ready promotion
+            payload["reading_guide_error"] = str(exc)
+            print(
+                f"warning: reading-guide comment upsert failed for PR #{pr_num}: {exc}",
+                file=sys.stderr,
+            )
 
     if args.json:
         print(json.dumps(payload, indent=2))

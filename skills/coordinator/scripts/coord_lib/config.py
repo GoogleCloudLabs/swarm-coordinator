@@ -100,6 +100,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "**/*.test.*",
         "**/*.spec.*",
     ],
+    "sensitive_paths": None,
+    "generated_file_globs": None,
     "fast_track_globs": [
         "**/*.md",
         "docs/**",

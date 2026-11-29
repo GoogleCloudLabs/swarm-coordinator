@@ -1,0 +1,1022 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for Issue #1: reviewer reading guide command, formatting, and promote-ready integration."""
+
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from _support import (
+    REPO_ROOT,
+    commit_file,
+    git,
+    load_cli,
+    make_repo,
+    pr_node,
+    record_gate_pass,
+    review_comment,
+    run_cli,
+    set_origin_main,
+    write_config,
+)
+
+MARKER = "<!-- swarm-coordinator:reading-guide -->"
+LGTM_TMPL = "### Adversarial Review — Round {k} (`{sha}`) — LGTM\n\nVerified all checks."
+CHANGES_TMPL = (
+    "### Adversarial Review — Round {k} (`{sha}`) — Changes Needed\n"
+    "ORIGIN: {origin}\n\n**Blocking Issues**\n{issues}\n"
+)
+
+
+def _page_number(endpoint: str) -> int:
+    match = re.search(r"[?&]page=(\d+)", endpoint)
+    return int(match.group(1)) if match else 1
+
+
+def _parse_gh_api_write(gh_args: list[str]) -> tuple[str, str, str]:
+    """Extract (HTTP_METHOD, endpoint, body_text) from a mocked `gh` CLI invocation."""
+    method = "POST"
+    for flag in ("-X", "--method"):
+        if flag in gh_args:
+            idx = gh_args.index(flag)
+            if idx + 1 < len(gh_args):
+                method = gh_args[idx + 1].upper()
+        for arg in gh_args:
+            if arg.startswith(f"{flag}="):
+                method = arg.split("=", 1)[1].upper()
+    endpoint = next((a for a in gh_args if a.startswith("repos/")), "")
+    body_val = ""
+    i = 0
+    while i < len(gh_args):
+        arg = gh_args[i]
+        if arg in {"-f", "-F", "--field", "--raw-field"} and i + 1 < len(gh_args):
+            kv = gh_args[i + 1]
+            i += 2
+            if kv.startswith("body="):
+                raw_v = kv[len("body=") :]
+                body_val = (
+                    Path(raw_v[1:]).read_text(encoding="utf-8") if raw_v.startswith("@") else raw_v
+                )
+            continue
+        if arg in {"--input", "--body-file"} and i + 1 < len(gh_args):
+            raw_path = gh_args[i + 1]
+            i += 2
+            content = Path(raw_path).read_text(encoding="utf-8")
+            if arg == "--input":
+                try:
+                    parsed = json.loads(content)
+                    body_val = str(parsed.get("body") or "")
+                except json.JSONDecodeError:
+                    body_val = content
+            else:
+                body_val = content
+            continue
+        i += 1
+    return method, endpoint, body_val
+
+
+class ReadingGuideBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = make_repo(Path(tmp.name) / "repo")
+        write_config(self.repo, settle_seconds=0, default_reviewers=[])
+        git(self.repo, "checkout", "-q", "-b", "feat/1-change")
+
+    def _pr_files_from_git(self, base_ref: str = "origin/main") -> list[dict[str, Any]]:
+        raw = git(self.repo, "diff", "--numstat", f"{base_ref}..HEAD")
+        files: list[dict[str, Any]] = []
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            adds_s, dels_s, path = line.split("\t", 2)
+            adds = int(adds_s) if adds_s.isdigit() else 0
+            dels = int(dels_s) if dels_s.isdigit() else 0
+            files.append(
+                {
+                    "filename": path,
+                    "additions": adds,
+                    "deletions": dels,
+                    "changes": adds + dels,
+                    "status": "modified",
+                }
+            )
+        return files
+
+    def _run_reading_guide(
+        self,
+        *,
+        pr_num: int = 10,
+        pr_title: str = "feat: add reading guide (#1)",
+        pr_body: str = "Closes #1",
+        head_oid: str | None = None,
+        pr_files: list[dict[str, Any]] | None = None,
+        issue_comments: list[dict[str, Any]] | None = None,
+        ticket_issue: dict[str, Any] | None = None,
+        extra_args: list[str] | None = None,
+    ) -> tuple[int, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+        sha = head_oid or git(self.repo, "rev-parse", "HEAD")
+        files_payload = pr_files if pr_files is not None else self._pr_files_from_git()
+        comments_store = list(issue_comments or [])
+        api_writes: list[dict[str, Any]] = []
+
+        def fake_rest(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+            if endpoint.endswith(f"/pulls/{pr_num}"):
+                return {
+                    "number": pr_num,
+                    "title": pr_title,
+                    "body": pr_body,
+                    "draft": False,
+                    "state": "open",
+                    "head": {"sha": sha, "ref": "feat/1-change"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "leaddev"},
+                }
+            if f"/pulls/{pr_num}/files" in endpoint:
+                return files_payload if _page_number(endpoint) == 1 else []
+            if f"/issues/{pr_num}/comments" in endpoint:
+                return comments_store if _page_number(endpoint) == 1 else []
+            iss_match = re.search(r"/issues/(\d+)$", endpoint)
+            if iss_match:
+                num = int(iss_match.group(1))
+                if ticket_issue and int(ticket_issue["number"]) == num:
+                    return ticket_issue
+                return {
+                    "number": num,
+                    "title": f"Issue #{num}",
+                    "body": "## Acceptance checks\n1. Default acceptance check.\n",
+                }
+            raise RuntimeError(f"Unexpected GET endpoint: {endpoint}")
+
+        def fake_gh(_gh_cli: str, gh_args: list[str], **_kw: Any) -> str:
+            method, endpoint, body_val = _parse_gh_api_write(gh_args)
+            if "/issues/comments/" in endpoint and method == "PATCH":
+                cid = int(endpoint.rsplit("/", 1)[-1])
+                api_writes.append({"method": "PATCH", "endpoint": endpoint, "body": body_val})
+                for cm in comments_store:
+                    if cm.get("id") == cid:
+                        cm["body"] = body_val
+                        return json.dumps(cm)
+                return json.dumps({"id": cid, "body": body_val})
+            if endpoint.endswith(f"/issues/{pr_num}/comments") and method == "POST":
+                new_id = max([int(c.get("id") or 0) for c in comments_store] + [500]) + 1
+                new_cm = {"id": new_id, "body": body_val, "user": {"login": "leaddev"}}
+                comments_store.append(new_cm)
+                api_writes.append({"method": "POST", "endpoint": endpoint, "body": body_val})
+                return json.dumps(new_cm)
+            api_writes.append({"method": method, "endpoint": endpoint, "body": body_val})
+            return json.dumps({"ok": True})
+
+        argv = [
+            "--repo-dir",
+            str(self.repo),
+            "reading-guide",
+            "--pr",
+            str(pr_num),
+            "--json",
+            *(extra_args or []),
+        ]
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code, out, err = run_cli(self.cli, argv)
+        self.assertEqual(code, 0, err or out)
+        if "--post" not in (extra_args or []):
+            self.assertEqual(api_writes, [])
+        return code, json.loads(out), api_writes, comments_store
+
+
+class AcceptanceCheckTests(ReadingGuideBase):
+    def test_ac1_promote_ready_posts_once_skips_dry_run_and_updates_in_place(self) -> None:
+        head1 = commit_file(self.repo, "src/app.py", "def run():\n    return 1\n", "feat: app")
+        record_gate_pass(self.repo, head1, issue=1)
+        node1 = pr_node(
+            10,
+            head1,
+            is_draft=True,
+            files=["src/app.py"],
+            comments=[
+                review_comment(LGTM_TMPL.format(k=1, sha=head1[:7]), at="2026-11-07T12:00:00Z")
+            ],
+        )
+        comments_store: list[dict[str, Any]] = [
+            {
+                "id": 100,
+                "user": {"login": "leaddev"},
+                "created_at": "2026-11-07T12:00:00Z",
+                "body": LGTM_TMPL.format(k=1, sha=head1[:7]),
+            }
+        ]
+        gh_calls: list[list[str]] = []
+        api_writes: list[dict[str, Any]] = []
+
+        def fake_rest(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+            if endpoint.endswith("/pulls/10"):
+                return {
+                    "number": 10,
+                    "title": "feat: change (#1)",
+                    "body": "Closes #1",
+                    "draft": False,
+                    "head": {"sha": git(self.repo, "rev-parse", "HEAD"), "ref": "feat/1-change"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "leaddev"},
+                }
+            if "/pulls/10/files" in endpoint:
+                return self._pr_files_from_git() if _page_number(endpoint) == 1 else []
+            if "/issues/10/comments" in endpoint:
+                return comments_store if _page_number(endpoint) == 1 else []
+            if endpoint.endswith("/issues/1"):
+                return {"number": 1, "title": "App", "body": "1. Run works.\n"}
+            return {}
+
+        def fake_gh(_gh_cli: str, gh_args: list[str], **_kw: Any) -> str:
+            gh_calls.append(list(gh_args))
+            if gh_args[:2] == ["pr", "ready"]:
+                return ""
+            method, endpoint, body_val = _parse_gh_api_write(gh_args)
+            if "/issues/comments/" in endpoint and method == "PATCH":
+                cid = int(endpoint.rsplit("/", 1)[-1])
+                api_writes.append({"method": "PATCH", "endpoint": endpoint, "body": body_val})
+                for cm in comments_store:
+                    if cm["id"] == cid:
+                        cm["body"] = body_val
+                return json.dumps({"id": cid, "body": body_val})
+            if endpoint.endswith("/issues/10/comments") and method == "POST":
+                api_writes.append({"method": "POST", "endpoint": endpoint, "body": body_val})
+                new_cm = {"id": 901, "body": body_val, "user": {"login": "leaddev"}}
+                comments_store.append(new_cm)
+                return json.dumps(new_cm)
+            return ""
+
+        # dry_run skips all GitHub writes (including reading-guide comment).
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], dry_run=True)
+        with (
+            mock.patch.object(
+                self.cli, "_fetch_open_prs_with_fallback", return_value=([node1], None)
+            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code_dry, _, err_dry = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "promote-ready",
+                    "--pr",
+                    "10",
+                    "--issue",
+                    "1",
+                    "--no-fetch",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code_dry, 0, err_dry)
+        self.assertEqual(gh_calls, [])
+        self.assertEqual(api_writes, [])
+        self.assertEqual(len([c for c in comments_store if MARKER in c["body"]]), 0)
+
+        # Non-dry-run promote-ready posts exactly 1 reading-guide comment via POST.
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], dry_run=False)
+        with (
+            mock.patch.object(
+                self.cli, "_fetch_open_prs_with_fallback", return_value=([node1], None)
+            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code_real, out_real, err_real = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "promote-ready",
+                    "--pr",
+                    "10",
+                    "--issue",
+                    "1",
+                    "--no-fetch",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code_real, 0, err_real)
+        self.assertTrue(json.loads(out_real)["promoted"])
+        self.assertEqual(len(api_writes), 1)
+        self.assertEqual(api_writes[0]["method"], "POST")
+        self.assertEqual(api_writes[0]["endpoint"], "repos/acme-org/widget-api/issues/10/comments")
+        guide_comments = [c for c in comments_store if MARKER in c["body"]]
+        self.assertEqual(len(guide_comments), 1)
+        first_comment_id = guide_comments[0]["id"]
+
+        # New head commit + reading-guide --post updates the SAME comment via PATCH.
+        head2 = commit_file(
+            self.repo,
+            "src/app.py",
+            "def run():\n    return 2\n\ndef extra():\n    return 3\n",
+            "feat: update",
+        )
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code_upd, out_upd, err_upd = run_cli(
+                self.cli,
+                ["--repo-dir", str(self.repo), "reading-guide", "--pr", "10", "--post", "--json"],
+            )
+        self.assertEqual(code_upd, 0, err_upd)
+        payload_upd = json.loads(out_upd)
+        self.assertEqual(payload_upd["comment_action"], "updated")
+        self.assertEqual(payload_upd["comment_id"], first_comment_id)
+        self.assertEqual(payload_upd["head_oid"], head2)
+        self.assertEqual(len(api_writes), 2)
+        self.assertEqual(api_writes[1]["method"], "PATCH")
+        self.assertEqual(
+            api_writes[1]["endpoint"],
+            f"repos/acme-org/widget-api/issues/comments/{first_comment_id}",
+        )
+        guide_comments_after = [c for c in comments_store if MARKER in c["body"]]
+        self.assertEqual(len(guide_comments_after), 1)
+        self.assertEqual(guide_comments_after[0]["id"], first_comment_id)
+
+    def test_ac1_direct_post_leaves_existing_comments_and_promote_survives_api_error(self) -> None:
+        head1 = commit_file(self.repo, "src/app.py", "x = 1\n", "app")
+        record_gate_pass(self.repo, head1, issue=1)
+        existing_comments = [
+            {"id": 50, "user": {"login": "alice"}, "body": "Looks promising!"},
+        ]
+        _, posted, writes, store = self._run_reading_guide(
+            issue_comments=existing_comments,
+            extra_args=["--post"],
+        )
+        self.assertTrue(posted["posted"])
+        self.assertEqual(posted["comment_action"], "created")
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["method"], "POST")
+        self.assertEqual(writes[0]["endpoint"], "repos/acme-org/widget-api/issues/10/comments")
+        self.assertEqual(len(store), 2)
+        self.assertEqual(store[0]["body"], "Looks promising!")
+
+        # promote-ready remains non-blocking if comment API fails: records reading_guide_error.
+        node1 = pr_node(
+            10,
+            head1,
+            is_draft=True,
+            files=["src/app.py"],
+            comments=[
+                review_comment(LGTM_TMPL.format(k=1, sha=head1[:7]), at="2026-11-07T12:00:00Z")
+            ],
+        )
+
+        def fail_comment_gh(_gh_cli: str, gh_args: list[str], **_kw: Any) -> str:
+            if gh_args[:2] == ["pr", "ready"]:
+                return ""
+            raise RuntimeError("502 Bad Gateway")
+
+        def ok_rest(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+            if endpoint.endswith("/pulls/10"):
+                return {
+                    "number": 10,
+                    "title": "feat: change (#1)",
+                    "body": "Closes #1",
+                    "draft": False,
+                    "head": {"sha": head1, "ref": "feat/1-change"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "leaddev"},
+                }
+            if "/pulls/10/files" in endpoint:
+                return self._pr_files_from_git() if _page_number(endpoint) == 1 else []
+            if "/issues/10/comments" in endpoint:
+                return []
+            return {}
+
+        with (
+            mock.patch.object(
+                self.cli, "_fetch_open_prs_with_fallback", return_value=([node1], None)
+            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=ok_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fail_comment_gh),
+        ):
+            code, out, err = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "promote-ready",
+                    "--pr",
+                    "10",
+                    "--issue",
+                    "1",
+                    "--no-fetch",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertTrue(payload["promoted"])
+        self.assertIn("reading_guide_error", payload)
+        self.assertIn("502 Bad Gateway", payload["reading_guide_error"])
+
+    def test_ac2_size_breakdown_separates_four_buckets(self) -> None:
+        # Commit initial file on main so branch edit includes both additions and deletions.
+        git(self.repo, "checkout", "-q", "main")
+        base_sha = commit_file(self.repo, "src/engine.py", "a = 1\nb = 2\n", "base engine")
+        set_origin_main(self.repo, base_sha)
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        commit_file(self.repo, "src/engine.py", "a = 10\nb = 2\nc = 3\nd = 4\n", "src +3/-1")
+        commit_file(self.repo, "tests/test_engine.py", "t1 = 1\nt2 = 2\nt3 = 3\nt4 = 4\n", "test")
+        commit_file(self.repo, "uv.lock", "pkg1\npkg2\npkg3\npkg4\npkg5\n", "lock")
+        commit_file(self.repo, "web/app.min.js", "min1\nmin2\n", "gen")
+
+        _, data, _, _ = self._run_reading_guide()
+        sb = data["size_breakdown"]
+        # src/engine.py: a=10 replaces a=1 (+1/-1), plus c=3, d=4 (+2/-0) => +3/-1 => 4 lines.
+        self.assertEqual(sb["source"], {"lines": 4, "files": 1})
+        self.assertEqual(sb["tests"], {"lines": 4, "files": 1})
+        self.assertEqual(sb["lockfiles"], {"lines": 5, "files": 1})
+        self.assertEqual(sb["generated"], {"lines": 2, "files": 1})
+        self.assertEqual(sb["total_lines"], 15)
+        self.assertEqual(sb["total_files"], 4)
+        md = data["markdown"]
+        self.assertIn("15 lines", md)
+        self.assertIn("4 source in 1 file", md)
+        self.assertIn("4 tests in 1 file", md)
+        self.assertIn("5 lockfile in 1 file", md)
+        self.assertIn("2 generated in 1 file", md)
+
+    def test_ac3_deterministic_reading_order_largest_first_and_safe_to_skip(self) -> None:
+        commit_file(self.repo, "src/zeta.py", "x = 1\ny = 2\n", "tie z")
+        commit_file(self.repo, "src/aardvark.py", "x = 1\ny = 2\n", "tie a")
+        commit_file(
+            self.repo, "src/big.py", "\n".join(f"x{i} = {i}" for i in range(10)) + "\n", "big src"
+        )
+        commit_file(self.repo, "src/auth/login.py", "u = 1\np = 2\n", "auth sensitive")
+        commit_file(
+            self.repo,
+            "src/rbac/policy.py",
+            "\n".join(f"r{i} = {i}" for i in range(6)) + "\n",
+            "rbac sensitive",
+        )
+        commit_file(self.repo, "tests/test_small.py", "a = 1\n", "small test")
+        commit_file(
+            self.repo,
+            "tests/test_big.py",
+            "\n".join(f"t{i} = {i}" for i in range(8)) + "\n",
+            "big test",
+        )
+        commit_file(self.repo, "uv.lock", "\n".join(f"l{i}" for i in range(30)) + "\n", "lockfile")
+        commit_file(
+            self.repo,
+            "proto/msg_pb2.py",
+            "\n".join(f"g{i} = {i}" for i in range(12)) + "\n",
+            "generated",
+        )
+
+        _, data, _, _ = self._run_reading_guide()
+        expected_order = [
+            "src/rbac/policy.py",
+            "src/auth/login.py",
+            "src/big.py",
+            "src/aardvark.py",
+            "src/zeta.py",
+            "tests/test_big.py",
+            "tests/test_small.py",
+            "uv.lock",
+            "proto/msg_pb2.py",
+        ]
+        self.assertEqual([item["path"] for item in data["reading_order"]], expected_order)
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["src/rbac/policy.py"], "sensitive")
+        self.assertEqual(groups["src/big.py"], "source")
+        self.assertEqual(groups["tests/test_big.py"], "tests")
+        self.assertEqual(groups["uv.lock"], "safe_to_skip")
+        self.assertEqual(groups["proto/msg_pb2.py"], "safe_to_skip")
+        # Default uv.lock is STILL in sensitive_paths_matched for Issue #2 reuse.
+        self.assertIn("uv.lock", data["sensitive_paths_matched"])
+
+        md = data["markdown"]
+        self.assertIn("safe to skip", md.lower())
+        order_section = md[md.index("### Reading order") :]
+        positions = [order_section.index(path) for path in expected_order]
+        self.assertEqual(positions, sorted(positions))
+
+        # Custom sensitive_paths override promotes matched files (even lockfiles) into Group 1.
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], sensitive_paths=["uv.lock"])
+        _, custom_data, _, _ = self._run_reading_guide()
+        self.assertEqual(custom_data["reading_order"][0]["path"], "uv.lock")
+        self.assertEqual(custom_data["reading_order"][0]["group"], "sensitive")
+
+    def test_ac4_changes_after_last_adversarial_approval_all_states(self) -> None:
+        sha1 = commit_file(self.repo, "src/core.py", "v = 1\n", "initial feat")
+
+        # State 1: No adversarial approval on record -> all changed files unreviewed.
+        _, d_none, _, _ = self._run_reading_guide(issue_comments=[])
+        self.assertEqual(d_none["changes_after_approval"]["status"], "no_approval")
+        self.assertIn("unreviewed by an agent", d_none["markdown"].lower())
+
+        # State 2: head_oid matches latest adversarial approval -> nothing changed after approval.
+        lgtm1 = {
+            "id": 1,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": LGTM_TMPL.format(k=1, sha=sha1[:7]),
+        }
+        _, d_clean, _, _ = self._run_reading_guide(issue_comments=[lgtm1])
+        self.assertEqual(d_clean["changes_after_approval"]["status"], "unchanged")
+        self.assertIn("nothing changed after", d_clean["markdown"].lower())
+
+        # State 3: Pure main merge after approval -> noted as pure main merge, files == [].
+        git(self.repo, "checkout", "-q", "main")
+        main_sha = commit_file(self.repo, "docs/changelog.md", "entry\n", "main update")
+        set_origin_main(self.repo, main_sha)
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "merge", "-q", "--no-ff", "origin/main", "-m", "Merge origin/main")
+        _, d_merge, _, _ = self._run_reading_guide(issue_comments=[lgtm1])
+        self.assertEqual(d_merge["changes_after_approval"]["status"], "pure_main_merge")
+        self.assertEqual(d_merge["changes_after_approval"]["files"], [])
+        self.assertIn("pure main", d_merge["markdown"].lower())
+        self.assertNotIn("docs/changelog.md", d_merge["markdown"])
+
+        # State 4: Non-merge commits landed after approval -> exact file set + line counts.
+        sha2 = commit_file(self.repo, "src/core.py", "v = 1\nw = 2\nz = 3\n", "post-lgtm edit")
+        commit_file(self.repo, "src/helper.py", "h = 1\n", "post-lgtm add")
+        _, d_edit, _, _ = self._run_reading_guide(issue_comments=[lgtm1])
+        caa = d_edit["changes_after_approval"]
+        self.assertEqual(caa["status"], "changed")
+        by_path = {f["path"]: f for f in caa["files"]}
+        self.assertEqual(set(by_path), {"src/core.py", "src/helper.py"})
+        self.assertEqual(by_path["src/core.py"]["additions"], 2)
+        self.assertEqual(by_path["src/helper.py"]["additions"], 1)
+        self.assertIn("+2/-0", d_edit["markdown"])
+        self.assertIn("+1/-0", d_edit["markdown"])
+
+        # Two LGTM comments on different SHAs -> latest one (sha2) is chosen.
+        lgtm2 = {
+            "id": 2,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T13:00:00Z",
+            "body": LGTM_TMPL.format(k=2, sha=sha2[:7]),
+        }
+        _, d_two, _, _ = self._run_reading_guide(issue_comments=[lgtm1, lgtm2])
+        self.assertEqual(d_two["changes_after_approval"]["approved_oid"], sha2[:7])
+        self.assertEqual(
+            {f["path"] for f in d_two["changes_after_approval"]["files"]}, {"src/helper.py"}
+        )
+
+        # Approval recorded only in transitions.jsonl (ADV_REVIEW_CLEAN) -> honored.
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        (rt / "transitions.jsonl").write_text(
+            json.dumps(
+                {
+                    "seq": 1,
+                    "ts": "2026-11-07T13:30:00Z",
+                    "issue": 1,
+                    "pr": 10,
+                    "event": "ADV_REVIEW_CLEAN",
+                    "head_oid": sha2,
+                    "agent": "adv-rev-1",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        _, d_tx, _, _ = self._run_reading_guide(issue_comments=[])
+        self.assertEqual(d_tx["changes_after_approval"]["status"], "changed")
+        self.assertEqual(d_tx["changes_after_approval"]["approved_oid"], sha2[:7])
+        self.assertEqual(
+            {f["path"] for f in d_tx["changes_after_approval"]["files"]}, {"src/helper.py"}
+        )
+
+    def test_ac5_unmatched_source_filename_hint_and_zero_tests_case(self) -> None:
+        commit_file(self.repo, "src/alpha.py", "a = 1\n", "alpha")
+        commit_file(self.repo, "src/beta.py", "b = 1\n", "beta")
+        commit_file(self.repo, "src/gamma.mjs", "export const g = 1;\n", "gamma")
+        commit_file(self.repo, "src/delta.py", "d = 1\n", "delta")
+
+        # Zero test files changed -> all changed source files listed with filename-hint label.
+        _, d_zero, _, _ = self._run_reading_guide()
+        self.assertTrue(d_zero["unmatched_source_files"]["zero_test_files_changed"])
+        self.assertEqual(
+            sorted(d_zero["unmatched_source_files"]["files"]),
+            ["src/alpha.py", "src/beta.py", "src/delta.py", "src/gamma.mjs"],
+        )
+        self.assertIn("filename", d_zero["markdown"].lower())
+
+        # Near-miss test_alphabet.py must NOT match src/alpha.py.
+        commit_file(self.repo, "tests/test_alphabet.py", "assert True\n", "near miss")
+        commit_file(self.repo, "tests/beta_test.py", "assert True\n", "t beta")
+        commit_file(self.repo, "tests/gamma.test.mjs", "test('g', () => {});\n", "t gamma")
+        _, d_partial, _, _ = self._run_reading_guide()
+        self.assertFalse(d_partial["unmatched_source_files"]["zero_test_files_changed"])
+        self.assertEqual(
+            sorted(d_partial["unmatched_source_files"]["files"]),
+            ["src/alpha.py", "src/delta.py"],
+        )
+        self.assertIn("src/alpha.py", d_partial["markdown"])
+        self.assertIn("src/delta.py", d_partial["markdown"])
+        self.assertIn("filename", d_partial["markdown"].lower())
+
+    def test_ac6_acceptance_check_mapping_fallback_and_prior_blocking_issues(self) -> None:
+        sha1 = commit_file(self.repo, "src/billing.py", "price = 10\n", "billing")
+        commit_file(self.repo, "tests/test_billing.py", "assert True\n", "billing test")
+        prior_reject = {
+            "id": 11,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T11:30:00Z",
+            "body": CHANGES_TMPL.format(
+                k=1,
+                sha=sha1[:7],
+                origin="CODE_BUG",
+                issues="- **B1 (`src/billing.py`):** rounding drops cents on negative totals.",
+            ),
+        }
+        lgtm = {
+            "id": 12,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": LGTM_TMPL.format(k=2, sha=sha1[:7]),
+        }
+
+        # Case A1: Explicit ### Acceptance checks multi-check mapping.
+        pr_body_mapped = (
+            "Closes #1\n\n"
+            "### Acceptance checks\n"
+            "- Check 1: src/billing.py, tests/test_billing.py\n"
+            "- Check 2: tests/test_billing.py\n"
+        )
+        _, d_mapped, _, _ = self._run_reading_guide(
+            pr_body=pr_body_mapped, issue_comments=[prior_reject, lgtm]
+        )
+        self.assertEqual(d_mapped["acceptance_checks"]["source"], "pr_mapping")
+        self.assertEqual(len(d_mapped["acceptance_checks"]["items"]), 2)
+        self.assertEqual(
+            d_mapped["acceptance_checks"]["items"][0]["files"],
+            ["src/billing.py", "tests/test_billing.py"],
+        )
+        self.assertEqual(
+            d_mapped["acceptance_checks"]["items"][1]["files"],
+            ["tests/test_billing.py"],
+        )
+        self.assertEqual(len(d_mapped["prior_blocking_issues"]), 1)
+        self.assertIn("src/billing.py", d_mapped["prior_blocking_issues"][0]["files"])
+        self.assertIn("rounding drops cents", d_mapped["prior_blocking_issues"][0]["summary"])
+        self.assertIn("rounding drops cents", d_mapped["markdown"])
+
+        # Case A2: ## Acceptance checks heading variant.
+        _, d_h2, _, _ = self._run_reading_guide(
+            pr_body="Closes #1\n\n## Acceptance checks\n- Check 1: src/billing.py\n",
+            issue_comments=[lgtm],
+        )
+        self.assertEqual(d_h2["acceptance_checks"]["source"], "pr_mapping")
+        self.assertEqual(d_h2["acceptance_checks"]["items"][0]["files"], ["src/billing.py"])
+
+        # Case B: Absent mapping -> falls back to ticket checks + changed test files.
+        ticket = {
+            "number": 1,
+            "title": "Billing fix",
+            "body": (
+                "## Acceptance checks\n"
+                "1. Compute totals without rounding loss.\n"
+                "2. Reject negative quantity.\n"
+            ),
+        }
+        _, d_fallback, _, _ = self._run_reading_guide(
+            pr_body="Closes #1\n\nSummary only.",
+            issue_comments=[prior_reject, lgtm],
+            ticket_issue=ticket,
+        )
+        self.assertEqual(d_fallback["acceptance_checks"]["source"], "ticket_fallback")
+        self.assertEqual(len(d_fallback["acceptance_checks"]["items"]), 2)
+        self.assertEqual(
+            d_fallback["acceptance_checks"]["changed_test_files"],
+            ["tests/test_billing.py"],
+        )
+        self.assertIn("Compute totals without rounding loss", d_fallback["markdown"])
+        self.assertIn("tests/test_billing.py", d_fallback["markdown"])
+
+    def test_ac7_past_escapes_intersect_cap_at_five_and_warn_on_malformed(self) -> None:
+        commit_file(self.repo, "src/router.py", "route = '/v1'\n", "router")
+
+        # Clean run with no human_escapes.jsonl produces zero warnings.
+        _, d_clean, _, _ = self._run_reading_guide()
+        self.assertEqual(d_clean["warnings"], [])
+        self.assertEqual(d_clean["past_escapes"]["total_matches"], 0)
+
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        escapes_path = rt / "human_escapes.jsonl"
+        # Decouple timestamp order from PR number order: PR 90 has newest ts, PR 107 oldest.
+        records: list[dict[str, Any]] = [
+            {
+                "ts": "2026-11-09T10:00:00Z",
+                "repo_slug": "acme-org/widget-api",
+                "pr": 90,
+                "cause": "code",
+                "classification": "escape",
+                "classifier": 3,
+                "rule": "changes_requested",
+                "fix_files": ["src/router.py"],
+                "reviewer_comments": [
+                    {
+                        "author": "alice",
+                        "path": "src/router.py",
+                        "line": 1,
+                        "body": "Missing trailing slash normalization",
+                    }
+                ],
+            },
+            *[
+                {
+                    "ts": f"2026-11-0{i}T00:00:00Z",
+                    "repo_slug": "acme-org/widget-api",
+                    "pr": 110 - i,
+                    "cause": "code" if i % 2 else "process",
+                    "finding": f"Escape finding number {i}",
+                    "fix_files": ["src/router.py"] if i <= 3 else [],
+                    "pr_changed_files": ["src/router.py"] if i > 3 else [],
+                }
+                for i in range(1, 7)
+            ],
+            # Different repo_slug, unrelated file, and not_escape must all be excluded.
+            {
+                "ts": "2026-11-09T11:00:00Z",
+                "repo_slug": "other-org/other-repo",
+                "pr": 199,
+                "cause": "code",
+                "finding": "Other repo finding",
+                "fix_files": ["src/router.py"],
+            },
+            {
+                "ts": "2026-11-09T11:05:00Z",
+                "repo_slug": "acme-org/widget-api",
+                "pr": 200,
+                "cause": "code",
+                "finding": "Unrelated file finding",
+                "fix_files": ["src/other.py"],
+            },
+            {
+                "ts": "2026-11-09T11:10:00Z",
+                "repo_slug": "acme-org/widget-api",
+                "pr": 201,
+                "cause": "code",
+                "classification": "not_escape",
+                "finding": "Approved no escape",
+                "fix_files": ["src/router.py"],
+            },
+        ]
+        lines = [json.dumps(r) for r in records] + ["{malformed-json-line"]
+        escapes_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        _, data, _, _ = self._run_reading_guide()
+        pe = data["past_escapes"]
+        self.assertEqual(pe["total_matches"], 7)
+        self.assertEqual(len(pe["shown"]), 5)
+        self.assertEqual(pe["overflow_count"], 2)
+        # Newest 5 by ts: PR 90 (Nov 9), PR 104 (Nov 6), PR 105 (Nov 5), PR 106 (Nov 4), PR 107.
+        self.assertEqual([e["pr"] for e in pe["shown"]], [90, 104, 105, 106, 107])
+        self.assertIn("Missing trailing slash normalization", data["markdown"])
+        self.assertIn("#90", data["markdown"])
+        self.assertIn("code", data["markdown"])
+        self.assertNotIn("Other repo finding", data["markdown"])
+        self.assertNotIn("Unrelated file finding", data["markdown"])
+        self.assertNotIn("Approved no escape", data["markdown"])
+        self.assertIn("2 more", data["markdown"].lower())
+        self.assertTrue(any("human_escapes.jsonl" in w for w in data["warnings"]))
+
+    def test_ac8_sensitive_paths_and_generated_globs_config_modes(self) -> None:
+        # Exercise all 6 built-in sensitive_paths categories.
+        commit_file(self.repo, "src/auth/jwt.py", "k = 1\n", "auth")
+        commit_file(self.repo, "certs/dev.pem", "pem\n", "secret")
+        commit_file(self.repo, "db/migrations/001.sql", "SELECT 1;\n", "migration")
+        commit_file(self.repo, ".github/workflows/ci.yml", "name: ci\n", "ci")
+        commit_file(self.repo, "uv.lock", "pkg\n", "lockfile")
+        commit_file(self.repo, "Dockerfile", "FROM python:3.12\n", "docker")
+        commit_file(self.repo, "infra/main.tf", "resource {}\n", "terraform")
+        commit_file(self.repo, "src/main.py", "m = 1\nm2 = 2\nm3 = 3\n", "main")
+        commit_file(self.repo, "web/x.min.js", "min\n", "default gen")
+        commit_file(self.repo, "custom/gen.txt", "c1\nc2\nc3\nc4\n", "custom gen")
+
+        all_six = {
+            "src/auth/jwt.py",
+            "certs/dev.pem",
+            "db/migrations/001.sql",
+            ".github/workflows/ci.yml",
+            "uv.lock",
+            "Dockerfile",
+            "infra/main.tf",
+        }
+
+        # 1. Omitted -> all 6 built-in categories match and Sensitive paths heading renders.
+        _, d_omitted, _, _ = self._run_reading_guide()
+        self.assertTrue(d_omitted["sensitive_paths_enabled"])
+        self.assertTrue(all_six <= set(d_omitted["sensitive_paths_matched"]))
+        self.assertIn("sensitive paths", d_omitted["markdown"].lower())
+
+        # 2. Explicit null -> defaults apply identically.
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], sensitive_paths=None)
+        _, d_null, _, _ = self._run_reading_guide()
+        self.assertTrue(d_null["sensitive_paths_enabled"])
+        self.assertTrue(all_six <= set(d_null["sensitive_paths_matched"]))
+
+        # 3. Non-empty list -> full override; generated_file_globs override drops x.min.js.
+        write_config(
+            self.repo,
+            settle_seconds=0,
+            default_reviewers=[],
+            sensitive_paths=["src/main.py"],
+            generated_file_globs=["custom/*.txt"],
+        )
+        _, d_override, _, _ = self._run_reading_guide()
+        self.assertEqual(d_override["sensitive_paths_matched"], ["src/main.py"])
+        self.assertEqual(d_override["size_breakdown"]["generated"], {"lines": 4, "files": 1})
+        by_path_ov = {item["path"]: item for item in d_override["reading_order"]}
+        self.assertEqual(by_path_ov["web/x.min.js"]["bucket"], "source")
+
+        # 4. Empty list [] -> disables sensitive-path section cleanly; auth moves to source.
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], sensitive_paths=[])
+        _, d_empty, _, _ = self._run_reading_guide()
+        self.assertFalse(d_empty["sensitive_paths_enabled"])
+        self.assertEqual(d_empty["sensitive_paths_matched"], [])
+        self.assertNotIn("sensitive paths", d_empty["markdown"].lower())
+        by_path_empty = {item["path"]: item for item in d_empty["reading_order"]}
+        self.assertEqual(by_path_empty["src/auth/jwt.py"]["group"], "source")
+
+    def test_ac9_escapes_untrusted_text_against_markdown_and_html_injection(self) -> None:
+        evil_name = "src/<script>alert(1)</script>[x](https://evil.example).py"
+        sha = commit_file(self.repo, "src/safe.py", "x = 1\n", "safe")
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        (rt / "human_escapes.jsonl").write_text(
+            json.dumps(
+                {
+                    "ts": "2026-11-08T00:00:00Z",
+                    "repo_slug": "acme-org/widget-api",
+                    "pr": 55,
+                    "cause": "code",
+                    "finding": (
+                        "Bad <img src=x onerror=alert(1)> and "
+                        "[click](http://bad.example) <!-- break -->\n# Injected Heading"
+                    ),
+                    "fix_files": [evil_name],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        pr_files = [
+            {
+                "filename": evil_name,
+                "additions": 5,
+                "deletions": 1,
+                "changes": 6,
+                "status": "modified",
+            }
+        ]
+        reject_comment = {
+            "id": 9,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T11:30:00Z",
+            "body": CHANGES_TMPL.format(
+                k=1,
+                sha=sha[:7],
+                origin="CODE_BUG",
+                issues="- **B1:** <script>bad</script> | table | [link](http://evil.example)",
+            ),
+        }
+        ticket = {
+            "number": 1,
+            "title": "T",
+            "body": (
+                "## Acceptance checks\n"
+                "1. Check <svg onload=alert(1)> and [p](https://evil.example)\n"
+            ),
+        }
+        _, data, _, _ = self._run_reading_guide(
+            pr_title="feat: <script>title</script>",
+            pr_files=pr_files,
+            issue_comments=[reject_comment],
+            ticket_issue=ticket,
+        )
+        md = data["markdown"]
+        # Negative checks: no raw HTML tags, links, extra HTML comments, or injected heading lines.
+        self.assertNotIn("<script>", md)
+        self.assertNotIn("<img ", md)
+        self.assertNotIn("<svg ", md)
+        self.assertNotIn("[click](http://bad.example)", md)
+        self.assertNotIn("[link](http://evil.example)", md)
+        self.assertNotIn("[p](https://evil.example)", md)
+        self.assertEqual(md.count("<!--"), 1)
+        self.assertEqual(md.count("-->"), 1)
+        self.assertNotIn("\n# Injected Heading", md)
+
+        # Positive checks: escaped content is STILL rendered in the guide.
+        self.assertIn("&lt;script&gt;", md)
+        self.assertIn("&lt;img ", md)
+        self.assertIn("&lt;svg ", md)
+        self.assertIn("Injected Heading", md)
+        self.assertIn(r"\|", md)
+        self.assertIn("evil.example", md)
+
+    def test_ac10_inline_request_non_binding_and_body_only_reviews_valid(self) -> None:
+        head = commit_file(self.repo, "src/app.py", "x = 1\n", "app")
+        record_gate_pass(self.repo, head, issue=1)
+        _, data, _, _ = self._run_reading_guide()
+        md_lower = data["markdown"].lower()
+        self.assertIn("inline comment", md_lower)
+        self.assertIn("request only", md_lower)
+
+        # Body-only human CHANGES_REQUESTED (zero inline threads) remains valid and blocks Ready.
+        body_only_review = {
+            "databaseId": 77,
+            "state": "CHANGES_REQUESTED",
+            "submittedAt": "2026-11-07T12:20:00Z",
+            "author": {"login": "reviewer1"},
+            "commit": {"oid": head},
+            "body": "Body-only finding: handle empty input in parse().",
+        }
+        node = pr_node(
+            10,
+            head,
+            is_draft=True,
+            threads=[],
+            reviews=[body_only_review],
+            comments=[
+                review_comment(LGTM_TMPL.format(k=1, sha=head[:7]), at="2026-11-07T12:00:00Z")
+            ],
+        )
+        with mock.patch.object(
+            self.cli, "_fetch_open_prs_with_fallback", return_value=([node], None)
+        ):
+            rows = self.cli._compute_pr_rows(
+                self.repo,
+                dict(self.cli.DEFAULT_CONFIG, settle_seconds=0, default_reviewers=[]),
+                self.cli.RemoteRepoInfo(host="github.com", owner="acme-org", name="widget-api"),
+                "gh",
+                self.repo,
+                use_cache=False,
+                auto_record_ci=False,
+            )
+        blockers = [b["code"] for b in self.cli.promote_ready_blockers(rows[0])]
+        self.assertIn("HUMAN_CHANGES_REQUESTED", blockers)
+
+    def test_ac11_json_schema_and_role_docs_updated(self) -> None:
+        commit_file(self.repo, "src/app.py", "x = 1\n", "app")
+        _, data, _, _ = self._run_reading_guide()
+        for key in (
+            "pr",
+            "head_oid",
+            "marker",
+            "size_breakdown",
+            "sensitive_paths_matched",
+            "sensitive_paths_enabled",
+            "reading_order",
+            "changes_after_approval",
+            "unmatched_source_files",
+            "acceptance_checks",
+            "prior_blocking_issues",
+            "past_escapes",
+            "warnings",
+            "markdown",
+        ):
+            self.assertIn(key, data)
+        self.assertEqual(data["marker"], MARKER)
+
+        role_dev = (
+            REPO_ROOT / "skills" / "coordinator" / "references" / "role-developer.md"
+        ).read_text(encoding="utf-8")
+        role_pr_mgr = (
+            REPO_ROOT / "skills" / "coordinator" / "references" / "role-pr-manager.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("Acceptance checks", role_dev)
+        self.assertIn("- Check 1:", role_dev)
+        self.assertIn("reading-guide --post", role_pr_mgr)
+        self.assertIn("head_oid", role_pr_mgr)
+
+
+if __name__ == "__main__":
+    unittest.main()

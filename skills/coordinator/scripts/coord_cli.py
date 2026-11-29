@@ -312,6 +312,21 @@ from coord_lib.ready_watch import (  # noqa: E402
     run_ready_check as run_ready_check,
     takeover_preflight as takeover_preflight,
 )
+from coord_lib.reading_guide import (  # noqa: E402
+    DEFAULT_GENERATED_FILE_GLOBS as DEFAULT_GENERATED_FILE_GLOBS,
+    DEFAULT_LOCKFILE_GLOBS as DEFAULT_LOCKFILE_GLOBS,
+    DEFAULT_SENSITIVE_PATHS as DEFAULT_SENSITIVE_PATHS,
+    MAX_PAST_ESCAPES_SHOWN as MAX_PAST_ESCAPES_SHOWN,
+    READING_GUIDE_MARKER as READING_GUIDE_MARKER,
+    build_reading_guide_data as build_reading_guide_data,
+    cmd_reading_guide as cmd_reading_guide,
+    escape_markdown_text as escape_markdown_text,
+    publish_reading_guide as publish_reading_guide,
+    render_reading_guide_markdown as render_reading_guide_markdown,
+    resolve_generated_file_globs as resolve_generated_file_globs,
+    resolve_sensitive_paths_config as resolve_sensitive_paths_config,
+    upsert_reading_guide_comment as upsert_reading_guide_comment,
+)
 from coord_lib.reviews import (  # noqa: E402
     _LIFECYCLE_SCRIPT_ADDED_RE as _LIFECYCLE_SCRIPT_ADDED_RE,
     _LOCKFILE_NAMES as _LOCKFILE_NAMES,
@@ -1113,6 +1128,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pr.add_argument("--no-fetch", action="store_true", help="Skip git fetch origin")
     sp_pr.add_argument("--json", action="store_true")
     sp_pr.set_defaults(func=cmd_promote_ready)
+
+    sp_rg = sub.add_parser(
+        "reading-guide",
+        help="Build and optionally post/update the deterministic reviewer reading guide comment",
+    )
+    sp_rg.add_argument("--pr", type=int, required=True, help="Pull request number")
+    sp_rg.add_argument("--issue", type=int, default=None, help="Optional ticket issue number")
+    sp_rg.add_argument(
+        "--post",
+        action="store_true",
+        help="Post or update the reading guide comment on the pull request",
+    )
+    sp_rg.add_argument("--repo-dir", dest="sub_repo_dir", default=None)
+    sp_rg.add_argument("--config-file", dest="sub_config_file", default=None)
+    sp_rg.add_argument("--json", action="store_true")
+    sp_rg.set_defaults(func=cmd_reading_guide)
 
     sp_w = sub.add_parser(
         "watch",

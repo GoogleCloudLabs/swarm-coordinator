@@ -104,6 +104,16 @@ Appends validated gate events to `transitions.jsonl` (warning on out-of-order se
 - Commands: `transition`, `board`
 - Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_gate_order.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
 
+## `skills/coordinator/scripts/coord_lib/reading_guide.py`
+
+### Reviewer Reading Guide
+
+Builds structured size breakdowns, ordered reading lists, post-approval diffs, filename test hints, acceptance-check mappings, and past-escape notes, and posts or updates the reading-guide comment.
+
+- Starts at: `resolve_sensitive_paths_config`
+- Commands: `reading-guide`
+- Tests: `tests/python/test_reading_guide.py`
+
 ## `skills/coordinator/scripts/coord_lib/escapes.py`
 
 ### Human Escapes Tracking

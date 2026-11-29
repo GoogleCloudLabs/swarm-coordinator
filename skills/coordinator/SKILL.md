@@ -19,7 +19,7 @@ Long detail is in `<SKILL_DIR>/references/`, one file per topic. Each section be
 1. Run `python3 <SKILL_DIR>/scripts/coord_cli.py info --json`. If `.agents/coordinator/coordinator.json` does not exist yet in the target repository, run `python3 <SKILL_DIR>/scripts/coord_cli.py init` once (`--local-tickets` if using local Markdown tickets).
 2. From the answer take `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` and `host_capacity.recommended_wave_lanes`. Machine-specific overrides belong in gitignored `.agents/coordinator/coordinator.local.json`, so the committed `coordinator.json` stays portable.
 3. Read every ticket through `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json`, whatever the backlog source.
-4. With the native `swarm` runtime, load the host's `swarm` skill, use per-ticket channels (`t-<N>`) or `[#<N>]` prefixes, park with `swarm_wait`, and pass an explicit `model` on every worker spawn. Without it, use the local board (`coord_cli.py board post`, `board read`) and one worktree per developer.
+4. With the native `swarm` runtime, load the host's `swarm` skill, use per-ticket channels (`t-<N>`) or `[#<N>]` prefixes, park with `swarm_wait`, and pass an explicit `model` on every worker spawn. Workers must never call `swarm_wait` while a background shell command is running: wait for the command to finish or end the turn so the completion event wakes the agent. Without it, use the local board (`coord_cli.py board post`, `board read`) and one worktree per developer.
 5. Record every gate handoff as a typed event with `coord_cli.py transition --issue <N> --event <EVENT> --agent <role>`.
 
 Read `<SKILL_DIR>/references/setup-and-backends.md` when you set up a repository for the first time or choose a backend: it lists every `info` field and the full `board` and `transition` commands.
@@ -157,5 +157,7 @@ Coordinator ruling: <why no blocking defect remains>. Deferred to the nit backlo
 The Ready check reads this comment as the approval for that commit. `LOOP_RESOLVED` with no `LGTM` after it approves nothing, so when a real blocker remains do not post it: bounce the ticket or escalate instead.
 
 Shortcuts that are forbidden under pressure: a weak (`flash-lite`) model on a feature or on a review; one more developer on a family below 15% quota; skipping anything but Gate 2 for a docs fix; merging before `ci_settled_5m: true`; a fourth adversarial round for polish.
+
+**Stuck `swarm_wait` recovery.** Run a `monitor` worker or a timer to watch for any worker parked in `swarm_wait` with a finished or idle background command and ping `@<worker>` on the board automatically.
 
 Read `<SKILL_DIR>/references/review-loops-and-red-flags.md` when a worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, or when you are tempted by one of those shortcuts: it gives the mandatory action for each.

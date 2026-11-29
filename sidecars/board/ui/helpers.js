@@ -259,7 +259,10 @@ function renderEpicPill(epic) {
   )}>${esc(epic)}</span>`;
 }
 
-function explainWorkerState(state, quotaError, errorReason = '') {
+function explainWorkerState(state, quotaError, errorReason = '', swarmWaitBgStalled = false) {
+  if (swarmWaitBgStalled) {
+    return 'Parked in swarm_wait after starting a background command without posting on the board. Click Nudge on the card to wake it.';
+  }
   if (state === 'error') {
     return errorReason
       ? `Halted on runtime/API error: ${errorReason}`

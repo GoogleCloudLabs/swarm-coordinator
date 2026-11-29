@@ -605,6 +605,7 @@ function buildFullStateWithoutVersion(
         : tr?.lastActivity || 'Idle',
       retryingError,
       retryAttempt,
+      swarmWaitBgStalled: Boolean(!m?.killed && state === 'waiting' && tr?.swarmWaitBgStalled),
       quotaError: Boolean(!m?.killed && tr?.quotaError),
       errorReason: !m?.killed ? tr?.errorReason || '' : '',
       tail: tr?.tail || [],
@@ -1880,6 +1881,7 @@ function buildFullStateWithoutVersion(
             errorStepIdx: mem.errorStepIdx ?? -1,
             activity: mem.activity,
             retryingError: Boolean(mem.retryingError),
+            swarmWaitBgStalled: Boolean(mem.swarmWaitBgStalled),
             quotaError: Boolean(mem.quotaError),
             errorReason: mem.errorReason || '',
           });

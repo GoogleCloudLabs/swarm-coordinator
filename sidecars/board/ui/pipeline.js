@@ -597,6 +597,8 @@ function renderTicketCard(t) {
       : rl.severity === 'violet'
       ? 'bounced-sky'
       : 'bounced-amber'
+    : t.swarmWaitBgStalled && t.gate < 6
+    ? 'bounced-amber'
     : '';
 
   const lgTipBody = lg
@@ -725,6 +727,11 @@ function renderTicketCard(t) {
                       'Worker Halted on Error',
                       explainWorkerState('error', false, aw.errorReason)
                     )}>⚠ Error</span>`
+                  : aw.swarmWaitBgStalled
+                  ? `<span class="pill pill-amber" ${tipAttr(
+                      'Stuck in swarm_wait',
+                      explainWorkerState(aw.state, false, '', true)
+                    )}>⏳ Stuck in swarm_wait</span>`
                   : ''
               }
             </div>`
@@ -821,6 +828,43 @@ function renderTicketCard(t) {
       }
 
       ${renderReviewLoopBanner(t, true)}
+
+      ${
+        t.gate < 6 && t.swarmWaitBgStalled
+          ? (Array.isArray(t.swarmWaitStalledWorkers) && t.swarmWaitStalledWorkers.length > 0
+              ? t.swarmWaitStalledWorkers
+              : aw?.swarmWaitBgStalled
+              ? [aw]
+              : []
+            )
+              .map(
+                (sw) => `
+        <div class="bounce-box bounce-amber" ${tipAttr(
+          'Stuck in swarm_wait After Background Command',
+          `@${sw.name} started a background command and called swarm_wait without posting on the board, so the command finishing will not wake it.`
+        )}>
+          <div class="bounce-headline">
+            <span>⏳ @${esc(sw.name)} is stuck in swarm_wait after a background command</span>
+            <button
+              type="button"
+              class="btn btn-warn btn-xs"
+              data-nudge-stalled-wait="${t.issue}"
+              data-worker-name="${esc(sw.name)}"
+              data-worker-conv="${esc(sw.conversationId || '')}"
+              data-stop-card="1"
+              ${tipAttr(
+                `Nudge @${sw.name}`,
+                `Post a wake-up message mentioning @${sw.name} on the board so it checks its background command output.`
+              )}
+            >Nudge @${esc(sw.name)}</button>
+          </div>
+          <div class="bounce-detail">This worker started a background command and called swarm_wait without posting on the board, so completion will not wake it.</div>
+        </div>
+      `
+              )
+              .join('')
+          : ''
+      }
 
       ${
         t.gate === 5 && pr
@@ -1161,6 +1205,19 @@ function renderKanban() {
       const issue = Number(btn.getAttribute('data-break-loop'));
       const prNumber = Number(btn.getAttribute('data-pr-num')) || undefined;
       postOperatorAction({ action: 'break_loop', issue, prNumber }, btn);
+    });
+  });
+
+  root.querySelectorAll('[data-nudge-stalled-wait]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const issue = Number(btn.getAttribute('data-nudge-stalled-wait'));
+      const worker = btn.getAttribute('data-worker-name') || '';
+      const workerConvId = btn.getAttribute('data-worker-conv') || '';
+      postOperatorAction(
+        { action: 'nudge_worker', issue, worker, workerConvId, postToBoard: true },
+        btn
+      );
     });
   });
 

@@ -197,7 +197,11 @@ import {
   HUMAN_WAIT_ACTIONS,
   ORIGIN_BUCKETS,
   TAG_ISSUE_RE,
+  chooseAreaFromLabels,
   classifyWorktreeProgress,
+  compareLexicographically,
+  countAreaLabelFileMatches,
+  explicitAreaLabels,
   extractBoardSignalHeadline,
   extractIssuesFromPr,
   extractLeadingBranchIssues,
@@ -206,15 +210,18 @@ import {
   extractMergedPrNumbers,
   extractScopedTicketText,
   extractTicketPrNumber,
+  fileMatchesAreaSlug,
   hasIssueEvidence,
+  inferAreaSlug,
   inferTicketFromSignals,
+  isExplicitAreaLabel,
   isRealTicketTitle,
   matchBoardSignalTokens,
   matchesTicketMergeText,
   parseWorkerNameIssues,
   parseWorkerNameNumbers,
   reconstructTicketSubPhases,
-  registerAreaLabelHelpers,
+  recordAreaLabels,
 } from './lib/gates.mjs';
 import {
   buildUpNextQueue,
@@ -302,6 +309,7 @@ export {
 export {
   BOUNCE_SIGNAL_RE,
   ORIGIN_BUCKETS,
+  chooseAreaFromLabels,
   classifyWorktreeProgress,
   extractBoardSignalHeadline,
   extractIssuesFromPr,
@@ -309,6 +317,8 @@ export {
   extractMergedPrNumbers,
   extractScopedTicketText,
   extractTicketPrNumber,
+  fileMatchesAreaSlug,
+  inferAreaSlug,
   inferTicketFromSignals,
   isRealTicketTitle,
   matchBoardSignalTokens,
@@ -399,7 +409,7 @@ const STALL_MS = 10 * 60 * 1000;
 
 
 // ---------------------------------------------------------------------------
-// Pure Ticket Gate & Bounce Inference + Gate 5 Human Review Queue
+// Workstreams, Runtime Logs, and Escalation Parsing
 // ---------------------------------------------------------------------------
 
 
@@ -2492,169 +2502,6 @@ const BRIEF_TIERS = {
   pitfall_rule: { tier: 3, label: '📌 Keep / Add Compact [area:*] Pitfall or Gate 2 Rule' },
   do_not: { tier: 4, label: '🛑 Do NOT Promote / Do NOT Add to Default verify-gate' },
 };
-
-const AREA_DIR_HINTS = [
-  ['docs', ['docs', 'doc', 'documentation']],
-  ['infra', ['.github', 'infra', 'terraform', 'deploy', 'ops', 'ci', 'k8s', 'helm']],
-  ['mobile', ['ios', 'android', 'mobile']],
-  ['frontend', ['frontend', 'web', 'ui', 'dashboard', 'client', 'components', 'pages', 'styles']],
-  ['server', ['server', 'backend', 'api', 'services', 'worker', 'workers', 'db', 'migrations']],
-  ['tests', ['tests', 'test', 'e2e', '__tests__']],
-];
-const AREA_EXT_HINTS = {
-  md: 'docs',
-  mdx: 'docs',
-  rst: 'docs',
-  tf: 'infra',
-  tsx: 'frontend',
-  jsx: 'frontend',
-  css: 'frontend',
-  scss: 'frontend',
-  html: 'frontend',
-  vue: 'frontend',
-  svelte: 'frontend',
-  swift: 'mobile',
-  kt: 'mobile',
-  py: 'server',
-  go: 'server',
-  rs: 'server',
-  java: 'server',
-  rb: 'server',
-  sql: 'server',
-};
-const AREA_TITLE_HINTS = [
-  ['docs', /\b(?:docs?|documentation|readme|guide|glossary)\b/i],
-  ['infra', /\b(?:ci|deploy(?:ment)?|terraform|pipeline|workflow|docker)\b/i],
-  ['mobile', /\b(?:ios|android|mobile)\b/i],
-  ['frontend', /\b(?:ui|screen|button|page|layout|css|component|dashboard|theme)\b/i],
-  ['server', /\b(?:api|endpoint|server|backend|database|migration|queue|worker)\b/i],
-];
-
-// Guess a subsystem slug (docs, frontend, server, ...) from file paths, then the title.
-// The same rules back `coord_cli.py label-areas`.
-export function inferAreaSlug(paths = [], title = '') {
-  const votes = new Map();
-  for (const raw of Array.isArray(paths) ? paths : []) {
-    const norm = String(raw || '').trim().replace(/^(?:\.\/)+/, '').toLowerCase();
-    if (!norm) continue;
-    const parts = norm.split('/');
-    let slug = '';
-    for (const seg of parts.slice(0, -1)) {
-      const hit = AREA_DIR_HINTS.find(([, names]) => names.includes(seg));
-      if (hit) slug = hit[0];
-      if (slug && slug !== 'tests') break;
-    }
-    if (!slug || slug === 'tests') {
-      const leaf = parts[parts.length - 1];
-      const ext = leaf.includes('.') ? leaf.slice(leaf.lastIndexOf('.') + 1) : '';
-      slug = AREA_EXT_HINTS[ext] || slug;
-    }
-    if (slug) votes.set(slug, (votes.get(slug) || 0) + 1);
-  }
-  if (votes.size > 0) {
-    // Tests ride along with the code they cover, so they only win when alone.
-    const entries = [...votes.entries()];
-    const nonTest = entries.filter(([k]) => k !== 'tests');
-    const pool = nonTest.length ? nonTest : entries;
-    pool.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return pool[0][0];
-  }
-  for (const [area, re] of AREA_TITLE_HINTS) {
-    if (re.test(String(title || ''))) return area;
-  }
-  return '';
-}
-
-function isExplicitAreaLabel(area) {
-  return typeof area === 'string' && area.trim().toLowerCase().startsWith('area:');
-}
-
-function compareLexicographically(a, b) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function explicitAreaLabels(rawLabels) {
-  const list = Array.isArray(rawLabels) ? rawLabels : rawLabels ? [rawLabels] : [];
-  const seenLower = new Set();
-  const out = [];
-  for (const raw of list) {
-    const lbl = typeof raw === 'string' ? raw.trim() : '';
-    if (!lbl.toLowerCase().startsWith('area:')) continue;
-    const key = lbl.toLowerCase();
-    if (seenLower.has(key)) continue;
-    seenLower.add(key);
-    out.push(lbl);
-  }
-  return out;
-}
-
-function recordAreaLabels(record) {
-  if (!record || typeof record !== 'object') return [];
-  const combined = [
-    ...(Array.isArray(record.areas) ? record.areas : []),
-    ...(Array.isArray(record.labels) ? record.labels : []),
-    record.area,
-  ];
-  return explicitAreaLabels(combined);
-}
-
-function normalizeMatchFilePath(filePath) {
-  return String(filePath || '').trim().replace(/^(?:\.\/)+/, '').toLowerCase();
-}
-
-// True when the label's slug (after `area:`) is a folder segment of `filePath` or when
-// single-file `inferAreaSlug` returns that slug.
-export function fileMatchesAreaSlug(filePath, slug) {
-  const cleanSlug = String(slug || '').trim().toLowerCase();
-  const norm = normalizeMatchFilePath(filePath);
-  if (!norm || !cleanSlug) return false;
-  const parts = norm.split('/').filter(Boolean);
-  if (parts.slice(0, -1).includes(cleanSlug)) return true;
-  return inferAreaSlug([norm], '') === cleanSlug;
-}
-
-function countAreaLabelFileMatches(label, files) {
-  const slug = String(label || '').trim().slice(5).trim().toLowerCase();
-  if (!slug) return 0;
-  const uniqueFiles = new Set();
-  for (const raw of Array.isArray(files) ? files : []) {
-    const norm = normalizeMatchFilePath(raw);
-    if (norm) uniqueFiles.add(norm);
-  }
-  let count = 0;
-  for (const f of uniqueFiles) {
-    if (fileMatchesAreaSlug(f, slug)) count += 1;
-  }
-  return count;
-}
-
-// Choose one area:* label from an issue's own area:* labels. One label stays as-is; 2+
-// pick the label matching most changed files (folder segment or single-file inferAreaSlug),
-// breaking ties or zero-match cases lexicographically.
-export function chooseAreaFromLabels(rawLabels, files = []) {
-  const labels = explicitAreaLabels(rawLabels);
-  if (labels.length === 0) {
-    return { area: '', areas: [], areaSource: '', otherAreaLabels: [] };
-  }
-  if (labels.length === 1) {
-    return { area: labels[0], areas: labels, areaSource: 'issue_label', otherAreaLabels: [] };
-  }
-  const scored = labels.map((label) => ({
-    label,
-    matches: countAreaLabelFileMatches(label, files),
-  }));
-  scored.sort((a, b) => b.matches - a.matches || compareLexicographically(a.label, b.label));
-  const winner = scored[0];
-  const tiedAtTop = scored.filter((s) => s.matches === winner.matches);
-  const areaSource =
-    winner.matches > 0 && tiedAtTop.length === 1 ? 'changed_files' : 'tie_lexicographic';
-  const otherAreaLabels = labels
-    .filter((l) => l !== winner.label)
-    .sort(compareLexicographically);
-  return { area: winner.label, areas: labels, areaSource, otherAreaLabels };
-}
-
-registerAreaLabelHelpers({ explicitAreaLabels, recordAreaLabels, chooseAreaFromLabels });
 
 export function describeAreaProvenance({ area = '', areaSource = '', otherAreaLabels = [], areas = [] } = {}) {
   const others = explicitAreaLabels(otherAreaLabels).sort(compareLexicographically);

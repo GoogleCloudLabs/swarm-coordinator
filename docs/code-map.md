@@ -151,10 +151,10 @@ Caches GitHub issues and merged pull requests on disk and builds REST requests f
 
 ### Ticket Gate Inference, Sub-Phases, and Bounce State
 
-Infers each ticket's gate, sub-phases, bounce state, and signal tokens from board posts, transitions, worktrees, and pull requests.
+Infers each ticket's gate, area labels, sub-phases, bounce state, and signal tokens from board posts, transitions, worktrees, and pull requests.
 
 - Starts at: `isRealTicketTitle`
-- Tests: `tests/node/board.test.mjs`, `tests/node/board_module_split_part2.test.mjs`
+- Tests: `tests/node/board.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
 
 ## `sidecars/board/lib/up_next.mjs`
 

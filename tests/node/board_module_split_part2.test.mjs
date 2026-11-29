@@ -59,6 +59,9 @@ const MOVED_EXPORTS = {
     'BOUNCE_SIGNAL_RE',
     'ORIGIN_BUCKETS',
     'isRealTicketTitle',
+    'inferAreaSlug',
+    'fileMatchesAreaSlug',
+    'chooseAreaFromLabels',
     'parseWorkerNameIssues',
     'extractMergedPrIssues',
     'extractIssuesFromPr',
@@ -258,10 +261,10 @@ test('AC1: up_next.mjs works standalone without main.mjs', () => {
   assert.equal(res.status, 0, res.stderr);
 });
 
-test('AC1: gates.mjs works standalone and main.mjs wires registerAreaLabelHelpers for multi-area resolution', () => {
+test('AC1: gates.mjs works standalone with identical multi-area changed-file resolution to main.mjs', () => {
   assert.ok(fs.existsSync(MODULES.gates), 'Expected sidecars/board/lib/gates.mjs to exist');
 
-  // 1. Standalone gates.mjs without main.mjs
+  // 1. Standalone gates.mjs without main.mjs must produce the full changed_files result
   const standaloneScript = [
     `import assert from 'node:assert/strict';`,
     `import { inferTicketFromSignals, parseWorkerNameIssues, extractMergedPrIssues, matchBoardSignalTokens } from ${JSON.stringify(
@@ -283,7 +286,18 @@ test('AC1: gates.mjs works standalone and main.mjs wires registerAreaLabelHelper
     `  worktree: { path: '/tmp/wt', changedFiles: [{ relPath: 'sidecars/board/main.mjs', status: 'M' }] },`,
     `  issueTransitions: [{ seq: 1, ts: '2026-11-28T00:00:00Z', issue: 51, event: 'PLAN_APPROVED' }],`,
     `});`,
-    `assert.notEqual(standaloneMulti.areaSource, 'changed_files');`,
+    `assert.equal(standaloneMulti.area, 'area:board');`,
+    `assert.equal(standaloneMulti.areaSource, 'changed_files');`,
+    `assert.deepEqual(standaloneMulti.otherAreaLabels, ['area:alpha']);`,
+    `const standaloneFromPrev = inferTicketFromSignals({`,
+    `  issue: 52,`,
+    `  prevLedgerRecord: { areas: ['area:alpha', 'area:skills'], area: 'area:alpha' },`,
+    `  worktree: { path: '/tmp/wt2', changedFiles: [{ relPath: 'skills/coordinator/scripts/coord_cli.py', status: 'M' }] },`,
+    `  issueTransitions: [{ seq: 1, ts: '2026-11-28T00:00:00Z', issue: 52, event: 'PLAN_APPROVED' }],`,
+    `});`,
+    `assert.equal(standaloneFromPrev.area, 'area:skills');`,
+    `assert.equal(standaloneFromPrev.areaSource, 'changed_files');`,
+    `assert.deepEqual(standaloneFromPrev.otherAreaLabels, ['area:alpha']);`,
   ].join('\n');
 
   const standaloneRes = spawnSync(process.execPath, ['--input-type=module', '-e', standaloneScript], {
@@ -293,9 +307,8 @@ test('AC1: gates.mjs works standalone and main.mjs wires registerAreaLabelHelper
   });
   assert.equal(standaloneRes.status, 0, standaloneRes.stderr);
 
-  // 2. Loaded via main.mjs: registerAreaLabelHelpers MUST be wired so changedFiles break multi-area ties
-  //    (area:alpha is lexicographically before area:board, so only real chooseAreaFromLabels picks area:board).
-  const hookScript = [
+  // 2. Loaded via main.mjs: produces identical multi-area results
+  const mainScript = [
     `import assert from 'node:assert/strict';`,
     `import { inferTicketFromSignals } from ${JSON.stringify(pathToFileURL(MAIN_PATH).href)};`,
     `const multi = inferTicketFromSignals({`,
@@ -318,12 +331,12 @@ test('AC1: gates.mjs works standalone and main.mjs wires registerAreaLabelHelper
     `assert.deepEqual(fromPrev.otherAreaLabels, ['area:alpha']);`,
   ].join('\n');
 
-  const hookRes = spawnSync(process.execPath, ['--input-type=module', '-e', hookScript], {
+  const mainRes = spawnSync(process.execPath, ['--input-type=module', '-e', mainScript], {
     encoding: 'utf-8',
     timeout: 60_000,
     env: process.env,
   });
-  assert.equal(hookRes.status, 0, hookRes.stderr);
+  assert.equal(mainRes.status, 0, mainRes.stderr);
 });
 
 test('AC1: pollers.mjs works standalone without main.mjs and resolves BUNDLED_COORD_CLI accurately', async () => {

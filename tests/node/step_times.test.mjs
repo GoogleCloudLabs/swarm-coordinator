@@ -17,6 +17,7 @@
 // happened to be running, and they are medians with a p90 and a sample size.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1482,7 +1483,7 @@ test('the Scorecard, the CLI answer and the board state say how many rows had no
 // The page and Demo Mode
 // ---------------------------------------------------------------------------
 
-const APP_JS = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
+const APP_JS = readBoardUiSource(BOARD_DIR);
 
 test('the page shows median, p90 and sample size, with paused or offline as its own figure', () => {
   const { records, transitions } = threeMergedTickets();

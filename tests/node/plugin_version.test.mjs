@@ -18,6 +18,7 @@
 // checkout has uncommitted changes. The page, the state answer and the CLI all agree.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -308,7 +309,7 @@ test('the footer is a visible text label that stays on screen', () => {
 });
 
 test('the page updates the footer from the state answer as plain text', () => {
-  const js = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+  const js = readBoardUiSource(BOARD_DIR);
   const fn = /function renderPluginVersion\(data\) \{([\s\S]*?)\n\}/.exec(js);
   assert.ok(fn, 'app.js must define renderPluginVersion(data)');
   assert.match(fn[1], /getElementById\('plugin-version'\)/);
@@ -422,7 +423,7 @@ test('the state answer and page render the plain plugin-update notice safely', (
   const html = fs.readFileSync(path.join(BOARD_DIR, 'index.html'), 'utf-8');
   assert.match(html, /<div id="plugin-update-banner"[^>]*class="[^"]*hidden[^"]*"/);
 
-  const js = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+  const js = readBoardUiSource(BOARD_DIR);
   const fn = /function renderPluginUpdateNotice\(data\) \{([\s\S]*?)\n\}/.exec(js);
   assert.ok(fn, 'app.js must define renderPluginUpdateNotice(data)');
   assert.match(fn[1], /getElementById\('plugin-update-banner'\)/);

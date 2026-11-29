@@ -1,0 +1,1404 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Operator UI action delivery, local board fallback, and Scorecard action tracking.
+
+import { execFile } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+import {
+  ID_RE,
+  OPERATOR_ACTION_DEDUP_MS,
+  demoOperatorState,
+  loadOperatorState,
+  runtimeStateDir,
+  saveOperatorState,
+  withProjectStoreLock,
+} from './runtime.mjs';
+import { fileCache, oneLine, readLocalRepoMetadataSync } from './discovery.mjs';
+import {
+  BUNDLED_COORD_CLI,
+  getRepoCache,
+  refreshBacklog,
+  refreshIssues,
+  refreshMergedPrs,
+  refreshPrs,
+  refreshQuota,
+  refreshRepoInfo,
+  refreshWorktrees,
+} from './pollers.mjs';
+import { normalizeAreaScope, resolveScorecardActionItemKey } from './scorecard_metrics.mjs';
+import {
+  PITFALL_MAX_BULLETS,
+  PITFALL_MAX_BYTES,
+  PITFALL_TARGET_BYTES,
+  auditPitfallsText,
+  describeAreaProvenance,
+  pitfallSectionHeading,
+  promotePitfallRule,
+} from './scorecard_insights.mjs';
+import {
+  BEST_OF_PLAN_WORKFLOW,
+  LOOP_RULING_TITLE,
+  UI_VARIANTS_WORKFLOW,
+  relabelWorkstreamRefs,
+} from './workstreams.mjs';
+import { buildFullState, invalidateStateSnapshotCache, workspaceOfRequest } from './state.mjs';
+
+function appendLocalBoardDirective(repoRoot, { issue = null, text = '', kind = 'directive' } = {}) {
+  if (!repoRoot || !text) return Promise.resolve(false);
+  const formatted = relabelWorkstreamRefs(
+    issue && !text.includes(`[#${issue}]`)
+      ? `[#${issue}] @coordinator ${text}`
+      : text.includes('@coordinator')
+      ? text
+      : `@coordinator ${text}`
+  );
+
+  if (existsSync(BUNDLED_COORD_CLI)) {
+    const args = [
+      BUNDLED_COORD_CLI,
+      '--repo-dir',
+      repoRoot,
+      'board',
+      '--post',
+      '--author',
+      'operator-ui',
+      '--kind',
+      kind,
+      '--message',
+      formatted,
+      '--json',
+    ];
+    if (issue) args.push('--issue', String(issue));
+    return new Promise((resolvePromise) => {
+      execFile('python3', args, { cwd: repoRoot, timeout: 8000 }, (err) => {
+        if (!err) {
+          resolvePromise(true);
+          return;
+        }
+        resolvePromise(appendLocalBoardFallbackSync(repoRoot, { issue, text: formatted, kind }));
+      });
+    });
+  }
+  return Promise.resolve(appendLocalBoardFallbackSync(repoRoot, { issue, text: formatted, kind }));
+}
+
+function appendLocalBoardFallbackSync(repoRoot, { issue = null, text = '', kind = 'directive' }) {
+  try {
+    if (!runtimeStateDir(repoRoot)) return false;
+    const runtimeDir = join(repoRoot, '.agents', 'coordinator', 'runtime');
+    mkdirSync(runtimeDir, { recursive: true });
+    const boardPath = join(runtimeDir, 'board.jsonl');
+    let maxSeq = 0;
+    if (existsSync(boardPath)) {
+      for (const ln of readFileSync(boardPath, 'utf-8').split('\n')) {
+        if (!ln.trim()) continue;
+        try {
+          const obj = JSON.parse(ln);
+          if (typeof obj?.seq === 'number' && obj.seq > maxSeq) maxSeq = obj.seq;
+        } catch {
+          // skip
+        }
+      }
+    }
+    const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+    const entry = {
+      seq: maxSeq + 1,
+      time: nowIso,
+      agent: 'operator-ui',
+      kind,
+      channel: 'main',
+      issue: issue || null,
+      mentions: ['coordinator'],
+      text,
+    };
+    appendFileSync(boardPath, `${JSON.stringify(entry)}\n`, 'utf-8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function executeOperatorAction(
+  body,
+  opts = {}
+) {
+  invalidateStateSnapshotCache();
+  try {
+    // Workstream cards post their internal number; messages that leave the sidecar name
+    // the lane by its slug instead.
+    const send = opts.sendToConversation;
+    const wrappedOpts =
+      typeof send === 'function'
+        ? {
+            ...opts,
+            sendToConversation: (...args) =>
+              send(...args.map((a) => (typeof a === 'string' ? relabelWorkstreamRefs(a) : a))),
+          }
+        : opts;
+    const result = await executeOperatorActionInner(body, wrappedOpts);
+    if (result && typeof result.message === 'string') {
+      result.message = relabelWorkstreamRefs(result.message);
+    }
+    return result;
+  } catch (err) {
+    if (err instanceof OperatorDeliveryError) return { ok: false, error: err.message };
+    throw err;
+  } finally {
+    invalidateStateSnapshotCache();
+  }
+}
+
+// Words for a median time carried by an operator action: the figure, then its p90 and
+// sample size when the action sent them.
+function describeMedianMinutes(body, fallback) {
+  const median = Number(body?.medianMinutes || 0);
+  const p90 = Number(body?.p90Minutes || 0);
+  const n = Number(body?.sampleCount || 0);
+  if (!(median > 0)) return { figure: fallback, spread: '' };
+  return { figure: `${median}m`, spread: p90 > 0 && n > 0 ? ` (p90 ${p90}m, n=${n})` : '' };
+}
+
+const SCORECARD_TRACKED_ACTIONS = new Set([
+  'apply_brief_card',
+  'analyze_item',
+  'compact_pitfalls',
+  'promote_pitfall',
+  'graduate_pitfall',
+  'propose_scoped_gate',
+  'distill_latency_churn',
+  'distill_escape',
+  'distill_ci_failure',
+  'file_ci_issue',
+]);
+
+
+function buildInitialActionBaseline(action, body) {
+  const area = normalizeAreaScope(body?.area || '');
+  const prefix = String(body?.prefix || '').trim();
+  if (action === 'propose_scoped_gate') {
+    return {
+      metric: 'verify_gate_median_minutes',
+      label: 'Local verify-gate median',
+      unit: 'm',
+      direction: 'lower',
+      ...(area ? { area } : {}),
+      ...(prefix ? { prefix } : {}),
+    };
+  }
+  if (action === 'distill_latency_churn') {
+    return {
+      metric: 'adv_rounds_median',
+      label: 'Gate 4 adversarial rounds',
+      unit: ' rounds',
+      direction: 'lower',
+      ...(area ? { area } : {}),
+    };
+  }
+  if (action === 'distill_escape') {
+    return {
+      metric: 'area_escape_rate_pct',
+      label: 'Human escape rate',
+      unit: '%',
+      direction: 'lower',
+      ...(area ? { area } : {}),
+    };
+  }
+  if (action === 'distill_ci_failure' || action === 'file_ci_issue') {
+    return {
+      metric: 'area_ci_failure_rate_pct',
+      label: 'CI failure rate',
+      unit: '%',
+      direction: 'lower',
+      ...(area ? { area } : {}),
+    };
+  }
+  if (action === 'promote_pitfall' || action === 'graduate_pitfall') {
+    return {
+      metric: 'area_bounce_rate_pct',
+      label: 'Gate 4 bounce rate',
+      unit: '%',
+      direction: 'lower',
+      ...(area ? { area } : {}),
+    };
+  }
+  return null;
+}
+
+function recordScorecardActionRequest(
+  stateObj,
+  {
+    repoRoot = '',
+    isDemo = false,
+    action = '',
+    itemKey = '',
+    area = '',
+    baseline = null,
+    nowMs = Date.now(),
+    dedupWindowMs = OPERATOR_ACTION_DEDUP_MS,
+  } = {}
+) {
+  const cleanKey = String(itemKey || action).trim();
+  const slotId = `${action}::${cleanKey}`;
+  if (!stateObj.scorecardActions || typeof stateObj.scorecardActions !== 'object') {
+    stateObj.scorecardActions = {};
+  }
+  const existing = stateObj.scorecardActions[slotId];
+  if (existing && typeof existing === 'object' && existing.state === 'done') {
+    return {
+      ok: false,
+      alreadyDone: true,
+      id: slotId,
+      state: 'done',
+      error: `Already done${existing.link ? ` (${existing.link})` : ''}. Its record is kept; send a directive if more work is needed.`,
+    };
+  }
+  const winMs = Number.isFinite(Number(dedupWindowMs)) && Number(dedupWindowMs) >= 0
+    ? Number(dedupWindowMs)
+    : OPERATOR_ACTION_DEDUP_MS;
+  if (
+    existing &&
+    typeof existing === 'object' &&
+    Number(existing.requestedAtMs || 0) > 0 &&
+    nowMs - Number(existing.requestedAtMs) < winMs
+  ) {
+    const retrySec = Math.max(1, Math.ceil((winMs - (nowMs - Number(existing.requestedAtMs))) / 1000));
+    return {
+      ok: false,
+      duplicate: true,
+      id: slotId,
+      state: String(existing.state || 'requested'),
+      retryAfterSeconds: retrySec,
+      error: `Already ${existing.state || 'requested'} moments ago; wait ${retrySec}s before sending a duplicate request.`,
+    };
+  }
+  const nowIso = new Date(nowMs).toISOString();
+  const normArea = normalizeAreaScope(area);
+  const record = {
+    id: slotId,
+    action,
+    key: cleanKey,
+    area: normArea || String(area || ''),
+    state: 'requested',
+    requestedAt: nowIso,
+    requestedAtMs: nowMs,
+    updatedAt: nowIso,
+    updatedAtMs: nowMs,
+    acknowledgedAt: '',
+    completedAt: '',
+    declinedAt: '',
+    link: '',
+    reason: '',
+    ...(baseline ? { baseline } : {}),
+  };
+  stateObj.scorecardActions[slotId] = record;
+  if (!isDemo && repoRoot) {
+    saveOperatorState(repoRoot, stateObj);
+  }
+  return { ok: true, id: slotId, record, previous: existing || null };
+}
+
+class OperatorDeliveryError extends Error {}
+
+async function executeOperatorActionInner(
+  body,
+  {
+    snap: explicitSnap = null,
+    fallbackConvId = '',
+    sendToConversation = null,
+    nowMs: rawNowMs = null,
+    dedupWindowMs = OPERATOR_ACTION_DEDUP_MS,
+    appDataDirs = null,
+    noRefresh = false,
+    convLookup = undefined,
+  } = {}
+) {
+  const action = String(body?.action || '');
+  const swarmId = String(body?.swarmId || '');
+  const currentConvId = String(body?.conversationId || fallbackConvId || '');
+  const issue = body?.issue ? Number(body.issue) : null;
+  const isDemo = Boolean(body?.demo);
+  const evalNowMs =
+    typeof rawNowMs === 'number' && Number.isFinite(rawNowMs) && rawNowMs > 0
+      ? rawNowMs
+      : Date.now();
+
+  if (isDemo) {
+    if (SCORECARD_TRACKED_ACTIONS.has(action)) {
+      const itemKey = resolveScorecardActionItemKey(action, body);
+      if (action === 'apply_brief_card' && (!itemKey || !String(body?.text || '').trim())) {
+        return { ok: false, demo: true, error: 'Missing Scorecard card or action text' };
+      }
+      if (action === 'analyze_item' && !itemKey) {
+        return { ok: false, demo: true, error: 'Missing Scorecard item key' };
+      }
+      const req = recordScorecardActionRequest(demoOperatorState, {
+        isDemo: true,
+        action,
+        itemKey: itemKey || action,
+        area: String(body?.area || ''),
+        baseline: buildInitialActionBaseline(action, body),
+        nowMs: evalNowMs,
+        dedupWindowMs,
+      });
+      if (!req.ok) return { ...req, demo: true };
+      const demoMsg =
+        action === 'analyze_item'
+          ? '[Demo Mode] Simulated asking the Coordinator to analyze this item and report back.'
+          : action === 'compact_pitfalls'
+          ? '[Demo Mode] Simulated asking the Coordinator to compact review-pitfalls.md.'
+          : action === 'apply_brief_card'
+          ? '[Demo Mode] Simulated sending this recommendation to the Coordinator.'
+          : action === 'propose_scoped_gate'
+          ? `[Demo Mode] Simulated proposing path-scoped fast delta gate for "${body?.prefix || 'subsystem'}" in coordinator.json.`
+          : action === 'distill_latency_churn'
+          ? `[Demo Mode] Simulated distilling recurring Gate 4 churn in ${body?.area || 'domain'} into a Round-1 pre-flight check.`
+          : action === 'graduate_pitfall'
+          ? '[Demo Mode] Simulated graduating repeat catch into a deterministic verify-gate / lint check.'
+          : action === 'promote_pitfall'
+          ? '[Demo Mode] Simulated asking the Coordinator to add a scoped rule via coord_cli.py pitfalls --add.'
+          : `[Demo Mode] Simulated requesting "${action}" from the Coordinator.`;
+      return {
+        ok: true,
+        demo: true,
+        id: req.id,
+        state: 'requested',
+        message: demoMsg,
+      };
+    }
+    if (action === 'pause_ticket' && issue) {
+      demoOperatorState.pausedIssues[String(issue)] = true;
+      return { ok: true, demo: true, message: `[Demo Mode] Paused #${issue}.` };
+    }
+    if (action === 'resume_ticket' && issue) {
+      delete demoOperatorState.pausedIssues[String(issue)];
+      return { ok: true, demo: true, message: `[Demo Mode] Resumed #${issue}.` };
+    }
+    if (action === 'dismiss_escalation') {
+      const key = String(body?.key || '');
+      if (key) demoOperatorState.dismissedEscalations[key] = true;
+      return { ok: true, demo: true, message: '[Demo Mode] Escalation banner dismissed.' };
+    }
+    if (action === 'set_cross_family') {
+      const enabled = Boolean(body?.enabled);
+      return {
+        ok: true,
+        demo: true,
+        enabled,
+        message: enabled
+          ? '[Demo Mode] Cross-model review enforcement enabled.'
+          : '[Demo Mode] Cross-model review enforcement overridden (single-family allowed).',
+      };
+    }
+    return {
+      ok: true,
+      demo: true,
+      message: `[Demo Mode] Simulated "${action}"${issue ? ` on #${issue}` : ''}. Switch off Demo Mode to control live swarms.`,
+    };
+  }
+
+  const { dir: explicitRepoDir, multiProject: explicitMultiProject } = workspaceOfRequest(body);
+  const stateOpts = {};
+  if (Array.isArray(appDataDirs)) stateOpts.appDataDirs = appDataDirs;
+  if (noRefresh) stateOpts.noRefresh = true;
+  if (convLookup !== undefined) stateOpts.convLookup = convLookup;
+  const stateArgs = { requestedSwarmId: swarmId, currentConvId, explicitRepoDir, explicitMultiProject };
+  const snap =
+    explicitSnap ||
+    (Object.keys(stateOpts).length > 0
+      ? buildFullState(stateArgs, null, stateOpts)
+      : buildFullState(stateArgs));
+  // The action lands in the project of the answer it was sent from: the swarm's own
+  // project, or the conversation's when there is no swarm. A state handed in without one
+  // (a fixture) may name the folder the page sent. With no project nothing is changed:
+  // the plugin's folder and the folder the board runs in are never a fallback.
+  const repoRoot =
+    snap.activeRepoRoot || snap.repo?.repoRoot || (explicitSnap ? explicitRepoDir : '') || '';
+  if (!repoRoot) {
+    const refusal =
+      'The board does not know which project this action is for, so it changed nothing and sent nothing. Open the board from a chat in the project, or pick its swarm, and try again.';
+    return { ok: false, projectUnknown: true, error: refusal, message: refusal };
+  }
+  const repoInfo = snap.repo || readLocalRepoMetadataSync(repoRoot);
+  return await withProjectStoreLock(repoRoot, async () => {
+  // This project's saved operator state, read fresh so another board's changes are kept.
+  const operatorState = loadOperatorState(repoRoot);
+
+  if (action === 'set_cross_family') {
+    const enabled = Boolean(body?.enabled);
+    // The board never sets a project up. That is `coord_cli.py init`'s job.
+    if (!runtimeStateDir(repoRoot)) {
+      return {
+        ok: false,
+        error:
+          'This project is not set up for the Coordinator yet, so nothing was changed. Run `coord_cli.py init` in it first.',
+      };
+    }
+    const coordDir = join(repoRoot, '.agents', 'coordinator');
+    const gitignorePath = join(coordDir, '.gitignore');
+    const requiredIgnores = ['coordinator.local.json', 'runtime/', 'nit-backlog.md'];
+    let ignoreLines = [];
+    if (existsSync(gitignorePath)) {
+      ignoreLines = readFileSync(gitignorePath, 'utf-8').split('\n');
+    }
+    const existingSet = new Set(ignoreLines.map((l) => l.trim()));
+    const missing = requiredIgnores.filter((entry) => !existingSet.has(entry));
+    if (missing.length > 0) {
+      const baseTxt = ignoreLines.join('\n').replace(/\s+$/, '');
+      writeFileSync(
+        gitignorePath,
+        `${baseTxt ? `${baseTxt}\n` : ''}${missing.join('\n')}\n`,
+        'utf-8'
+      );
+    }
+
+    const localCfgPath =
+      (process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim() ||
+      join(coordDir, 'coordinator.local.json');
+    let localObj = {};
+    if (existsSync(localCfgPath)) {
+      try {
+        localObj = JSON.parse(readFileSync(localCfgPath, 'utf-8')) || {};
+      } catch {
+        localObj = {};
+      }
+    }
+    localObj.cross_family_review = enabled;
+    writeFileSync(localCfgPath, `${JSON.stringify(localObj, null, 2)}\n`, 'utf-8');
+    fileCache.delete(localCfgPath);
+    const rc = getRepoCache(repoRoot);
+    rc.info.data = readLocalRepoMetadataSync(repoRoot);
+    rc.info.updatedAt = Date.now();
+
+    const policyNote = enabled
+      ? 'Cross-Model Review set to ON (cross_family_review: true in coordinator.local.json) — use opposite vendor families for Gate 2 and Gate 4 reviews when quota >= floor.'
+      : 'Cross-Model Review overridden to OFF (cross_family_review: false in coordinator.local.json) — operator quota/deadline override active; same-family frontier reviews allowed.';
+    // The note goes on the project's own board file only when that board is what is shown.
+    // Writing it for a project with no swarm would start a local board there.
+    if (snap.swarm?.mode === 'local-board') {
+      appendLocalBoardFallbackSync(repoRoot, { text: `@coordinator [POLICY] ${policyNote}`, kind: 'directive' });
+    }
+
+    const targetConv =
+      snap.swarm?.mode === 'swarm' && ID_RE.test(snap.swarm.id)
+        ? snap.swarm.id
+        : snap.swarm?.mode === 'local-board' && ID_RE.test(currentConvId)
+        ? currentConvId
+        : '';
+    if (targetConv && typeof sendToConversation === 'function') {
+      try {
+        await sendToConversation(targetConv, `[Operator Policy Update] ${policyNote}`);
+      } catch {
+        // board + coordinator.local.json already updated
+      }
+    }
+    return {
+      ok: true,
+      enabled,
+      message: enabled
+        ? 'Cross-Model Review ON (saved to .agents/coordinator/coordinator.local.json).'
+        : 'Cross-Model Review OFF — quota/deadline override active (saved to coordinator.local.json).',
+    };
+  }
+
+  if (action === 'refresh') {
+    getRepoCache(repoRoot).viewOnly = false;
+    // Decided now for the whole refresh, the chained backlog step included: a page view
+    // that comes in meanwhile does not switch its saving off.
+    const actionViewOnly = !runtimeStateDir(repoRoot);
+    await refreshRepoInfo(repoRoot, true);
+    await Promise.all([
+      refreshQuota(true),
+      refreshPrs(repoRoot, true).then(() =>
+        refreshBacklog(repoRoot, true, { reuseFreshPrCache: true, viewOnly: actionViewOnly })
+      ),
+      refreshMergedPrs(repoRoot, true),
+      refreshWorktrees(repoRoot, true),
+      refreshIssues(repoRoot, true),
+    ]);
+    return {
+      ok: true,
+      message: `Refreshed PRs, backlog, issues, quota pools, and worktrees for ${repoInfo.repoSlug}.`,
+    };
+  }
+
+  if (action === 'dismiss_escalation') {
+    const key = String(body?.key || '');
+    if (key) {
+      operatorState.dismissedEscalations[key] = true;
+      saveOperatorState(repoRoot, operatorState);
+    }
+    return { ok: true, message: 'Escalation banner dismissed.' };
+  }
+
+  if (action === 'sync_board') {
+    if (!existsSync(BUNDLED_COORD_CLI)) return { ok: false, error: 'coord_cli.py not found' };
+    return await new Promise((resolvePromise) => {
+      execFile(
+        'python3',
+        [BUNDLED_COORD_CLI, '--repo-dir', repoRoot, 'sync-board', '--apply'],
+        { cwd: repoRoot, timeout: 25000 },
+        (err, stdout, stderr) => {
+          if (err) {
+            resolvePromise({ ok: false, error: stderr?.trim() || err.message });
+          } else {
+            resolvePromise({
+              ok: true,
+              message: oneLine(stdout.trim() || 'Projects V2 board synced.', 160),
+            });
+          }
+        }
+      );
+    });
+  }
+
+  const isLocalBoard = snap.swarm?.mode === 'local-board';
+  const swarmConvId =
+    snap.swarm && !isLocalBoard && ID_RE.test(String(snap.swarm.id || ''))
+      ? String(snap.swarm.id)
+      : '';
+  const hasSwarm = Boolean(isLocalBoard || swarmConvId);
+  const targetConvId =
+    swarmConvId || (isLocalBoard && ID_RE.test(currentConvId) ? currentConvId : '');
+
+  const hasOwnPause = (k) =>
+    Boolean(
+      k &&
+        operatorState.pausedIssues &&
+        typeof operatorState.pausedIssues === 'object' &&
+        Object.hasOwn(operatorState.pausedIssues, k) &&
+        operatorState.pausedIssues[k]
+    );
+  const rawPauseKey =
+    body?.pauseKey !== undefined ? String(body.pauseKey) : issue ? String(issue) : '';
+  const matchedPauseKey =
+    issue && hasOwnPause(String(issue))
+      ? String(issue)
+      : rawPauseKey && hasOwnPause(rawPauseKey)
+      ? rawPauseKey
+      : '';
+
+  const cardByIssue = new Map();
+  const cardByPr = new Map();
+  for (const t of Array.isArray(snap.tickets) ? snap.tickets : []) {
+    const issNum = Number(t?.issue || 0);
+    const prNum = Number(t?.pr?.number || 0);
+    if (Number.isInteger(issNum) && issNum > 0) cardByIssue.set(issNum, t);
+    if (Number.isInteger(prNum) && prNum > 0) cardByPr.set(prNum, t);
+  }
+  const ticketCardSet = new Set(cardByIssue.keys());
+  const backlogSet = new Set();
+  for (const it of Array.isArray(snap.upNext?.items) ? snap.upNext.items : []) {
+    const n = Number(it?.issue || 0);
+    if (n > 0) backlogSet.add(n);
+  }
+  for (const n of Array.isArray(snap.upNext?.disjointReadyIds) ? snap.upNext.disjointReadyIds : []) {
+    if (Number(n) > 0) backlogSet.add(Number(n));
+  }
+  for (const n of Array.isArray(snap.upNext?.waveDispatchIds) ? snap.upNext.waveDispatchIds : []) {
+    if (Number(n) > 0) backlogSet.add(Number(n));
+  }
+  for (const bc of Array.isArray(snap.upNext?.bundleCandidates) ? snap.upNext.bundleCandidates : []) {
+    for (const n of Array.isArray(bc?.issues) ? bc.issues : []) {
+      if (Number(n) > 0) backlogSet.add(Number(n));
+    }
+  }
+
+  const refuseMissingTicket = (issNum) => {
+    const msg = issNum
+      ? `Ticket #${issNum} is not on this project's board. Nothing was changed and nothing was sent.`
+      : "That ticket is not on this project's board. Nothing was changed and nothing was sent.";
+    return { ok: false, missingTicket: true, error: msg, message: msg };
+  };
+
+  if (action === 'resume_ticket' && !hasSwarm) {
+    if (!matchedPauseKey) {
+      return refuseMissingTicket(issue);
+    }
+    delete operatorState.pausedIssues[matchedPauseKey];
+    saveOperatorState(repoRoot, operatorState);
+    const label = issue ? `#${issue}` : matchedPauseKey;
+    return {
+      ok: true,
+      message: `Cleared pause for ${label} (no active swarm to notify).`,
+    };
+  }
+
+  if (!hasSwarm) {
+    const noSwarmMsg =
+      'There is no active swarm for this project, so there is no Coordinator to notify. Nothing was changed and nothing was sent.';
+    return { ok: false, noSwarm: true, error: noSwarmMsg, message: noSwarmMsg };
+  }
+
+  let pitfallPrecheck = null;
+  if (action === 'promote_pitfall') {
+    const area = String(body?.area || 'repo-wide');
+    const origin = String(body?.origin || 'CODE_BUG');
+    const ruleText = String(body?.ruleText || '').trim();
+    const issues = Array.isArray(body?.issues) ? body.issues.map((n) => Number(n)).filter(Boolean) : [];
+    pitfallPrecheck = promotePitfallRule({
+      repoRoot,
+      pitfallsPath: repoInfo.pitfallsPath || '',
+      area,
+      origin,
+      ruleText,
+      issues,
+    });
+    // An over-budget file refuses new rules immediately; the board never edits the file.
+    if (!pitfallPrecheck.ok) return pitfallPrecheck;
+  }
+
+  if (action === 'nudge_worker') {
+    const workerConvId = String(body?.workerConvId || '');
+    const text = String(body?.text || '').trim();
+    if (!ID_RE.test(workerConvId) || !text) {
+      return { ok: false, error: 'Invalid worker or message' };
+    }
+    if (typeof sendToConversation === 'function') {
+      sendToConversation(workerConvId, text);
+    }
+    return { ok: true, message: 'Sent message directly to worker conversation.' };
+  }
+
+  if (!isLocalBoard && !targetConvId) {
+    return {
+      ok: false,
+      error: 'No active Coordinator swarm or conversation selected.',
+    };
+  }
+
+  // The request most recently recorded by this call. When its message cannot be
+  // delivered the record is taken back, so the operator can send it again at once.
+  let lastRequest = null;
+  const undoLastRequest = () => {
+    if (!lastRequest) return;
+    const { id, previous } = lastRequest;
+    lastRequest = null;
+    if (previous) operatorState.scorecardActions[id] = previous;
+    else delete operatorState.scorecardActions[id];
+    saveOperatorState(repoRoot, operatorState, { ownActions: [id] });
+  };
+
+  async function deliverCoordinatorMessage(
+    msg,
+    { directConvId = '', boardIssue = issue } = {}
+  ) {
+    let posted = false;
+    if (isLocalBoard) {
+      posted = Boolean(
+        await appendLocalBoardDirective(repoRoot, { issue: boardIssue, text: msg, kind: 'directive' })
+      );
+    }
+    const dest = directConvId && ID_RE.test(directConvId) ? directConvId : targetConvId;
+    if (dest && typeof sendToConversation === 'function') {
+      try {
+        await sendToConversation(dest, msg);
+      } catch (err) {
+        if (!posted) {
+          undoLastRequest();
+          throw new OperatorDeliveryError(
+            `The message could not be delivered (${err?.message || err}). Nothing was recorded; try again.`
+          );
+        }
+      }
+      return { wokeConversation: true };
+    }
+    if (isLocalBoard && !posted) {
+      undoLastRequest();
+      throw new OperatorDeliveryError(
+        'The message could not be written to the local board. Nothing was recorded; try again.'
+      );
+    }
+    return { wokeConversation: false };
+  }
+
+  const reportOutcomeHint = (slotId, defaultLink = '') =>
+    `Acknowledge with \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" operator-action --id "${slotId}" --state acknowledged\`, then report completion with \`--state done --link "${defaultLink || '<PR-or-file-link>'}"\` or decline with \`--state declined --reason "<why>"\`.`;
+
+  if (action === 'promote_pitfall') {
+    const area = String(body?.area || 'repo-wide');
+    const origin = String(body?.origin || 'CODE_BUG');
+    const ruleText = oneLine(String(body?.ruleText || '').trim(), 240);
+    const issues = Array.isArray(body?.issues) ? body.issues.map((n) => Number(n)).filter(Boolean) : [];
+    const effKey = String(body?.key || `${area}::${origin}`).trim();
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: effKey,
+      area,
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    const areaSlug = pitfallPrecheck?.areaSlug || pitfallSectionHeading(area).slug;
+    const areaTag = pitfallPrecheck?.areaTag || `[area:${areaSlug}]`;
+    const issueTxt = issues.length ? ` (seen on ${issues.map((n) => `#${n}`).join(', ')})` : '';
+    await deliverCoordinatorMessage(
+      `[Operator UI · Promote Pitfall Rule] Area "${area}" has recurring ${origin} catches${issueTxt}${
+        ruleText ? ` (pattern: "${ruleText}")` : ''
+      }. Distill one concise single-line invariant (do not copy raw review prose or write a catch-all) via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" pitfalls --area "${areaSlug}" --origin "${origin}" --add "<one-line checkable rule>"\`. ${reportOutcomeHint(
+        req.id,
+        '.agents/coordinator/review-pitfalls.md'
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      path: pitfallPrecheck?.path || '',
+      pitfallHealth: pitfallPrecheck?.pitfallHealth || null,
+      message: `Requested Coordinator to distill a ${areaTag} [${origin}] bullet via coord_cli.py pitfalls --add.`,
+    };
+  }
+
+  if (action === 'compact_pitfalls') {
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: resolveScorecardActionItemKey(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    const envPitfalls = (process.env.COORDINATOR_PITFALLS_PATH || '').trim();
+    const filePath =
+      repoInfo.pitfallsPath ||
+      envPitfalls ||
+      join(repoRoot, '.agents', 'coordinator', 'review-pitfalls.md');
+    let health = null;
+    try {
+      health = auditPitfallsText(existsSync(filePath) ? readFileSync(filePath, 'utf-8') : '');
+    } catch {
+      health = null;
+    }
+    const sizeTxt = health
+      ? `${health.bulletCount} bullets and ${Math.round(health.byteSize / 1024)} KiB (${health.untaggedBullets} without an [area:*] tag)`
+      : 'more bullets than its budget allows';
+    await deliverCoordinatorMessage(
+      `[Operator UI · Compact & Graduate Pitfalls] review-pitfalls.md has ${sizeTxt}; the budget is ${PITFALL_MAX_BULLETS} bullets and ${Math.round(
+        PITFALL_MAX_BYTES / 1024
+      )} KiB. Compact it in one PR: (1) move every item a script can check into a test, lint rule, or verify-gate check, and delete the bullet; (2) delete one-off PR stories that a unit test already covers; (3) merge bullets that say the same thing; (4) give every remaining bullet or its heading an [area:<slug>] tag. Finish under ${PITFALL_MAX_BULLETS} bullets and ${Math.round(
+        PITFALL_TARGET_BYTES / 1024
+      )} KiB, and confirm with \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" pitfalls --audit --json\`. ${reportOutcomeHint(
+        req.id,
+        '.agents/coordinator/review-pitfalls.md'
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      pitfallHealth: health,
+      message: 'Requested Coordinator to compact review-pitfalls.md and graduate checkable rules.',
+    };
+  }
+
+  if (action === 'apply_brief_card') {
+    const cardId = String(body?.cardId || '').trim();
+    const title = oneLine(String(body?.title || ''), 200);
+    const text = String(body?.text || '').trim();
+    const evidence = oneLine(String(body?.evidence || ''), 600);
+    if (!cardId || !text) return { ok: false, error: 'Missing Scorecard card or action text' };
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: cardId,
+      area: String(body?.area || ''),
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    await deliverCoordinatorMessage(
+      `[Operator UI · Scorecard Action] ${title}${title.endsWith('.') ? '' : '.'}${
+        evidence ? ` What was seen: ${evidence}` : ''
+      } Do this: ${text} Report back with what changed. ${reportOutcomeHint(req.id)}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: 'Sent this Scorecard recommendation to the Coordinator.',
+    };
+  }
+
+  if (action === 'analyze_item') {
+    const key = String(body?.key || '').trim();
+    const title = oneLine(String(body?.title || 'Scorecard item'), 200);
+    const why = oneLine(String(body?.why || ''), 500);
+    const bodyAreas = (Array.isArray(body?.areas) ? body.areas : [])
+      .map((a) => oneLine(String(a || ''), 80))
+      .filter(Boolean)
+      .slice(0, 12);
+    const sharedFiles = (Array.isArray(body?.sharedFiles) ? body.sharedFiles : [])
+      .map((f) => oneLine(String(f || ''), 160))
+      .filter(Boolean)
+      .slice(0, 8);
+    const formedBySharedFiles =
+      body?.formedBySharedFiles !== undefined
+        ? Boolean(body.formedBySharedFiles) && sharedFiles.length > 0
+        : sharedFiles.length > 0;
+    const areaProv = oneLine(
+      String(
+        body?.areaProvenance ||
+          (body?.areaSource
+            ? describeAreaProvenance({
+                area: String(body?.area || ''),
+                areaSource: String(body?.areaSource || ''),
+                otherAreaLabels: Array.isArray(body?.otherAreaLabels) ? body.otherAreaLabels : [],
+                areas: bodyAreas,
+              })
+            : '')
+      ),
+      200
+    );
+    const provTxt =
+      areaProv && !title.includes(areaProv) && !why.includes(areaProv)
+        ? ` Area source: ${areaProv}.`
+        : '';
+    const sharedFilesTxt =
+      formedBySharedFiles && sharedFiles.length ? ` Shared files: ${sharedFiles.join(', ')}.` : '';
+    const findingParts = (Array.isArray(body?.findings) ? body.findings : [])
+      .map((f) => {
+        const prNum = Number(f?.pr || 0);
+        const txt = oneLine(String(f?.text || ''), 160);
+        if (!prNum) return '';
+        return `PR #${prNum}: ${txt || 'finding not recorded'}`;
+      })
+      .filter(Boolean)
+      .slice(0, 8);
+    const findingsTxt = findingParts.length ? ` Recorded findings: ${findingParts.join('; ')}.` : '';
+    const nums = (list) => (Array.isArray(list) ? list.map((n) => Number(n)).filter(Boolean) : []);
+    const refs = [
+      ...nums(body?.prs).map((n) => `PR #${n}`),
+      ...nums(body?.issues).map((n) => `#${n}`),
+    ].slice(0, 12);
+    if (!key) return { ok: false, error: 'Missing Scorecard item key' };
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: key,
+      area: String(body?.area || ''),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    const replyInstruction = formedBySharedFiles
+      ? 'and look for a script check first: reply with (a) one fast script or lint check that would have caught it (a check needs no area tag), then only if a script cannot check it (b) one short [area:<slug>] written rule, or (c) no common cause, leave it.'
+      : 'and reply with exactly one of: (a) one fast script or lint check that would have caught it, (b) one short [area:<slug>] rule, or (c) no common cause, leave it.';
+    await deliverCoordinatorMessage(
+      `[Operator UI · Scorecard · Needs Analysis] ${title}.${provTxt}${sharedFilesTxt}${why ? ` ${why}` : ''}${findingsTxt}${
+        refs.length ? ` Read ${refs.join(', ')}` : ' Read the related tickets and PRs'
+      } (review comments, bounce reasons, and the fix commits) ${replyInstruction} Do not change any files yet; wait for the operator to pick. ${reportOutcomeHint(
+        req.id
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Asked the Coordinator to analyze "${title}" and report back.`,
+    };
+  }
+
+  if (action === 'revive') {
+    const msg = isLocalBoard
+      ? `[Operator UI] Read pending local board updates via python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" board --read --json, inspect active worktrees/subagents, and continue ticket gates.`
+      : '[Operator UI] Check swarm{action:"status"} now, revive @monitor, @pr-mgr, or any stopped workers after restart, and continue active ticket gates.';
+    await deliverCoordinatorMessage(msg);
+    return { ok: true, message: 'Sent revive & status check pulse to Coordinator.' };
+  }
+
+  if (action === 'directive') {
+    const escKey = String(body?.escalationKey || '').trim();
+    const isActiveEscalationReply = Boolean(escKey && snap.escalation?.key === escKey);
+    if (issue > 0 && !ticketCardSet.has(issue) && !isActiveEscalationReply) {
+      return refuseMissingTicket(issue);
+    }
+    const text = String(body?.text || '').trim();
+    if (!text) return { ok: false, error: 'Directive text cannot be empty' };
+    const directiveIssue = issue > 0 && ticketCardSet.has(issue) ? issue : 0;
+    const prefix = directiveIssue ? `[Operator UI · #${directiveIssue}]` : '[Operator UI]';
+    const { wokeConversation } = await deliverCoordinatorMessage(`${prefix} ${text}`, {
+      boardIssue: directiveIssue || null,
+    });
+    // The banner is dismissed only once the reply has left.
+    if (escKey) {
+      operatorState.dismissedEscalations[escKey] = true;
+      saveOperatorState(repoRoot, operatorState);
+    }
+    return {
+      ok: true,
+      message: wokeConversation
+        ? `Sent directive to Coordinator${directiveIssue ? ` for #${directiveIssue}` : ''}.`
+        : `Recorded directive on local board${directiveIssue ? ` for #${directiveIssue}` : ''}.`,
+    };
+  }
+
+  if (action === 'pause_ticket' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    operatorState.pausedIssues[String(issue)] = true;
+    saveOperatorState(repoRoot, operatorState);
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue}] Hold/pause any further gate dispatches or transitions on #${issue} until I resume it; keep all other tickets moving normally.`
+    );
+    return { ok: true, message: `Paused #${issue} and notified Coordinator.` };
+  }
+
+  if (action === 'resume_ticket') {
+    if ((!issue || !ticketCardSet.has(issue)) && !matchedPauseKey) {
+      return refuseMissingTicket(issue);
+    }
+    const keyToClear = matchedPauseKey || String(issue);
+    delete operatorState.pausedIssues[keyToClear];
+    saveOperatorState(repoRoot, operatorState);
+    const label = issue ? `#${issue}` : keyToClear;
+    await deliverCoordinatorMessage(
+      `[Operator UI · ${label}] Resume normal gate progression on ${label}.`,
+      { boardIssue: issue > 0 ? issue : null }
+    );
+    return { ok: true, message: `Resumed ${label} and notified Coordinator.` };
+  }
+
+  if (action === 'rerun_adversarial' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    const prNum = body?.prNumber ? ` (PR #${Number(body.prNumber)})` : '';
+    const headInfo = body?.headOid ? ` on current head ${String(body.headOid)}` : '';
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue}] Dispatch a fresh tier-safe cross-family adversarial review pass on #${issue}${prNum}${headInfo}, post the round verdict (` +
+        '`### Adversarial Review — Round <K> (<sha>) — LGTM` or blocking issues with `ORIGIN: ...`) on the PR, and only hand back to @pr-mgr once LGTM is recorded on head.'
+    );
+    return { ok: true, message: `Requested fresh adversarial re-review on #${issue}${prNum}.` };
+  }
+
+  if (action === 'bounce_to_dev' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    const prNum = body?.prNumber ? `PR #${Number(body.prNumber)}` : `issue #${issue}`;
+    const headInfo = body?.headOid ? ` (head ${String(body.headOid)})` : '';
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue}] ${prNum}${headInfo} has requested changes / unresolved review findings. Bounce it back through the loop: wake @dev-${issue} to fix the findings and run verify-gate, then run a fresh cross-family adversarial re-review on the new SHA before returning ${prNum} to @pr-mgr.`
+    );
+    return { ok: true, message: `Bounced #${issue} (${prNum}) back to dev + re-review loop.` };
+  }
+
+  if (action === 'plan_of_3' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue} · Plan-of-3] Run Gate 1 read-only Best-of-3 architecture planning on #${issue}: if run_workflow is available, call run_workflow(ScriptPath="${BEST_OF_PLAN_WORKFLOW}", Args={"issue": ${issue}, "repo_dir": "${repoRoot}", "model": "pro"}, Description="Gate 1 Plan-of-3 for #${issue}"); otherwise dispatch 3 parallel read-only invoke_subagent planners (minimal-diff, concurrency/security, testability) and synthesize the winning AC1..ACk plan for dev-${issue}.`
+    );
+    return { ok: true, message: `Dispatched Gate 1 Plan-of-3 workflow for #${issue}.` };
+  }
+
+  if (action === 'ui_variants' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue} · UI Prototype-of-3] Run the 3-variant UI prototype flow on #${issue}: if run_workflow is available, call run_workflow(ScriptPath="${UI_VARIANTS_WORKFLOW}", Args={"issue": ${issue}, "repo_dir": "${repoRoot}", "model": "pro"}, Description="3-Variant UI Prototype for #${issue}"); otherwise use invoke_subagent in an isolated worktree to push ?variant=A|B|C onto throwaway branch prototype/${issue}-variants and show me the 3 options before full TDD.`
+    );
+    return { ok: true, message: `Dispatched 3-Variant UI Prototype workflow for #${issue}.` };
+  }
+
+  if (action === 'break_loop' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    const prNum = body?.prNumber ? ` (PR #${Number(body.prNumber)})` : '';
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue} · Break Review Loop] Stop any further worker-to-worker review rounds on #${issue}${prNum}. Inspect the current diff once yourself: log any non-P0/stylistic residual items via coord_cli.py append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance #${issue}${prNum} cleanly (or ask me in chat only if a true P0/spec blocker remains).`
+    );
+    return { ok: true, message: `Triggered loop circuit-breaker override on #${issue}${prNum}.` };
+  }
+
+  if (action === 'drain_ready_prs') {
+    const ready = (snap.tickets || []).filter((t) => t.pr?.nextAction === 'READY_TO_MERGE');
+    const prMgrMember = snap.daemons?.find((d) => d.name.startsWith('pr-mgr'));
+    const listTxt = ready.length
+      ? ready.map((t) => `PR #${t.pr.number} (#${t.issue})`).join(', ')
+      : 'all READY_TO_MERGE PRs';
+    if (!isLocalBoard && prMgrMember?.conversationId && ID_RE.test(prMgrMember.conversationId)) {
+      await deliverCoordinatorMessage(
+        `[Operator UI · Fast-Drain Merge] Wake immediately and execute the READY_TO_MERGE Fast-Drain Batch Protocol across ${listTxt} in a single loop (merge disjoint non-shared-contract PRs first, shared-contract PRs last, skip scratch trial-merge gates whenever needs_trial_merge_gate == false, and immediately notify @coordinator if any sibling turns DIRTY).`,
+        { directConvId: prMgrMember.conversationId }
+      );
+      return { ok: true, message: `Woke @pr-mgr to batch-drain ${listTxt} now.` };
+    }
+    await deliverCoordinatorMessage(
+      `[Operator UI · Fast-Drain Merge] Batch-drain ${listTxt} in one turn (disjoint leaf PRs first, shared-contract PRs last, skipping scratch trial-merge gates where needs_trial_merge_gate == false).`
+    );
+    return { ok: true, message: `Requested Coordinator to batch-drain ${listTxt} now.` };
+  }
+
+  if (action === 'rereview_all_bounced') {
+    const pending = (snap.tickets || []).filter((t) => t.reviewLoop?.kind === 'NEEDS_ADV_REREVIEW');
+    if (pending.length === 0) {
+      return { ok: true, message: 'No PRs currently awaiting post-bounce adversarial re-review.' };
+    }
+    const listTxt = pending
+      .map(
+        (t) =>
+          `#${t.issue} (PR #${t.pr?.number}, head ${t.pr?.headOid}, last adv review ${t.pr?.lastAdvReviewOid || 'none'})`
+      )
+      .join('; ');
+    await deliverCoordinatorMessage(
+      `[Operator UI · Batch Re-Review] The following Ready PRs received post-bounce fix commits without a cross-family Adversarial Review LGTM on their current head SHA: ${listTxt}. Dispatch tier-safe cross-family adv-rev passes on each new head SHA and record LGTM comments on the PRs before @pr-mgr merges or resolves threads.`
+    );
+    return {
+      ok: true,
+      message: `Dispatched cross-family re-review request for ${pending.length} bounced PR(s).`,
+    };
+  }
+
+  if (action === 'swap_model') {
+    if (issue > 0 && !ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    const worker = String(body?.worker || '').trim();
+    const model = String(body?.model || '').trim();
+    if (!worker || !model) return { ok: false, error: 'Select both worker and target model' };
+    const scope = issue ? ` · #${issue}` : '';
+    const swapMsg = isLocalBoard
+      ? `[Operator UI${scope}] Route worker "${worker}" onto model "${model}" for its next invoke_subagent turn and record the model assignment on the local board.`
+      : `[Operator UI${scope}] Switch worker "${worker}" to model "${model}" via swarm{action:"model", name:"${worker}", model:"${model}"} and have @${worker} resume its current task.`;
+    await deliverCoordinatorMessage(swapMsg);
+    return { ok: true, message: `Requested Coordinator to switch @${worker} → ${model}.` };
+  }
+
+  if (action === 'flip_ready' && issue) {
+    if (!ticketCardSet.has(issue)) return refuseMissingTicket(issue);
+    const prNumber = Number(body?.prNumber || 0);
+    if (!prNumber) return { ok: false, error: 'No PR number linked yet' };
+    // The board never asks for a direct flip. `promote-ready` re-reads live state, refuses
+    // with named blockers when the PR is not ready, and records TAKEOVER when it is.
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue}] Run the Ready check on PR #${prNumber}: \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" promote-ready --pr ${prNumber} --issue ${issue} --json\`. If it exits non-zero, report each blocker it lists and fix or route them; do not mark PR #${prNumber} ready by any other means. If it succeeds it has marked the PR ready and recorded TAKEOVER, so then post TAKEOVER PR #${prNumber} to @pr-mgr.`
+    );
+    return {
+      ok: true,
+      message: `Requested Coordinator to run the Ready check (promote-ready) on PR #${prNumber}.`,
+    };
+  }
+
+  const botCardMatches = (issNum, prNum) => {
+    const targetCard = issNum > 0 ? cardByIssue.get(issNum) : cardByPr.get(prNum);
+    if (!targetCard) return false;
+    const cardPr = Number(targetCard?.pr?.number || 0);
+    const cardIssue = Number(targetCard?.issue || 0);
+    return cardPr > 0 ? cardPr === prNum : cardIssue === prNum;
+  };
+
+  if (action === 'assess_bot_pr') {
+    const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
+    if (!prNumber) return { ok: false, error: 'Missing PR number for assess_bot_pr' };
+    if (!botCardMatches(issue, prNumber)) return refuseMissingTicket(issue || prNumber);
+    const ghCli = repoInfo.ghCli || 'gh';
+    await deliverCoordinatorMessage(
+      `[Operator UI · PR #${prNumber} · Bot PR Assessment] Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM), approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI & the 5m settle window are green, then record MERGED.`
+    );
+    return {
+      ok: true,
+      message: `Requested Coordinator to assess & merge Bot PR #${prNumber}.`,
+    };
+  }
+
+  if (action === 'approve_merge_bot_pr') {
+    const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
+    if (!prNumber) return { ok: false, error: 'Missing PR number for approve_merge_bot_pr' };
+    if (!botCardMatches(issue, prNumber)) return refuseMissingTicket(issue || prNumber);
+    const ghCli = repoInfo.ghCli || 'gh';
+    await deliverCoordinatorMessage(
+      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI checks pass, and record \`MERGED\`.`
+    );
+    return {
+      ok: true,
+      message: `Requested Coordinator to approve & squash-merge Bot PR #${prNumber}.`,
+    };
+  }
+
+  if (action === 'graduate_pitfall') {
+    const area = String(body?.area || 'repo-wide');
+    const origin = String(body?.origin || 'CODE_BUG');
+    const effKey = String(body?.key || `${area}::${origin}`).trim();
+    const issues = Array.isArray(body?.issues) ? body.issues.map((n) => Number(n)).filter(Boolean) : [];
+    const issueTxt = issues.length ? ` (seen on ${issues.map((n) => `#${n}`).join(', ')})` : '';
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: effKey,
+      area,
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    await deliverCoordinatorMessage(
+      `[Operator UI · Graduate Pitfall] Area "${area}" has recurring ${origin} catches${issueTxt}. Graduate this pattern into a deterministic automated check (repository hygiene test, linter rule, or verify-gate check) so CI catches it mechanically rather than relying on prose review checklists. ${reportOutcomeHint(
+        req.id
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Requested Coordinator to graduate ${area} [${origin}] into a deterministic check.`,
+    };
+  }
+
+  if (action === 'distill_escape') {
+    const prNumber = Number(body?.pr || body?.prNumber || 0);
+    if (!prNumber) return { ok: false, error: 'Missing PR number for distill_escape' };
+    const area = String(body?.area || 'unscoped');
+    const summary = String(body?.summary || '').trim();
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: `escape:${prNumber}`,
+      area,
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    const issueTxt = issue ? ` (#${issue}, ${area})` : ` (${area})`;
+    const summaryTxt = summary ? ` Reviewer finding: "${oneLine(summary, 220)}".` : '';
+    await deliverCoordinatorMessage(
+      `[Operator UI · Distill Human Escape · PR #${prNumber}] Inspect captured escape on PR #${prNumber}${issueTxt} via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" escapes --undistilled --json\`.${summaryTxt} Automate a deterministic hygiene/lint check where feasible or add a concise [${area}] bullet via \`coord_cli.py pitfalls --add\`, then run \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" escapes --mark-distilled ${prNumber} --cause code\` (or \`--cause process\` when the escape was about the process rather than the code). ${reportOutcomeHint(
+        req.id
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Requested Coordinator to distill human escape from PR #${prNumber}.`,
+    };
+  }
+
+  if (action === 'distill_ci_failure') {
+    const recId = String(body?.id || body?.pr || '').trim();
+    const prNumber = Number(body?.pr || body?.prNumber || 0);
+    if (!recId) return { ok: false, error: 'Missing CI failure id or PR number' };
+    const area = String(body?.area || 'area:global');
+    const category = String(body?.category || 'LOCAL_CI_GAP');
+    const sig = String(body?.signature || '').trim();
+    const resKind = category === 'LOCAL_CI_GAP' ? 'gate_check' : 'pitfall';
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: recId,
+      area,
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    await deliverCoordinatorMessage(
+      `[Operator UI · Distill CI Failure · PR #${prNumber || recId}] Inspect captured CI failure "${recId}" (${category}${sig ? `, sig=${sig}` : ''}) via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" ci-failures --undistilled --json\`. Add a deterministic pre-push check (in .agents/coordinator/coordinator.json path_gates / gate_command or repo hygiene) or a concise [${area}] rule via \`coord_cli.py pitfalls --add\` so workers stop repeating it, then run \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" ci-failures --mark-resolved "${recId}" --resolution-kind ${resKind} --resolution-ref "${area}"\`. ${reportOutcomeHint(
+        req.id
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Requested Coordinator to distill CI failure (${sig || recId}) into a gate check / pitfall.`,
+    };
+  }
+
+  if (action === 'file_ci_issue') {
+    const recId = String(body?.id || body?.pr || '').trim();
+    const prNumber = Number(body?.pr || body?.prNumber || 0);
+    if (!recId) return { ok: false, error: 'Missing CI failure id or PR number' };
+    const ghCli = snap?.repo?.ghCli || 'gh';
+    const checkName = String(body?.checkName || 'CI check');
+    const sig = String(body?.signature || '').trim();
+    const occ = Number(body?.occurrences || 1);
+    const summary = oneLine(String(body?.summary || ''), 200);
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: recId,
+      area: String(body?.area || ''),
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    await deliverCoordinatorMessage(
+      `[Operator UI · File CI Flake / Bug Issue · PR #${prNumber || recId}] Captured CI failure "${recId}" on check "${checkName}"${sig ? ` (sig=${sig}, ${occ}x)` : ''}${summary ? `: "${summary}"` : ''}. File a concise tracking issue via \`${ghCli} issue create\` with the failing job, signature, and repro snippet so workers stop burning turns on an unrelated/flaky CI failure, then mark it resolved via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" ci-failures --mark-resolved "${recId}" --resolution-kind issue --resolution-ref "#<NEW_ISSUE>"\`. ${reportOutcomeHint(
+        req.id
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Requested Coordinator to file a tracking issue for CI failure (${sig || checkName}).`,
+    };
+  }
+
+  if (action === 'dispatch_issue' && issue) {
+    if (!backlogSet.has(issue) && !ticketCardSet.has(issue)) {
+      const msg = `Ticket #${issue} is not in this project's backlog or board. Nothing was sent.`;
+      return { ok: false, missingTicket: true, error: msg, message: msg };
+    }
+    await deliverCoordinatorMessage(
+      `[Operator UI · #${issue} · Gate 0 Dispatch] Dispatch issue #${issue} into Gate 1 now: verify zero file-lock overlap against open PRs via coord_cli.py backlog --json, route onto a healthy model pool, and spawn dev-${issue}.`
+    );
+    return { ok: true, message: `Requested Coordinator to dispatch #${issue} into Gate 1.` };
+  }
+
+  if (action === 'dispatch_bundle') {
+    const ids = [
+      ...new Set(
+        (Array.isArray(body?.issues) ? body.issues : [])
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n > 0)
+      ),
+    ].sort((a, b) => a - b);
+    if (ids.length < 2 || ids.length > 3) {
+      return { ok: false, error: 'A bundle dispatch needs 2 or 3 issue numbers.' };
+    }
+    const missingIds = ids.filter((id) => !backlogSet.has(id) && !ticketCardSet.has(id));
+    if (missingIds.length > 0) {
+      const msg = `Ticket(s) ${missingIds.map((n) => `#${n}`).join(', ')} are not in this project's backlog or board. Nothing was sent.`;
+      return { ok: false, missingTicket: true, error: msg, message: msg };
+    }
+    // The worker handle is always rebuilt from the issue numbers.
+    const branchSlug = `dev-${ids.join('-')}`;
+    const closesClause = ids.map((n) => `Closes #${n}`).join(', ');
+    const listTxt = ids.map((n) => `#${n}`).join(', ');
+    const candidate = (snap.upNext?.bundleCandidates || []).find(
+      (bc) => bc.issues.length === ids.length && bc.issues.every((n) => ids.includes(n))
+    );
+    const filesTxt = candidate?.sharedFiles?.length
+      ? ` They all edit ${candidate.sharedFiles.slice(0, 6).join(', ')}${
+          candidate.overlapSource === 'shared_contract'
+            ? " (the repo's shared core files, inferred for tickets that name no file)"
+            : ''
+        }.`
+      : '';
+    await deliverCoordinatorMessage(
+      `[Operator UI · Gate 0 Bundle · ${branchSlug}] Dispatch ${listTxt} into Gate 1 now as ONE compound worker \`${branchSlug}\` on a single branch and a single PR (${closesClause}).${filesTxt} Re-check file locks against open PRs via coord_cli.py backlog --json, route the worker onto a healthy model pool, and do not start another bundle that edits the same files until this one merges.`
+    );
+    return {
+      ok: true,
+      message: `Requested Coordinator to dispatch bundle ${branchSlug} (${closesClause}).`,
+    };
+  }
+
+  if (action === 'dispatch_wave') {
+    const rawIds = Array.isArray(body?.issues)
+      ? body.issues.map((n) => Number(n)).filter(Boolean)
+      : snap.upNext?.waveDispatchIds || snap.upNext?.disjointReadyIds || [];
+    if (Array.isArray(body?.issues)) {
+      const missingIds = rawIds.filter((id) => !backlogSet.has(id) && !ticketCardSet.has(id));
+      if (missingIds.length > 0) {
+        const msg = `Ticket(s) ${missingIds.map((n) => `#${n}`).join(', ')} are not in this project's backlog or board. Nothing was sent.`;
+        return { ok: false, missingTicket: true, error: msg, message: msg };
+      }
+    }
+    if (!rawIds.length) {
+      return { ok: true, message: 'No disjoint ready issues currently queued in Gate 0.' };
+    }
+    const listTxt = rawIds.map((n) => `#${n}`).join(', ');
+    await deliverCoordinatorMessage(
+      `[Operator UI · Gate 0 Disjoint Wave] Dispatch the next disjoint ready wave into Gate 1 now (${listTxt}): confirm non-overlapping ASSIGNED_FILES against in_flight_files and active sibling plans, apply the 15% cross-family quota reserve rule, and launch dev workers.`
+    );
+    return {
+      ok: true,
+      message: `Requested Coordinator to dispatch disjoint wave (${listTxt}).`,
+    };
+  }
+
+  if (action === 'propose_scoped_gate') {
+    const prefix = String(body?.prefix || 'subsystem').trim();
+    const effKey = String(body?.key || `latency:scoped_gate:${prefix}`).trim();
+    const timeTxt = describeMedianMinutes(body, 'several minutes');
+    const rawIds = Array.isArray(body?.issues)
+      ? body.issues.map((n) => Number(n)).filter(Boolean)
+      : [];
+    const issueTxt = rawIds.length ? ` (measured across ${rawIds.map((n) => `#${n}`).join(', ')})` : '';
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: effKey,
+      area: String(body?.area || ''),
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    await deliverCoordinatorMessage(
+      `[Operator UI · Stage Latency Flywheel · Scoped Gate Proposal] Narrow PRs touching only "${prefix}/**"${issueTxt} are taking a median of ${timeTxt.figure} per local verify-gate run${timeTxt.spread}. Inspect .github/workflows and .agents/coordinator/coordinator.json (gate_command + path_gates) via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" audit-ci-parity --json\`, and post a structured [NEEDS_DECISION] proposal showing how to scope local verify-gate for pure "${prefix}/**" diffs without reducing CI parity or test coverage on shared/backend paths. Do not weaken coordinator.json until I approve the proposal. ${reportOutcomeHint(
+        req.id,
+        '.agents/coordinator/coordinator.json'
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Requested Coordinator to draft a zero-regression scoped gate proposal for "${prefix}/**".`,
+    };
+  }
+
+  if (action === 'distill_latency_churn') {
+    const area = String(body?.area || 'repo-wide').trim();
+    const effKey = String(body?.key || `latency:gate4_churn:${area}`).trim();
+    const topOrigin = String(body?.topOrigin || 'CODE_BUG').trim();
+    const rounds = body?.advRounds && typeof body.advRounds === 'object' ? body.advRounds : {};
+    const roundsTxt =
+      Number(rounds.median) > 0
+        ? `a median of ${Number(rounds.median)} Gate 4 adversarial rounds${
+            Number(rounds.n) > 0 ? ` (p90 ${Number(rounds.p90)}, n=${Number(rounds.n)})` : ''
+          }`
+        : 'several Gate 4 adversarial rounds';
+    const rawIds = Array.isArray(body?.issues)
+      ? body.issues.map((n) => Number(n)).filter(Boolean)
+      : [];
+    const issueTxt = rawIds.length ? ` (${rawIds.map((n) => `#${n}`).join(', ')})` : '';
+    const req = recordScorecardActionRequest(operatorState, {
+      repoRoot,
+      action,
+      itemKey: effKey,
+      area,
+      baseline: buildInitialActionBaseline(action, body),
+      nowMs: evalNowMs,
+      dedupWindowMs,
+    });
+    if (!req.ok) return req;
+    lastRequest = req;
+    await deliverCoordinatorMessage(
+      `[Operator UI · Stage Latency Flywheel · Gate 4 Churn] Area "${area}"${issueTxt} takes ${roundsTxt} (top origin: ${topOrigin}). Inspect the Round-1 blocking review comments on those PRs and add either a deterministic pre-push hygiene check or a concise [${area}] bullet via \`coord_cli.py pitfalls --add\` so future tickets pass Gate 4 on Round 1. ${reportOutcomeHint(
+        req.id
+      )}`
+    );
+    return {
+      ok: true,
+      id: req.id,
+      state: 'requested',
+      message: `Requested Coordinator to distill Round-1 Gate 4 blockers for ${area}.`,
+    };
+  }
+
+  return { ok: false, error: `Unknown action: ${action}` };
+  });
+}

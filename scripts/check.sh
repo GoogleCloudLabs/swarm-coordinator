@@ -43,6 +43,9 @@ for board_lib in sidecars/board/lib/*.mjs; do
   node --check "${board_lib}"
 done
 node --check sidecars/board/demo_fixtures.mjs
+for board_ui in sidecars/board/ui/*.js; do
+  node --check "${board_ui}"
+done
 node --check sidecars/board/app.js
 TZ=UTC node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs
 TZ=America/Los_Angeles node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs

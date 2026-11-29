@@ -210,25 +210,110 @@ Checks running board processes and live swarms, creates verified backup copies, 
 - Starts at: `isProcessAlive`
 - Tests: `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
 
-## `sidecars/board/main.mjs`
+## `sidecars/board/lib/workstreams.mjs`
 
-### Workstreams, Gate Queues, and Escalation Parsing
+### Workstreams, Gate Queues, Escalations, and Board Indexing
 
-Maps workstream lanes, finds worktrees, parses gate queues, and extracts operator escalations.
+Maps workstream lanes, finds worktrees, parses gate queues, extracts operator escalations, and indexes board messages by ticket.
 
-- Starts at: `workstreamTicketId`
-- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`
+- Starts at: `escapeHtmlText`
+- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/lib/ledger.mjs`
+
+### Outcome Ledger Store
+
+Maintains one persisted history row per ticket in `board_ledger.jsonl`, converts legacy history files, and registers the store lookup hook for the Scorecard.
+
+- Starts at: `getLedgerStore`
+- Tests: `tests/node/data_notices.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/lib/state.mjs`
 
 ### Board State Assembly and Validation
 
-Builds and caches the full board snapshot, validates state invariants, and merges `board_ledger.jsonl` records.
+Builds and caches the full board snapshot, validates state invariants, and refreshes scoped-gate audit findings.
 
-- Starts at: `getLedgerStore`
-- Tests: `tests/test_board_sidecar.mjs`
+- Starts at: `invalidateStateSnapshotCache`
+- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/lib/actions.mjs`
+
+### Operator Actions and Scorecard Action Tracking
+
+Delivers operator directives and button actions to the active swarm or local board, and records Scorecard improvement actions with deduplication.
+
+- Starts at: `appendLocalBoardDirective`
+- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/lib/server.mjs`
 
 ### Scorecard Command Output and HTTP Sidecar Server
 
-Runs the `scorecard` and `audit-project-data` command-line outputs, serves the board HTML and JSON routes, and runs operator actions.
+Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the page scripts, serves the board HTTP and API routes, and binds project scope.
 
 - Starts at: `summarizeScorecard`
-- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`
+- Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/ui/helpers.js`
+
+### Board UI Helpers, Tooltips, and Telemetry Strip
+
+Holds shared page state, HTML escaping, link formatting, tooltips, host bridge calls, action requests, and the compact quota and daemon strip.
+
+- Starts at: `esc`
+- Tests: `tests/node/board.test.mjs`, `tests/node/board_states.test.mjs`, `tests/node/stage_d_actions_and_fixes.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/ui/header.js`
+
+### Board Header, Swarm Selector, Notices, and Cleanup Modal
+
+Draws the repository header, swarm picker, archived-swarm banner, data warnings and closable notices, and the project data cleanup modal.
+
+- Starts at: `formatSwarmOptionLabel`
+- Tests: `tests/node/data_notices.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/project_isolation.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/ui/pipeline.js`
+
+### Pipeline Kanban, Up Next, and Review Queue
+
+Draws the Gate 0 Up Next strip, Gate 5 Human Review Queue, ticket cards, and the six-gate Kanban columns.
+
+- Starts at: `isLockedWarning`
+- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/ui/scorecard.js`
+
+### Scorecard View Rendering
+
+Draws the Scorecard overview tiles, breakdown tables, bottleneck panels, action brief, and improvement action buttons.
+
+- Starts at: `renderScorecard`
+- Tests: `tests/node/pattern_cards.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/step_times.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/ui/drawer.js`
+
+### Ticket Inspector Drawer and Version Footer
+
+Opens, closes, and updates the slide-over ticket inspector drawer and writes the plugin version label in the footer.
+
+- Starts at: `openDrawer`
+- Tests: `tests/node/plugin_version.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/app.js`
+
+### Board UI Wiring and Live Polling
+
+Wires top-bar controls, polls `/api/state` and `/api/scorecard`, runs the local one-second stage timers, and handles workspace change events.
+
+- Starts at: `pollState`
+- Tests: `tests/node/demo_walk.test.mjs`, `tests/node/plugin_version.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/main.mjs`
+
+### Board Entry Point and Self-Test
+
+Re-exports moved board modules for callers and tests, runs the `--selftest` check, and dispatches `--scorecard`, `--audit-project-data`, or the HTTP sidecar server.
+
+- Starts at: `argValue`
+- Tests: `tests/node/board_module_split.test.mjs`, `tests/node/board_module_split_part2.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`, `tests/node/board_module_split_part5.test.mjs`, `tests/test_board_sidecar.mjs`

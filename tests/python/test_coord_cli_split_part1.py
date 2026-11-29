@@ -420,6 +420,41 @@ class CoordCliSplitPart1Tests(unittest.TestCase):
             self.assertEqual(init_payload_b["repo_visibility"], "private")
             self.assertEqual(init_payload_b["ready_labels"], [])
 
+            # Simultaneous distinct patches on two copies: each main() sees only its own patch.
+            repo_sim_a = make_repo(root / "repo_sim_a")
+            repo_sim_b = make_repo(root / "repo_sim_b")
+            with (
+                mock.patch.object(cli_a, "repo_visibility", return_value="private"),
+                mock.patch.object(cli_b, "repo_visibility", return_value="public"),
+            ):
+                code_sa, out_sa, err_sa = run_cli(
+                    cli_a, ["--repo-dir", str(repo_sim_a), "init", "--json"]
+                )
+                code_sb, out_sb, err_sb = run_cli(
+                    cli_b, ["--repo-dir", str(repo_sim_b), "init", "--json"]
+                )
+            self.assertEqual(code_sa, 0, err_sa)
+            self.assertEqual(code_sb, 0, err_sb)
+            self.assertEqual(json.loads(out_sa)["repo_visibility"], "private")
+            self.assertEqual(json.loads(out_sa)["ready_labels"], [])
+            self.assertEqual(json.loads(out_sb)["repo_visibility"], "public")
+            self.assertEqual(json.loads(out_sb)["ready_labels"], ["ready-for-agent"])
+
+            # Patching only cli_b must not leak into unpatched cli_a.main().
+            repo_iso_a = make_repo(root / "repo_iso_a")
+            repo_iso_b = make_repo(root / "repo_iso_b")
+            with mock.patch.object(cli_b, "repo_visibility", return_value="public"):
+                code_ia, out_ia, err_ia = run_cli(
+                    cli_a, ["--repo-dir", str(repo_iso_a), "init", "--json"]
+                )
+                code_ib, out_ib, err_ib = run_cli(
+                    cli_b, ["--repo-dir", str(repo_iso_b), "init", "--json"]
+                )
+            self.assertEqual(code_ia, 0, err_ia)
+            self.assertEqual(code_ib, 0, err_ib)
+            self.assertEqual(json.loads(out_ia)["repo_visibility"], "unknown")
+            self.assertEqual(json.loads(out_ib)["repo_visibility"], "public")
+
             # After exiting the patch context, unpatched init must not retain the private mock.
             code_u, out_u, err_u = run_cli(
                 cli_b, ["--repo-dir", str(repo_unpatched), "init", "--json"]

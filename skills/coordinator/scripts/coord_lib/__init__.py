@@ -20,23 +20,38 @@ import contextlib
 import contextvars
 import importlib.util
 import sys
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 _MISSING = object()
-_CLI_FACADES: list[tuple[Any, dict[str, Any]]] = []
+_CLI_FACADES: list[tuple[weakref.ref[Any], dict[str, Any]]] = []
 _ACTIVE_CLI_MOD: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "coord_active_cli_mod", default=None
 )
 _LOADING_CLI = False
 
 
+def _live_facades() -> list[tuple[Any, dict[str, Any]]]:
+    live: list[tuple[Any, dict[str, Any]]] = []
+    for mod_ref, originals in _CLI_FACADES:
+        mod = mod_ref()
+        if mod is not None:
+            live.append((mod, originals))
+    return live
+
+
 def register_cli_module(mod: Any, originals: dict[str, Any]) -> None:
     """Register a loaded coord_cli facade module and its initial globals."""
     global _CLI_FACADES
-    _CLI_FACADES = [(m, orig) for m, orig in _CLI_FACADES if m is not mod]
-    _CLI_FACADES.append((mod, dict(originals)))
+    kept = [
+        (mod_ref, orig)
+        for mod_ref, orig in _CLI_FACADES
+        if mod_ref() is not None and mod_ref() is not mod
+    ]
+    kept.append((weakref.ref(mod), dict(originals)))
+    _CLI_FACADES = kept
 
 
 @contextlib.contextmanager
@@ -52,8 +67,9 @@ def use_cli_module(mod: Any) -> Iterator[None]:
 def _ensure_cli_module() -> Any:
     """Lazily load coord_cli.py when coord_lib is used without coord_cli loaded."""
     global _LOADING_CLI
-    if _CLI_FACADES:
-        return _CLI_FACADES[-1][0]
+    live = _live_facades()
+    if live:
+        return live[-1][0]
     if _LOADING_CLI:
         raise RuntimeError("Circular access to coord_cli while coord_cli is still loading")
     existing = sys.modules.get("coord_cli")
@@ -74,9 +90,23 @@ def _ensure_cli_module() -> Any:
 
 
 def cli_attr(name: str, default: Any = _MISSING) -> Any:
-    """Resolve an attribute through any active coord_cli facade, honoring patches."""
+    """Resolve an attribute through the active coord_cli facade, honoring patches."""
+    live = _live_facades()
+    active = _ACTIVE_CLI_MOD.get()
+    if active is not None:
+        active_originals = next((orig for mod, orig in live if mod is active), None)
+        cur = getattr(active, name, _MISSING)
+        if active_originals is not None and cur is not _MISSING:
+            if name not in active_originals or cur is not active_originals[name]:
+                return cur
+        if default is not _MISSING:
+            return default
+        if cur is not _MISSING:
+            return cur
+        return getattr(active, name)
+
     patched_facade: Any = None
-    for mod, originals in reversed(_CLI_FACADES):
+    for mod, originals in reversed(live):
         cur = getattr(mod, name, _MISSING)
         if cur is _MISSING:
             continue
@@ -90,8 +120,5 @@ def cli_attr(name: str, default: Any = _MISSING) -> Any:
         return default
     if patched_facade is not None:
         return getattr(patched_facade, name)
-    active = _ACTIVE_CLI_MOD.get()
-    if active is not None:
-        return getattr(active, name)
     mod = _ensure_cli_module()
     return getattr(mod, name)

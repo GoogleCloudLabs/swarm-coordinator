@@ -334,6 +334,8 @@ Three events send work back: `TESTS_CHANGES_NEEDED`, `ADV_CHANGES_NEEDED` and `B
 
 The reason is checked by its shape. It needs at least four different words, or three when one of them names a file, a number or an identifier. The tool's own labels do not count, and neither does a round label at the start.
 
+When a new event breaks one of the four gate-order rules against prior events on record for the ticket or its bundled pull request (excluding `BOT_PR_*` pull requests), `transition` prints a warning to `stderr` and includes `order_warnings` in `--json` output while still recording the event and exiting `0`.
+
 ### 5.6 Human escapes
 
 A human escape is a change that a person sent back after the agents had approved it. The records are in `human_escapes.jsonl`, one for each pull request.
@@ -369,6 +371,8 @@ How the sweep copes with errors:
 - Every listed item has a recommendation (`rec`) with a verdict, a reason and an action key. `recommendationSummary` counts the verdicts for each panel.
 - Repeat-pattern groups (`pitfallCandidates`) join pull requests that share the same bounce cause (`origin`) either by changed files (`>= 50%` of the smaller pull request's changed files, regardless of area) or by distinctive finding words (`>= 2` words and `>= 1/3` of the shorter finding) within the same area. Groups spanning multiple areas record all member areas (`areas`), pick the member `area:*` label matching most shared files or fall back to `area:global` when shared files do not decide, and include `areaSource` and `areaProvenance`. When a group is formed by shared files, its Needs Analysis prompt lists the shared files and asks for a fast script or lint check first (noting that a check needs no area tag) before a written `[area:<slug>]` rule.
 - Forced Ready checks (`TAKEOVER` records with `forced: true`, vs checked records without it) are counted per pull request and listed with pull request, time and reason; human escape rates for forced and checked pull requests are shown apart once each group reaches 5 merged pull requests, alongside merged pull requests with no Ready record so the counts add up to the window totals.
+- Gate event order (`kpis.gateOrder` and `gateOrderViolations`) checks each non-bot merged unit (single ticket or bundled pull request, counted once) in the chosen window against the four gate-order rules: `PLAN_APPROVED` or `FAST_TRACK_APPROVED` first; `TESTS_APPROVED` ahead of `DRAFT_PR_OPEN` and `LOCAL_PRE_PR_READY` unless fast-tracked; `ADV_REVIEW_CLEAN` ahead of `TAKEOVER` unless forced; and `MERGED` last unless `REOPENED` follows it. Merged units with zero transition events are counted apart as `noRecordUnits` (`"no record"`).
+- The Cross-Family Pairing Matrix (`byModelPairing`) includes only tickets that went through Gate 4 adversarial review (by recorded `ADV_*` / `REREVIEW_NEEDED` transitions or Gate 4 review sample with a known reviewer on the transition-records path, or non-fast-tracked rows with a known reviewer or `advRounds > 0` on the no-transitions fallback path), keeping unmapped reviewed pairs such as `Gemini → Unknown` visible while leaving unreviewed hand-written and fast-tracked pull requests out.
 
 ### 5.8 Merge order and avoiding conflicts
 

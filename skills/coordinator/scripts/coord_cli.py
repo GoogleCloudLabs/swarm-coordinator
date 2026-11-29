@@ -11906,6 +11906,273 @@ def cmd_watch(args: argparse.Namespace) -> int:
         _watch_sleep(min(interval, remaining))
 
 
+def _read_prior_transitions_for_order_check(
+    repo_root: Path,
+    transitions_path: Path,
+    explicit_transitions_file: str | None,
+    new_record: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Read deduplicated prior transition records preceding new_record."""
+    is_default = _is_default_transitions_file(repo_root, explicit_transitions_file)
+    paths: list[tuple[str, Path]] = []
+    if is_default:
+        paths.append(("archive", transitions_path.parent / "archive.jsonl"))
+    paths.append(("live", transitions_path))
+
+    new_seq = int(new_record.get("seq") or 0)
+    seen_keys: set[str] = set()
+    rows: list[dict[str, Any]] = []
+    file_idx = 0
+    for kind, fpath in paths:
+        if not fpath.is_file():
+            continue
+        for ln in fpath.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if kind == "archive":
+                arc_kind = str(obj.get("archive_kind") or obj.get("record_type") or "")
+                if arc_kind not in ("transition", ""):
+                    continue
+            raw_ev = str(obj.get("event") or "").strip()
+            if not raw_ev:
+                continue
+            issue = _int_or_zero(obj.get("issue"))
+            if issue <= 0:
+                continue
+            seq = _int_or_zero(obj.get("seq"))
+            if kind == "live" and new_seq > 0 and seq == new_seq:
+                continue
+            ev_upper = raw_ev.upper()
+            pr_num = _int_or_zero(obj.get("pr"))
+            ts_str = str(obj.get("ts") or "")
+            dedupe_key = (
+                f"{issue}:{seq}:{ev_upper}:{ts_str}:{pr_num}" if seq > 0 else f"{kind}:{file_idx}"
+            )
+            file_idx += 1
+            if dedupe_key in seen_keys:
+                continue
+            seen_keys.add(dedupe_key)
+            parsed_ts = parse_iso_timestamp(ts_str) if ts_str else None
+            rows.append(
+                {
+                    "issue": issue,
+                    "pr": pr_num if pr_num > 0 else None,
+                    "seq": seq,
+                    "ts": ts_str,
+                    "event": ev_upper,
+                    "forced": obj.get("forced") is True,
+                    "_ts_num": parsed_ts.timestamp() if parsed_ts is not None else 0.0,
+                    "_idx": file_idx,
+                }
+            )
+    rows.sort(key=lambda r: (r["_ts_num"], r["seq"], r["_idx"]))
+    return rows
+
+
+def _collect_unit_prior_cycle(
+    prior_rows: list[dict[str, Any]],
+    *,
+    issue: int,
+    pr: int | None,
+) -> list[dict[str, Any]]:
+    """Collect the unit's current REOPENED-delimited cycle prior events (including bundles)."""
+    by_issue: dict[int, list[dict[str, Any]]] = {}
+    for r in prior_rows:
+        by_issue.setdefault(int(r["issue"]), []).append(r)
+
+    collected: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    def _add(row: dict[str, Any]) -> None:
+        rid = id(row)
+        if rid not in seen_ids:
+            seen_ids.add(rid)
+            collected.append(row)
+
+    def _split_cycles(iss_rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        cycles: list[list[dict[str, Any]]] = []
+        cur: list[dict[str, Any]] = []
+        for r in iss_rows:
+            cur.append(r)
+            if r["event"] == "REOPENED":
+                cycles.append(cur)
+                cur = []
+        if cur or not cycles:
+            cycles.append(cur)
+        return cycles
+
+    if pr is not None and pr > 0:
+        pr_rows = [r for r in prior_rows if r["pr"] == pr]
+        for r in pr_rows:
+            _add(r)
+        linked_issues = {issue} | {int(r["issue"]) for r in pr_rows}
+        for iss in linked_issues:
+            cycles = _split_cycles(by_issue.get(iss, []))
+            for idx, cyc in enumerate(cycles):
+                cyc_prs = {r["pr"] for r in cyc if r["pr"]}
+                is_last = idx == len(cycles) - 1
+                if pr in cyc_prs or (is_last and not any(p != pr for p in cyc_prs)):
+                    for r in cyc:
+                        if r["pr"] is None:
+                            _add(r)
+    else:
+        cycles = _split_cycles(by_issue.get(issue, []))
+        latest_cyc = cycles[-1] if cycles else []
+        for r in latest_cyc:
+            _add(r)
+        cyc_prs = {r["pr"] for r in latest_cyc if r["pr"]}
+        if len(cyc_prs) == 1:
+            only_pr = next(iter(cyc_prs))
+            for r in prior_rows:
+                if r["pr"] == only_pr:
+                    _add(r)
+
+    collected.sort(key=lambda r: (r["_ts_num"], r["seq"], r["_idx"]))
+    # Keep only events after the last REOPENED in the combined unit stream.
+    last_reopened = -1
+    for idx, r in enumerate(collected):
+        if r["event"] == "REOPENED":
+            last_reopened = idx
+    return collected[last_reopened + 1 :] if last_reopened >= 0 else collected
+
+
+def _check_transition_order_warnings(
+    repo_root: Path,
+    transitions_path: Path,
+    explicit_transitions_file: str | None,
+    record: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Return gate-order warnings when record breaks any of the 4 rules against prior events."""
+    norm_event = str(record.get("event") or "").strip().upper()
+    if not norm_event or norm_event.startswith("BOT_PR_"):
+        return []
+    issue = _int_or_zero(record.get("issue"))
+    pr_val = _int_or_zero(record.get("pr"))
+    pr = pr_val if pr_val > 0 else None
+    prior_rows = _read_prior_transitions_for_order_check(
+        repo_root, transitions_path, explicit_transitions_file, record
+    )
+    prior_cycle = _collect_unit_prior_cycle(prior_rows, issue=issue, pr=pr)
+    prior_evs = [r["event"] for r in prior_cycle]
+    if any(ev.startswith("BOT_PR_") for ev in prior_evs):
+        return []
+
+    warnings: list[dict[str, Any]] = []
+    plan_events = {"PLAN_APPROVED", "FAST_TRACK_APPROVED"}
+    pr_ready_events = {"DRAFT_PR_OPEN", "LOCAL_PRE_PR_READY"}
+
+    # Rule 1: PLAN_APPROVED or FAST_TRACK_APPROVED comes first.
+    if norm_event in plan_events:
+        if not any(ev in plan_events for ev in prior_evs):
+            non_plan = [ev for ev in prior_evs if ev not in plan_events and ev != "REOPENED"]
+            if non_plan:
+                warnings.append(
+                    {
+                        "rule": 1,
+                        "code": "PLAN_FIRST",
+                        "message": f"{norm_event} recorded after {', '.join(non_plan)}.",
+                    }
+                )
+    elif norm_event != "REOPENED":
+        if not any(ev in plan_events for ev in prior_evs):
+            warnings.append(
+                {
+                    "rule": 1,
+                    "code": "PLAN_FIRST",
+                    "message": (
+                        f"{norm_event} recorded without prior PLAN_APPROVED or FAST_TRACK_APPROVED."
+                    ),
+                }
+            )
+
+    # Rule 2: TESTS_APPROVED ahead of DRAFT_PR_OPEN and LOCAL_PRE_PR_READY (unless fast-tracked).
+    is_fast_track = norm_event == "FAST_TRACK_APPROVED" or "FAST_TRACK_APPROVED" in prior_evs
+    if not is_fast_track:
+        if norm_event in pr_ready_events:
+            if "TESTS_APPROVED" not in prior_evs:
+                warnings.append(
+                    {
+                        "rule": 2,
+                        "code": "TESTS_BEFORE_PR",
+                        "message": f"{norm_event} recorded without prior TESTS_APPROVED.",
+                    }
+                )
+        elif norm_event == "TESTS_APPROVED":
+            prior_pr_ready = [ev for ev in prior_evs if ev in pr_ready_events]
+            if prior_pr_ready:
+                warnings.append(
+                    {
+                        "rule": 2,
+                        "code": "TESTS_BEFORE_PR",
+                        "message": f"TESTS_APPROVED recorded after {prior_pr_ready[0]}.",
+                    }
+                )
+        elif norm_event == "MERGED":
+            if "TESTS_APPROVED" not in prior_evs:
+                warnings.append(
+                    {
+                        "rule": 2,
+                        "code": "TESTS_BEFORE_PR",
+                        "message": "MERGED recorded without prior TESTS_APPROVED.",
+                    }
+                )
+
+    # Rule 3: ADV_REVIEW_CLEAN ahead of TAKEOVER, unless TAKEOVER was forced.
+    is_forced = record.get("forced") is True
+    if norm_event == "TAKEOVER" and not is_forced:
+        if "ADV_REVIEW_CLEAN" not in prior_evs:
+            warnings.append(
+                {
+                    "rule": 3,
+                    "code": "ADV_BEFORE_TAKEOVER",
+                    "message": "Non-forced TAKEOVER recorded without prior ADV_REVIEW_CLEAN.",
+                }
+            )
+    elif norm_event == "ADV_REVIEW_CLEAN":
+        prior_unforced_takeover = any(
+            r["event"] == "TAKEOVER" and not r["forced"] for r in prior_cycle
+        )
+        if prior_unforced_takeover and "ADV_REVIEW_CLEAN" not in prior_evs:
+            warnings.append(
+                {
+                    "rule": 3,
+                    "code": "ADV_BEFORE_TAKEOVER",
+                    "message": "ADV_REVIEW_CLEAN recorded after non-forced TAKEOVER.",
+                }
+            )
+    elif norm_event == "MERGED":
+        has_adv_clean = "ADV_REVIEW_CLEAN" in prior_evs
+        has_forced_takeover = any(r["event"] == "TAKEOVER" and r["forced"] for r in prior_cycle)
+        if not has_adv_clean and not has_forced_takeover:
+            warnings.append(
+                {
+                    "rule": 3,
+                    "code": "ADV_BEFORE_TAKEOVER",
+                    "message": (
+                        "MERGED recorded without prior ADV_REVIEW_CLEAN (or forced TAKEOVER)."
+                    ),
+                }
+            )
+
+    # Rule 4: MERGED comes last, unless REOPENED follows it.
+    if "MERGED" in prior_evs and norm_event not in ("MERGED", "REOPENED"):
+        warnings.append(
+            {
+                "rule": 4,
+                "code": "MERGED_LAST",
+                "message": f"{norm_event} recorded after MERGED without REOPENED.",
+            }
+        )
+
+    return warnings
+
+
 def cmd_transition(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
     transitions_path = _transitions_file_path(repo_root, args.transitions_file)
@@ -11925,6 +12192,7 @@ def cmd_transition(args: argparse.Namespace) -> int:
             already_recorded, head_to_record = takeover_preflight(
                 args, repo_root, cfg, remote, gh_cli
             )
+    order_warnings: list[dict[str, Any]] = []
     if already_recorded is not None:
         record = already_recorded
     else:
@@ -11942,6 +12210,11 @@ def cmd_transition(args: argparse.Namespace) -> int:
             test_category=str(args.test_category or ""),
             trigger=str(args.trigger or ""),
         )
+        order_warnings = _check_transition_order_warnings(
+            repo_root, transitions_path, args.transitions_file, record
+        )
+        for warning in order_warnings:
+            print(f"Warning: {warning['message']}", file=sys.stderr)
 
     if args.post:
         board_path = _board_file_path(repo_root, args.board_file)
@@ -11983,7 +12256,10 @@ def cmd_transition(args: argparse.Namespace) -> int:
             )
 
     if args.json:
-        print(json.dumps(record, indent=2))
+        out_record = dict(record)
+        if order_warnings:
+            out_record["order_warnings"] = order_warnings
+        print(json.dumps(out_record, indent=2))
     else:
         pr_part = f" PR #{record['pr']}" if record.get("pr") else ""
         print(
@@ -12041,6 +12317,13 @@ def cmd_board(args: argparse.Namespace) -> int:
                     test_category=str(getattr(args, "test_category", "") or ""),
                     trigger=str(getattr(args, "trigger", "") or ""),
                 )
+                tr_warnings = _check_transition_order_warnings(
+                    repo_root, transitions_path, args.transitions_file, transition_entry
+                )
+                for warning in tr_warnings:
+                    print(f"Warning: {warning['message']}", file=sys.stderr)
+                if tr_warnings:
+                    transition_entry = {**transition_entry, "order_warnings": tr_warnings}
 
         entry = _append_board_entry(
             board_path,
@@ -16121,6 +16404,36 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
         print(
             f"  … showing {len(forced_events)} of {forced_evt_count} forced events; "
             f"run with --full to list all {forced_evt_count}."
+        )
+    gate_order = kpis.get("gateOrder") or {}
+    gate_order_violations = card.get("gateOrderViolations") or []
+    checked_units = int(gate_order.get("checkedUnits") or 0)
+    viol_units = int(gate_order.get("violationUnits") or len(gate_order_violations))
+    no_rec_units = int(gate_order.get("noRecordUnits") or 0)
+    no_rec_suffix = f"; {no_rec_units} no record" if no_rec_units > 0 else ""
+    if viol_units == 0:
+        print(f"Gate event order: none (0 of {checked_units} merged units{no_rec_suffix}).")
+    else:
+        print(f"Gate event order: {viol_units} of {checked_units} merged units{no_rec_suffix}.")
+    for item in gate_order_violations:
+        issues_list = [int(x) for x in (item.get("issues") or []) if int(x or 0) > 0]
+        issues_txt = ", ".join(f"#{n}" for n in issues_list) if issues_list else "#0"
+        pr_num = int(item.get("pr") or 0)
+        pr_txt = f" (PR#{pr_num})" if pr_num > 0 else ""
+        rules_txt = "; ".join(
+            _clean_scorecard_text(r.get("label") or r.get("detail") or f"Rule {r.get('rule')}")
+            for r in (item.get("failedRules") or [])
+        )
+        ev_names = item.get("eventNames") or [
+            e.get("event") for e in (item.get("events") or []) if isinstance(e, dict)
+        ]
+        events_txt = " -> ".join(_clean_scorecard_text(n) for n in ev_names if n)
+        print(f"  - {issues_txt}{pr_txt}: {rules_txt} | events: {events_txt}")
+    omitted_order = int((card.get("omitted") or {}).get("gateOrderViolations") or 0)
+    if omitted_order > 0:
+        print(
+            f"  … showing {len(gate_order_violations)} of {viol_units} out-of-order units; "
+            f"run with --full to list all {viol_units}."
         )
     health = card.get("pitfallHealth") or {}
     if health:

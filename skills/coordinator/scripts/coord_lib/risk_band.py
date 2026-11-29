@@ -30,11 +30,11 @@ from coord_lib.config import (
     _utc_now,
     _view_only,
 )
-from coord_lib.escapes import classify_stored_escape
+from coord_lib.escapes import _int_or_zero, classify_stored_escape
 from coord_lib.models import _classify_vendor_and_tier, _read_runtime_members
 from coord_lib.scorecard_ops import choose_area_label, infer_area_slug
 from coord_lib.transitions import _transitions_file_path
-from coord_lib.verdicts import VERDICT_CHANGES_NEEDED, VERDICT_LGTM, _verdict_comments_in_order
+from coord_lib.verdicts import summarize_adversarial_reviews
 from coord_lib.worktrees_gates import _read_gate_receipt_map
 
 # Fixed cross-project thresholds (never read from coordinator.json).
@@ -54,6 +54,10 @@ _UNSET_MODEL_RE = re.compile(
 )
 _UNSET_LABEL_RE = re.compile(
     r"(?:\((?:auto|automatic|inherit|inherited|default)\)\s*$|^host default\b)",
+    re.IGNORECASE,
+)
+_WORKER_HANDLE_RE = re.compile(
+    r"^(dev|adv-rev|adv-rerev)-(\d+(?:-\d+)*)(?:-r\d+)?$",
     re.IGNORECASE,
 )
 
@@ -107,6 +111,17 @@ def _normalize_coarse_family(raw: Any) -> str:
     return ""
 
 
+def _worker_handle_tokens(name: str) -> tuple[str, list[int]]:
+    """Return ('dev'|'adv'|'', integer tokens) for exact worker handle names."""
+    match = _WORKER_HANDLE_RE.match(str(name or "").strip())
+    if not match:
+        return "", []
+    prefix = match.group(1).lower()
+    kind = "dev" if prefix == "dev" else "adv"
+    tokens = [_int_or_zero(seg) for seg in match.group(2).split("-") if _int_or_zero(seg) > 0]
+    return kind, tokens
+
+
 def _resolve_model_family_pairing(
     repo_root: Path,
     repo_slug: str,
@@ -122,31 +137,50 @@ def _resolve_model_family_pairing(
     # Check members.json first for active worker assignments, then board_ledger.jsonl.
     members = _read_runtime_members(repo_root)
     if members:
-        issue_tags = [str(issue_num)] if issue_num and issue_num > 0 else []
+        target_nums: list[int] = []
+        if issue_num is not None and issue_num > 0:
+            target_nums.append(issue_num)
+        if pr_num > 0 and pr_num not in target_nums:
+            target_nums.append(pr_num)
+
+        exact_dev = ""
+        exact_adv = ""
+        bundle_dev = ""
+        bundle_adv = ""
         for name, rec in members.items():
             if not isinstance(rec, dict):
                 continue
-            role = str(rec.get("role") or "").lower()
             model_val = rec.get("applied_model") or rec.get("model") or rec.get("desired_model")
             fam = _normalize_coarse_family(model_val)
             if not fam:
                 continue
-            matches_issue = any(
-                name == f"dev-{t}" or name == f"adv-rev-{t}" or f"-{t}" in name for t in issue_tags
-            )
-            if not matches_issue and pr_num > 0:
-                matches_issue = name in {f"dev-{pr_num}", f"adv-rev-{pr_num}"}
-            if not matches_issue:
+            kind, tokens = _worker_handle_tokens(name)
+            if not kind or not tokens:
                 continue
-            if not dev_family and (name.startswith("dev-") or role == "dev"):
-                dev_family = fam
-            elif not adv_family and (name.startswith("adv-rev-") or "adv" in role):
-                adv_family = fam
+            is_exact = any(tokens == [t] for t in target_nums)
+            is_bundle = any(t in tokens for t in target_nums)
+            if not is_bundle:
+                continue
+            if kind == "dev":
+                if is_exact and not exact_dev:
+                    exact_dev = fam
+                elif not bundle_dev:
+                    bundle_dev = fam
+            elif kind == "adv":
+                if is_exact and not exact_adv:
+                    exact_adv = fam
+                elif not bundle_adv:
+                    bundle_adv = fam
+
+        if not dev_family:
+            dev_family = exact_dev or bundle_dev
+        if not adv_family:
+            adv_family = exact_adv or bundle_adv
 
     if not dev_family or not adv_family:
         for row in _read_board_ledger_rows(repo_root, repo_slug):
-            row_iss = int(row.get("issue") or 0)
-            row_pr = int(row.get("prNumber") or 0)
+            row_iss = _int_or_zero(row.get("issue"))
+            row_pr = _int_or_zero(row.get("prNumber"))
             if not (
                 (pr_num > 0 and row_pr == pr_num)
                 or (issue_num is not None and issue_num > 0 and row_iss == issue_num)
@@ -178,40 +212,49 @@ def _count_adv_rounds_and_bounces(
     pr_num: int,
     issue_num: int | None,
     comments: list[dict[str, Any]],
+    head_oid: str = "",
 ) -> tuple[int, int]:
-    comment_rounds = sum(
-        1
-        for _cm, parsed, _when in _verdict_comments_in_order(comments, "adversarial")
-        if parsed.get("verdict") in {VERDICT_LGTM, VERDICT_CHANGES_NEEDED}
+    comment_rounds = _int_or_zero(
+        summarize_adversarial_reviews(comments, head_oid).get("adv_review_rounds")
     )
 
-    tx_adv_rounds = 0
+    explicit_rounds: set[int] = set()
     max_explicit_round = 0
+    unnumbered_tx_rounds = 0
     bounces = 0
     for rec in _all_transition_records(repo_root):
         ev = str(rec.get("event") or "").upper()
-        rec_pr = rec.get("pr")
-        rec_issue = rec.get("issue")
+        rec_pr = _int_or_zero(rec.get("pr"))
+        rec_issue = _int_or_zero(rec.get("issue"))
         matches_pr = pr_num > 0 and rec_pr == pr_num
         matches_issue = (
-            rec_pr is None and issue_num is not None and issue_num > 0 and rec_issue == issue_num
+            rec.get("pr") is None
+            and issue_num is not None
+            and issue_num > 0
+            and rec_issue == issue_num
         )
         if not (matches_pr or matches_issue):
             continue
         if ev == "REOPENED":
-            tx_adv_rounds = 0
+            explicit_rounds.clear()
             max_explicit_round = 0
+            unnumbered_tx_rounds = 0
             bounces = 0
             continue
         if ev == "BOUNCE":
             bounces += 1
         elif ev in {"ADV_CHANGES_NEEDED", "ADV_REVIEW_CLEAN"}:
-            tx_adv_rounds += 1
             raw_round = rec.get("round")
             if isinstance(raw_round, int) and not isinstance(raw_round, bool) and raw_round > 0:
+                explicit_rounds.add(raw_round)
                 max_explicit_round = max(max_explicit_round, raw_round)
+            else:
+                unnumbered_tx_rounds += 1
 
-    return max(comment_rounds, tx_adv_rounds, max_explicit_round), bounces
+    tx_rounds = (
+        max(max_explicit_round, len(explicit_rounds)) if explicit_rounds else unnumbered_tx_rounds
+    )
+    return max(comment_rounds, tx_rounds), bounces
 
 
 def _lookup_passing_gate_receipt(
@@ -252,7 +295,7 @@ def _row_area(row: dict[str, Any]) -> str:
     if raw_areas:
         return choose_area_label(raw_areas, files) or raw_areas[0]
     slug = infer_area_slug(files, str(row.get("title") or ""))
-    return f"inferred:{slug}" if slug else "unscoped"
+    return f"inferred:{slug}" if slug else "repo-wide"
 
 
 def _compute_area_escape_history(
@@ -289,11 +332,11 @@ def _compute_area_escape_history(
                 continue
         elif classify_stored_escape(row)[0] != "escape":
             continue
-        raw_pr = row.get("pr")
-        raw_iss = row.get("issue")
-        if isinstance(raw_pr, int) and not isinstance(raw_pr, bool) and raw_pr > 0:
+        raw_pr = _int_or_zero(row.get("pr"))
+        raw_iss = _int_or_zero(row.get("issue"))
+        if raw_pr > 0:
             escaped_prs.add(raw_pr)
-        elif isinstance(raw_iss, int) and not isinstance(raw_iss, bool) and raw_iss > 0:
+        elif raw_iss > 0:
             escaped_issues.add(raw_iss)
 
     target_norm = target_area.lower()
@@ -303,13 +346,13 @@ def _compute_area_escape_history(
     merged_keys: set[str] = set()
     escaped_keys: set[str] = set()
     for row in _read_board_ledger_rows(repo_root, repo_slug):
-        if not (row.get("merged") or int(row.get("gate") or 0) >= 6):
+        if not (row.get("merged") or _int_or_zero(row.get("gate")) >= 6):
             continue
         area_val = _row_area(row).lower()
         if area_val != target_norm and (not target_inferred or area_val != target_inferred):
             continue
-        pr_num = int(row.get("prNumber") or 0)
-        iss_num = int(row.get("issue") or 0)
+        pr_num = _int_or_zero(row.get("prNumber"))
+        iss_num = _int_or_zero(row.get("issue"))
         unit = f"pr:{pr_num}" if pr_num > 0 else f"issue:{iss_num}"
         if not pr_num and not iss_num:
             continue
@@ -335,15 +378,15 @@ def _active_repeat_finding_files(repo_root: Path, repo_slug: str) -> set[str]:
     transitions = _all_transition_records(repo_root)
     pr_of_issue: dict[int, int] = {}
     for tr in transitions:
-        pr = int(tr.get("pr") or 0)
-        iss = int(tr.get("issue") or 0)
+        pr = _int_or_zero(tr.get("pr"))
+        iss = _int_or_zero(tr.get("issue"))
         if pr > 0 and iss > 0:
             pr_of_issue[iss] = pr
 
     items_by_key: dict[tuple[int, str], dict[str, Any]] = {}
     for row in _read_board_ledger_rows(repo_root, repo_slug):
-        iss = int(row.get("issue") or 0)
-        pr = int(row.get("prNumber") or 0) or pr_of_issue.get(iss, 0)
+        iss = _int_or_zero(row.get("issue"))
+        pr = _int_or_zero(row.get("prNumber")) or pr_of_issue.get(iss, 0)
         if pr <= 0:
             continue
         causes = [
@@ -355,12 +398,28 @@ def _active_repeat_finding_files(repo_root: Path, repo_slug: str) -> set[str]:
             str(f).strip().lstrip("./") for f in (row.get("changedFiles") or []) if str(f).strip()
         }
         area = _row_area(row)
+        explicit_areas = {
+            str(a).strip()
+            for a in (row.get("areas") or [])
+            if str(a).strip().lower().startswith("area:")
+        }
+        raw_area = str(row.get("area") or "").strip()
+        if raw_area.lower().startswith("area:"):
+            explicit_areas.add(raw_area)
         for origin in causes:
             key = (pr, origin)
             item = items_by_key.setdefault(
-                key, {"pr": pr, "origin": origin, "files": set(), "area": area}
+                key,
+                {
+                    "pr": pr,
+                    "origin": origin,
+                    "files": set(),
+                    "area": area,
+                    "explicit_areas": set(),
+                },
             )
             item["files"].update(files)
+            item["explicit_areas"].update(explicit_areas)
 
     sorted_items = sorted(items_by_key.values(), key=lambda it: (it["pr"], it["origin"]))
     clusters: list[list[dict[str, Any]]] = []
@@ -384,8 +443,23 @@ def _active_repeat_finding_files(repo_root: Path, repo_slug: str) -> set[str]:
         if len(cluster) < 2:
             continue
         first = cluster[0]
-        card_key = f"{first['area']}::{first['origin']}::pr:{first['pr']}"
-        if card_key in promoted:
+        areas = sorted({m["area"] for m in cluster})
+        group_area = first["area"]
+        if len(areas) >= 2:
+            explicit_pool = sorted({a for m in cluster for a in m["explicit_areas"]})
+            all_shared: list[str] = sorted(
+                {f for m in cluster[1:] for f in (m["files"] & first["files"])}
+            )
+            if explicit_pool:
+                group_area = choose_area_label(explicit_pool, all_shared) or "area:global"
+            else:
+                group_area = "area:global"
+        candidate_keys = {
+            f"{group_area}::{first['origin']}::pr:{first['pr']}",
+            f"{first['area']}::{first['origin']}::pr:{first['pr']}",
+            f"area:global::{first['origin']}::pr:{first['pr']}",
+        }
+        if candidate_keys & promoted:
             continue
         file_counts: dict[str, int] = {}
         for idx, member in enumerate(cluster):
@@ -466,7 +540,7 @@ def evaluate_risk_band(
         reasons.append("No adversarial approval on record (forced Ready).")
 
     adv_rounds, bounces = _count_adv_rounds_and_bounces(
-        repo_root, pr_num, issue_num, comments or []
+        repo_root, pr_num, issue_num, comments or [], head_oid
     )
     if bounces >= BOUNCES_HIGH:
         high_triggers.append("post_ready_bounce")
@@ -527,6 +601,8 @@ def evaluate_risk_band(
                 f"({area_merged}/{AREA_ESCAPE_MIN_MERGED_PRS} merged PRs)."
             )
             notes.append(note)
+    else:
+        notes.append("Area escape history: no area label or inferred area on record.")
 
     repeat_files = _active_repeat_finding_files(repo_root, repo_slug)
     hit_repeat = sorted(set(file_list) & repeat_files)
@@ -637,7 +713,7 @@ def record_risk_band(
                     continue
                 if repo_slug and row.get("repo_slug") and str(row.get("repo_slug")) != repo_slug:
                     continue
-                if int(row.get("pr") or 0) == pr_num and row.get("is_initial_ready") is True:
+                if _int_or_zero(row.get("pr")) == pr_num and row.get("is_initial_ready") is True:
                     has_initial = True
                     break
             entry = {

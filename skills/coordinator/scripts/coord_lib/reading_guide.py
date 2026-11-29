@@ -1264,6 +1264,7 @@ def publish_reading_guide(
     issue_override: int | None = None,
     record_risk: bool = False,
     dry_run: bool = False,
+    post_non_fatal: bool = False,
 ) -> dict[str, Any]:
     """Build the reading guide and optionally persist the risk band and upsert on GitHub."""
     data = build_reading_guide_data(
@@ -1289,15 +1290,20 @@ def publish_reading_guide(
     posted = False
     action = "none"
     comment_id = data.get("existing_comment_id")
-    if post:
-        action, comment_id = upsert_reading_guide_comment(
-            remote,
-            gh_cli,
-            pr_num,
-            data["markdown"],
-            comment_id,
-        )
-        posted = True
+    if post and not dry_run:
+        try:
+            action, comment_id = upsert_reading_guide_comment(
+                remote,
+                gh_cli,
+                pr_num,
+                data["markdown"],
+                comment_id,
+            )
+            posted = True
+        except Exception as exc:  # noqa: BLE001
+            if not post_non_fatal:
+                raise
+            data["comment_error"] = str(exc)
     data["posted"] = posted
     data["comment_action"] = action
     data["comment_id"] = comment_id
@@ -1321,6 +1327,7 @@ def cmd_reading_guide(args: argparse.Namespace) -> int:
         post=bool(getattr(args, "post", False)),
         issue_override=issue_override,
         record_risk=bool(getattr(args, "record", False)),
+        dry_run=bool(cfg.get("dry_run", False)),
     )
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))

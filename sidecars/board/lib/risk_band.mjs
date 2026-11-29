@@ -39,6 +39,7 @@ export function normalizeRiskBandRecord(raw, index = 0) {
     ? raw.missing_inputs ?? raw.missingInputs
     : [];
   const ts = String(raw.ts || '');
+  const rawInit = raw.is_initial_ready ?? raw.isInitialReady;
   return {
     pr,
     issue,
@@ -49,7 +50,7 @@ export function normalizeRiskBandRecord(raw, index = 0) {
     missingInputs: missingRaw.map((m) => String(m || '').trim()).filter(Boolean),
     ts,
     tsMs: parseBoardTimeMs(ts) || 0,
-    isInitialReady: Boolean(raw.is_initial_ready ?? raw.isInitialReady),
+    isInitialReady: rawInit === true,
     _idx: index,
   };
 }

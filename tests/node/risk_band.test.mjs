@@ -400,6 +400,18 @@ test('AC6: empty High or Low groups report insufficient_data instead of flagging
   assert.equal(last20.kpis.riskBands.bands.High.mergedPrs, 20);
   assert.equal(last20.kpis.riskBands.calibration.flagged, false);
   assert.equal(last20.kpis.riskBands.calibration.status, 'insufficient_data');
+
+  // String "false" for is_initial_ready must never count as initial
+  const strFalse = computeScorecard([ledgerRow(1, { pr: 201, updatedAtMs: T0 + 1000 })], {
+    repoSlug: SLUG,
+    transitions: [{ seq: 1, ts: '2026-11-10T10:00:00Z', issue: 1, pr: 201, event: 'MERGED', agent: 'pr-mgr' }],
+    humanEscapes: [],
+    riskBands: [
+      { pr: 201, issue: 1, repo_slug: SLUG, head_oid: 'h1', band: 'High', reasons: ['Later'], missing_inputs: [], is_initial_ready: 'false' },
+    ],
+  });
+  assert.equal(strFalse.kpis.riskBands.bands.High.mergedPrs, 0);
+  assert.equal(strFalse.kpis.riskBands.bands.noRecord.mergedPrs, 1);
 });
 
 test('AC2 & AC6: Demo Mode showcases risk bands on board cards and Scorecard calibration', () => {

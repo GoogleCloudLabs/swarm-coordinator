@@ -1261,6 +1261,380 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
                 self.assertIn(phrase, sec, f"{doc_name} risk-band section missing {phrase!r}")
         self.assertIn("risk_bands.jsonl", tdd_sec)
 
+    def test_b1_loose_handoff_and_duplicate_round_transitions_do_not_inflate_rounds(self) -> None:
+        head, _files, _comments = _setup_low_risk_repo(self.repo, issue=1, source_lines=20)
+        comments = [
+            {
+                "id": 1,
+                "author": {"login": "adv-bot"},
+                "user": {"login": "adv-bot"},
+                "created_at": "2026-11-07T11:00:00Z",
+                "body": CHANGES_TMPL.format(
+                    k=1,
+                    sha=head[:7],
+                    origin="CODE_BUG",
+                    issue_line="Fix edge case.",
+                ),
+            },
+            {
+                "id": 2,
+                "author": {"login": "coord-bot"},
+                "user": {"login": "coord-bot"},
+                "created_at": "2026-11-07T11:05:00Z",
+                "body": f"@dev-1 ADV_CHANGES_NEEDED on PR #41 Round 1 ({head[:7]})",
+            },
+            {
+                "id": 3,
+                "author": {"login": "adv-bot"},
+                "user": {"login": "adv-bot"},
+                "created_at": "2026-11-07T11:20:00Z",
+                "body": LGTM_TMPL.format(k=2, sha=head[:7]),
+            },
+        ]
+        # Duplicate explicit round=1/round=2 events must deduplicate rather than sum to 3.
+        _write_jsonl(
+            self.repo / ".agents" / "coordinator" / "runtime" / "transitions.jsonl",
+            [
+                {
+                    "seq": 1,
+                    "ts": "2026-11-07T11:01:00Z",
+                    "issue": 1,
+                    "pr": 41,
+                    "event": "ADV_CHANGES_NEEDED",
+                    "round": 1,
+                    "agent": "adv-rev-1",
+                },
+                {
+                    "seq": 2,
+                    "ts": "2026-11-07T11:02:00Z",
+                    "issue": 1,
+                    "pr": 41,
+                    "event": "ADV_CHANGES_NEEDED",
+                    "round": 1,
+                    "agent": "coordinator",
+                },
+                {
+                    "seq": 3,
+                    "ts": "2026-11-07T11:21:00Z",
+                    "issue": 1,
+                    "pr": 41,
+                    "event": "ADV_REVIEW_CLEAN",
+                    "round": 2,
+                    "agent": "adv-rev-1",
+                },
+            ],
+        )
+        res = self.cli.evaluate_risk_band(
+            self.repo,
+            repo_slug="acme-org/widget-api",
+            pr_num=41,
+            issue_num=1,
+            head_oid=head,
+            source_lines=20,
+            sensitive_paths_matched=[],
+            changed_files=["src/feature.py"],
+            changes_after_approval={"status": "unchanged", "approved_oid": head[:7], "files": []},
+            comments=comments,
+            pr_area_labels=["area:server"],
+        )
+        self.assertEqual(res["band"], "Medium")
+        self.assertEqual(res["medium_triggers"], ["adv_rounds_eq_2"])
+        self.assertEqual(res["high_triggers"], [])
+
+    def test_b2_worker_prefix_never_matches_other_issue_and_no_area_adds_note(self) -> None:
+        head, _files, comments = _setup_low_risk_repo(self.repo, issue=1, source_lines=20)
+        # dev-12 (Gemini) and adv-rev-10 (OpenAI) appear BEFORE dev-1 (Claude) and adv-rev-1!
+        members_path = self.repo / ".agents" / "coordinator" / "runtime" / "members.json"
+        members_path.write_text(
+            json.dumps(
+                {
+                    "title": "Local Board",
+                    "members": {
+                        "dev-12": {"role": "dev", "model": "gemini-2.5-pro", "killed": False},
+                        "adv-rev-10": {"role": "adv-rev", "model": "gpt-5", "killed": False},
+                        "dev-1": {"role": "dev", "model": "claude-sonnet-4-6", "killed": False},
+                        "adv-rev-1": {
+                            "role": "adv-rev",
+                            "model": "claude-opus-4-1",
+                            "killed": False,
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        # Empty labels + non-area title/file yields no area -> Low still keeps no-area note.
+        res = self.cli.evaluate_risk_band(
+            self.repo,
+            repo_slug="acme-org/widget-api",
+            pr_num=41,
+            issue_num=1,
+            head_oid=head,
+            source_lines=20,
+            sensitive_paths_matched=[],
+            changed_files=["README.txt"],
+            changes_after_approval={"status": "unchanged", "approved_oid": head[:7], "files": []},
+            comments=comments,
+            pr_area_labels=[],
+            pr_title="Small update",
+        )
+        self.assertEqual(res["band"], "Medium")
+        self.assertEqual(res["medium_triggers"], ["same_model_family"])
+        self.assertTrue(any("no area label" in r.lower() for r in res["reasons"]), res["reasons"])
+
+    def test_b3_malformed_runtime_rows_never_crash_and_promoted_repo_wide_pitfall_hides(
+        self,
+    ) -> None:
+        head, _files, comments = _setup_low_risk_repo(self.repo, issue=7, source_lines=20)
+        head = commit_file(self.repo, "foo.txt", "hello\n", "add foo")
+        record_gate_pass(self.repo, head, issue=7)
+        files = [{"filename": "foo.txt", "additions": 20, "deletions": 0, "status": "added"}]
+        comments = [
+            {
+                "id": 100,
+                "author": {"login": "adv-bot"},
+                "user": {"login": "adv-bot"},
+                "created_at": "2026-11-07T11:10:00Z",
+                "body": LGTM_TMPL.format(k=1, sha=head[:7]),
+            }
+        ]
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        _write_jsonl(
+            rt / "transitions.jsonl",
+            [{"seq": 1, "event": "BOUNCE", "pr": "abc", "issue": 7}],
+        )
+        _write_board_ledger(
+            self.repo,
+            [
+                {
+                    "issue": "x",
+                    "prNumber": 69,
+                    "bounceOrigins": ["CODE_BUG"],
+                    "changedFiles": ["a.py"],
+                },
+                {
+                    "issue": 7,
+                    "prNumber": 70,
+                    "gate": "six",
+                    "bounceOrigins": ["CODE_BUG"],
+                    "changedFiles": ["foo.txt"],
+                },
+                {
+                    "issue": 8,
+                    "prNumber": 71,
+                    "gate": 6,
+                    "merged": True,
+                    "bounceOrigins": ["CODE_BUG"],
+                    "changedFiles": ["foo.txt"],
+                },
+            ],
+        )
+        # Unlabeled repeat card was promoted under repo-wide::CODE_BUG::pr:70 -> suppressed.
+        (rt / "operator_state.json").write_text(
+            json.dumps({"promotedPitfalls": {"repo-wide::CODE_BUG::pr:70": True}}),
+            encoding="utf-8",
+        )
+        _write_jsonl(rt / "risk_bands.jsonl", [{"pr": "abc", "is_initial_ready": True}])
+
+        pr_meta = {
+            "number": 77,
+            "title": "feat: resilient (#7)",
+            "body": "Closes #7",
+            "draft": False,
+            "head": {"sha": head, "ref": "feat/7-resilient"},
+            "base": {"ref": "main"},
+        }
+
+        def fake_rest(_gh_cli: str, endpoint: str, *, host: str = "github.com") -> Any:
+            if endpoint.endswith("/pulls/77"):
+                return pr_meta
+            if "/pulls/77/files" in endpoint:
+                return files if "page=1" in endpoint else []
+            if "/issues/77/comments" in endpoint:
+                return comments if "page=1" in endpoint else []
+            if "/issues/7" in endpoint:
+                return {"number": 7, "body": "", "labels": []}
+            return []
+
+        with mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest):
+            code, out, err = run_cli(
+                self.cli,
+                ["--repo-dir", str(self.repo), "reading-guide", "--pr", "77", "--record", "--json"],
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["risk_band"]["band"], "Low")
+        self.assertNotIn("repeat_finding_file", payload["risk_band"]["medium_triggers"])
+
+        # dry_run=True on reading-guide --record --post skips both file write and comment POST.
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], dry_run=True)
+        posted: list[list[str]] = []
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(
+                self.cli, "run_gh_cli", side_effect=lambda _cli, a: posted.append(a) or "{}"
+            ),
+        ):
+            code_d, out_d, err_d = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "reading-guide",
+                    "--pr",
+                    "77",
+                    "--post",
+                    "--record",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code_d, 0, err_d)
+        self.assertFalse(json.loads(out_d)["posted"])
+        self.assertEqual(posted, [])
+        rows = [
+            json.loads(ln)
+            for ln in (rt / "risk_bands.jsonl").read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        self.assertEqual(len(rows), 2)
+
+    def test_b4_forced_takeover_persists_high_risk_band_and_posts_guide(self) -> None:
+        head, files, _comments = _setup_low_risk_repo(self.repo, issue=1, source_lines=20)
+        pr_meta = {
+            "number": 41,
+            "title": "feat: forced takeover (#1)",
+            "body": "Closes #1",
+            "draft": False,
+            "head": {"sha": head, "ref": "feat/1-forced"},
+            "base": {"ref": "main"},
+        }
+        posted_bodies: list[str] = []
+
+        def fake_rest(_gh_cli: str, endpoint: str, *, host: str = "github.com") -> Any:
+            if endpoint.endswith("/pulls/41"):
+                return pr_meta
+            if "/pulls/41/files" in endpoint:
+                return files if "page=1" in endpoint else []
+            if "/issues/41/comments" in endpoint:
+                return []  # No adversarial LGTM on record!
+            if "/issues/1" in endpoint:
+                return {"number": 1, "body": "", "labels": []}
+            return []
+
+        def fake_gh(_gh_cli: str, gh_args: list[str]) -> str:
+            for arg in gh_args:
+                if arg.startswith("body="):
+                    posted_bodies.append(arg[5:])
+            return json.dumps({"id": 901})
+
+        # dry_run=True -> must NOT write risk_bands.jsonl or post comment
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], dry_run=True)
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code_d, _out_d, err_d = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "transition",
+                    "--issue",
+                    "1",
+                    "--pr",
+                    "41",
+                    "--event",
+                    "TAKEOVER",
+                    "--force",
+                    "--head",
+                    head,
+                    "--reason",
+                    "human requested immediate handoff",
+                ],
+            )
+        self.assertEqual(code_d, 0, err_d)
+        rb_path = self.repo / ".agents" / "coordinator" / "runtime" / "risk_bands.jsonl"
+        self.assertFalse(rb_path.exists())
+        self.assertEqual(posted_bodies, [])
+
+        # dry_run=False -> forced TAKEOVER records High (no_adv_approval) + posts reading guide
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], dry_run=False)
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code, _out, err = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "transition",
+                    "--issue",
+                    "1",
+                    "--pr",
+                    "41",
+                    "--event",
+                    "TAKEOVER",
+                    "--force",
+                    "--head",
+                    head,
+                    "--reason",
+                    "human requested immediate handoff",
+                ],
+            )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(rb_path.is_file())
+        rows = [
+            json.loads(ln) for ln in rb_path.read_text(encoding="utf-8").splitlines() if ln.strip()
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["is_initial_ready"])
+        self.assertEqual(rows[0]["band"], "High")
+        self.assertTrue(
+            any("no adversarial approval" in r.lower() for r in rows[0]["reasons"]),
+            rows[0]["reasons"],
+        )
+        self.assertEqual(len(posted_bodies), 1)
+        self.assertIn("High", posted_bodies[0][: posted_bodies[0].index("\n### ")])
+
+        # board --post --event TAKEOVER --force also records Unknown fallback when API is offline
+        def offline_rest(_gh_cli: str, _endpoint: str, *, host: str = "github.com") -> Any:
+            raise RuntimeError("offline")
+
+        with mock.patch.object(self.cli, "gh_rest_json", side_effect=offline_rest):
+            code_b, _out_b, err_b = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "board",
+                    "--post",
+                    "--author",
+                    "coordinator",
+                    "--message",
+                    "TAKEOVER PR #42",
+                    "--issue",
+                    "2",
+                    "--pr",
+                    "42",
+                    "--event",
+                    "TAKEOVER",
+                    "--force",
+                    "--head",
+                    head,
+                    "--reason",
+                    "offline takeover",
+                ],
+            )
+        self.assertEqual(code_b, 0, err_b)
+        rows2 = [
+            json.loads(ln) for ln in rb_path.read_text(encoding="utf-8").splitlines() if ln.strip()
+        ]
+        pr42_rows = [r for r in rows2 if r["pr"] == 42]
+        self.assertEqual(len(pr42_rows), 1)
+        self.assertTrue(pr42_rows[0]["is_initial_ready"])
+        self.assertEqual(pr42_rows[0]["band"], "Unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

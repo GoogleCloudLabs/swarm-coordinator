@@ -36,6 +36,7 @@ from coord_lib.config import (
     _gh_env,
     _resolve_settle_seconds,
     _runtime_context,
+    _view_only,
     gh_rest_json,
     parse_iso_timestamp,
     read_gh_meta_cache,
@@ -576,17 +577,35 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
                 pr_num,
                 post=True,
                 issue_override=linked_issue_num,
+                record_risk=True,
+                post_non_fatal=True,
             )
             payload["reading_guide"] = {
                 "posted": guide_result.get("posted"),
                 "comment_action": guide_result.get("comment_action"),
                 "comment_id": guide_result.get("comment_id"),
+                "risk_band": guide_result.get("risk_band"),
             }
+            if guide_result.get("comment_error"):
+                payload["reading_guide_error"] = str(guide_result["comment_error"])
+                print(
+                    f"warning: reading-guide comment upsert failed for PR #{pr_num}: "
+                    f"{guide_result['comment_error']}",
+                    file=sys.stderr,
+                )
         except Exception as exc:  # noqa: BLE001 - comment upsert must not block Ready promotion
             payload["reading_guide_error"] = str(exc)
             print(
                 f"warning: reading-guide comment upsert failed for PR #{pr_num}: {exc}",
                 file=sys.stderr,
+            )
+            _record_unknown_risk_fallback(
+                repo_root,
+                cfg,
+                remote,
+                pr_num=pr_num,
+                issue_num=linked_issue_num,
+                head_oid=str(row.get("head_oid") or ""),
             )
 
     if args.json:
@@ -1384,6 +1403,81 @@ def _check_transition_order_warnings(
     return warnings
 
 
+def _record_unknown_risk_fallback(
+    repo_root: Path,
+    cfg: dict[str, Any],
+    remote: RemoteRepoInfo,
+    *,
+    pr_num: int,
+    issue_num: int | None,
+    head_oid: str,
+) -> dict[str, Any] | None:
+    if pr_num <= 0 or _view_only() or bool(cfg.get("dry_run", False)):
+        return None
+    try:
+        ev = cli_attr("evaluate_risk_band")(
+            repo_root,
+            repo_slug=remote.repo_slug,
+            pr_num=pr_num,
+            issue_num=issue_num,
+            head_oid=head_oid,
+            diff_readable=False,
+            approval_readable=False,
+            cfg=cfg,
+        )
+        return cli_attr("record_risk_band")(
+            repo_root,
+            pr_num=pr_num,
+            issue_num=issue_num,
+            repo_slug=remote.repo_slug,
+            head_oid=head_oid,
+            evaluation=ev,
+            dry_run=False,
+        )
+    except Exception:  # noqa: BLE001 - risk band persistence must never block TAKEOVER
+        return None
+
+
+def _record_takeover_risk_band(
+    args: argparse.Namespace,
+    repo_root: Path,
+    cfg: dict[str, Any],
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+    *,
+    pr_num: int | None,
+    issue_num: int | None,
+    head_oid: str,
+) -> dict[str, Any] | None:
+    if not pr_num or pr_num <= 0 or _view_only() or bool(cfg.get("dry_run", False)):
+        return None
+    try:
+        repo_dir = _resolve_repo_dir(args, repo_root)
+        guide_result = cli_attr("publish_reading_guide")(
+            repo_root,
+            cfg,
+            remote,
+            gh_cli,
+            repo_dir,
+            int(pr_num),
+            post=True,
+            issue_override=issue_num,
+            record_risk=True,
+            dry_run=False,
+            post_non_fatal=True,
+        )
+        return guide_result.get("risk_band_record") or guide_result.get("risk_band")
+    except Exception:  # noqa: BLE001 - metadata failure falls back to Unknown without blocking
+        return _record_unknown_risk_fallback(
+            repo_root,
+            cfg,
+            remote,
+            pr_num=int(pr_num),
+            issue_num=issue_num,
+            head_oid=head_oid,
+        )
+
+
 def cmd_transition(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
     transitions_path = _transitions_file_path(repo_root, args.transitions_file)
@@ -1426,6 +1520,22 @@ def cmd_transition(args: argparse.Namespace) -> int:
         )
         for warning in order_warnings:
             print(f"Warning: {warning['message']}", file=sys.stderr)
+        if (
+            forced
+            and str(record.get("event") or "").upper() == "TAKEOVER"
+            and _is_default_transitions_file(repo_root, args.transitions_file)
+            and record.get("pr")
+        ):
+            _record_takeover_risk_band(
+                args,
+                repo_root,
+                cfg,
+                remote,
+                gh_cli,
+                pr_num=record.get("pr"),
+                issue_num=record.get("issue"),
+                head_oid=str(record.get("head_oid") or ""),
+            )
 
     if args.post:
         board_path = _board_file_path(repo_root, args.board_file)
@@ -1535,6 +1645,22 @@ def cmd_board(args: argparse.Namespace) -> int:
                     print(f"Warning: {warning['message']}", file=sys.stderr)
                 if tr_warnings:
                     transition_entry = {**transition_entry, "order_warnings": tr_warnings}
+                if (
+                    forced
+                    and str(transition_entry.get("event") or "").upper() == "TAKEOVER"
+                    and _is_default_transitions_file(repo_root, args.transitions_file)
+                    and transition_entry.get("pr")
+                ):
+                    _record_takeover_risk_band(
+                        args,
+                        repo_root,
+                        cfg,
+                        remote,
+                        gh_cli,
+                        pr_num=transition_entry.get("pr"),
+                        issue_num=transition_entry.get("issue"),
+                        head_oid=str(transition_entry.get("head_oid") or ""),
+                    )
 
         entry = _append_board_entry(
             board_path,

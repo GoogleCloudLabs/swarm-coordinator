@@ -58,6 +58,7 @@ ALL_COORD_LIB_MODULES: dict[str, Path] = {
     "worktrees_gates": LIB_DIR / "worktrees_gates.py",
     "reviews": LIB_DIR / "reviews.py",
     "ready_watch": LIB_DIR / "ready_watch.py",
+    "risk_band": LIB_DIR / "risk_band.py",
     **NEW_MODULES,
 }
 
@@ -85,6 +86,16 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
     "models": {"__init__", "config", "transitions"},
     "scorecard_ops": {"__init__", "config", "backlog"},
     "escapes": {"__init__", "config", "transitions", "verdicts", "scorecard_ops"},
+    "risk_band": {
+        "__init__",
+        "config",
+        "escapes",
+        "models",
+        "scorecard_ops",
+        "transitions",
+        "verdicts",
+        "worktrees_gates",
+    },
 }
 
 ESCAPES_SYMBOLS: tuple[str, ...] = (

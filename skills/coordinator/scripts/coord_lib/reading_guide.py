@@ -46,6 +46,12 @@ from coord_lib.config import (
 )
 from coord_lib.escapes import classify_stored_escape
 from coord_lib.pr_enrichment import _resolve_repo_dir
+from coord_lib.risk_band import (
+    escape_markdown_text,
+    evaluate_risk_band,
+    format_risk_band_banner,
+    record_risk_band,
+)
 from coord_lib.transitions import _transitions_file_path
 from coord_lib.verdicts import (
     VERDICT_CHANGES_NEEDED,
@@ -175,21 +181,6 @@ def format_markdown_code_span(text: str, *, max_len: int = 240) -> str:
     return f"{fence}{inner}{fence}"
 
 
-def escape_markdown_text(text: str, *, max_len: int = 300) -> str:
-    """Escape untrusted plain text so it cannot break Markdown, inject HTML/links, or ping users."""
-    collapsed = " ".join(str(text or "").split())
-    if max_len > 0 and len(collapsed) > max_len:
-        collapsed = collapsed[: max_len - 3].rstrip() + "..."
-    neutralized = collapsed.replace("@", "@\u200b")
-    neutralized = neutralized.replace("://", ":\u200b//")
-    neutralized = re.sub(r"(?i)\bwww\.", "www\u200b.", neutralized)
-    escaped = neutralized.replace("\\", "\\\\")
-    escaped = escaped.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    for ch in ("`", "[", "]", "(", ")", "*", "_", "~", "|", "#"):
-        escaped = escaped.replace(ch, f"\\{ch}")
-    return escaped
-
-
 def _source_stem(path: str) -> str:
     name = Path(path).name.lower()
     return Path(name).stem
@@ -237,6 +228,34 @@ def _fetch_pr_metadata(
     return data
 
 
+def _fetch_paginated_rest_list_checked(
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+    endpoint_base: str,
+    *,
+    max_pages: int = 10,
+) -> tuple[list[dict[str, Any]], bool]:
+    items: list[dict[str, Any]] = []
+    sep = "&" if "?" in endpoint_base else "?"
+    for page in range(1, max_pages + 1):
+        try:
+            chunk = cli_attr("gh_rest_json", gh_rest_json)(
+                gh_cli,
+                f"{endpoint_base}{sep}per_page=100&page={page}",
+                host=remote.host,
+            )
+        except Exception:
+            return [], False
+        if not isinstance(chunk, list):
+            return items, page > 1
+        if not chunk:
+            break
+        items.extend(row for row in chunk if isinstance(row, dict))
+        if len(chunk) < 100:
+            break
+    return items, True
+
+
 def _fetch_paginated_rest_list(
     remote: RemoteRepoInfo,
     gh_cli: str,
@@ -244,19 +263,9 @@ def _fetch_paginated_rest_list(
     *,
     max_pages: int = 10,
 ) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    sep = "&" if "?" in endpoint_base else "?"
-    for page in range(1, max_pages + 1):
-        chunk = cli_attr("gh_rest_json", gh_rest_json)(
-            gh_cli,
-            f"{endpoint_base}{sep}per_page=100&page={page}",
-            host=remote.host,
-        )
-        if not isinstance(chunk, list) or not chunk:
-            break
-        items.extend(row for row in chunk if isinstance(row, dict))
-        if len(chunk) < 100:
-            break
+    items, _ok = _fetch_paginated_rest_list_checked(
+        remote, gh_cli, endpoint_base, max_pages=max_pages
+    )
     return items
 
 
@@ -568,26 +577,28 @@ def _parse_pr_acceptance_mapping(pr_body: str) -> list[dict[str, Any]]:
     return items
 
 
-def _fetch_ticket_body(
+def _fetch_ticket_details(
     repo_root: Path,
     cfg: dict[str, Any],
     remote: RemoteRepoInfo,
     gh_cli: str,
     issue_num: int | None,
-) -> str:
+) -> tuple[str, list[str]]:
     if issue_num is None or issue_num <= 0:
-        return ""
+        return "", []
     source = resolve_backlog_source(repo_root, cfg)
     if source == "local":
         for rec in load_local_markdown_tickets(repo_root, cfg):
             if rec.get("number") == issue_num:
-                return str(rec.get("body") or "")
-        return ""
+                labels = [str(x).strip() for x in (rec.get("labels") or []) if str(x).strip()]
+                return str(rec.get("body") or ""), labels
+        return "", []
     if source == "command":
         for rec in load_command_tickets(repo_root, cfg):
             if rec.get("number") == issue_num:
-                return str(rec.get("body") or "")
-        return ""
+                labels = [str(x).strip() for x in (rec.get("labels") or []) if str(x).strip()]
+                return str(rec.get("body") or ""), labels
+        return "", []
     try:
         iss = cli_attr("gh_rest_json", gh_rest_json)(
             gh_cli,
@@ -595,10 +606,26 @@ def _fetch_ticket_body(
             host=remote.host,
         )
         if isinstance(iss, dict) and "pull_request" not in iss:
-            return str(iss.get("body") or "")
+            labels = [
+                str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
+                for lbl in (iss.get("labels") or [])
+                if lbl
+            ]
+            return str(iss.get("body") or ""), [x for x in labels if x]
     except Exception:
-        return ""
-    return ""
+        return "", []
+    return "", []
+
+
+def _fetch_ticket_body(
+    repo_root: Path,
+    cfg: dict[str, Any],
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+    issue_num: int | None,
+) -> str:
+    body, _labels = _fetch_ticket_details(repo_root, cfg, remote, gh_cli, issue_num)
+    return body
 
 
 def _extract_ticket_numbered_checks(ticket_body: str) -> list[str]:
@@ -879,19 +906,19 @@ def build_reading_guide_data(
         closing_issues.discard(pr_num)
         related_issues.discard(pr_num)
     issue_num: int | None = issue_override if issue_override and issue_override > 0 else None
+    if backlog_source == "github" and issue_num == pr_num:
+        issue_num = None
     if issue_num is None:
         if closing_issues:
             issue_num = sorted(closing_issues)[0]
         elif related_issues:
             issue_num = sorted(related_issues)[0]
-    if backlog_source == "github" and issue_num == pr_num:
-        issue_num = None
 
-    raw_files = _fetch_paginated_rest_list(
+    raw_files, diff_readable = _fetch_paginated_rest_list_checked(
         remote, gh_cli, f"repos/{remote.owner}/{remote.name}/pulls/{pr_num}/files"
     )
     files = _normalize_pr_files(raw_files)
-    raw_comments = _fetch_paginated_rest_list(
+    raw_comments, approval_readable = _fetch_paginated_rest_list_checked(
         remote, gh_cli, f"repos/{remote.owner}/{remote.name}/issues/{pr_num}/comments"
     )
     comments = _normalize_rest_comments(raw_comments)
@@ -972,6 +999,7 @@ def build_reading_guide_data(
         test_stems = {_test_stem(p) for p in test_paths}
         unmatched_sources = sorted(p for p in source_paths if _source_stem(p) not in test_stems)
 
+    ticket_body, ticket_labels = _fetch_ticket_details(repo_root, cfg, remote, gh_cli, issue_num)
     mapped_checks = _parse_pr_acceptance_mapping(pr_body)
     if mapped_checks:
         acceptance_checks: dict[str, Any] = {
@@ -980,7 +1008,6 @@ def build_reading_guide_data(
             "changed_test_files": sorted(test_paths),
         }
     else:
-        ticket_body = _fetch_ticket_body(repo_root, cfg, remote, gh_cli, issue_num)
         ticket_checks = _extract_ticket_numbered_checks(ticket_body)
         acceptance_checks = {
             "source": "ticket_fallback" if (ticket_checks or test_paths) else "none",
@@ -993,14 +1020,33 @@ def build_reading_guide_data(
         repo_root, remote, pr_num, changed_file_paths
     )
     existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
+    risk_band = cli_attr("evaluate_risk_band", evaluate_risk_band)(
+        repo_root,
+        repo_slug=remote.repo_slug,
+        pr_num=pr_num,
+        issue_num=issue_num,
+        head_oid=head_oid,
+        source_lines=buckets["source"]["lines"] if diff_readable else None,
+        sensitive_paths_matched=sorted(sensitive_matched),
+        changed_files=changed_file_paths,
+        changes_after_approval=changes_after,
+        comments=comments,
+        diff_readable=diff_readable,
+        approval_readable=approval_readable,
+        pr_area_labels=ticket_labels,
+        pr_title=pr_title,
+        cfg=cfg,
+    )
 
     data: dict[str, Any] = {
         "pr": pr_num,
         "issue": issue_num,
         "title": pr_title,
         "head_oid": head_oid,
+        "is_draft": bool(pr_meta.get("draft")),
         "marker": READING_GUIDE_MARKER,
         "existing_comment_id": existing_guide_comment_id,
+        "risk_band": risk_band,
         "size_breakdown": {
             "total_lines": total_lines,
             "total_files": len(files),
@@ -1033,9 +1079,12 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
     short_head = str(data.get("head_oid") or "")[:7]
     head_suffix = f" (`{short_head}`)" if short_head else ""
     lines.append(f"## Reviewer Reading Guide{head_suffix}")
-    if header_banner.strip():
+    effective_banner = header_banner.strip()
+    if not effective_banner and isinstance(data.get("risk_band"), dict):
+        effective_banner = format_risk_band_banner(data["risk_band"]).strip()
+    if effective_banner:
         lines.append("")
-        lines.append(header_banner.strip())
+        lines.append(effective_banner)
 
     sb = data["size_breakdown"]
     src, tst, lck, gen = sb["source"], sb["tests"], sb["lockfiles"], sb["generated"]
@@ -1213,8 +1262,11 @@ def publish_reading_guide(
     *,
     post: bool = False,
     issue_override: int | None = None,
+    record_risk: bool = False,
+    dry_run: bool = False,
+    post_non_fatal: bool = False,
 ) -> dict[str, Any]:
-    """Build the reading guide and optionally upsert it on GitHub."""
+    """Build the reading guide and optionally persist the risk band and upsert on GitHub."""
     data = build_reading_guide_data(
         repo_root,
         cfg,
@@ -1224,18 +1276,34 @@ def publish_reading_guide(
         pr_num,
         issue_override=issue_override,
     )
+    should_record = bool(record_risk) or (bool(post) and not bool(data.get("is_draft", True)))
+    if should_record and not dry_run and isinstance(data.get("risk_band"), dict):
+        data["risk_band_record"] = cli_attr("record_risk_band", record_risk_band)(
+            repo_root,
+            pr_num=pr_num,
+            issue_num=data.get("issue"),
+            repo_slug=remote.repo_slug,
+            head_oid=str(data.get("head_oid") or ""),
+            evaluation=data["risk_band"],
+            dry_run=dry_run,
+        )
     posted = False
     action = "none"
     comment_id = data.get("existing_comment_id")
-    if post:
-        action, comment_id = upsert_reading_guide_comment(
-            remote,
-            gh_cli,
-            pr_num,
-            data["markdown"],
-            comment_id,
-        )
-        posted = True
+    if post and not dry_run:
+        try:
+            action, comment_id = upsert_reading_guide_comment(
+                remote,
+                gh_cli,
+                pr_num,
+                data["markdown"],
+                comment_id,
+            )
+            posted = True
+        except Exception as exc:  # noqa: BLE001
+            if not post_non_fatal:
+                raise
+            data["comment_error"] = str(exc)
     data["posted"] = posted
     data["comment_action"] = action
     data["comment_id"] = comment_id
@@ -1258,6 +1326,8 @@ def cmd_reading_guide(args: argparse.Namespace) -> int:
         pr_num,
         post=bool(getattr(args, "post", False)),
         issue_override=issue_override,
+        record_risk=bool(getattr(args, "record", False)),
+        dry_run=bool(cfg.get("dry_run", False)),
     )
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))

@@ -16,19 +16,15 @@
 // CI failures, and review-pitfalls.md.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join } from 'node:path';
 
 import {
   EFFECT_CHECK_MIN_MERGED_PRS,
-  ledgerPathForRepo,
-  ledgerStores,
   loadOperatorState,
   parseBoardTimeMs,
-  readJsonLinesSync,
-  statOf,
 } from './runtime.mjs';
 import { coarseModelFamily, familyOfSavedRow } from './models.mjs';
-import { parseBoardJsonlFile, readLocalRepoMetadataSync } from './discovery.mjs';
+import { parseBoardJsonlFile } from './discovery.mjs';
 import {
   ORIGIN_BUCKETS,
   chooseAreaFromLabels,
@@ -53,7 +49,6 @@ import {
   inferSingleSubsystemPrefix,
   isCopyNumberOnlyRow,
   medianP90,
-  mergeDaemonTokensForSlug,
   normalizeGateReceiptRow,
   normalizeTokenCounts,
   parseArchiveRecords,
@@ -91,50 +86,9 @@ import {
   summarizeRecs,
 } from './scorecard_insights.mjs';
 
-function readLedgerDaemonTokens(repoRoot, repoSlug = '') {
-  const key = repoRoot && isAbsolute(String(repoRoot)) ? resolve(String(repoRoot)) : '';
-  if (!key) return null;
-  const existingStore = ledgerStores.get(key);
-  if (existingStore && typeof existingStore.getDaemonTokens === 'function') {
-    return existingStore.getDaemonTokens({ repoSlug });
-  }
-  const ledgerPath = ledgerPathForRepo(key);
-  if (!ledgerPath) return null;
-  const st = statOf(ledgerPath);
-  if (st.size < 0) return null;
-  let header = null;
-  const heldSlugs = new Set();
-  try {
-    readJsonLinesSync(ledgerPath, (row, lineNo) => {
-      if (lineNo === 1 && !row.key && Number(row.ledgerFormat) > 0) {
-        header = row;
-        return;
-      }
-      if (row?.repoSlug) heldSlugs.add(row.repoSlug);
-    });
-  } catch {
-    return null;
-  }
-  if (!header || !header.daemonTokensBySlug || typeof header.daemonTokensBySlug !== 'object') {
-    return null;
-  }
-  const fromGit = readLocalRepoMetadataSync(key).repoSlug || '';
-  const ownSlug =
-    fromGit && !fromGit.startsWith('local/')
-      ? fromGit
-      : heldSlugs.size === 1
-      ? [...heldSlugs][0]
-      : '';
-  const daemonTokensBySlug = {};
-  for (const [slug, daemonData] of Object.entries(header.daemonTokensBySlug)) {
-    if (ownSlug && slug && slug !== ownSlug) continue;
-    mergeDaemonTokensForSlug(daemonTokensBySlug, slug, daemonData);
-  }
-  if (repoSlug) {
-    return daemonTokensBySlug[repoSlug] || null;
-  }
-  const keys = Object.keys(daemonTokensBySlug);
-  return keys.length === 1 ? daemonTokensBySlug[keys[0]] : null;
+let ledgerStoreGetter = null;
+export function registerLedgerStoreGetter(fn) {
+  ledgerStoreGetter = typeof fn === 'function' ? fn : null;
 }
 
 const ORIGIN_LABELS = {
@@ -1900,8 +1854,8 @@ export function buildRepoScorecard({
   const resolvedDaemonTokens =
     daemonTokens !== null
       ? daemonTokens
-      : repoRoot
-      ? readLedgerDaemonTokens(repoRoot, repoSlug)
+      : repoRoot && ledgerStoreGetter
+      ? ledgerStoreGetter(repoRoot).getDaemonTokens({ repoSlug })
       : null;
   return computeScorecard(records, {
     repoSlug,

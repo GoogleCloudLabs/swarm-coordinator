@@ -539,33 +539,111 @@ test('AC1: scorecard_insights.mjs works standalone without main.mjs and matches 
   }
 });
 
-test('AC1: scorecard.mjs works standalone without main.mjs and matches main.mjs buildRepoScorecard output', () => {
+test('AC1: scorecard.mjs works standalone and main.mjs buildRepoScorecard keeps LedgerStore behavior (keyless row, old-shape conversion, ledgerStores registration)', () => {
   assert.ok(fs.existsSync(MODULES.scorecard), 'Expected lib/scorecard.mjs to exist');
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'board-split-p34-scorecard-')));
   try {
     const { repoDir, rows } = makeScorecardRepo(tmp);
-    const buildBody = (modUrl) =>
-      [
-        `import { buildRepoScorecard } from ${JSON.stringify(modUrl)};`,
-        `const card = buildRepoScorecard({`,
-        `  repoRoot: ${JSON.stringify(repoDir)},`,
-        `  repoSlug: 'acme-org/widget-api',`,
-        `  records: ${JSON.stringify(rows)},`,
-        `});`,
-        `process.stdout.write(JSON.stringify(card));`,
-      ].join('\n');
 
-    const standaloneCard = JSON.parse(
-      runInlineEsm(buildBody(pathToFileURL(MODULES.scorecard).href))
-    );
-    const mainCard = JSON.parse(runInlineEsm(buildBody(pathToFileURL(MAIN_PATH).href)));
-    assert.deepEqual(standaloneCard, mainCard);
+    // 1. Standalone scorecard.mjs without main.mjs computes full Scorecard with explicit daemonTokens.
+    const standaloneScript = [
+      `import { computeScorecard, buildRepoScorecard } from ${JSON.stringify(
+        pathToFileURL(MODULES.scorecard).href
+      )};`,
+      `const card = buildRepoScorecard({`,
+      `  repoRoot: ${JSON.stringify(repoDir)},`,
+      `  repoSlug: 'acme-org/widget-api',`,
+      `  records: ${JSON.stringify(rows)},`,
+      `  daemonTokens: {`,
+      `    coordinator: { 'conv-coord-1': { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 4500 } },`,
+      `    prMgr: { 'conv-pr-1': { input_tokens: 400, output_tokens: 100, cache_read_tokens: 900 } },`,
+      `  },`,
+      `});`,
+      `process.stdout.write(JSON.stringify(card));`,
+    ].join('\n');
+    const standaloneCard = JSON.parse(runInlineEsm(standaloneScript));
     assert.equal(standaloneCard.kpis.trackedTickets, 1);
     assert.equal(standaloneCard.kpis.mergedTickets, 1);
-    assert.equal(standaloneCard.kpis.tokens.coordinator.known, true);
     assert.equal(standaloneCard.kpis.tokens.coordinator.input_tokens, 1200);
     assert.equal(standaloneCard.kpis.tokens.prMgr.input_tokens, 400);
     assert.equal(standaloneCard.pitfallHealth.status, 'healthy');
+
+    // 2. Via main.mjs with default daemonTokens omitted: exercises getLedgerStore(repoRoot)
+    //    on a keyless-row ledger (must read daemonTokens, convert old-shape if needed, and register in ledgerStores).
+    const keylessRepo = path.join(tmp, 'keyless-repo');
+    const keylessRt = path.join(keylessRepo, '.agents', 'coordinator', 'runtime');
+    fs.mkdirSync(path.join(keylessRepo, '.git'), { recursive: true });
+    fs.mkdirSync(keylessRt, { recursive: true });
+    fs.writeFileSync(
+      path.join(keylessRepo, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/acme-org/keyless-api.git\n'
+    );
+    const keylessHeader = {
+      ledgerFormat: 2,
+      rows: 1,
+      legacyImportedSlugs: [],
+      daemonTokensBySlug: {
+        'acme-org/keyless-api': {
+          coordinator: {
+            'conv-k1': {
+              name: 'coordinator',
+              conversationId: 'conv-k1',
+              input_tokens: 100,
+              output_tokens: 20,
+              cache_read_tokens: 50,
+            },
+          },
+        },
+      },
+    };
+    fs.writeFileSync(
+      path.join(keylessRt, 'board_ledger.jsonl'),
+      [
+        JSON.stringify(keylessHeader),
+        JSON.stringify({ repoSlug: 'acme-org/keyless-api', issue: 77 }),
+      ].join('\n') + '\n'
+    );
+
+    const oldShapeRepo = path.join(tmp, 'old-shape-repo');
+    const oldShapeRt = path.join(oldShapeRepo, '.agents', 'coordinator', 'runtime');
+    fs.mkdirSync(path.join(oldShapeRepo, '.git'), { recursive: true });
+    fs.mkdirSync(oldShapeRt, { recursive: true });
+    fs.writeFileSync(
+      path.join(oldShapeRepo, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/acme-org/old-shape-api.git\n'
+    );
+    fs.writeFileSync(
+      path.join(oldShapeRt, 'board_ledger.jsonl'),
+      [
+        JSON.stringify({ key: 'acme-org/old-shape-api#1', repoSlug: 'acme-org/old-shape-api', issue: 1, gate: 3 }),
+        JSON.stringify({ key: 'acme-org/old-shape-api#1', repoSlug: 'acme-org/old-shape-api', issue: 1, gate: 6, merged: true }),
+      ].join('\n') + '\n'
+    );
+
+    const mainBehaviorScript = [
+      `import assert from 'node:assert/strict';`,
+      `import fs from 'node:fs';`,
+      `import path from 'node:path';`,
+      `import { buildRepoScorecard } from ${JSON.stringify(pathToFileURL(MAIN_PATH).href)};`,
+      `import { ledgerStores } from ${JSON.stringify(
+        pathToFileURL(path.join(LIB_DIR, 'runtime.mjs')).href
+      )};`,
+      `const keylessCard = buildRepoScorecard({`,
+      `  repoRoot: ${JSON.stringify(keylessRepo)},`,
+      `  repoSlug: 'acme-org/keyless-api',`,
+      `  records: [],`,
+      `});`,
+      `assert.equal(keylessCard.kpis.tokens.coordinator?.input_tokens, 100);`,
+      `assert.equal(ledgerStores.has(${JSON.stringify(keylessRepo)}), true);`,
+      `buildRepoScorecard({`,
+      `  repoRoot: ${JSON.stringify(oldShapeRepo)},`,
+      `  repoSlug: 'acme-org/old-shape-api',`,
+      `  records: [],`,
+      `});`,
+      `assert.equal(fs.existsSync(path.join(${JSON.stringify(oldShapeRt)}, 'board_ledger.jsonl.old-shape.bak')), true);`,
+      `assert.equal(ledgerStores.has(${JSON.stringify(oldShapeRepo)}), true);`,
+    ].join('\n');
+    runInlineEsm(mainBehaviorScript);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

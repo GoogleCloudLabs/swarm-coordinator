@@ -259,6 +259,7 @@ import {
 import {
   buildRepoScorecard,
   computeScorecard,
+  registerLedgerStoreGetter,
 } from './lib/scorecard.mjs';
 import {
   WORKSTREAM_ID_BASE,
@@ -2024,6 +2025,7 @@ export function getLedgerStore(repoRoot = '') {
   }
   return store;
 }
+registerLedgerStoreGetter(getLedgerStore);
 
 const STATE_SNAPSHOT_TTL_MS = 1500;
 const stateSnapshotCache = new Map();

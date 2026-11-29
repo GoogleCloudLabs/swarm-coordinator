@@ -187,7 +187,9 @@ def validate_code_map(map_text: str, repo_root: Path, cli_commands: set[str]) ->
                     if not (repo_root / str(test_rel)).is_file():
                         errors.append(f"Missing test file {test_rel!r} in area {title!r}")
 
-            if rel_file == "skills/coordinator/scripts/coord_cli.py":
+            if rel_file == "skills/coordinator/scripts/coord_cli.py" or rel_file.startswith(
+                "skills/coordinator/scripts/coord_lib/"
+            ):
                 for cmd in area["commands"]:
                     covered_commands.add(str(cmd))
 

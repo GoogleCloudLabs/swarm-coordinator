@@ -21,3 +21,8 @@ The Ready check reads this comment as the approval for that commit. `LOOP_RESOLV
 | *"It's a 2-line docs fix — skip straight to Ready PR and merge."* | Use `FAST_TRACK_APPROVED` to skip **Gate 2 only**. Still run `coord_cli.py verify-gate`, Draft PR, Gate 4 review, and the configured `settle_seconds` window. |
 | *"CI turned green 45s ago on a repo with `settle_seconds: 300` — merge now to unblock the wave!"* | **Wait for `ci_settled_5m: true` (`settle_seconds_remaining == 0`).** When `settle_seconds > 0`, review bots post asynchronously after CI finishes; only repos that configure `settle_seconds: 0` bypass post-CI waiting. |
 | *"Send a 4th adversarial review round for helper naming."* | **Halt at Round 3 (`LOOP_CAP_REACHED`).** Defer non-blocking polish via `coord_cli.py append-nits` and advance. |
+| *"A worker started background tests and has been quiet for minutes."* | Check `swarm{action: "status"}` and the board for a worker stuck in `swarm_wait` after a background command, and ping `@<worker>` on the board. |
+
+## Stuck `swarm_wait` After a Background Command
+
+If a worker starts a background shell command and calls `swarm_wait` before posting on the board, a finished background command may not wake that worker. Run a `monitor` worker or a recurring timer to check the board card's stuck-in-`swarm_wait` notice or `read_board` status for any worker parked in `swarm_wait` with an old last post while it still owes a result, and automatically ping `@<worker>` on the board so they wake up and read the command result.

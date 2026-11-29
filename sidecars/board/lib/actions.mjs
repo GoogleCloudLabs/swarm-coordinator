@@ -57,10 +57,17 @@ import {
 } from './workstreams.mjs';
 import { buildFullState, invalidateStateSnapshotCache, workspaceOfRequest } from './state.mjs';
 
-function appendLocalBoardDirective(repoRoot, { issue = null, text = '', kind = 'directive' } = {}) {
+function appendLocalBoardDirective(
+  repoRoot,
+  { issue = null, text = '', kind = 'directive', preserveMentions = false } = {}
+) {
   if (!repoRoot || !text) return Promise.resolve(false);
   const formatted = relabelWorkstreamRefs(
-    issue && !text.includes(`[#${issue}]`)
+    preserveMentions
+      ? issue && !text.includes(`[#${issue}]`)
+        ? `[#${issue}] ${text}`
+        : text
+      : issue && !text.includes(`[#${issue}]`)
       ? `[#${issue}] @coordinator ${text}`
       : text.includes('@coordinator')
       ? text
@@ -115,6 +122,7 @@ function appendLocalBoardFallbackSync(repoRoot, { issue = null, text = '', kind 
       }
     }
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+    const parsedMentions = [...new Set([...String(text).matchAll(/@([A-Za-z0-9_-]+)/g)].map((m) => m[1]))];
     const entry = {
       seq: maxSeq + 1,
       time: nowIso,
@@ -122,7 +130,7 @@ function appendLocalBoardFallbackSync(repoRoot, { issue = null, text = '', kind 
       kind,
       channel: 'main',
       issue: issue || null,
-      mentions: ['coordinator'],
+      mentions: parsedMentions.length > 0 ? parsedMentions : ['coordinator'],
       text,
     };
     appendFileSync(boardPath, `${JSON.stringify(entry)}\n`, 'utf-8');
@@ -403,6 +411,16 @@ async function executeOperatorActionInner(
           : '[Demo Mode] Cross-model review enforcement overridden (single-family allowed).',
       };
     }
+    if (action === 'nudge_worker') {
+      const worker = String(body?.worker || '').trim().replace(/^@+/, '');
+      return {
+        ok: true,
+        demo: true,
+        message: worker
+          ? `[Demo Mode] Posted a board nudge mentioning @${worker}.`
+          : '[Demo Mode] Nudged worker conversation.',
+      };
+    }
     return {
       ok: true,
       demo: true,
@@ -664,13 +682,67 @@ async function executeOperatorActionInner(
   if (action === 'nudge_worker') {
     const workerConvId = String(body?.workerConvId || '');
     const text = String(body?.text || '').trim();
-    if (!ID_RE.test(workerConvId) || !text) {
-      return { ok: false, error: 'Invalid worker or message' };
+    const wantsBoardNudge = Boolean(body?.postToBoard) || (!ID_RE.test(workerConvId) && body?.worker !== undefined);
+    if (!wantsBoardNudge) {
+      if (!ID_RE.test(workerConvId) || !text) {
+        return { ok: false, error: 'Invalid worker or message' };
+      }
+      if (typeof sendToConversation === 'function') {
+        sendToConversation(workerConvId, text);
+      }
+      return { ok: true, message: 'Sent message directly to worker conversation.' };
+    }
+    if (issue > 0 && !ticketCardSet.has(issue)) {
+      return refuseMissingTicket(issue);
+    }
+    const card = issue > 0 ? cardByIssue.get(issue) : null;
+    const rawWorker =
+      body?.worker !== undefined
+        ? String(body.worker).trim().replace(/^@+/, '')
+        : String(card?.swarmWaitStalledWorkers?.[0]?.name || card?.activeWorker?.name || '').trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,23}$/i.test(rawWorker)) {
+      return { ok: false, error: 'Invalid worker name for board nudge' };
+    }
+    const wakeText =
+      issue > 0
+        ? `[#${issue}] @${rawWorker} Wake up: check your background command result and post your update on the board.`
+        : `@${rawWorker} Wake up: check your background command result and post your update on the board.`;
+    if (isLocalBoard) {
+      const posted = await appendLocalBoardDirective(repoRoot, {
+        issue: issue || null,
+        text: wakeText,
+        kind: 'directive',
+        preserveMentions: true,
+      });
+      if (targetConvId && typeof sendToConversation === 'function') {
+        try {
+          await sendToConversation(targetConvId, `[Operator UI] ${wakeText}`);
+        } catch {
+          // local board entry already written
+        }
+      }
+      if (!posted) {
+        return { ok: false, error: 'Failed to post wake-up nudge to local board.' };
+      }
+      return { ok: true, message: `Posted wake-up nudge mentioning @${rawWorker} on the board.` };
+    }
+    if (!targetConvId) {
+      return { ok: false, error: 'No active Coordinator swarm or conversation selected.' };
     }
     if (typeof sendToConversation === 'function') {
-      sendToConversation(workerConvId, text);
+      await sendToConversation(
+        targetConvId,
+        `[Operator UI${issue > 0 ? ` · #${issue}` : ''}] @${rawWorker} is stuck in swarm_wait after a background command. Post on the board mentioning @${rawWorker} to wake it: ${wakeText}`
+      );
+      if (ID_RE.test(workerConvId) && workerConvId !== targetConvId) {
+        try {
+          await sendToConversation(workerConvId, wakeText);
+        } catch {
+          // coordinator board wakeup already delivered
+        }
+      }
     }
-    return { ok: true, message: 'Sent message directly to worker conversation.' };
+    return { ok: true, message: `Posted wake-up nudge mentioning @${rawWorker} on the board.` };
   }
 
   if (!isLocalBoard && !targetConvId) {

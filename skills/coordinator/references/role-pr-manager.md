@@ -14,6 +14,7 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
 4. **Zero production writes & zero history rewrites:** Never write to production systems or force-push any branch.
 5. **Human vs. Bot Thread Boundary:** Never resolve a human reviewer's thread unless an explicit fix/reply was verified and `@coordinator` authorized it. Resolve automated bot threads (`unresolved_bot_threads`) **only** after verifying at `head_oid` that the issue is already fixed or is a factual false positive (replying briefly on the thread first). If a bot thread exposes a real bug, bounce the PR to `@coordinator` immediately — even before the settle window finishes.
 6. **Respect Teammate PRs:** Never auto-merge or edit reviewers on PRs authored by human teammates outside the coordinator's active owner lane; report status to `@coordinator` only if they unblock or collide with managed PRs.
+7. **Never call `swarm_wait` while a background command is running:** When you start `coord_cli.py watch --json` or any other background shell command, wait for it or end your turn without `swarm_wait` so the completion notification wakes you.
 
 ## Startup & Periodic Sweep Loop
 

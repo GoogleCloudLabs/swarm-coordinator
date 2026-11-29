@@ -1403,7 +1403,8 @@ def cmd_escapes(args: argparse.Namespace) -> int:
 
 AGENT_COMMENT_MARKER_RE = re.compile(
     r"(?-i:^ORIGIN:\s*[A-Z][A-Z_]+)"
-    r"|^\s{0,3}#{1,6}\s*(?:Adversarial\s+Review|Test\s+Review|Fix\s+Round|Bot\s+PR\s+Assessment)",
+    r"|^\s{0,3}#{1,6}\s*(?:Adversarial\s+Review|Test\s+Review|Fix\s+Round|Bot\s+PR\s+Assessment)"
+    r"|^\s*<!--\s*swarm-coordinator:reading-guide\s*-->",
     re.IGNORECASE | re.MULTILINE,
 )
 HUMAN_ACTION_PHRASE_RE = re.compile(

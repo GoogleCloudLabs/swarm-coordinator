@@ -512,10 +512,12 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
 
     assert row is not None
     was_draft = bool(row.get("is_draft"))
-    issue_num = int(args.issue) if args.issue is not None else 0
-    if issue_num <= 0:
-        linked = [*(row.get("closing_issues") or []), *(row.get("related_issues") or [])]
-        issue_num = int(linked[0]) if linked else pr_num
+    explicit_issue = int(args.issue) if args.issue is not None else 0
+    linked = [*(row.get("closing_issues") or []), *(row.get("related_issues") or [])]
+    linked_issue_num: int | None = (
+        explicit_issue if explicit_issue > 0 else (int(linked[0]) if linked else None)
+    )
+    issue_num = linked_issue_num if linked_issue_num is not None else pr_num
 
     if dry_run:
         payload["would_promote"] = True
@@ -564,6 +566,28 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
                     payload["reviewers_requested"] = wanted
                 except RuntimeError as exc:
                     payload["reviewer_request_error"] = str(exc)
+        try:
+            guide_result = cli_attr("publish_reading_guide")(
+                repo_root,
+                cfg,
+                remote,
+                gh_cli,
+                repo_dir,
+                pr_num,
+                post=True,
+                issue_override=linked_issue_num,
+            )
+            payload["reading_guide"] = {
+                "posted": guide_result.get("posted"),
+                "comment_action": guide_result.get("comment_action"),
+                "comment_id": guide_result.get("comment_id"),
+            }
+        except Exception as exc:  # noqa: BLE001 - comment upsert must not block Ready promotion
+            payload["reading_guide_error"] = str(exc)
+            print(
+                f"warning: reading-guide comment upsert failed for PR #{pr_num}: {exc}",
+                file=sys.stderr,
+            )
 
     if args.json:
         print(json.dumps(payload, indent=2))

@@ -8000,14 +8000,20 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
             )
             self.assertEqual((rc, out["promoted"]), (0, True))
             self.assertEqual(out["transition"]["issue"], 33)
-            self.assertEqual(len(gh_calls), 1)
+            self.assertEqual(
+                [c for c in gh_calls if c[:2] == ["pr", "ready"]],
+                [["pr", "ready", "101", "-R", "acme-org/widget-api"]],
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             # Already Ready (flipped by hand): no `pr ready`, but TAKEOVER is recorded.
             root = self._repo(tmp)
             rc, out, gh_calls = self._promote(root, [self._row(is_draft=False)])
             self.assertEqual((rc, out["promoted"], out["ran_pr_ready"]), (0, True, False))
-            self.assertEqual(gh_calls, [])
+            self.assertEqual(
+                [c for c in gh_calls if tuple(c[:2]) in {("pr", "ready"), ("pr", "edit")}],
+                [],
+            )
             self.assertIn(101, self.cli._read_takeover_times(root))
 
         with tempfile.TemporaryDirectory() as tmp:

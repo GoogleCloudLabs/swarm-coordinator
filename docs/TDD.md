@@ -61,7 +61,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/SKILL.md` | Coordinator playbook: setup, the escalation contract, a short form of triage and model routing, all six gates with their entry and exit conditions, and the loop limits. Its body stays under 24,000 bytes, the most some hosts load; `oss_hygiene.py` fails the check when a skill or reference file is over. |
 | `skills/coordinator/references/*.md` (not `role-*`) | The long detail for one topic each: setup and backends, backlog and file locks, model routing, Gates 1 to 4, Gate 5, Gate 6, bot pull requests, and review loops. Each is linked from the place in `SKILL.md` where it is needed, with a line saying when to read it. |
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
-| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ entry point for all 30 subcommands: reads the plugin version, builds the argument parser, runs the chosen command, and re-exports the library modules below. |
+| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ entry point for all 31 subcommands: reads the plugin version, builds the argument parser, runs the chosen command, and re-exports the library modules below. |
 | `skills/coordinator/scripts/coord_lib/__init__.py` | Tracks loaded `coord_cli.py` copies and routes lookups so monkeypatches on one copy stay isolated from others. |
 | `skills/coordinator/scripts/coord_lib/config.py` | Discovers the Git repository and remote host, reads settings layers, calls GitHub over `gh`, manages caches and cooldowns, and runs `init` and `info`. |
 | `skills/coordinator/scripts/coord_lib/backlog.py` | Reads open tickets from GitHub Issues, local Markdown files, or a custom command, checks plan file locks and main-branch merges, and runs `backlog` and `ticket`. |
@@ -72,6 +72,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/worktrees_gates.py` | Manages Git worktrees, push-receipt hooks and receipts, the local check queue, and runs `worktrees`, `verify-gate`, `check-push-receipt`, and `audit-ci-parity`. |
 | `skills/coordinator/scripts/coord_lib/reviews.py` | Inspects bot pull request diffs and state concerns, runs optional trial checks, and runs `assess-bot-pr` and `resolve-thread`. |
 | `skills/coordinator/scripts/coord_lib/ready_watch.py` | Checks whether a draft pull request is ready, promotes it, polls GitHub over REST, and runs `promote-ready`, `watch`, `transition`, and `board`. |
+| `skills/coordinator/scripts/coord_lib/reading_guide.py` | Builds deterministic reviewer reading guides (bucketed size stats, ordered file list, post-approval diffs, filename test hints, acceptance-check mappings, prior blocking issues, and past escapes) and runs `reading-guide`. |
 | `skills/coordinator/scripts/coord_lib/escapes.py` | Detects, records, reclassifies, and resolves post-review human escapes for `record-escape` and `escapes`. |
 | `skills/coordinator/scripts/coord_lib/ci_failures.py` | Captures, classifies, and resolves failing pull request CI checks for `record-ci-failure` and `ci-failures`. |
 | `skills/coordinator/scripts/coord_lib/scorecard_ops.py` | Runs `operator-action`, `label-areas`, `scorecard`, `pitfalls`, and `audit-project-data`, and checks scoped-gate blind spots. |
@@ -199,7 +200,9 @@ Local checks:
 | `max_parallel_gates` | `"auto"` | How many `verify-gate` runs may go at once. `"auto"` picks 1 to 8 from the machine's CPUs and memory. A number here, `--max-parallel-gates` or `COORD_MAX_PARALLEL_GATES` overrides it. |
 | `max_wave_lanes` | `"auto"` | How many workers a wave should have. `"auto"` picks 2 to 12 from the machine's memory. It is sized apart from the check runs, because workers mostly wait on model calls and CI. A number here or `COORD_MAX_WAVE_LANES` overrides it. `info` reports the result as `host_capacity.recommended_wave_lanes`. |
 | `enforce_push_receipts` | `true` | Blocks `git push` from a worker's worktree when the commit has no passing receipt. |
-| `test_file_globs` | `tests/**` and others | Which files count as tests when `verify-gate` checks that no test was deleted. |
+| `test_file_globs` | `tests/**` and others | Which files count as tests when `verify-gate` checks that no test was deleted, and in `reading-guide` bucket counts. |
+| `sensitive_paths` | `null` (built-in 6-category defaults) | Glob patterns prioritized first in `reading-guide`. `null` or omitted uses the built-in defaults; a non-empty list overrides them; `[]` omits the sensitive-paths section. |
+| `generated_file_globs` | `null` (built-in defaults) | Glob patterns for generated files (`**/*.min.js`, `**/*_pb2.py`, and others) grouped in the safe-to-skip bucket of `reading-guide`. |
 | `fast_track_globs` | `**/*.md`, `docs/**` and others | Docs and metadata files. A change to these alone skips Gate 2, and only Gate 2. |
 | `ci` | `"auto"` | Set to `"none"` for a repository with no CI checks. `"ci_required": false` does the same. A pull request with no checks then skips the wait for CI and the settle wait. The receipt from `verify-gate` stands in for CI, and a ready pull request with no receipt shows `WAITING_LOCAL_GATE`. |
 | `ignored_check_names` | `[]` | CI checks that do not block. `prs` leaves them out of the result. |
@@ -283,7 +286,7 @@ The board looks in three places, in this order. The order is what stops one tick
 
 ## 5. The command-line tool
 
-`skills/coordinator/scripts/coord_cli.py` has 30 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
+`skills/coordinator/scripts/coord_cli.py` has 31 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
 
 To point a command at a project, use `--repo` or `--repo-dir`. To point it at other settings files, use `--config-file`, or the variables `COORDINATOR_CONFIG_PATH`, `COORDINATOR_LOCAL_CONFIG_PATH` and `COORDINATOR_PITFALLS_PATH`.
 
@@ -294,7 +297,8 @@ To point a command at a project, use `--repo` or `--repo-dir`. To point it at ot
 | `backlog` | Sorts open tickets into groups and lists locked files and bundle candidates. Works for all three ticket sources. |
 | `ticket` | Reads one ticket. With `--set-state open`, `in-progress` or `done` it updates a Markdown ticket or a GitHub issue. |
 | `prs` | Lists open pull requests with everything Gate 5 needs: CI, the receipt for the head commit, the settle time left, holds, causes of findings, human escapes and file overlaps. It also records CI checks that failed. |
-| `promote-ready` | Marks a draft pull request ready, after a full check. See 5.1. |
+| `promote-ready` | Marks a draft pull request ready, after a full check, and updates its reading-guide comment. See 5.1. |
+| `reading-guide` | Builds and optionally posts or updates (`--post`) the deterministic reviewer reading-guide comment on a pull request. |
 | `watch` | Waits for a change on GitHub without spending model tokens. See 5.2. |
 | `assess-bot-pr` | Checks a pull request from a bot in a separate checkout and records the result. It exits with code 3 and records nothing when the pull request data is incomplete. |
 | `models` | Lists real model names with the quota each has left, and picks a reviewer from a different family. |

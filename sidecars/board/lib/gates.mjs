@@ -561,6 +561,15 @@ export function extractScopedTicketText(
   const numIssue = Number(issue);
   const numPr = linkedPrNum ? Number(linkedPrNum) : null;
   const allTags = Array.isArray(preTags) ? preTags : extractLeadingTagIssues(txt);
+  const parsedAgent = agent ? parseWorkerNameNumbers(agent) : null;
+  if (
+    parsedAgent &&
+    !parsedAgent.numbers.includes(numIssue) &&
+    (!numPr || !parsedAgent.numbers.includes(numPr)) &&
+    !allTags.includes(numIssue)
+  ) {
+    return '';
+  }
   const allPrs = Array.isArray(prePrs)
     ? prePrs
     : [...new Set([...txt.matchAll(/\b[Pp][Rr]\s+#?(\d+)\b/g)].map((m) => Number(m[1])))];

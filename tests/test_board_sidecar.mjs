@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { inTestProject } from './node/_isolate.mjs';
+import { readBoardUiSource } from './node/_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -27,7 +28,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 // `ticketLabel` / `ticketDevHandle` from app.js, for tests that evaluate single render
 // functions outside the page.
 const TICKET_LABEL_HELPERS_SRC = (() => {
-  const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appSrc = readBoardUiSource();
   const m = /function ticketLabel\(t\) \{[\s\S]*?\n\}\n\nfunction ticketDevHandle\(t\) \{[\s\S]*?\n\}\n/.exec(appSrc);
   assert.ok(m, 'Expected ticketLabel and ticketDevHandle helpers in app.js');
   return m[0];
@@ -377,7 +378,7 @@ test('SKILL.md, app.js, styles.css, sidecar.json, and buildBoardHtml enforce str
   assert.match(skillMd, /Recommendation:\s*Option/);
   assert.match(skillMd, /Context:/);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /expandedEscalationKey/);
   assert.match(appJs, /data-esc-opt-idx=/);
   assert.match(appJs, /★ Recommended/);
@@ -545,7 +546,7 @@ test('non-flickering Approve Recommended: planner/error step keys, SYSTEM_MESSAG
   );
 
   // 4. Frontend locallyDismissedKeys guard in app.js clears banner only after request succeeds
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /locallyDismissedKeys:\s*new Set\(\)/);
   assert.match(appJs, /if \(ok\) clearEscalationAfterSuccess\(\)/);
 });
@@ -571,7 +572,7 @@ test('single-pass linkifyRepoRefs avoids nested PR/issue anchor corruption and s
   assert.doesNotMatch(parsed.options[0].label, /file:\/\//);
   assert.match(parsed.recommendation, /`schema\.yaml`/);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const fnMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   assert.ok(fnMatch, 'Expected linkifyRepoRefs in app.js');
   const linkify = new Function(
@@ -824,7 +825,7 @@ test('merged sub-PR ground truth (MERGED:, &, multi-tag clauses, and mergedPrs p
   assert.equal(t403?.pr?.settleActive, true, '0 pending/failing checks with <5m elapsed must set settleActive=true');
   assert.ok(t403.pr.settleRemaining > 200 && t403.pr.settleRemaining <= 260);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /t\.pr\.settleActive\s*&&\s*t\.pr\.settleRemaining\s*>\s*0/);
 });
 
@@ -946,7 +947,7 @@ test('Scorecard surfaces ci_failures.jsonl flywheel and dispatches distill_ci_fa
 });
 
 test('Gate 5 Human Review Queue is collapsible, defaults collapsed, and keeps Copy Review Digest accessible', () => {
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /reviewQueueExpanded:\s*false/);
 
   const fnMatch = /function renderReviewQueueBar\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
@@ -1095,7 +1096,7 @@ test('light and dark theme contrast: adaptive --tone-* tokens, readable .escape-
     path.join(REPO_ROOT, 'sidecars', 'board', 'styles.css'),
     'utf8'
   );
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
 
   for (const token of [
     '--tone-green',
@@ -1260,7 +1261,7 @@ test('Board history keeps active time apart from human review wait, and Scorecar
 });
 
 test('Scorecard flywheel panels (ciFailures, humanEscapes, pitfalls) are collapsible and default collapsed', () => {
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /scorePanelsExpanded:\s*\{/);
 
   const fnMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
@@ -1698,7 +1699,7 @@ test('Latency Flywheel: computeScorecard detects SCOPED_VERIFY_GATE and MULTI_RO
 });
 
 test('UI renders live Kanban stage clock + idle handoff pill, Peek Drawer 5-bucket waterfall, and collapsible Scorecard Stage Latency Flywheel', async () => {
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'styles.css'), 'utf8');
 
   assert.match(appJs, /latency:\s*false/);
@@ -2903,7 +2904,7 @@ test('cross-model reserve state: computeCrossFamilyStatus, snapshot field, and a
   assert.equal(snap.crossFamilyStatus.state, 'reserve');
   assert.equal(snap.quotaPools.length, 2);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /status\?\.state === 'reserve'/);
   assert.match(appJs, /Cross-Model: Reserve \(<\$\{floorPct\}%\)/);
   assert.match(appJs, /btn\.classList\.toggle\('btn-warn', !enabled \|\| reserve\)/);
@@ -2954,7 +2955,7 @@ test('githubSync mode separates live REST fallback from stale cached state', asy
   assert.equal(snap.githubSync.mode, 'rest_fallback');
   assert.equal(snap.githubSync.stale, false);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /ghMode === 'rest_fallback'/);
   assert.match(appJs, /⚡ GitHub REST/);
   assert.match(appJs, /⚡ Cached GitHub/);
@@ -3330,7 +3331,7 @@ test('named workstream nit-analyst (Part of #127) shows one card from Gate 1 thr
       { snap: inTestProject(snap4), sendToConversation: async () => true }
     );
 
-    const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+    const appJs = readBoardUiSource();
     assert.match(appJs, /function ticketLabel\(t\)/);
     assert.match(appJs, /label: t\.displayId \|\| ''/);
     assert.match(appJs, /class="mono issue-link workstream-id"/);
@@ -3522,7 +3523,7 @@ test('Gate 0 Up Next shapes bundle candidates, caps the disjoint wave at recomme
   assert.match(sent[sent.length - 1], /#45, #52, #53/);
   assert.doesNotMatch(sent[sent.length - 1], /#16/);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /function isLockedWarning\(it\)/);
   assert.match(appJs, /it\?\.statusKind === 'warn_locked' \|\| it\?\.statusKind === 'locked_warning'/);
   assert.match(appJs, /function renderUpNextBundles\(bundles\)/);
@@ -4314,7 +4315,7 @@ test('buildRepoScorecard and the --scorecard CLI mode read the same repo files a
 });
 
 test('Scorecard UI renders the Operator Action Brief, health pills, and recorded reasons', () => {
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'styles.css'), 'utf8');
   for (const label of [
     "Operator Action Brief (Do / Don't)",
@@ -4347,7 +4348,7 @@ test('renderScorecard draws the Operator Action Brief from the demo Scorecard an
     ciFailures: demo.DEMO_CI_FAILURES,
     ...demo.DEMO_SCORECARD_EXTRAS,
   });
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   assert.ok(scMatch, 'Expected renderScorecard in app.js');
 
@@ -4752,7 +4753,7 @@ test('renderScorecard shows a verdict on every item, highlights the matching but
     ciFailures: demo.DEMO_CI_FAILURES,
     ...demo.DEMO_SCORECARD_EXTRAS,
   });
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   const linkMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   assert.ok(scMatch && linkMatch);
@@ -4904,7 +4905,7 @@ test('The Operator Action Brief can be collapsed and stays collapsed across re-r
     ciFailures: demo.DEMO_CI_FAILURES,
     ...demo.DEMO_SCORECARD_EXTRAS,
   });
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   const linkMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   const escFn = (s) =>
@@ -5064,7 +5065,7 @@ test('A no-CI repo PR is treated as settled on the board and labelled with its l
   assert.equal(needsGate.pr.localGateOnHead, false);
 
   // The card badge and the status explanation.
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const badgeSrc = /function prChecksBadge\(pr\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   assert.ok(badgeSrc, 'Expected prChecksBadge in app.js');
   const prChecksBadge = new Function('tipAttr', `${badgeSrc[0]}; return prChecksBadge;`)(() => '');

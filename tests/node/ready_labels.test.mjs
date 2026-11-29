@@ -16,6 +16,7 @@
 // many there are in one place, with the label that makes one ready, and draws no card.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD = path.join(REPO_ROOT, 'sidecars', 'board');
-const APP_JS = fs.readFileSync(path.join(BOARD, 'app.js'), 'utf-8');
+const APP_JS = readBoardUiSource(BOARD);
 const BOARD_JS_SRCS = [
   fs.readFileSync(path.join(BOARD, 'main.mjs'), 'utf-8'),
   ...fs

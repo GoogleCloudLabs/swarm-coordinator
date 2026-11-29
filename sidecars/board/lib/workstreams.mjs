@@ -1,0 +1,871 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Workstreams, worktree lookup, gate queues, operator escalations, and board message indexing.
+
+import { existsSync, readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
+
+import { PLUGIN_ROOT, findAppDataDirs, parseBoardTimeMs } from './runtime.mjs';
+import { oneLine, readCached } from './discovery.mjs';
+import {
+  HUMAN_WAIT_ACTIONS,
+  TAG_ISSUE_RE,
+  extractLeadingBranchIssues,
+  extractLeadingTagIssues,
+  parseWorkerNameIssues,
+} from './gates.mjs';
+import {
+  WORKSTREAM_ID_BASE,
+  parseWorkerNameWorkstream,
+  workstreamSlugTokenRe,
+} from './project_audit.mjs';
+import { isProcessAlive } from './project_audit_remove.mjs';
+
+// The one format for the coordinator's loop ruling comment. SKILL.md section 5 defines it
+// and the review parser reads it as the approval for the named commit.
+export const LOOP_RULING_TITLE = '### Adversarial Review — LOOP_RESOLVED (`<head_sha[:7]>`) — LGTM';
+
+export function escapeHtmlText(text) {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export const BEST_OF_PLAN_WORKFLOW = join(
+  PLUGIN_ROOT,
+  'skills',
+  'coordinator',
+  'scripts',
+  'best_of_plan_workflow.py'
+);
+export const UI_VARIANTS_WORKFLOW = join(
+  PLUGIN_ROOT,
+  'skills',
+  'coordinator',
+  'scripts',
+  'ui_variants_workflow.py'
+);
+
+export const PR_OPEN_RE = /\bDRAFT_PR_(?:OPEN|READY)\s+#?(\d+)/i;
+export const TAKEOVER_RE = /\bTAKEOVER\s+PR\s+#?(\d+)/i;
+
+
+export const LEGACY_GATE5_ACTIVE_CAP_MS = 390_000;
+
+export function isTicketWaitingOnHuman(t) {
+  if (!t) return false;
+  if (Boolean(t.paused)) return true;
+  if (t.batonBucket === 'human_wait' || Boolean(t.localPrePrReady)) return true;
+  if (Number(t.gate || 1) === 5) {
+    const action = String(t.subPhase || t.pr?.nextAction || '').trim();
+    if (HUMAN_WAIT_ACTIONS.has(action)) return true;
+    if (
+      t.pr &&
+      t.pr.ciSettled5m &&
+      (t.pr.pendingCount || 0) === 0 &&
+      (t.pr.failingCount || 0) === 0 &&
+      !(t.pr.unresolvedBotCount > 0) &&
+      action !== 'READY_TO_MERGE'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const STALL_MS = 10 * 60 * 1000;
+
+
+// ---------------------------------------------------------------------------
+// Workstreams, Runtime Logs, and Escalation Parsing
+// ---------------------------------------------------------------------------
+
+
+
+
+// Workstream cards keep a numeric `issue` so ledger keys, pause state, and DOM ids work the
+// same as for numbered issues. The number comes from the slug and sits far above real issue
+// numbers; `displayId` carries the slug the operator sees.
+const WORKSTREAM_ID_SPAN = 900_000;
+export const workstreamSlugById = new Map();
+
+export function workstreamTicketId(slug) {
+  let h = 0x811c9dc5;
+  for (const ch of String(slug || '')) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return WORKSTREAM_ID_BASE + (h % WORKSTREAM_ID_SPAN);
+}
+
+
+export function extractBriefBoldTitle(text) {
+  for (const m of String(text || '').matchAll(/\*\*([^*\n]{6,160})\*\*/g)) {
+    const cleaned = m[1].trim().replace(/[:.\s]+$/, '');
+    if (cleaned.length >= 6 && /[a-z]/i.test(cleaned) && !/^@/.test(cleaned)) return cleaned;
+  }
+  return '';
+}
+
+// Swaps the internal workstream number for the slug in operator messages, so the
+// Coordinator reads `[nit-analyst]` and `@dev-nit-analyst` and never a made-up issue number.
+export function relabelWorkstreamRefs(text) {
+  let out = String(text ?? '');
+  for (const [id, slug] of workstreamSlugById.entries()) {
+    if (!out.includes(String(id))) continue;
+    out = out
+      .replaceAll(`@dev-${id}`, `@dev-${slug}`)
+      .replaceAll(`[#${id}]`, `[${slug}]`)
+      .replaceAll(`issue #${id}`, `workstream ${slug}`)
+      .replaceAll(`#${id}`, `workstream ${slug}`);
+  }
+  return out;
+}
+
+export function findWorktreeForWorkstream(swarmId, items, slug, opts = {}) {
+  const prHeadBranch = String(opts.prHeadBranch || '').trim().replace(/^refs\/heads\//i, '');
+  const slugRe = workstreamSlugTokenRe(slug);
+  const mustExist = opts.mustExist !== false;
+  for (const w of items || []) {
+    if (!w || w.is_main) continue;
+    const base = basename(String(w.path || ''));
+    const parsed = parseWorkerNameWorkstream(base);
+    const rawBranch = String(w.branch || '').trim().replace(/^refs\/heads\//i, '');
+    if (
+      (parsed && parsed.kind === 'dev' && parsed.slug === slug) ||
+      (prHeadBranch && rawBranch === prHeadBranch) ||
+      (rawBranch && slugRe.test(rawBranch))
+    ) {
+      if (w.path && (!mustExist || existsSync(w.path))) {
+        return { path: w.path, branch: rawBranch };
+      }
+    }
+  }
+  if (swarmId) {
+    const hasOverrideDirs = Array.isArray(opts.appDataDirs);
+    const appDataDirs = hasOverrideDirs ? opts.appDataDirs : findAppDataDirs();
+    for (const appData of appDataDirs) {
+      const wtRoot = join(appData, 'worktrees', swarmId);
+      const allDirs = readSwarmWorktreeDirs(wtRoot, hasOverrideDirs);
+      if (!allDirs) continue;
+      const dirs = allDirs.filter((d) => {
+        if (!/^swarm-/i.test(d)) return false;
+        const parsed = parseWorkerNameWorkstream(d);
+        return Boolean(parsed && parsed.kind === 'dev' && parsed.slug === slug);
+      });
+      if (dirs.length) {
+        dirs.sort();
+        return { path: join(wtRoot, dirs[dirs.length - 1]), branch: '' };
+      }
+    }
+  }
+  return null;
+}
+
+
+const swarmWorktreeDirsCache = new Map();
+const SWARM_WT_DIRS_TTL_MS = 2000;
+
+export function readSwarmWorktreeDirs(wtRoot, bypassCache = false) {
+  const nowTs = Date.now();
+  if (!bypassCache) {
+    const cached = swarmWorktreeDirsCache.get(wtRoot);
+    if (cached && nowTs - cached.ts < SWARM_WT_DIRS_TTL_MS) return cached.dirs;
+  }
+  let dirs = null;
+  if (existsSync(wtRoot)) {
+    try {
+      dirs = readdirSync(wtRoot);
+    } catch {
+      dirs = null;
+    }
+  }
+  if (!bypassCache) {
+    swarmWorktreeDirsCache.set(wtRoot, { ts: nowTs, dirs });
+  }
+  return dirs;
+}
+
+export function findWorktreeForIssue(swarmId, repoCache, issue, opts = {}) {
+  const targetIssue = Number(issue);
+  if (!(targetIssue > 0)) return null;
+  const candidateIssues = [targetIssue];
+  if (Array.isArray(opts?.candidateIssues)) {
+    for (const raw of opts.candidateIssues) {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n > 0 && !candidateIssues.includes(n)) {
+        candidateIssues.push(n);
+      }
+    }
+  }
+  const prHeadBranch = String(opts?.prHeadBranch || '').trim().replace(/^refs\/heads\//i, '');
+  // A worktree folder or branch named `dev-10-24` belongs to ticket 24 only when there is
+  // evidence that 24 is an issue in the pipeline; otherwise 24 is a copy number.
+  const issueEvidence = opts?.issueEvidence ?? null;
+
+  const items = repoCache?.worktrees?.summary?.items || [];
+  for (const candIssue of candidateIssues) {
+    for (const w of items) {
+      if (w.is_main) continue;
+      const base = basename(String(w.path || ''));
+      const parsedPath = parseWorkerNameIssues(base, issueEvidence);
+      const rawBranch = String(w.branch || '').trim().replace(/^refs\/heads\//i, '');
+      const branchIssues = extractLeadingBranchIssues(rawBranch, issueEvidence);
+      const exactBranchMatch = Boolean(prHeadBranch && rawBranch && rawBranch === prHeadBranch);
+      const legacyEndsMatch =
+        !parsedPath && !/-[0-9a-f]{8}$/i.test(base) && String(w.path || '').endsWith(`-${candIssue}`);
+      if (
+        exactBranchMatch ||
+        branchIssues.includes(candIssue) ||
+        Boolean(parsedPath && parsedPath.issues.includes(candIssue)) ||
+        legacyEndsMatch
+      ) {
+        if (w.path && existsSync(w.path)) return w.path;
+      }
+    }
+  }
+  if (swarmId) {
+    const hasOverrideDirs = Array.isArray(opts?.appDataDirs);
+    const appDataDirs = hasOverrideDirs ? opts.appDataDirs : findAppDataDirs();
+    for (const appData of appDataDirs) {
+      const wtRoot = join(appData, 'worktrees', swarmId);
+      const allDirs = readSwarmWorktreeDirs(wtRoot, hasOverrideDirs);
+      if (!allDirs) continue;
+      for (const candIssue of candidateIssues) {
+        const dirs = allDirs.filter((d) => {
+          if (!/^swarm-/i.test(d)) return false;
+          const parsed = parseWorkerNameIssues(d, issueEvidence);
+          return Boolean(parsed && parsed.kind === 'dev' && parsed.issues.includes(candIssue));
+        });
+        if (dirs.length) {
+          dirs.sort();
+          return join(wtRoot, dirs[dirs.length - 1]);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+
+
+const GATE_QUEUE_STALE_MS = 2 * 3600_000;
+
+export function parseGateQueue(repoDir, { nowMs = Date.now(), rawQueue = null } = {}) {
+  const byIssue = new Map();
+  let parsed = rawQueue;
+  if (!parsed) {
+    if (!repoDir) return byIssue;
+    const p = join(repoDir, '.agents', 'coordinator', 'runtime', 'gate_queue.json');
+    const raw = readCached(p).text;
+    if (!raw) return byIssue;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return byIssue;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
+    return byIssue;
+  }
+
+  const defaultMax = Math.max(1, Number(parsed.max_parallel_gates || 1));
+  const aliveEntries = [];
+  for (const e of parsed.entries) {
+    if (!e || typeof e !== 'object') continue;
+    const issue = Number(e.issue || 0);
+    const state = String(e.state || '');
+    if (!(issue > 0) || (state !== 'queued' && state !== 'running')) continue;
+    const pid = Number(e.pid || 0);
+    if (!isProcessAlive(pid)) continue;
+    const tsStr = String(e.started_at || e.enqueued_at || '');
+    const tsMs = parseBoardTimeMs(tsStr);
+    if (tsMs > 0 && nowMs > 0 && nowMs - tsMs > GATE_QUEUE_STALE_MS) continue;
+    const rawWorkersAlloc = Number(e.workers_allocated || 0);
+    const rawActiveGates = Number(e.active_running_gates || 0);
+    aliveEntries.push({
+      seq: Number(e.seq || 0),
+      issue,
+      pid,
+      state,
+      slot: e.slot !== undefined && e.slot !== null ? Number(e.slot) : null,
+      maxParallelGates: Math.max(1, Number(e.max_parallel_gates || defaultMax)),
+      workersAllocated: rawWorkersAlloc > 0 ? Math.trunc(rawWorkersAlloc) : null,
+      activeRunningGates: rawActiveGates > 0 ? Math.trunc(rawActiveGates) : null,
+      enqueuedAtMs: parseBoardTimeMs(String(e.enqueued_at || '')),
+      startedAtMs: parseBoardTimeMs(String(e.started_at || '')),
+      worktree: String(e.worktree || ''),
+    });
+  }
+
+  const queuedSorted = aliveEntries
+    .filter((e) => e.state === 'queued')
+    .sort((a, b) => a.seq - b.seq);
+  const posBySeq = new Map();
+  queuedSorted.forEach((e, idx) => {
+    posBySeq.set(e.seq, idx + 1);
+  });
+
+  const allEntries = [];
+  for (const e of aliveEntries) {
+    const shaped = {
+      ...e,
+      position: e.state === 'queued' ? posBySeq.get(e.seq) || 1 : 0,
+    };
+    const prev = byIssue.get(e.issue);
+    if (
+      !prev ||
+      (e.state === 'running' && prev.state !== 'running') ||
+      (e.state === prev.state && e.seq >= prev.seq)
+    ) {
+      byIssue.set(e.issue, shaped);
+    }
+    allEntries.push(shaped);
+  }
+  // Every live entry, for lookups by worktree: several named workstreams can file their
+  // gate runs under one shared collector issue, which the per-issue map would collapse.
+  byIssue.allEntries = allEntries;
+  return byIssue;
+}
+
+
+
+function stripSimpleMd(s) {
+  return String(s || '')
+    .replace(/^\s*[-*•]\s+/, '')
+    .replace(/\[([^\]]+)\]\(file:\/\/[^)]+\)/g, '`$1`')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .trim();
+}
+
+export function cleanTruncateSentence(s, maxLen = 260) {
+  const flat = String(s || '').replace(/\s+/g, ' ').trim();
+  if (flat.length <= maxLen) return flat;
+  const slice = flat.slice(0, maxLen);
+  const sentIdx = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '));
+  if (sentIdx >= Math.floor(maxLen * 0.45)) return slice.slice(0, sentIdx + 1).trim();
+  const wordIdx = slice.lastIndexOf(' ');
+  return `${(wordIdx > 40 ? slice.slice(0, wordIdx) : slice).trim()}…`;
+}
+
+export function parseEscalationContent(rawText, meta = {}) {
+  const fullText = String(rawText || '').trim();
+  const lines = fullText.split(/\r?\n/);
+
+  let issue = meta.issue ? Number(meta.issue) : null;
+  if (!issue) {
+    const issueMatch = /\[#(\d+)\]|(?:^|\s)#(\d{1,6})\b/.exec(lines[0] || fullText);
+    if (issueMatch) issue = Number(issueMatch[1] || issueMatch[2]);
+  }
+
+  let headline = String(meta.headline || '').trim();
+  const summaryLines = [];
+  const options = [];
+  const recLines = [];
+  let section = '';
+  let sawStructuredHeader = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const rawLine = lines[idx];
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (section === 'summary' && summaryLines.length > 0) section = 'after_summary';
+      continue;
+    }
+
+    if (idx === 0 && /\[NEEDS_DECISION\]|\bNEEDS_DECISION\b/i.test(trimmed)) {
+      sawStructuredHeader = true;
+      const h = trimmed
+        .replace(/^@\S+\s+/, '')
+        .replace(/\[NEEDS_DECISION\]|\bNEEDS_DECISION\b/gi, '')
+        .replace(/^[\s:—–-]+/, '')
+        .trim();
+      if (h && !headline) headline = stripSimpleMd(h);
+      continue;
+    }
+
+    const sumHdr = /^(?:#+\s*)?(?:\*\*)?Summary(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    if (sumHdr) {
+      sawStructuredHeader = true;
+      section = 'summary';
+      if (sumHdr[1].trim()) summaryLines.push(stripSimpleMd(sumHdr[1]));
+      continue;
+    }
+
+    const optHdr = /^(?:#+\s*)?(?:\*\*)?Options?(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    if (optHdr) {
+      sawStructuredHeader = true;
+      section = 'options';
+      if (optHdr[1].trim()) {
+        const body = stripSimpleMd(optHdr[1]);
+        options.push({
+          id: 'A',
+          label: `A) ${body}`,
+          replyText: `Option A: ${body}`,
+        });
+      }
+      continue;
+    }
+
+    const recHdr = /^(?:#+\s*)?(?:\*\*)?Recommendation(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    if (recHdr) {
+      sawStructuredHeader = true;
+      section = 'recommendation';
+      if (recHdr[1].trim()) recLines.push(stripSimpleMd(recHdr[1]));
+      continue;
+    }
+
+    if (
+      /^(?:#+\s*)?(?:\*\*)?(?:Context|Details?|Background|Notes?|Full\s+Trace|Recent\s+ticket\s+events)(?:\*\*)?\s*:/i.test(
+        trimmed
+      )
+    ) {
+      section = 'context';
+      continue;
+    }
+
+    if (section === 'summary') {
+      summaryLines.push(stripSimpleMd(trimmed));
+    } else if (section === 'options') {
+      const optMatch =
+        /^(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?([A-Za-z0-9]+)[).:\-](?:\*\*)?\s+(.+)$/i.exec(
+          trimmed
+        );
+      if (optMatch) {
+        const id = optMatch[1].toUpperCase();
+        const body = stripSimpleMd(optMatch[2]);
+        options.push({
+          id,
+          label: `${id}) ${body}`,
+          replyText: `Option ${id}: ${body}`,
+        });
+      } else if (/^[-*•]\s+/.test(trimmed)) {
+        const id = String.fromCharCode(65 + options.length);
+        const body = stripSimpleMd(trimmed);
+        options.push({
+          id,
+          label: `${id}) ${body}`,
+          replyText: `Option ${id}: ${body}`,
+        });
+      }
+    } else if (section === 'recommendation') {
+      recLines.push(stripSimpleMd(trimmed));
+    }
+  }
+
+  // Fallback extraction when message did not use explicit Summary/Options/Recommendation headers
+  if (!sawStructuredHeader || (summaryLines.length === 0 && options.length === 0)) {
+    const cleanedLead = fullText
+      .replace(/^@\S+\s+/, '')
+      .replace(/^\[#\d+\]\s*/, '')
+      .replace(/^(?:\[NEEDS_DECISION\]|NEEDS_DECISION|NEEDS_USER)\s*[:—–-]?\s*/i, '')
+      .trim();
+
+    if (options.length === 0) {
+      const candidateLines = [];
+      for (const line of lines) {
+        if (
+          /^(?:Recent\s+ticket\s+events|Full\s+stack\s+trace|Context|Details?)\s*:/i.test(
+            line.trim()
+          )
+        ) {
+          break;
+        }
+        const m =
+          /^\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?([A-Da-d1-4])[).](?:\*\*)?\s+(.+)$/.exec(line);
+        if (m) {
+          const id = m[1].toUpperCase();
+          const body = stripSimpleMd(m[2]);
+          candidateLines.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+        }
+      }
+      if (candidateLines.length >= 2) {
+        for (const c of candidateLines) options.push(c);
+      }
+    }
+
+    if (
+      options.length === 0 &&
+      /\(\s*[aA1]\s*\)/.test(cleanedLead) &&
+      /\(\s*[bB2]\s*\)/.test(cleanedLead)
+    ) {
+      const inlineRe =
+        /\(\s*([a-zA-Z0-9])\s*\)\s*([^;]+?)(?=(?:,\s*(?:or\s+)?|\s+or\s+)\(\s*[a-zA-Z0-9]\s*\)|[.?!](?:\s|$)|$)/g;
+      const seenIds = new Set();
+      for (const m of cleanedLead.matchAll(inlineRe)) {
+        const prefixBefore = cleanedLead.slice(Math.max(0, m.index - 24), m.index);
+        if (/\b(?:recommend|suggest|prefer|pick|choose)\s*$/i.test(prefixBefore)) continue;
+        const id = m[1].toUpperCase();
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const body = stripSimpleMd(m[2]).replace(/,\s*$/, '');
+        options.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+      }
+    }
+
+    if (recLines.length === 0) {
+      for (const sent of cleanedLead.split(/\n+|(?<=[.?!])\s+/)) {
+        if (/^(?:I\s+|We\s+|My\s+)?(?:recommend(?:ation)?|suggest(?:ion)?)\b/i.test(sent.trim())) {
+          recLines.push(stripSimpleMd(sent.trim()));
+          break;
+        }
+      }
+    }
+
+    if (summaryLines.length === 0) {
+      const firstPara = cleanedLead.split(/\n\s*\n/)[0] || cleanedLead;
+      const beforeInlineOpts = firstPara
+        .replace(/\b(?:Fixes|Options?)\s+need\s+a\s+decision\s*:[\s\S]*$/i, '')
+        .replace(/\(\s*[aA1]\s*\)[\s\S]*$/, '')
+        .trim();
+      const questionLine = lines
+        .map((l) => l.trim())
+        .find((l) => l.endsWith('?') && l.length <= 220);
+      const baseSummary = beforeInlineOpts || questionLine || firstPara;
+      summaryLines.push(cleanTruncateSentence(baseSummary, 260));
+    }
+  }
+
+  if (options.length === 0 && Array.isArray(meta.defaultOptions) && meta.defaultOptions.length > 0) {
+    for (const opt of meta.defaultOptions) options.push(opt);
+  }
+  if (recLines.length === 0 && meta.defaultRecommendation) {
+    recLines.push(String(meta.defaultRecommendation).trim());
+  }
+
+  const summary = cleanTruncateSentence(summaryLines.join(' ').trim() || fullText, 300);
+  const recommendation = recLines.join(' ').trim();
+  let recommendedOptionId = '';
+  if (recommendation && options.length > 0) {
+    const recMatch =
+      /\bOption\s+([A-Z0-9])\b|\(\s*([a-zA-Z0-9])\s*\)|^([A-Z0-9])[).:\s]/i.exec(recommendation);
+    const cand = (recMatch?.[1] || recMatch?.[2] || recMatch?.[3] || '').toUpperCase();
+    if (cand && options.some((o) => o.id === cand)) {
+      recommendedOptionId = cand;
+    }
+  }
+
+  return {
+    issue,
+    headline,
+    summary,
+    options,
+    recommendation,
+    recommendedOptionId,
+    fullText,
+    text: summary,
+  };
+}
+
+export function isBoardMessageOperatorEscalation(m, idx, boardMsgs = []) {
+  if (!m || m.kind === 'brief') return false;
+  const txt = String(m.text || '').trim();
+  if (!txt) return false;
+
+  const isConditionalInstruction =
+    /\b(?:if|unless|when|in\s+that\s+case)\b[^\n]{0,80}\bpost\s+(?:LOOP_CAP_REACHED|REVIEW_CONFLICT)\b/i.test(
+      txt
+    );
+  const hasExplicitDecisionTag = /\[NEEDS_DECISION\]|\bNEEDS_DECISION\b|\bNEEDS_USER\b/i.test(txt);
+  if (m.agent === 'coordinator') {
+    return hasExplicitDecisionTag || /^@(?:user|operator)\b/i.test(txt);
+  }
+
+  if (isConditionalInstruction && !hasExplicitDecisionTag) return false;
+
+  const hasWorkflowBlocker = /\bOAuth\b.*\bworkflow\b|\bworkflow`?\s+scope\b/i.test(txt);
+  if (!hasExplicitDecisionTag && !hasWorkflowBlocker) return false;
+
+  const issueMatch = /\[#(\d+)\]/.exec(txt);
+  const msgIssueTag = issueMatch ? `[#${issueMatch[1]}]` : '';
+  for (let j = idx + 1; j < boardMsgs.length; j++) {
+    const newer = boardMsgs[j];
+    if (!newer || newer.kind === 'brief' || newer.agent !== 'coordinator') continue;
+    const newerTxt = String(newer.text || '');
+    if (/\[NEEDS_DECISION\]|\bNEEDS_DECISION\b|\bNEEDS_USER\b/i.test(newerTxt)) continue;
+    if (
+      (m.agent && newerTxt.includes(`@${m.agent}`)) ||
+      (msgIssueTag && newerTxt.includes(msgIssueTag))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+
+const BOARD_ISSUE_WORD_RE = /\bissue\s+#(\d{1,6})\b/gi;
+const BOARD_PAREN_ISSUE_RE = /\(\s*(?:Closes|Fixes|Resolves)\s+#(\d{1,6})\b/gi;
+const BOARD_CLOSES_GROUP_RE =
+  /\bCloses\s+[`'"]?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*(?:Closes\s+)?[`'"]?#\d{1,6}[`'"]?)*/gi;
+const BOARD_HASH_NUM_RE = /#(\d{1,6})\b/g;
+const BOARD_MENTION_RE = /@([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*)/g;
+const BOARD_PR_CANDIDATE_RE = /\bPR\s+#?(\d{1,6})\b|#(\d{1,6})\b/gi;
+const BOARD_EXPLICIT_PR_RE = /\bPR\s+#(\d{1,6})\b/gi;
+const BOARD_EPIC_RE = /Parent:\s*Epic\s*#(\d+)/i;
+const BOARD_DISPATCH_SIGNAL_RE =
+  /PLAN_APPROVED|FAST_TRACK_APPROVED|RED_TESTS|TESTS_APPROVED|DRAFT_PR|LOCAL_PRE_PR_READY|TAKEOVER|MERGED|@dev-|@test-rev-|@adv-rev-/;
+const BOARD_LOCAL_PRE_PR_RE = /\bLOCAL_PRE_PR_READY\b/i;
+const BRIEF_LEADING_MENTION_RE = /^@([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*)\b/;
+const BRIEF_BUNDLE_PHRASE_RE =
+  /\b(?:issues?|tickets?|slices?|bundle(?:\s+[a-z0-9-]+)?)\s*(?:\([^)\n]{0,140}\)|[:\s]+)?(?:for\s+)?[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?)+/gi;
+const BRIEF_BULLET_ISSUE_RE = /^\s*[-*]\s+[`'"]?#(\d{1,6})[`'"]?\s*:/gm;
+const PR_ANNOT_CLOSES_RE =
+  /`?\bPR\s*`?#(\d{1,6})`?\s*\(([^)\n]{1,600})\)/gi;
+
+function extractBriefBundleIssues(txt) {
+  const seen = new Set();
+  const addNum = (raw) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) seen.add(n);
+  };
+
+  const firstLine = txt.split('\n', 1)[0] || '';
+  for (const m of firstLine.matchAll(TAG_ISSUE_RE)) {
+    addNum(m[1]);
+  }
+  for (const span of txt.matchAll(BOARD_CLOSES_GROUP_RE)) {
+    for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
+      addNum(hm[1]);
+    }
+  }
+  const headSlice = txt.slice(0, 480);
+  for (const span of headSlice.matchAll(BRIEF_BUNDLE_PHRASE_RE)) {
+    for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
+      addNum(hm[1]);
+    }
+  }
+  const bulletNums = [];
+  for (const bm of txt.matchAll(BRIEF_BULLET_ISSUE_RE)) {
+    const n = Number(bm[1]);
+    if (n > 0 && !bulletNums.includes(n)) bulletNums.push(n);
+  }
+  if (bulletNums.length >= 2) {
+    for (const n of bulletNums) seen.add(n);
+  }
+  return [...seen];
+}
+
+function indexTicketBoardMessages(ticketBoardMsgs) {
+  const entries = new Array(ticketBoardMsgs.length);
+  const byIssue = new Map();
+  const byWorker = new Map();
+  const byPrCandidate = new Map();
+  const explicitPrRefs = new Set();
+  const prClosesHints = new Map();
+
+  const pushIdx = (map, key, idx) => {
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    if (arr.length === 0 || arr[arr.length - 1] !== idx) {
+      arr.push(idx);
+    }
+  };
+
+  const timeMsCache = new Map();
+  for (let idx = 0; idx < ticketBoardMsgs.length; idx++) {
+    const msg = ticketBoardMsgs[idx];
+    const txt = String(msg.text || '');
+    const agent = String(msg.agent || '');
+    const rawTime = String(msg.time || '');
+    const shortTime = rawTime.split(' ')[1] || rawTime || '';
+    let timeMs = timeMsCache.get(rawTime);
+    if (timeMs === undefined) {
+      timeMs = parseBoardTimeMs(rawTime);
+      timeMsCache.set(rawTime, timeMs);
+    }
+    const kind = msg.kind || 'post';
+    const issueField = typeof msg.issue === 'number' && msg.issue > 0 ? msg.issue : 0;
+
+    const hasHash = txt.includes('#');
+    const hasAt = txt.includes('@');
+    const hasPrLetter = txt.includes('PR') || txt.includes('pr') || txt.includes('Pr');
+
+    const tagIssues = [];
+    const prRefs = [];
+    const issueSetLocal = new Set();
+    if (issueField > 0) issueSetLocal.add(issueField);
+
+    if (hasHash) {
+      if (txt.includes('[#')) {
+        for (const n of extractLeadingTagIssues(txt)) {
+          tagIssues.push(n);
+          issueSetLocal.add(n);
+        }
+      }
+      if (txt.includes('issue') || txt.includes('Issue') || txt.includes('ISSUE')) {
+        for (const m of txt.matchAll(BOARD_ISSUE_WORD_RE)) {
+          const n = Number(m[1]);
+          if (n > 0) issueSetLocal.add(n);
+        }
+      }
+      if (txt.includes('(')) {
+        for (const m of txt.matchAll(BOARD_PAREN_ISSUE_RE)) {
+          const n = Number(m[1]);
+          if (n > 0) issueSetLocal.add(n);
+        }
+      }
+      if (txt.includes('Closes') || txt.includes('closes') || txt.includes('CLOSES')) {
+        for (const span of txt.matchAll(BOARD_CLOSES_GROUP_RE)) {
+          for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
+            const n = Number(hm[1]);
+            if (n > 0) issueSetLocal.add(n);
+          }
+        }
+      }
+    }
+
+    const workerSetLocal = new Set();
+    if (agent) workerSetLocal.add(agent);
+    if (hasAt) {
+      for (const m of txt.matchAll(BOARD_MENTION_RE)) {
+        if (m[1]) workerSetLocal.add(m[1]);
+      }
+    }
+
+    const prSetLocal = new Set();
+    if (hasHash || hasPrLetter) {
+      for (const m of txt.matchAll(BOARD_PR_CANDIDATE_RE)) {
+        const n = Number(m[1] || m[2]);
+        if (n > 0) prSetLocal.add(n);
+      }
+    }
+
+    if (hasPrLetter) {
+      for (const m of txt.matchAll(BOARD_EXPLICIT_PR_RE)) {
+        const prNum = Number(m[1]);
+        if (prNum > 0) {
+          explicitPrRefs.add(prNum);
+          prRefs.push(prNum);
+        }
+      }
+      if (txt.includes('(')) {
+        for (const pm of txt.matchAll(PR_ANNOT_CLOSES_RE)) {
+          const prNum = Number(pm[1]);
+          const inner = String(pm[2] || '').trim();
+          if (!(prNum > 0) || !inner) continue;
+          explicitPrRefs.add(prNum);
+          if (!prRefs.includes(prNum)) prRefs.push(prNum);
+          for (const cSpan of inner.matchAll(BOARD_CLOSES_GROUP_RE)) {
+            let hintSet = prClosesHints.get(prNum);
+            if (!hintSet) {
+              hintSet = new Set();
+              prClosesHints.set(prNum, hintSet);
+            }
+            for (const hm of cSpan[0].matchAll(BOARD_HASH_NUM_RE)) {
+              const cNum = Number(hm[1]);
+              if (cNum > 0) hintSet.add(cNum);
+            }
+          }
+        }
+      }
+    }
+
+    let briefTargetWorker = '';
+    let briefBundleIssues = [];
+    if (kind === 'brief') {
+      const lead = BRIEF_LEADING_MENTION_RE.exec(txt.trimStart());
+      if (lead?.[1]) briefTargetWorker = lead[1];
+      briefBundleIssues = extractBriefBundleIssues(txt);
+    }
+
+    const epicMatch = txt.includes('Epic') || txt.includes('epic') ? BOARD_EPIC_RE.exec(txt) : null;
+    const entry = {
+      idx,
+      seq: msg.seq,
+      issueField,
+      shortTime,
+      rawTime,
+      timeMs,
+      agent,
+      kind,
+      rawText: txt,
+      flatFull: oneLine(txt, 260),
+      epicLabel: epicMatch ? `E#${epicMatch[1]}` : '',
+      hasLocalPrePrReady:
+        (txt.includes('LOCAL_PRE') || txt.includes('local_pre')) && BOARD_LOCAL_PRE_PR_RE.test(txt),
+      hasDispatchSignal: BOARD_DISPATCH_SIGNAL_RE.test(txt),
+      tagIssues,
+      prRefs,
+      briefTargetWorker,
+      briefBundleIssues,
+    };
+    entries[idx] = entry;
+
+    for (const iss of issueSetLocal) pushIdx(byIssue, iss, idx);
+    for (const wn of workerSetLocal) pushIdx(byWorker, wn, idx);
+    for (const pNum of prSetLocal) pushIdx(byPrCandidate, pNum, idx);
+  }
+
+  return {
+    entries,
+    byIssue,
+    byWorker,
+    byPrCandidate,
+    explicitPrRefs,
+    prClosesHints,
+  };
+}
+
+const boardIndexCache = new Map();
+const fixtureBoardWeakCache = new WeakMap();
+
+export function buildOrGetBoardIndex(boardCacheId, archivedBoardMsgs, boardMsgs) {
+  if (boardCacheId) {
+    const hit = boardIndexCache.get(boardCacheId);
+    if (hit && hit.archRef === archivedBoardMsgs && hit.liveRef === boardMsgs) {
+      return hit;
+    }
+  } else if (
+    Array.isArray(boardMsgs) &&
+    (!Array.isArray(archivedBoardMsgs) || archivedBoardMsgs.length === 0)
+  ) {
+    const weakHit = fixtureBoardWeakCache.get(boardMsgs);
+    if (weakHit && weakHit.len === boardMsgs.length) {
+      return weakHit.res;
+    }
+  }
+  const seenBoardMsgKeys = new Set();
+  const ticketBoardMsgs = [];
+  const sourceList =
+    Array.isArray(archivedBoardMsgs) && archivedBoardMsgs.length > 0
+      ? [...archivedBoardMsgs, ...boardMsgs]
+      : boardMsgs;
+  for (const m of sourceList) {
+    if (!m || typeof m.seq !== 'number') continue;
+    const txt = m.text || '';
+    const mKey = `${m.seq}:${m.issue ?? ''}:${m.time || ''}:${m.agent || ''}:${txt.length}:${txt.slice(0, 48)}`;
+    if (seenBoardMsgKeys.has(mKey)) continue;
+    seenBoardMsgKeys.add(mKey);
+    ticketBoardMsgs.push(m);
+  }
+  const boardIndex = indexTicketBoardMessages(ticketBoardMsgs);
+  const res = { archRef: archivedBoardMsgs, liveRef: boardMsgs, ticketBoardMsgs, boardIndex };
+  if (boardCacheId) {
+    boardIndexCache.set(boardCacheId, res);
+  } else if (
+    Array.isArray(boardMsgs) &&
+    (!Array.isArray(archivedBoardMsgs) || archivedBoardMsgs.length === 0)
+  ) {
+    fixtureBoardWeakCache.set(boardMsgs, { len: boardMsgs.length, res });
+  }
+  return res;
+}

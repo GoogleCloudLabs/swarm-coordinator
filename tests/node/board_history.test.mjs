@@ -16,6 +16,7 @@
 // CLI Scorecard answer.
 
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -541,7 +542,7 @@ test('the board state and the page carry the data warnings', (t) => {
     JSON.stringify(state.dataWarnings)
   );
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'index.html'), 'utf8');
   assert.match(indexHtml, /id="data-warnings-banner"/);
   assert.match(appJs, /function renderDataWarnings\(/);

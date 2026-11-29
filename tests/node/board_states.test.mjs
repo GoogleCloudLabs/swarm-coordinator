@@ -15,6 +15,7 @@
 // States the CLI reports that the page must explain in plain words.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +23,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const APP_JS = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf-8');
+const APP_JS = readBoardUiSource();
 
 function loadExplainSubPhase() {
   const start = APP_JS.indexOf('function explainSubPhase(sub) {');

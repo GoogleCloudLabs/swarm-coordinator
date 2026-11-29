@@ -16,6 +16,7 @@
 // CLI parity, and read-only guarantees.
 
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -28,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD = path.join(REPO_ROOT, 'sidecars', 'board');
 const COORD_CLI = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
-const APP_JS = fs.readFileSync(path.join(BOARD, 'app.js'), 'utf-8');
+const APP_JS = readBoardUiSource(BOARD);
 const board = await import(path.join(BOARD, 'main.mjs'));
 
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-audit-node-')));

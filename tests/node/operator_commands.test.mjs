@@ -16,6 +16,7 @@
 // no board action may ask the coordinator to go around the Ready check.
 
 import './_isolate.mjs';
+import { BOARD_UI_FILES, readBoardBackendSource } from './_board_ui_src.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -73,7 +74,7 @@ test('every command named in the board sources is a CLI subcommand', () => {
     .sort()
     .map((name) => path.join('lib', name));
   assert.ok(libFiles.length > 0, 'expected sidecars/board/lib/*.mjs files');
-  for (const file of ['main.mjs', ...libFiles, 'app.js', 'demo_fixtures.mjs', 'index.html']) {
+  for (const file of ['main.mjs', ...libFiles, ...BOARD_UI_FILES, 'demo_fixtures.mjs', 'index.html']) {
     const text = fs.readFileSync(path.join(BOARD_DIR, file), 'utf-8');
     for (const name of commandsIn(text)) {
       total += 1;
@@ -112,7 +113,7 @@ test('every command the board runs directly is a CLI subcommand', () => {
 const ACTIONS_WITHOUT_MESSAGES = new Set(['refresh', 'sync_board']);
 
 function boardActionNames() {
-  const text = fs.readFileSync(path.join(BOARD_DIR, 'main.mjs'), 'utf-8');
+  const text = readBoardBackendSource(BOARD_DIR);
   const start = text.indexOf('async function executeOperatorActionInner(');
   assert.ok(start > 0);
   const names = new Set();

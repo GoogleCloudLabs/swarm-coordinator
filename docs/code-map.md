@@ -301,7 +301,7 @@ Checks running board processes and live swarms, creates verified backup copies, 
 Maps workstream lanes, finds worktrees, parses gate queues, extracts operator escalations, and indexes board messages by ticket.
 
 - Starts at: `escapeHtmlText`
-- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/board.test.mjs`, `tests/node/board_message_bleed.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/lib/ledger.mjs`
 
@@ -319,7 +319,7 @@ Maintains one persisted history row per ticket in `board_ledger.jsonl`, converts
 Builds and caches the full board snapshot, validates state invariants, and refreshes scoped-gate audit findings.
 
 - Starts at: `invalidateStateSnapshotCache`
-- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/board.test.mjs`, `tests/node/board_message_bleed.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/lib/actions.mjs`
 

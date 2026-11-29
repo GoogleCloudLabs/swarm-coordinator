@@ -1,7 +1,7 @@
 {
   "name": "swarm-coordinator",
   "displayName": "Swarm Coordinator",
-  "version": "0.5.6",
+  "version": "0.6.0",
   "description": "Run multiple coding agents on one Git repository with separate checkouts, independent reviews, and a live board with a Scorecard.",
   "category": "Multi-Agent Collaboration",
   "license": "Apache-2.0",

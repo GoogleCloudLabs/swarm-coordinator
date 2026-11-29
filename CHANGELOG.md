@@ -2,6 +2,35 @@
 
 Newest release first. This file starts at 0.5.5.
 
+## 0.6.0
+
+Reading guides, risk bands with Scorecard calibration and scoped board indexing.
+
+### Added
+
+- Reviewer reading guide (#1): `coord_cli.py reading-guide --pr <PR> [--post] [--json]` builds a deterministic guide from recorded facts and updates one comment in place using `<!-- swarm-coordinator:reading-guide -->` (anchored to comments authored by the current login). `promote-ready` runs it on Ready promotion (skipping GitHub writes under `dry_run`), and `role-pr-manager.md` documents refreshing it when `head_oid` changes. The guide lists a four-bucket size breakdown (source, tests, lockfiles and generated files), a reading order putting sensitive paths first and lockfiles or generated files last as safe to skip, changes since the last adversarial approval, a filename-based hint for source files with no matching test change, mapped acceptance checks (falling back to the linked ticket's numbered checks plus changed test files), prior blocking adversarial findings and matching past escapes from `human_escapes.jsonl`. It closes with a non-binding note asking for inline comments where possible.
+- `sensitive_paths` and `generated_file_globs` settings in `coordinator.json` (#1): `sensitive_paths` defaults to six categories (sign-in and permissions, secrets and credentials, database schema and migrations, CI workflows, dependency lockfiles and infrastructure config), overrides the default when set to a non-empty list and turns off the sensitive-path group when set to `[]`.
+- Risk band with plain-English reasons (#2): `coord_lib/risk_band.py` evaluates each Ready pull request as `Low`, `Medium`, `High` or `Unknown` using fixed thresholds (never configurable in `coordinator.json`) and renders the band and reasons at the top of the reading guide comment. Ready-time evaluations are stored in `.agents/coordinator/runtime/risk_bands.jsonl` across both normal `promote-ready` and forced `TAKEOVER` paths. The first Ready record keeps `is_initial_ready: true` while later updates on new commits append `is_initial_ready: false`.
+- Board card pills and Scorecard risk-band calibration (#2): `sidecars/board/lib/risk_band.mjs` attaches each ticket's latest risk band to the board card (compact pill, hover tooltip and full reasons in the detail drawer, plus Demo Mode fixtures). The Scorecard and `coord_cli.py scorecard` report escape rates per band (`Low`, `Medium`, `High`, `Unknown` and `"no record"`) based on each pull request's initial Ready-time band, flagging when `High` pull requests do not escape more often than `Low` pull requests.
+
+### Changed
+
+- `coord_cli.py` now has 31 subcommands (`reading-guide` added). `role-developer.md`, `role-pr-manager.md`, `docs/PRD.md`, `docs/TDD.md` and `docs/code-map.md` document the reading guide, risk-band rules and `risk_bands.jsonl`.
+- `AGENT_COMMENT_MARKER_RE` in `coord_lib/escapes.py` recognizes `<!-- swarm-coordinator:reading-guide -->` so reading-guide comments are never counted as human review feedback.
+
+### Fixed
+
+- Ticket-scoped board indexing (#73): `indexTicketBoardMessages` in `sidecars/board/lib/workstreams.mjs` and the standalone guard in `sidecars/board/lib/gates.mjs` now scope worker posts (`dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, compound bundles and copy-numbered handles) and explicitly tagged posts (`msg.issue` or message-start `[#N]` tags) to their owned ticket numbers. Body text mentioning another ticket (such as `"Issue #1"` or `"Blocked by Issue #1"`) no longer moves that ticket's gate, stage clock, `subPhaseMs` or review round count, while explicit `Closes #N` clauses and untagged announcements keep working.
+
+### Upgrade notes
+
+- Pull with `git pull --ff-only` in your plugin folder (or unpack the 0.6.0 tarball) and restart the host to load the new reading-guide, risk-band and board modules.
+- No changes to `coordinator.json` are required. Optional `sensitive_paths` and `generated_file_globs` overrides use built-in defaults when omitted.
+
+### Tests
+
+- Python suite: 805 tests. Node suite: 556 tests in each of three time zones (`UTC`, `America/Los_Angeles`, `Asia/Tokyo`).
+
 ## 0.5.6
 
 Modularized the board and CLI under 2,500 lines, added Scorecard token and gate-order metrics, added board project-data cleanup and guarded stuck waits.

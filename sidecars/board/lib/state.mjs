@@ -110,6 +110,7 @@ import {
   workstreamTicketId,
 } from './workstreams.mjs';
 import { getLedgerStore } from './ledger.mjs';
+import { latestRiskBandForTicket, readRiskBands } from './risk_band.mjs';
 
 // The project of a list of workspace folders, as the page sends them. Folders in more
 // than one project give no project: the first is not taken.
@@ -1419,6 +1420,14 @@ function buildFullStateWithoutVersion(
     workersByIssue.set(wsId, draft.workers);
   }
 
+  const riskBandsList = fixture
+    ? Array.isArray(fixture.riskBands)
+      ? fixture.riskBands
+      : repoRoot
+      ? readRiskBands(repoRoot, repoInfo?.repoSlug || '')
+      : []
+    : readRiskBands(repoRoot, repoInfo?.repoSlug || '');
+
   const tickets = [];
   for (const issue of [...issueSet].sort((a, b) => a - b)) {
     const workstream = workstreamById.get(issue) || null;
@@ -1749,6 +1758,12 @@ function buildFullStateWithoutVersion(
       gateQueueEntry: workstream ? workstreamGateQueueEntry : gateQueueByIssue.get(issue) || null,
       prevLedgerRecord,
     });
+    const riskBand = latestRiskBandForTicket(riskBandsList, {
+      prNumber: ticket.pr?.number || ticket.mergedPr || linkedPrNum || 0,
+      issue: ticket.issue,
+      repoSlug: repoInfo?.repoSlug || '',
+    });
+    if (riskBand) ticket.riskBand = riskBand;
     tickets.push(ticket);
   }
 

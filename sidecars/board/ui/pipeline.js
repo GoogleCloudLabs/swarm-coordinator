@@ -683,6 +683,26 @@ function renderTicketCard(t) {
               : ''
           }
           ${prChecksBadge(pr)}
+          ${
+            t.riskBand
+              ? `<span class="pill ${
+                  t.riskBand.band === 'High'
+                    ? 'pill-red'
+                    : t.riskBand.band === 'Medium'
+                    ? 'pill-amber'
+                    : t.riskBand.band === 'Low'
+                    ? 'pill-green'
+                    : ''
+                }" ${tipAttr(
+                  `Risk Band: ${t.riskBand.band}`,
+                  `${(t.riskBand.reasons || []).join(' ')}${
+                    t.riskBand.missingInputs?.length
+                      ? ` Missing: ${t.riskBand.missingInputs.join(', ')}.`
+                      : ''
+                  }`
+                )}>Risk: ${esc(t.riskBand.band)}</span>`
+              : ''
+          }
         </div>
       </div>
 

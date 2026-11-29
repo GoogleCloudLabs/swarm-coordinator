@@ -73,6 +73,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/reviews.py` | Inspects bot pull request diffs and state concerns, runs optional trial checks, and runs `assess-bot-pr` and `resolve-thread`. |
 | `skills/coordinator/scripts/coord_lib/ready_watch.py` | Checks whether a draft pull request is ready, promotes it, polls GitHub over REST, and runs `promote-ready`, `watch`, `transition`, and `board`. |
 | `skills/coordinator/scripts/coord_lib/reading_guide.py` | Builds deterministic reviewer reading guides (bucketed size stats, ordered file list, post-approval diffs, filename test hints, acceptance-check mappings, prior blocking issues, and past escapes) and runs `reading-guide`. |
+| `skills/coordinator/scripts/coord_lib/risk_band.py` | Evaluates each pull request's fixed-threshold risk band (`Low`, `Medium`, `High`, or `Unknown`) with plain-English reasons and persists Ready-time records in `runtime/risk_bands.jsonl`. |
 | `skills/coordinator/scripts/coord_lib/escapes.py` | Detects, records, reclassifies, and resolves post-review human escapes for `record-escape` and `escapes`. |
 | `skills/coordinator/scripts/coord_lib/ci_failures.py` | Captures, classifies, and resolves failing pull request CI checks for `record-ci-failure` and `ci-failures`. |
 | `skills/coordinator/scripts/coord_lib/scorecard_ops.py` | Runs `operator-action`, `label-areas`, `scorecard`, `pitfalls`, and `audit-project-data`, and checks scoped-gate blind spots. |
@@ -87,6 +88,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/pollers.mjs` | Runs background `coord_cli.py` and quota polls and keeps the GitHub issue and pull request caches on disk. |
 | `sidecars/board/lib/gates.mjs` | Works out each ticket's gate, area labels, sub-phases, and bounce state from board messages, recorded events, worktrees, and pull requests. |
 | `sidecars/board/lib/up_next.mjs` | Builds the Gate 0 Up Next queue, wave lane limits, and the Gate 5 human review summary. |
+| `sidecars/board/lib/risk_band.mjs` | Reads `runtime/risk_bands.jsonl`, resolves each card's latest band and each merged pull request's initial Ready-time band, and computes Scorecard calibration. |
 | `sidecars/board/lib/scorecard_metrics.mjs` | Reads recorded transitions, archives, gate receipts, human escapes, and CI failures to compute step times, review counts, token totals, and gate-order checks. |
 | `sidecars/board/lib/scorecard_insights.mjs` | Groups repeat-bounce patterns, checks `review-pitfalls.md` against its size limit, and ranks the Scorecard action brief cards. |
 | `sidecars/board/lib/scorecard.mjs` | Combines history rows, reviews, escapes, CI failures, and token use into the Scorecard answer. |
@@ -132,6 +134,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/runtime/watch_state.json` | Atomic JSON | Per-PR REST fingerprints persisted across `coord_cli.py watch` restarts so offline changes are reported. |
 | `<repo>/.agents/coordinator/runtime/board_ledger.jsonl` | Atomic JSONL, one row per ticket | Board history: the ticket outcome rows behind the Scorecard, with monotonic high-water marks and active vs human-wait durations. A first line names the format. Every save writes a temporary file and renames it. Read by the board and by `coord_cli.py scorecard`. |
 | `<repo>/.agents/coordinator/runtime/operator_state.json` | Atomic JSON | Persisted UI state (paused tickets, dismissed escalations, and `scorecardActions` records with their state and baseline measure), per project. Read by the board and by `coord_cli.py scorecard`. `coord_cli.py operator-action` updates action records under a lock file; the board reads the file again before each save and keeps the newer record of each action. |
+| `<repo>/.agents/coordinator/runtime/risk_bands.jsonl` | `fcntl.flock` JSONL | Ready-time pull request risk band evaluations (`pr`, `issue`, `repo_slug`, `head_oid`, `band`, `reasons`, `missing_inputs`, `ts`, `is_initial_ready`). First Ready evaluation sets `is_initial_ready: true` for Scorecard calibration; later commit updates append `is_initial_ready: false` for the board card. |
 
 ### 3.3 What the records look like
 
@@ -464,6 +467,16 @@ The removal step removes `another_project` and `no_evidence` history rows plus l
 Run `--remove` with the host app closed, or with the plugin turned off if the host restarts the board sidecar automatically. Because the process check reads the current user's process table on this host, it cannot see a board running under another OS user, inside a container, or in a separate PID namespace.
 
 While `--remove` runs, `coord_cli.py` holds two non-blocking locks: a mutex file (`swarm-coord-audit-remove-<hash>.lock`) in the system temporary directory that is removed on exit, and `runtime/operator_state.json.lock` when that file already exists (it never creates `operator_state.json.lock`). Originals are checked by hash immediately before each `rename`, leaving only the short gap between that check and `rename` where another writer could save without appearing in the new file or its copy.
+
+### 5.11 Pull request risk band
+
+`coord_lib/risk_band.py` (`evaluate_risk_band`, `record_risk_band`) computes each pull request's informational risk band (`Low`, `Medium`, `High`, or `Unknown`) alongside `reading-guide` and `promote-ready`, rendering the band and plain-English reasons at the top of the reading-guide comment. Thresholds are fixed across all projects (no `coordinator.json` setting changes them), and the band never blocks `promote-ready`, skips a gate, or alters reviewer assignment.
+
+- **Unknown:** Core PR diff stats or adversarial approval status cannot be read (named in `missing_inputs` and `reasons`).
+- **High (any one direct trigger, or 2 or more Medium triggers):** Changed source lines (excluding tests, lockfiles, and generated files) `> 500`; non-merge commits after the last adversarial approval or no adversarial approval on record (forced Ready); post-Ready bounces `>= 1` or at least 3 rounds of adversarial review; or touches a `sensitive_paths` file together with another `Medium` trigger.
+- **Medium (any one trigger; 2 or more promote to High):** Touches a `sensitive_paths` file (guarantees a sensitive-path pull request is never `Low`); 200 to 500 changed source lines inclusive; developer and adversarial reviewer from the same coarse model family (`Claude`, `Gemini`, `OpenAI`); 2 rounds of adversarial review; touches an area whose historical escape rate is `>= 15%` across at least 10 merged pull requests; touches a file on an active repeat-finding card on the Scorecard; or ran a scoped local gate (`scoped_gate_pattern` non-empty in `gate_receipts.jsonl`). Missing non-core verification inputs (model-family pairing or a passing local gate receipt on `head_oid`) floor `Low` at `Medium` and name the missing input without escalating `Medium` to `High`.
+- **Low:** No High or Medium triggers fire, core inputs and verification inputs are present, and areas with fewer than 10 merged pull requests add an informational note without penalty.
+- **Persistence and Scorecard calibration:** Ready-time evaluations append to `runtime/risk_bands.jsonl` under `fcntl.flock` (skipped in view-only mode, `dry_run`, and Draft previews unless `--record` is passed). The first Ready record for a pull request sets `is_initial_ready: true` and is never overwritten; later updates on a new `head_oid` append `is_initial_ready: false`, updating the board card pill and detail drawer (`sidecars/board/lib/risk_band.mjs`). The Scorecard (`kpis.riskBands` in `computeScorecard`, `coord_cli.py scorecard`, and `ui/scorecard.js`) groups merged pull requests strictly by their `is_initial_ready: true` band (`Low`, `Medium`, `High`, `Unknown`, plus `"no record"` for earlier pull requests) and flags when `High` pull requests do not escape more often than `Low` pull requests once both bands have at least 1 merged pull request.
 
 ## 6. Models and reviewers
 

@@ -1627,6 +1627,35 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
         f"Escapes by Ready check: forced {_ready_escape_text(forced.get('forcedEscapes'))}; "
         f"checked {_ready_escape_text(forced.get('checkedEscapes'))}{no_ready_note}."
     )
+    risk_bands = kpis.get("riskBands") or {}
+    rb_map = risk_bands.get("bands") or {}
+    if rb_map:
+
+        def _band_escape_text(label: str, grp: dict[str, Any] | None) -> str:
+            g = grp or {}
+            e_cnt = int(g.get("escapes") or 0)
+            m_cnt = int(g.get("mergedPrs") or 0)
+            rate_val = g.get("ratePct")
+            rate_txt = f"{rate_val}%" if isinstance(rate_val, (int, float)) else "—"
+            return f"{label} {rate_txt} ({e_cnt} of {m_cnt} merged PRs)"
+
+        parts = [
+            _band_escape_text("Low", rb_map.get("Low")),
+            _band_escape_text("Medium", rb_map.get("Medium")),
+            _band_escape_text("High", rb_map.get("High")),
+        ]
+        unk_grp = rb_map.get("Unknown") or {}
+        if int(unk_grp.get("mergedPrs") or 0) > 0:
+            parts.append(_band_escape_text("Unknown", unk_grp))
+        no_rec_grp = rb_map.get("noRecord") or {}
+        if int(no_rec_grp.get("mergedPrs") or 0) > 0:
+            parts.append(_band_escape_text("no record", no_rec_grp))
+        print(f"Escapes by initial risk band: {'; '.join(parts)}.")
+        cal = risk_bands.get("calibration") or {}
+        if cal.get("flagged"):
+            print(f"Risk band calibration warning: {cal.get('message')}")
+        elif cal.get("message"):
+            print(f"Risk band calibration: {cal.get('message')}")
     for ev in forced_events:
         pr_num = int(ev.get("pr") or 0)
         iss_num = int(ev.get("issue") or 0)

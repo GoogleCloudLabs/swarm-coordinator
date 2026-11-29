@@ -114,6 +114,15 @@ Builds structured size breakdowns, ordered reading lists, post-approval diffs, f
 - Commands: `reading-guide`
 - Tests: `tests/python/test_reading_guide.py`
 
+## `skills/coordinator/scripts/coord_lib/risk_band.py`
+
+### Pull Request Risk Band Evaluation and Persistence
+
+Evaluates fixed-threshold pull request risk bands with plain-English reasons and appends Ready-time snapshots to `risk_bands.jsonl`.
+
+- Starts at: `_risk_bands_file_path`
+- Tests: `tests/python/test_risk_band.py`, `tests/python/test_reading_guide.py`
+
 ## `skills/coordinator/scripts/coord_lib/escapes.py`
 
 ### Human Escapes Tracking
@@ -230,6 +239,15 @@ Builds the Gate 0 Up Next queue, host lane caps, and Gate 5 human review digest.
 
 - Starts at: `sortHumanReviewQueue`
 - Tests: `tests/node/ready_labels.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
+
+## `sidecars/board/lib/risk_band.mjs`
+
+### Risk Band Log Reader and Scorecard Calibration
+
+Reads `risk_bands.jsonl`, resolves latest card and initial Ready-time bands, and computes per-band escape rates and calibration flags.
+
+- Starts at: `normalizeRiskBandName`
+- Tests: `tests/node/risk_band.test.mjs`
 
 ## `sidecars/board/lib/scorecard_metrics.mjs`
 

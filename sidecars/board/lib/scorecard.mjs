@@ -85,6 +85,7 @@ import {
   summarizeGate2Churn,
   summarizeRecs,
 } from './scorecard_insights.mjs';
+import { readRiskBands, summarizeRiskBandCalibration } from './risk_band.mjs';
 
 let ledgerStoreGetter = null;
 export function registerLedgerStoreGetter(fn) {
@@ -133,6 +134,7 @@ export function computeScorecard(
     activityWindowMinutes = DEFAULT_ACTIVITY_WINDOW_MINUTES,
     gateTimeoutSeconds = DEFAULT_GATE_TIMEOUT_SECONDS,
     daemonTokens = null,
+    riskBands = [],
   } = {}
 ) {
   // A history row that only a worker's copy number made is left out of every figure. The
@@ -587,6 +589,14 @@ export function computeScorecard(
     checkedEscapes: summarizeReadyEscapes(checkedReadyPrKeys),
     noReadyRecord: summarizeReadyEscapes(noReadyRecordKeys, { includeRate: false }),
   };
+
+  const riskBandsSummary = summarizeRiskBandCalibration({
+    riskBands,
+    repoSlug,
+    mergedPrKeys,
+    escapedMergedKeys,
+    escapeRateUnknown,
+  });
 
   const gateOrderResult = evaluateGateOrderForMergedUnits({
     list,
@@ -1749,6 +1759,7 @@ export function computeScorecard(
       humanEscapeRatePct,
       humanEscapes: humanEscapeCounts,
       forcedReady,
+      riskBands: riskBandsSummary,
       gateOrder: gateOrderResult.gateOrder,
       gate2CleanPct: reviewHeadline.gate2Clean.pct,
       workingMinutes,
@@ -1816,6 +1827,7 @@ export function buildRepoScorecard({
   let humanEscapes = [];
   let ciFailures = [];
   let boardMsgs = [];
+  let riskBands = [];
   let activityWindowMinutes = DEFAULT_ACTIVITY_WINDOW_MINUTES;
   let gateTimeoutSeconds = DEFAULT_GATE_TIMEOUT_SECONDS;
   let resolvedActions = operatorActions;
@@ -1850,6 +1862,7 @@ export function buildRepoScorecard({
     gateReceipts = parseGateReceipts(repoRoot);
     humanEscapes = readHumanEscapes(repoRoot, repoSlug);
     ciFailures = readCiFailures(repoRoot, repoSlug);
+    riskBands = readRiskBands(repoRoot, repoSlug);
   }
   const resolvedDaemonTokens =
     daemonTokens !== null
@@ -1878,5 +1891,6 @@ export function buildRepoScorecard({
     activityWindowMinutes,
     gateTimeoutSeconds,
     daemonTokens: resolvedDaemonTokens,
+    riskBands,
   });
 }

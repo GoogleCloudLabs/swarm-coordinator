@@ -704,6 +704,12 @@ export const DEMO_SCORECARD_EXTRAS = {
       fix: 'Extend scoped_gates["docs/**"] so it also runs tests/test_runbook_links.py (for example: python3 scripts/check_docs.py && python3 -m pytest tests/test_runbook_links.py).',
     },
   ],
+  riskBands: [
+    { pr: 491, issue: 391, repo_slug: 'acme-cloud/payment-router', head_oid: 'a17c3e0', band: 'Low', reasons: ['38 source lines (<200), different model families (Claude / Gemini), 1 review round, full local gate passed.'], missing_inputs: [], ts: '2026-11-06T08:50:00Z', is_initial_ready: true },
+    { pr: 492, issue: 392, repo_slug: 'acme-cloud/payment-router', head_oid: 'b28d4f1', band: 'Medium', reasons: ['240 source lines (200–500).', '2 adversarial review rounds.'], missing_inputs: [], ts: '2026-11-06T09:40:00Z', is_initial_ready: true },
+    { pr: 493, issue: 393, repo_slug: 'acme-cloud/payment-router', head_oid: 'c39e5a2', band: 'High', reasons: ['610 source lines (>500).', 'Touches sensitive path(s): src/auth/tokens.py.'], missing_inputs: [], ts: '2026-11-06T10:30:00Z', is_initial_ready: true },
+    { pr: 503, issue: 403, repo_slug: 'acme-cloud/payment-router', head_oid: '98a1bc0', band: 'Low', reasons: ['45 source lines (<200), different model families (Claude / Gemini), 1 review round, full local gate passed.'], missing_inputs: [], ts: '2026-11-07T14:05:00Z', is_initial_ready: true },
+  ],
 };
 
 export const DEMO_CI_FAILURES = [
@@ -1472,6 +1478,16 @@ export function buildDemoState({ step = null } = {}) {
         bounceCycles: 0,
       },
       paused: false,
+      riskBand: {
+        pr: 507,
+        issue: 407,
+        headOid: '4e91a02',
+        band: 'Low',
+        reasons: ['64 source lines (<200), different model families (Claude / Gemini), 1 review round, full local gate passed.'],
+        missingInputs: [],
+        ts: '2026-11-07T13:55:00Z',
+        isInitialReady: true,
+      },
       pr: {
         number: 507,
         url: `${base}/pull/507`,
@@ -1550,6 +1566,16 @@ export function buildDemoState({ step = null } = {}) {
         bounceCycles: 0,
       },
       paused: false,
+      riskBand: {
+        pr: 509,
+        issue: 409,
+        headOid: '8b30f44',
+        band: 'Medium',
+        reasons: ['260 source lines (200–500).'],
+        missingInputs: [],
+        ts: '2026-11-07T14:05:00Z',
+        isInitialReady: true,
+      },
       pr: {
         number: 509,
         url: `${base}/pull/509`,
@@ -1628,6 +1654,16 @@ export function buildDemoState({ step = null } = {}) {
         bounceCycles: 0,
       },
       paused: false,
+      riskBand: {
+        pr: 505,
+        issue: 405,
+        headOid: '2d77c18',
+        band: 'High',
+        reasons: ['Touches sensitive path(s): schema/router_config.sql.', '540 source lines (>500).'],
+        missingInputs: [],
+        ts: '2026-11-07T14:00:00Z',
+        isInitialReady: true,
+      },
       pr: {
         number: 505,
         url: `${base}/pull/505`,

@@ -142,21 +142,41 @@ Lists active and archived swarms, drops shadowed local boards, and selects the s
 - Starts at: `classifySwarmLiveness`
 - Tests: `tests/node/project_isolation.test.mjs`, `tests/node/board_module_split.test.mjs`
 
-## `sidecars/board/main.mjs`
+## `sidecars/board/lib/pollers.mjs`
 
 ### Background Pollers and GitHub REST Cache
 
 Caches GitHub issues and merged pull requests on disk and builds REST requests for background polling.
 
 - Starts at: `classifyGithubSyncMode`
-- Tests: `tests/node/board.test.mjs`
+- Tests: `tests/node/board.test.mjs`, `tests/node/ready_labels.test.mjs`, `tests/node/operator_commands.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
 
-### Ticket Gate Inference and Up Next Queue
+## `sidecars/board/lib/gates.mjs`
 
-Infers each ticket's gate, sub-phases, bounce state, and review queue from board signals, worktrees, and receipts.
+### Ticket Gate Inference, Sub-Phases, and Bounce State
 
-- Starts at: `parseWorkerNameIssues`
-- Tests: `tests/node/board.test.mjs`, `tests/node/ready_labels.test.mjs`
+Infers each ticket's gate, area labels, sub-phases, bounce state, and signal tokens from board posts, transitions, worktrees, and pull requests.
+
+- Starts at: `isRealTicketTitle`
+- Tests: `tests/node/board.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
+
+## `sidecars/board/lib/up_next.mjs`
+
+### Up Next Queue and Human Review Digest
+
+Builds the Gate 0 Up Next queue, host lane caps, and Gate 5 human review digest.
+
+- Starts at: `sortHumanReviewQueue`
+- Tests: `tests/node/ready_labels.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
+
+## `sidecars/board/main.mjs`
+
+### Workstreams, Runtime Logs, and Escalation Parsing
+
+Maps workstream lanes, parses transitions, archives, gate receipts, and gate queues, and extracts operator escalations.
+
+- Starts at: `isCopyNumberOnlyRow`
+- Tests: `tests/node/board.test.mjs`, `tests/test_board_sidecar.mjs`
 
 ### Scorecard Insights and Pitfalls Budget
 

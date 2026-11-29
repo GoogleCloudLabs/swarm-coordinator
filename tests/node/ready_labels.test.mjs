@@ -25,7 +25,14 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD = path.join(REPO_ROOT, 'sidecars', 'board');
 const APP_JS = fs.readFileSync(path.join(BOARD, 'app.js'), 'utf-8');
-const MAIN_SRC = fs.readFileSync(path.join(BOARD, 'main.mjs'), 'utf-8');
+const BOARD_JS_SRCS = [
+  fs.readFileSync(path.join(BOARD, 'main.mjs'), 'utf-8'),
+  ...fs
+    .readdirSync(path.join(BOARD, 'lib'))
+    .filter((f) => f.endsWith('.mjs'))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(BOARD, 'lib', f), 'utf-8')),
+].join('\n');
 const board = await import(path.join(BOARD, 'main.mjs'));
 const { buildDemoState } = await import(path.join(BOARD, 'demo_fixtures.mjs'));
 
@@ -133,7 +140,7 @@ test('the bar shows the line once, escaped, and is shown for it alone', () => {
 
 test('the board knows the titles of not-ready issues, and the demo shows a count', () => {
   // Both places that fill the issue map from the backlog answer read the new group.
-  const lists = MAIN_SRC.match(/'teammate_lane',\s*'epics_and_trackers',\s*'not_ready',/g) || [];
+  const lists = BOARD_JS_SRCS.match(/'teammate_lane',\s*'epics_and_trackers',\s*'not_ready',/g) || [];
   assert.equal(lists.length, 2);
   const demo = buildDemoState();
   assert.ok(demo.upNext.notReady.count > 0);

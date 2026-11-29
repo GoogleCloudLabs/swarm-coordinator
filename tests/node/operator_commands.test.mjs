@@ -88,8 +88,18 @@ test('every command named in the board sources is a CLI subcommand', () => {
 const DIRECT_CALL_RE = /BUNDLED_COORD_CLI,\s*'--repo-dir',\s*[A-Za-z_.]+,\s*'([a-z][a-z0-9-]*)'/g;
 
 test('every command the board runs directly is a CLI subcommand', () => {
-  const text = fs.readFileSync(path.join(BOARD_DIR, 'main.mjs'), 'utf-8');
-  const names = [...text.matchAll(DIRECT_CALL_RE)].map((m) => m[1]);
+  const libDir = path.join(BOARD_DIR, 'lib');
+  const libFiles = fs
+    .readdirSync(libDir)
+    .filter((name) => name.endsWith('.mjs'))
+    .sort()
+    .map((name) => path.join('lib', name));
+  assert.ok(libFiles.length > 0, 'expected sidecars/board/lib/*.mjs files');
+  const names = [];
+  for (const file of ['main.mjs', ...libFiles]) {
+    const text = fs.readFileSync(path.join(BOARD_DIR, file), 'utf-8');
+    for (const m of text.matchAll(DIRECT_CALL_RE)) names.push(m[1]);
+  }
   assert.ok(names.length >= 6, `expected the board's direct CLI calls, found ${names.length}`);
   assert.deepEqual(
     names.filter((name) => !SUBCOMMANDS.has(name)),

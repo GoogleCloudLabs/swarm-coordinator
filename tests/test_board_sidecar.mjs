@@ -3372,8 +3372,11 @@ test('parseLsAddress accepts bare host:port and full http(s) URLs for the Langua
   assert.equal(parseLsAddress(''), null);
   assert.equal(parseLsAddress('http://'), null);
 
-  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs'), 'utf8');
-  assert.match(mainSrc, /target\.protocol === 'https:' \? httpsRequest : httpRequest/);
+  const pollersSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'sidecars', 'board', 'lib', 'pollers.mjs'),
+    'utf8'
+  );
+  assert.match(pollersSrc, /target\.protocol === 'https:' \? httpsRequest : httpRequest/);
 });
 
 // ---------------------------------------------------------------------------

@@ -47,6 +47,8 @@
     "**/*.test.*",
     "**/*.spec.*"
   ],
+  "sensitive_paths": null,
+  "generated_file_globs": null,
   "fast_track_globs": [
     "**/*.md",
     "docs/**",

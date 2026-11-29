@@ -42,6 +42,10 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    ```bash
    python3 <SKILL_DIR>/scripts/coord_cli.py prs --json
    ```
+   When `head_oid` changes on an open Ready pull request, refresh its hand-off comment in place (`reading-guide --post`):
+   ```bash
+   python3 <SKILL_DIR>/scripts/coord_cli.py reading-guide --pr <PR> --post
+   ```
 
 4. **Act by `next_action` on Managed Ready PRs:**
 

@@ -186,7 +186,7 @@ Seven measures, all taken from the project's own history files.
 
 ### 9.1 What 0.5.6 contains
 
-- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 30 commands and no outside packages. They cover setup, tickets, pull requests, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
+- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 31 commands and no outside packages. They cover setup, tickets, pull requests, reviewer reading guides, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
 - **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, stuck-wait guards, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
 - **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use and gate-order checks), and demo mode.
 

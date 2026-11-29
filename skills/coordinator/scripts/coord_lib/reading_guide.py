@@ -828,14 +828,16 @@ def _find_existing_reading_guide_comment_id(
     ]
     if not anchored:
         return None
-    if len(anchored) > 1:
-        login = _current_gh_login(gh_cli, remote.host)
-        if login:
-            authored = [
-                cm for cm in anchored if str((cm.get("author") or {}).get("login") or "") == login
-            ]
-            if authored:
-                anchored = authored
+    login = _current_gh_login(gh_cli, remote.host)
+    if login:
+        login_lower = login.lower()
+        anchored = [
+            cm
+            for cm in anchored
+            if str((cm.get("author") or {}).get("login") or "").strip().lower() == login_lower
+        ]
+        if not anchored:
+            return None
     anchored.sort(
         key=lambda cm: (
             parse_iso_timestamp(cm.get("created_at") or cm.get("createdAt"))

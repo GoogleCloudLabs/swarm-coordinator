@@ -528,6 +528,48 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertEqual(writes[0]["method"], "PATCH")
         self.assertEqual(writes[0]["endpoint"], "repos/acme-org/widget-api/issues/comments/201")
 
+        # Single anchored comment authored by an outsider must NOT be PATCHed when login is known.
+        outsider_comments = [
+            {
+                "id": 300,
+                "user": {"login": "outsider"},
+                "created_at": "2026-11-07T15:00:00Z",
+                "body": f"{MARKER}\n## Reviewer Reading Guide\noutsider comment",
+            }
+        ]
+        outsider_writes: list[dict[str, Any]] = []
+
+        def fake_rest_outsider(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+            if endpoint == "user":
+                return {"login": "leaddev"}
+            if "/issues/10/comments" in endpoint:
+                return outsider_comments if _page_number(endpoint) == 1 else []
+            return fake_rest(_gh_cli, endpoint, **_kw)
+
+        def fake_gh_outsider(_gh_cli: str, gh_args: list[str], **_kw: Any) -> str:
+            method, endpoint, body_val = _parse_gh_api_write(gh_args)
+            outsider_writes.append({"method": method, "endpoint": endpoint, "body": body_val})
+            return json.dumps({"id": 301, "body": body_val})
+
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest_outsider),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh_outsider),
+        ):
+            code_o, out_o, err_o = run_cli(
+                self.cli,
+                ["--repo-dir", str(self.repo), "reading-guide", "--pr", "10", "--post", "--json"],
+            )
+        self.assertEqual(code_o, 0, err_o)
+        payload_o = json.loads(out_o)
+        self.assertIsNone(payload_o["existing_comment_id"])
+        self.assertEqual(payload_o["comment_action"], "created")
+        self.assertEqual(payload_o["comment_id"], 301)
+        self.assertEqual(len(outsider_writes), 1)
+        self.assertEqual(outsider_writes[0]["method"], "POST")
+        self.assertEqual(
+            outsider_writes[0]["endpoint"], "repos/acme-org/widget-api/issues/10/comments"
+        )
+
     def test_ac2_size_breakdown_separates_four_buckets(self) -> None:
         # Commit initial file on main so branch edit includes both additions and deletions.
         git(self.repo, "checkout", "-q", "main")

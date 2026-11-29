@@ -25,6 +25,8 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - Draft PR cap: at most **3** review rounds (`Round 1` + up to 2 delta rounds).
    - Post-Ready bounce cap: at most **2** re-review rounds per bounce.
    - At the cap (or if `dev-<N>` flags a spec conflict), **STOP pinging `@dev-<N>`** and escalate to `@coordinator LOOP_CAP_REACHED PR #<PR> Round <K> (<head_sha[:7]>) — <1-line summary>`.
+8. **Never call `swarm_wait` while a background command is running:**
+   - Wait for any background shell command to finish or end your turn without `swarm_wait` so the completion notification wakes you. Calling `swarm_wait` before a background test run finishes freezes your review.
 
 ## Review Procedure (Every Round)
 

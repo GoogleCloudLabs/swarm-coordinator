@@ -52,6 +52,12 @@ const QUOTA_ERR_RE =
   /RESOURCE_EXHAUSTED|UNAVAILABLE|No capacity available|quota|\b(?:429|503)\b|exhausted your capacity|rate.?limit|overloaded/i;
 const TRANSCRIPT_TAIL_BYTES = 131072; // 128 KiB tail per worker transcript
 const API_RETRY_ATTEMPT_RE = /API error \(attempt (\d+)\)/i;
+const BG_TASK_RUNNING_RE =
+  /^(?:(?:Created At|Completed At):[^\n]*\n)*Tool is running as a background task(?:\s+with\s+task\s+id:\s*([A-Za-z0-9._/-]+))?/i;
+const CLI_BOARD_POST_RE = /\bcoord_cli\.py\b[^\n]*\bboard\b[^\n]*--post\b/i;
+const BG_DONE_VERB_RE = /\b(?:finished|completed|exited|done|failed)\b/i;
+const BG_GENERIC_DONE_RE =
+  /Task id\s+"[^"]+"\s+finished|Background\s+(?:task|command)\b[^\n]*\b(?:finished|completed|exited|done|failed)\b/i;
 
 // ---------------------------------------------------------------------------
 // Git Repository & Config Auto-Discovery (Zero Hardcoded Repo Constants)
@@ -602,6 +608,85 @@ function cleanTranscriptError(raw) {
     .trim();
 }
 
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasPendingBgTaskBeforeSwarmWait(safeSteps) {
+  const pendingTasks = [];
+  let toolQueue = [];
+
+  for (let i = 0; i < safeSteps.length; i++) {
+    const st = safeSteps[i];
+    if (!st || typeof st !== 'object') continue;
+    if (st.type === 'PLANNER_RESPONSE') {
+      if (toolQueue.some((t) => t.isBoardPost)) pendingTasks.length = 0;
+      toolQueue = [];
+      const tcs = Array.isArray(st.tool_calls) ? st.tool_calls : [];
+      for (const tc of tcs) {
+        const name = String(tc?.name || '');
+        const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+        const isDaemon =
+          name === 'run_command' && (args.IsDaemon === true || args.IsDaemon === 'true');
+        const isNonDaemonRunCmd = name === 'run_command' && !isDaemon;
+        const isBoardPost =
+          name === 'post_message' ||
+          (isNonDaemonRunCmd && CLI_BOARD_POST_RE.test(unquote(args.CommandLine || '')));
+        const isKillTask =
+          name === 'manage_task' && unquote(args.Action || '').toLowerCase() === 'kill';
+        const killTaskId = isKillTask ? unquote(args.TaskId || '') : '';
+        toolQueue.push({ isNonDaemonRunCmd, isBoardPost, isKillTask, killTaskId });
+      }
+      continue;
+    }
+
+    if (st.type === 'SYSTEM_MESSAGE') {
+      const msgText = String(st.content || st.text || '');
+      for (let j = pendingTasks.length - 1; j >= 0; j--) {
+        const pt = pendingTasks[j];
+        let done = false;
+        if (pt.taskId) {
+          const idRe = new RegExp(
+            `(?<![A-Za-z0-9._/-])${escapeRegExp(pt.taskId)}(?![A-Za-z0-9._/-])`
+          );
+          done = idRe.test(msgText) && BG_DONE_VERB_RE.test(msgText);
+        } else {
+          done = BG_GENERIC_DONE_RE.test(msgText);
+        }
+        if (done) pendingTasks.splice(j, 1);
+      }
+      continue;
+    }
+
+    if (st.type === 'USER_INPUT' || st.type === 'EPHEMERAL_MESSAGE' || st.type === 'ERROR_MESSAGE') {
+      continue;
+    }
+
+    const meta = toolQueue.shift() || null;
+    if (!meta) continue;
+    if (meta.isBoardPost && st.status !== 'ERROR') {
+      pendingTasks.length = 0;
+      continue;
+    }
+    if (meta.isKillTask && st.status !== 'ERROR') {
+      for (let j = pendingTasks.length - 1; j >= 0; j--) {
+        if (!meta.killTaskId || pendingTasks[j].taskId === meta.killTaskId) {
+          pendingTasks.splice(j, 1);
+        }
+      }
+      continue;
+    }
+    if (meta.isNonDaemonRunCmd && st.status === 'RUNNING') {
+      const text = String(st.content || st.text || '');
+      const bgMatch = BG_TASK_RUNNING_RE.exec(text);
+      pendingTasks.push({ taskId: bgMatch?.[1] || '', stepIdx: i });
+    }
+  }
+
+  if (toolQueue.some((t) => t.isBoardPost)) pendingTasks.length = 0;
+  return pendingTasks.length > 0;
+}
+
 export function summarizeTranscriptSteps(steps = [], mtime = 0) {
   const safeSteps = Array.isArray(steps) ? steps : [];
   let totalSteps = safeSteps.length;
@@ -614,6 +699,7 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
 
   let runState = 'waiting';
   let parkedInSwarmWait = false;
+  let swarmWaitBgStalled = false;
   let lastActivity = '';
   let lastPlannerContent = '';
   let lastPlannerStepIdx = -1;
@@ -780,6 +866,7 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
         if (hasSwarmWait && toolSteps.some((x) => x.status === 'DONE')) {
           runState = 'waiting';
           parkedInSwarmWait = true;
+          swarmWaitBgStalled = hasPendingBgTaskBeforeSwarmWait(safeSteps);
           lastActivity = 'Waiting on swarm board';
         } else {
           runState = 'working';
@@ -808,6 +895,7 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
     mtime,
     runState,
     parkedInSwarmWait,
+    swarmWaitBgStalled,
     lastActivity: lastActivity || (runState === 'working' ? 'Thinking…' : 'Idle'),
     lastPlannerContent,
     lastPlannerStepIdx,

@@ -1832,6 +1832,7 @@ export function inferTicketFromSignals({
       : null) ||
     issueWorkers.find((w) => !w.killed && w.state === 'working') ||
     issueWorkers.find((w) => !w.killed && w.state === 'stalled') ||
+    issueWorkers.find((w) => !w.killed && w.swarmWaitBgStalled) ||
     (gate === 5 && prMgrDaemon ? { kind: 'pr-mgr', ...prMgrDaemon } : null) ||
     issueWorkers.find((w) => !w.killed) ||
     issueWorkers[issueWorkers.length - 1] ||
@@ -2411,10 +2412,24 @@ export function inferTicketFromSignals({
           steps: workingWorker.steps || 0,
           activity: workingWorker.activity || 'Idle',
           retryingError: Boolean(workingWorker.retryingError),
+          swarmWaitBgStalled: Boolean(workingWorker.swarmWaitBgStalled),
           quotaError: Boolean(workingWorker.quotaError),
           errorReason: workingWorker.errorReason || '',
         }
       : null,
+    swarmWaitStalledWorkers:
+      gate < 6
+        ? issueWorkers
+            .filter((w) => !w.killed && Boolean(w.swarmWaitBgStalled))
+            .map((w) => ({
+              name: w.name,
+              conversationId: w.conversationId || '',
+              state: w.state || 'waiting',
+              activity: w.activity || 'Idle',
+            }))
+        : [],
+    swarmWaitBgStalled:
+      gate < 6 && issueWorkers.some((w) => !w.killed && Boolean(w.swarmWaitBgStalled)),
     workers: issueWorkers.map((w) => ({
       name: w.name,
       kind: w.kind,
@@ -2425,6 +2440,7 @@ export function inferTicketFromSignals({
       steps: w.steps || 0,
       activity: w.activity || 'Idle',
       retryingError: Boolean(w.retryingError),
+      swarmWaitBgStalled: Boolean(w.swarmWaitBgStalled),
       quotaError: Boolean(w.quotaError),
       errorReason: w.errorReason || '',
       tail: w.tail || [],

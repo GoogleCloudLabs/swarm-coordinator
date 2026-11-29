@@ -745,6 +745,150 @@ class CoordCliSplitPart2And3Tests(unittest.TestCase):
             self.assertGreaterEqual(calls_after_a, 1)
             self.assertEqual(calls_after_b, calls_after_a)
 
+    def test_ac4_two_copy_threaded_rest_isolation_through_main(self) -> None:
+        cli_a = load_cli()
+        cli_b = _load_fresh_cli("coord_cli")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo_a = make_repo(root / "repo_a")
+            repo_b = make_repo(root / "repo_b")
+            repo_a2 = make_repo(root / "repo_a2")
+            repo_b2 = make_repo(root / "repo_b2")
+            for repo in (repo_a, repo_b, repo_a2, repo_b2):
+                commit_file(repo, ".agents/coordinator/coordinator.json", "{}\n", "add config")
+
+            calls_a: list[str] = []
+            calls_b: list[str] = []
+
+            def make_rest_fake(
+                tag: str,
+                pr_num: int,
+                sha: str,
+                file_path: str,
+                issue_num: int,
+                blocker_num: int,
+                log: list[str],
+            ):
+                def fake_rest(gh_cli: str, endpoint: str, *, host: str = "github.com", **_kw: Any):
+                    log.append(endpoint)
+                    if endpoint == "rate_limit":
+                        return {
+                            "resources": {
+                                "graphql": {"limit": 5000, "remaining": 0, "reset": 1999999999}
+                            }
+                        }
+                    if "pulls?state=open" in endpoint:
+                        return [
+                            {
+                                "number": pr_num,
+                                "title": f"PR {tag}",
+                                "body": "",
+                                "draft": True,
+                                "user": {"login": "dev-worker"},
+                                "head": {"ref": f"feat/{pr_num}", "sha": sha},
+                                "base": {"ref": "main"},
+                                "html_url": f"https://github.com/acme-org/widget-api/pull/{pr_num}",
+                                "updated_at": "2026-10-01T00:00:00Z",
+                            }
+                        ]
+                    if endpoint.endswith(f"/pulls/{pr_num}"):
+                        return {
+                            "number": pr_num,
+                            "mergeable": True,
+                            "mergeable_state": "clean",
+                        }
+                    if f"/pulls/{pr_num}/files" in endpoint:
+                        return [{"filename": file_path}]
+                    if f"/pulls/{pr_num}/reviews" in endpoint or "/comments" in endpoint:
+                        return []
+                    if f"/commits/{sha}/check-runs" in endpoint:
+                        return {"check_runs": []}
+                    if f"/commits/{sha}/status" in endpoint:
+                        return {"statuses": []}
+                    if "issues?state=open" in endpoint:
+                        return [
+                            {
+                                "number": issue_num,
+                                "title": f"Issue {tag}",
+                                "body": "",
+                                "state": "open",
+                                "labels": [{"name": "ready-for-agent"}],
+                                "assignees": [],
+                                "issue_dependencies_summary": {"blocked_by": 1},
+                            }
+                        ]
+                    if f"/issues/{issue_num}/dependencies/blocked_by" in endpoint:
+                        return [{"number": blocker_num, "state": "open"}]
+                    return []
+
+                return fake_rest
+
+            fake_a = make_rest_fake("A", 701, "a" * 40, "src/a.py", 11, 10, calls_a)
+            fake_b = make_rest_fake("B", 702, "b" * 40, "src/b.py", 22, 20, calls_b)
+
+            with (
+                mock.patch.object(
+                    cli_a, "gql", side_effect=cli_a.GraphQLRateLimitError("rate limit")
+                ),
+                mock.patch.object(
+                    cli_b, "gql", side_effect=cli_b.GraphQLRateLimitError("rate limit")
+                ),
+                mock.patch.object(cli_a, "gh_rest_json", side_effect=fake_a),
+                mock.patch.object(cli_b, "gh_rest_json", side_effect=fake_b),
+            ):
+                code_pa, out_pa, err_pa = run_cli(
+                    cli_a, ["--repo-dir", str(repo_a), "prs", "--no-fetch", "--no-cache", "--json"]
+                )
+                self.assertEqual(code_pa, 0, err_pa)
+                rows_pa = json.loads(out_pa)
+                self.assertEqual([r["number"] for r in rows_pa], [701])
+                self.assertEqual(rows_pa[0]["changed_files"], ["src/a.py"])
+                self.assertTrue(any("/pulls/701/files" in ep for ep in calls_a), calls_a)
+                self.assertEqual(calls_b, [])
+
+                code_pb, out_pb, err_pb = run_cli(
+                    cli_b, ["--repo-dir", str(repo_b), "prs", "--no-fetch", "--no-cache", "--json"]
+                )
+                self.assertEqual(code_pb, 0, err_pb)
+                rows_pb = json.loads(out_pb)
+                self.assertEqual([r["number"] for r in rows_pb], [702])
+                self.assertEqual(rows_pb[0]["changed_files"], ["src/b.py"])
+                self.assertTrue(any("/pulls/702/files" in ep for ep in calls_b), calls_b)
+                self.assertFalse(any("/pulls/702" in ep for ep in calls_a), calls_a)
+
+                calls_a.clear()
+                calls_b.clear()
+                code_ba, out_ba, err_ba = run_cli(
+                    cli_a, ["--repo-dir", str(repo_a2), "backlog", "--json"]
+                )
+                self.assertEqual(code_ba, 0, err_ba)
+                backlog_a = json.loads(out_ba)
+                blocked_a = [
+                    it["open_blockers"] for it in backlog_a["blocked"] if it["number"] == 11
+                ]
+                self.assertEqual(blocked_a, [[10]])
+                self.assertTrue(
+                    any("/issues/11/dependencies/blocked_by" in ep for ep in calls_a), calls_a
+                )
+                self.assertEqual(calls_b, [])
+
+                code_bb, out_bb, err_bb = run_cli(
+                    cli_b, ["--repo-dir", str(repo_b2), "backlog", "--json"]
+                )
+                self.assertEqual(code_bb, 0, err_bb)
+                backlog_b = json.loads(out_bb)
+                blocked_b = [
+                    it["open_blockers"] for it in backlog_b["blocked"] if it["number"] == 22
+                ]
+                self.assertEqual(blocked_b, [[20]])
+                self.assertTrue(
+                    any("/issues/22/dependencies/blocked_by" in ep for ep in calls_b), calls_b
+                )
+                self.assertFalse(
+                    any("/issues/22/dependencies/blocked_by" in ep for ep in calls_a), calls_a
+                )
+
     def test_ac1_standalone_coord_lib_runtime_and_push_guard_path(self) -> None:
         for mod_path in NEW_MODULES.values():
             self.assertTrue(mod_path.is_file(), f"Missing {mod_path.relative_to(REPO_ROOT)}")

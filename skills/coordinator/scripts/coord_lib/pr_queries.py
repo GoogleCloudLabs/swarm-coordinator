@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import time
@@ -185,7 +186,13 @@ def _fetch_open_issues_via_rest_with_meta(
         max_workers = min(6, len(blocked_nums))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {
-                pool.submit(_fetch_rest_issue_blocked_by, remote, n, gh_cli=gh_cli): n
+                pool.submit(
+                    contextvars.copy_context().run,
+                    _fetch_rest_issue_blocked_by,
+                    remote,
+                    n,
+                    gh_cli=gh_cli,
+                ): n
                 for n in blocked_nums
             }
             for fut, num in futures.items():
@@ -903,12 +910,17 @@ def _fetch_open_prs_via_rest(
         return []
     max_workers = min(6, len(valid))
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        return list(
-            pool.map(
-                lambda item: _build_single_open_pr_node_via_rest(item, remote, gh_cli=gh_cli),
-                valid,
+        futures = [
+            pool.submit(
+                contextvars.copy_context().run,
+                _build_single_open_pr_node_via_rest,
+                item,
+                remote,
+                gh_cli=gh_cli,
             )
-        )
+            for item in valid
+        ]
+        return [fut.result() for fut in futures]
 
 
 def _fetch_open_prs_with_fallback(

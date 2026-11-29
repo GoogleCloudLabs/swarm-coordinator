@@ -446,14 +446,18 @@ def _enrich_open_pr_node(
     human_escape_recorded = False
     if human_feedback["classification"] != "none" and allow_ci_ingest:
         try:
-            inferred_area = cli_attr("infer_area_slug")(changed_files, str(pr.get("title") or ""))
             human_escape_recorded = cli_attr("auto_record_human_escape")(
                 repo_root,
                 remote.repo_slug,
                 pr_num=int(pr.get("number") or 0),
                 issue_num=min(closing_issues) if closing_issues else None,
                 title=str(pr.get("title") or ""),
-                area=f"inferred:{inferred_area}" if inferred_area else "unscoped",
+                area=(
+                    "inferred:"
+                    f"{cli_attr('infer_area_slug')(changed_files, str(pr.get('title') or ''))}"
+                    if cli_attr("infer_area_slug")(changed_files, str(pr.get("title") or ""))
+                    else "unscoped"
+                ),
                 head_oid=head_oid,
                 adv_lgtm_oid=str(last_adv_review_oid or ""),
                 reviewers=human_feedback["reviewers"],

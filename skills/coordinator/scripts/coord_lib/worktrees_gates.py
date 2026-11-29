@@ -36,6 +36,7 @@ from typing import Any
 from coord_lib import cli_attr
 from coord_lib.config import (
     DEFAULT_PR_COMMIT_SETS_TTL_SECONDS,
+    DEFAULT_RUNTIME_REL,
     SCRIPT_DIR,
     RemoteRepoInfo,
     _ci_required,
@@ -1830,3 +1831,68 @@ def cmd_audit_ci_parity(args: argparse.Namespace) -> int:
                 f"{spot['prefix']}/ ({spot['reference']}). {spot['fix']}"
             )
     return 0 if out["passed"] else 1
+
+
+def _gate_receipts_file_path(repo_root: Path, *, ensure_dir: bool = True) -> Path:
+    if ensure_dir:
+        return _runtime_dir_path(repo_root) / "gate_receipts.jsonl"
+    return (repo_root / DEFAULT_RUNTIME_REL / "gate_receipts.jsonl").resolve()
+
+
+def _read_gate_receipt_map(repo_root: Path) -> dict[str, dict[str, Any]]:
+    p = cli_attr("_gate_receipts_file_path", _gate_receipts_file_path)(repo_root, ensure_dir=False)
+    if not p.exists():
+        return {}
+    by_oid: dict[str, dict[str, Any]] = {}
+    for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not ln.strip():
+            continue
+        try:
+            row = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        oid = str(row.get("head_oid") or "").strip()
+        if row.get("passed") is True and oid:
+            raw_files = row.get("changed_files")
+            changed_files = [str(f) for f in raw_files if f] if isinstance(raw_files, list) else []
+            raw_issue = row.get("issue")
+            issue_num = int(raw_issue) if str(raw_issue or "").isdigit() else None
+            by_oid[oid] = {
+                "passed": True,
+                "ts": str(row.get("ts") or ""),
+                "issue": issue_num,
+                "duration_seconds": round(float(row.get("duration_seconds") or 0.0), 2),
+                "gate_cmd_seconds": round(float(row.get("gate_cmd_seconds") or 0.0), 2),
+                "path_gates_seconds": round(float(row.get("path_gates_seconds") or 0.0), 2),
+                "scoped_gate_pattern": row.get("scoped_gate_pattern"),
+                "changed_files": changed_files,
+            }
+    return by_oid
+
+
+def _read_verified_gate_shas(repo_root: Path) -> set[str]:
+    return set(cli_attr("_read_gate_receipt_map", _read_gate_receipt_map)(repo_root).keys())
+
+
+def _is_worktree_clean_for_receipt(target_wt: Path) -> bool:
+    st = subprocess.run(
+        ["git", "-C", str(target_wt), "status", "--porcelain"],
+        capture_output=True,
+        text=True,
+    )
+    if st.returncode != 0:
+        return False
+    for ln in st.stdout.splitlines():
+        if len(ln) < 4:
+            continue
+        raw_path = ln[3:].strip()
+        candidates = [p.strip().strip('"') for p in raw_path.split(" -> ")]
+        for cand in candidates:
+            norm = cand.rstrip("/")
+            if (
+                norm
+                and norm != ".agents/coordinator"
+                and not norm.startswith(".agents/coordinator/")
+            ):
+                return False
+    return True

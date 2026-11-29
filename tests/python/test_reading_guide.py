@@ -439,6 +439,95 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertIn("reading_guide_error", payload)
         self.assertIn("502 Bad Gateway", payload["reading_guide_error"])
 
+    def test_ac1_marker_must_start_comment_prefers_login_and_finds_page2(self) -> None:
+        head = commit_file(self.repo, "src/app.py", "x = 1\n", "app")
+        page1_comments = [
+            {
+                "id": 100,
+                "user": {"login": "reviewer"},
+                "created_at": "2026-11-07T11:00:00Z",
+                "body": f"Question: why does `{MARKER}` say this?",
+            },
+            *[
+                {
+                    "id": 101 + idx,
+                    "user": {"login": "reviewer"},
+                    "created_at": "2026-11-07T11:01:00Z",
+                    "body": f"Comment {idx}",
+                }
+                for idx in range(99)
+            ],
+        ]
+        page2_comments = [
+            {
+                "id": 200,
+                "user": {"login": "other-user"},
+                "created_at": "2026-11-07T12:00:00Z",
+                "body": f"{MARKER}\n## Reviewer Reading Guide\nold other user",
+            },
+            {
+                "id": 201,
+                "user": {"login": "leaddev"},
+                "created_at": "2026-11-07T13:00:00Z",
+                "body": f"  \n{MARKER}\n## Reviewer Reading Guide\nleaddev guide",
+            },
+            {
+                "id": 202,
+                "user": {"login": "attacker"},
+                "created_at": "2026-11-07T14:00:00Z",
+                "body": f"Quoted later:\n> {MARKER}\nplease ignore",
+            },
+        ]
+        writes: list[dict[str, Any]] = []
+
+        def fake_rest(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+            if endpoint == "user":
+                return {"login": "leaddev"}
+            if endpoint.endswith("/pulls/10"):
+                return {
+                    "number": 10,
+                    "title": "feat: app (#1)",
+                    "body": "Closes #1",
+                    "draft": False,
+                    "head": {"sha": head, "ref": "feat/1-change"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "leaddev"},
+                }
+            if "/pulls/10/files" in endpoint:
+                return self._pr_files_from_git() if _page_number(endpoint) == 1 else []
+            if "/issues/10/comments" in endpoint:
+                pg = _page_number(endpoint)
+                if pg == 1:
+                    return page1_comments
+                if pg == 2:
+                    return page2_comments
+                return []
+            if endpoint.endswith("/issues/1"):
+                return {"number": 1, "title": "Issue #1", "body": ""}
+            raise RuntimeError(f"Unexpected GET: {endpoint}")
+
+        def fake_gh(_gh_cli: str, gh_args: list[str], **_kw: Any) -> str:
+            method, endpoint, body_val = _parse_gh_api_write(gh_args)
+            writes.append({"method": method, "endpoint": endpoint, "body": body_val})
+            return json.dumps({"id": 201, "body": body_val})
+
+        with (
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+            mock.patch.object(self.cli, "run_gh_cli", side_effect=fake_gh),
+        ):
+            code, out, err = run_cli(
+                self.cli,
+                ["--repo-dir", str(self.repo), "reading-guide", "--pr", "10", "--post", "--json"],
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["existing_comment_id"], 201)
+        self.assertEqual(payload["comment_id"], 201)
+        self.assertEqual(payload["comment_action"], "updated")
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["method"], "PATCH")
+        self.assertEqual(writes[0]["endpoint"], "repos/acme-org/widget-api/issues/comments/201")
+
     def test_ac2_size_breakdown_separates_four_buckets(self) -> None:
         # Commit initial file on main so branch edit includes both additions and deletions.
         git(self.repo, "checkout", "-q", "main")
@@ -450,22 +539,26 @@ class AcceptanceCheckTests(ReadingGuideBase):
         commit_file(self.repo, "src/engine.py", "a = 10\nb = 2\nc = 3\nd = 4\n", "src +3/-1")
         commit_file(self.repo, "tests/test_engine.py", "t1 = 1\nt2 = 2\nt3 = 3\nt4 = 4\n", "test")
         commit_file(self.repo, "uv.lock", "pkg1\npkg2\npkg3\npkg4\npkg5\n", "lock")
+        commit_file(self.repo, "web/package-lock.json", "l1\nl2\n", "nested lock")
         commit_file(self.repo, "web/app.min.js", "min1\nmin2\n", "gen")
 
         _, data, _, _ = self._run_reading_guide()
         sb = data["size_breakdown"]
-        # src/engine.py: a=10 replaces a=1 (+1/-1), plus c=3, d=4 (+2/-0) => +3/-1 => 4 lines.
+        # src/engine.py: +3/-1 = 4 lines; uv.lock (5) + web/package-lock.json (2) = 7 lockfile.
         self.assertEqual(sb["source"], {"lines": 4, "files": 1})
         self.assertEqual(sb["tests"], {"lines": 4, "files": 1})
-        self.assertEqual(sb["lockfiles"], {"lines": 5, "files": 1})
+        self.assertEqual(sb["lockfiles"], {"lines": 7, "files": 2})
         self.assertEqual(sb["generated"], {"lines": 2, "files": 1})
-        self.assertEqual(sb["total_lines"], 15)
-        self.assertEqual(sb["total_files"], 4)
+        self.assertEqual(sb["total_lines"], 17)
+        self.assertEqual(sb["total_files"], 5)
+        self.assertIn("web/package-lock.json", data["sensitive_paths_matched"])
+        by_path = {item["path"]: item for item in data["reading_order"]}
+        self.assertEqual(by_path["web/package-lock.json"]["group"], "safe_to_skip")
         md = data["markdown"]
-        self.assertIn("15 lines", md)
+        self.assertIn("17 lines", md)
         self.assertIn("4 source in 1 file", md)
         self.assertIn("4 tests in 1 file", md)
-        self.assertIn("5 lockfile in 1 file", md)
+        self.assertIn("7 lockfile in 2 files", md)
         self.assertIn("2 generated in 1 file", md)
 
     def test_ac3_deterministic_reading_order_largest_first_and_safe_to_skip(self) -> None:
@@ -612,6 +705,17 @@ class AcceptanceCheckTests(ReadingGuideBase):
             {f["path"] for f in d_tx["changes_after_approval"]["files"]}, {"src/helper.py"}
         )
 
+        # Missing commit locally + compare API failure -> explicit diff_unavailable note.
+        missing_lgtm = {
+            "id": 3,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T14:00:00Z",
+            "body": LGTM_TMPL.format(k=3, sha="deadbeef"),
+        }
+        _, d_unavail, _, _ = self._run_reading_guide(issue_comments=[missing_lgtm])
+        self.assertTrue(d_unavail["changes_after_approval"]["diff_unavailable"])
+        self.assertIn("could not compute diff", d_unavail["markdown"].lower())
+
     def test_ac5_unmatched_source_filename_hint_and_zero_tests_case(self) -> None:
         commit_file(self.repo, "src/alpha.py", "a = 1\n", "alpha")
         commit_file(self.repo, "src/beta.py", "b = 1\n", "beta")
@@ -719,6 +823,90 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertIn("Compute totals without rounding loss", d_fallback["markdown"])
         self.assertIn("tests/test_billing.py", d_fallback["markdown"])
 
+        # Case C: Fenced code block with `# comment` in PR body does NOT end mapping section early.
+        pr_body_fenced = (
+            "Closes #1\n\n"
+            "### Acceptance checks\n"
+            "```python\n# not a heading\n```\n"
+            "- Check 1: src/billing.py\n"
+        )
+        _, d_fenced, _, _ = self._run_reading_guide(pr_body=pr_body_fenced, issue_comments=[lgtm])
+        self.assertEqual(d_fenced["acceptance_checks"]["source"], "pr_mapping")
+        self.assertEqual(d_fenced["acceptance_checks"]["items"][0]["files"], ["src/billing.py"])
+
+        # Case D: Ticket without Acceptance checks/criteria heading returns no numbered items.
+        repro_ticket = {
+            "number": 1,
+            "title": "Bug",
+            "body": "## Steps to reproduce\n1. Open the app\n2. Click save\n",
+        }
+        _, d_no_heading, _, _ = self._run_reading_guide(
+            pr_body="Closes #1\n\nSummary only.",
+            issue_comments=[lgtm],
+            ticket_issue=repro_ticket,
+        )
+        self.assertEqual(d_no_heading["acceptance_checks"]["items"], [])
+        self.assertNotIn("Open the app", d_no_heading["markdown"])
+
+        # Case E: promote-ready with NO linked issue does NOT fetch /issues/<pr_num> as ticket.
+        record_gate_pass(self.repo, sha1, issue=77)
+        node_unlinked = pr_node(
+            77,
+            sha1,
+            is_draft=True,
+            branch="feat/standalone",
+            title="feat: standalone change",
+            files=["src/billing.py"],
+            comments=[
+                review_comment(LGTM_TMPL.format(k=1, sha=sha1[:7]), at="2026-11-07T12:00:00Z")
+            ],
+            extra={"body": "## Steps\n1. Do not treat as ticket check.\n"},
+        )
+        fetched_endpoints: list[str] = []
+
+        def fake_rest_unlinked(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+            fetched_endpoints.append(endpoint)
+            if endpoint.endswith("/pulls/77"):
+                return {
+                    "number": 77,
+                    "title": "feat: standalone change",
+                    "body": "## Steps\n1. Do not treat as ticket check.\n",
+                    "draft": False,
+                    "head": {"sha": sha1, "ref": "feat/standalone"},
+                    "base": {"ref": "main"},
+                    "user": {"login": "leaddev"},
+                }
+            if "/pulls/77/files" in endpoint:
+                return [{"filename": "src/billing.py", "additions": 2, "deletions": 0}]
+            if "/issues/77/comments" in endpoint:
+                return []
+            if endpoint.endswith("/issues/77"):
+                raise AssertionError("Must not fetch PR #77 as a ticket!")
+            return {}
+
+        with (
+            mock.patch.object(
+                self.cli, "_fetch_open_prs_with_fallback", return_value=([node_unlinked], None)
+            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest_unlinked),
+            mock.patch.object(self.cli, "run_gh_cli", return_value=json.dumps({"id": 888})),
+        ):
+            code_u, out_u, err_u = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "promote-ready",
+                    "--pr",
+                    "77",
+                    "--no-fetch",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code_u, 0, err_u)
+        self.assertTrue(json.loads(out_u)["promoted"])
+        self.assertFalse(any(ep.endswith("/issues/77") for ep in fetched_endpoints))
+
     def test_ac7_past_escapes_intersect_cap_at_five_and_warn_on_malformed(self) -> None:
         commit_file(self.repo, "src/router.py", "route = '/v1'\n", "router")
 
@@ -756,13 +944,33 @@ class AcceptanceCheckTests(ReadingGuideBase):
                     "repo_slug": "acme-org/widget-api",
                     "pr": 110 - i,
                     "cause": "code" if i % 2 else "process",
+                    "classification": "escape",
                     "finding": f"Escape finding number {i}",
                     "fix_files": ["src/router.py"] if i <= 3 else [],
                     "pr_changed_files": ["src/router.py"] if i > 3 else [],
                 }
                 for i in range(1, 7)
             ],
-            # Different repo_slug, unrelated file, and not_escape must all be excluded.
+            # follow_up, legacy non-escape, different repo_slug, unrelated file, not_escape,
+            # and wrong-type rows must be excluded or counted as malformed without crashing.
+            {
+                "ts": "2026-11-09T10:30:00Z",
+                "repo_slug": "acme-org/widget-api",
+                "pr": 197,
+                "classification": "follow_up",
+                "fix_files": ["src/router.py"],
+                "reviewer_comments": [{"author": "alice", "body": "LGTM, thanks!"}],
+            },
+            {
+                "ts": "2026-11-09T10:40:00Z",
+                "repo_slug": "acme-org/widget-api",
+                "pr": 198,
+                "detection": "comment_then_commit",
+                "fix_files": ["src/router.py"],
+                "reviewer_comments": [{"author": "alice", "body": "LGTM"}],
+            },
+            {"pr": "#12", "fix_files": ["src/router.py"], "classification": "escape"},
+            {"pr": 13, "fix_files": 7, "classification": "escape"},
             {
                 "ts": "2026-11-09T11:00:00Z",
                 "repo_slug": "other-org/other-repo",
@@ -805,8 +1013,10 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertNotIn("Other repo finding", data["markdown"])
         self.assertNotIn("Unrelated file finding", data["markdown"])
         self.assertNotIn("Approved no escape", data["markdown"])
+        self.assertNotIn("LGTM, thanks!", data["markdown"])
+        self.assertNotIn("PR #198", data["markdown"])
         self.assertIn("2 more", data["markdown"].lower())
-        self.assertTrue(any("human_escapes.jsonl" in w for w in data["warnings"]))
+        self.assertTrue(any("3 malformed line(s)" in w for w in data["warnings"]))
 
     def test_ac8_sensitive_paths_and_generated_globs_config_modes(self) -> None:
         # Exercise all 6 built-in sensitive_paths categories.
@@ -868,6 +1078,12 @@ class AcceptanceCheckTests(ReadingGuideBase):
 
     def test_ac9_escapes_untrusted_text_against_markdown_and_html_injection(self) -> None:
         evil_name = "src/<script>alert(1)</script>[x](https://evil.example).py"
+        clean_paths = [
+            "app/(marketing)/page.tsx",
+            "pages/[id].tsx",
+            "src/a&b.py",
+            "src/we`ird.py",
+        ]
         sha = commit_file(self.repo, "src/safe.py", "x = 1\n", "safe")
         rt = self.repo / ".agents" / "coordinator" / "runtime"
         rt.mkdir(parents=True, exist_ok=True)
@@ -878,9 +1094,11 @@ class AcceptanceCheckTests(ReadingGuideBase):
                     "repo_slug": "acme-org/widget-api",
                     "pr": 55,
                     "cause": "code",
+                    "classification": "escape",
                     "finding": (
-                        "Bad <img src=x onerror=alert(1)> and "
-                        "[click](http://bad.example) <!-- break -->\n# Injected Heading"
+                        "Bad <img src=x onerror=alert(1)> and @octocat "
+                        "[click](http://bad.example) https://evil.example/p _em_ ~~del~~ "
+                        "<!-- break -->\n# Injected Heading"
                     ),
                     "fix_files": [evil_name],
                 }
@@ -890,12 +1108,13 @@ class AcceptanceCheckTests(ReadingGuideBase):
         )
         pr_files = [
             {
-                "filename": evil_name,
+                "filename": fname,
                 "additions": 5,
                 "deletions": 1,
                 "changes": 6,
                 "status": "modified",
             }
+            for fname in [evil_name, *clean_paths]
         ]
         reject_comment = {
             "id": 9,
@@ -913,7 +1132,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "title": "T",
             "body": (
                 "## Acceptance checks\n"
-                "1. Check <svg onload=alert(1)> and [p](https://evil.example)\n"
+                "1. Check <svg onload=alert(1)> and [p](https://evil.example) by @team/sec\n"
             ),
         }
         _, data, _, _ = self._run_reading_guide(
@@ -923,24 +1142,37 @@ class AcceptanceCheckTests(ReadingGuideBase):
             ticket_issue=ticket,
         )
         md = data["markdown"]
-        # Negative checks: no raw HTML tags, links, extra HTML comments, or injected heading lines.
-        self.assertNotIn("<script>", md)
-        self.assertNotIn("<img ", md)
-        self.assertNotIn("<svg ", md)
-        self.assertNotIn("[click](http://bad.example)", md)
-        self.assertNotIn("[link](http://evil.example)", md)
-        self.assertNotIn("[p](https://evil.example)", md)
+        # Strip valid CommonMark inline code spans before checking outside-code escaping.
+        md_plain = re.sub(r"(`+)(?:(?!\1).)*?\1", "", md)
+        self.assertNotIn("<script>", md_plain)
+        self.assertNotIn("<img ", md_plain)
+        self.assertNotIn("<svg ", md_plain)
+        self.assertNotIn("[click](http://bad.example)", md_plain)
+        self.assertNotIn("[link](http://evil.example)", md_plain)
+        self.assertNotIn("[p](https://evil.example)", md_plain)
+        self.assertNotIn("https://evil.example", md_plain)
+        self.assertNotIn("@octocat", md_plain)
+        self.assertNotIn("@team/sec", md_plain)
         self.assertEqual(md.count("<!--"), 1)
         self.assertEqual(md.count("-->"), 1)
         self.assertNotIn("\n# Injected Heading", md)
 
-        # Positive checks: escaped content is STILL rendered in the guide.
+        # Positive checks: escaped plain text and clean CommonMark code spans both render.
         self.assertIn("&lt;script&gt;", md)
         self.assertIn("&lt;img ", md)
         self.assertIn("&lt;svg ", md)
         self.assertIn("Injected Heading", md)
         self.assertIn(r"\|", md)
+        self.assertIn(r"\_em\_", md)
+        self.assertIn(r"\~\~del\~\~", md)
         self.assertIn("evil.example", md)
+        self.assertIn("- `app/(marketing)/page.tsx` (+5/-1)", md)
+        self.assertIn("- `pages/[id].tsx` (+5/-1)", md)
+        self.assertIn("- `src/a&b.py` (+5/-1)", md)
+        self.assertIn("- ``src/we`ird.py`` (+5/-1)", md)
+
+        # Reading-guide marker is recognized as a worker comment by escape detection.
+        self.assertTrue(self.cli._is_worker_comment(md))
 
     def test_ac10_inline_request_non_binding_and_body_only_reviews_valid(self) -> None:
         head = commit_file(self.repo, "src/app.py", "x = 1\n", "app")

@@ -33,6 +33,7 @@ from coord_lib.backlog import (
 from coord_lib.config import (
     DEFAULT_CONFIG,
     DEFAULT_RUNTIME_REL,
+    UTC,
     RemoteRepoInfo,
     _configured_base_branch,
     _runtime_context,
@@ -43,6 +44,7 @@ from coord_lib.config import (
     resolve_backlog_source,
     run_gh_cli,
 )
+from coord_lib.escapes import classify_stored_escape
 from coord_lib.pr_enrichment import _resolve_repo_dir
 from coord_lib.transitions import _transitions_file_path
 from coord_lib.verdicts import (
@@ -57,15 +59,15 @@ READING_GUIDE_MARKER = "<!-- swarm-coordinator:reading-guide -->"
 MAX_PAST_ESCAPES_SHOWN = 5
 
 DEFAULT_LOCKFILE_GLOBS: tuple[str, ...] = (
-    "uv.lock",
-    "poetry.lock",
-    "package-lock.json",
-    "pnpm-lock.yaml",
-    "yarn.lock",
-    "Cargo.lock",
-    "go.sum",
-    "Gemfile.lock",
-    "composer.lock",
+    "**/uv.lock",
+    "**/poetry.lock",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    "**/Cargo.lock",
+    "**/go.sum",
+    "**/Gemfile.lock",
+    "**/composer.lock",
 )
 
 DEFAULT_GENERATED_FILE_GLOBS: tuple[str, ...] = (
@@ -116,6 +118,7 @@ DEFAULT_SENSITIVE_PATHS: tuple[str, ...] = (
 
 _CHECK_HEADING_RE = re.compile(r"^(#{2,3})\s+Acceptance\s+checks\b", re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _MAPPING_LINE_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+([^:\n]+?)\s*:\s*(.+?)\s*$")
 _TICKET_CHECK_HEADING_RE = re.compile(
     r"^(#{1,6})\s+Acceptance\s+(?:checks|criteria)\b", re.IGNORECASE
@@ -160,14 +163,29 @@ def resolve_generated_file_globs(cfg: dict[str, Any]) -> list[str]:
     return list(DEFAULT_GENERATED_FILE_GLOBS)
 
 
+def format_markdown_code_span(text: str, *, max_len: int = 240) -> str:
+    """Wrap untrusted text as a valid CommonMark inline code span without escaping inside it."""
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(text or ""))
+    if max_len > 0 and len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+    max_run = max((len(m.group(0)) for m in re.finditer(r"`+", cleaned)), default=0)
+    fence = "`" * (max_run + 1)
+    needs_pad = cleaned.startswith(("`", " ")) or cleaned.endswith(("`", " "))
+    inner = f" {cleaned} " if needs_pad else cleaned
+    return f"{fence}{inner}{fence}"
+
+
 def escape_markdown_text(text: str, *, max_len: int = 300) -> str:
-    """Escape untrusted text so it cannot break Markdown layout or inject HTML/links."""
+    """Escape untrusted plain text so it cannot break Markdown, inject HTML/links, or ping users."""
     collapsed = " ".join(str(text or "").split())
     if max_len > 0 and len(collapsed) > max_len:
         collapsed = collapsed[: max_len - 3].rstrip() + "..."
-    escaped = collapsed.replace("\\", "\\\\")
+    neutralized = collapsed.replace("@", "@\u200b")
+    neutralized = neutralized.replace("://", ":\u200b//")
+    neutralized = re.sub(r"(?i)\bwww\.", "www\u200b.", neutralized)
+    escaped = neutralized.replace("\\", "\\\\")
     escaped = escaped.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    for ch in ("`", "[", "]", "(", ")", "*", "|", "#"):
+    for ch in ("`", "[", "]", "(", ")", "*", "_", "~", "|", "#"):
         escaped = escaped.replace(ch, f"\\{ch}")
     return escaped
 
@@ -464,6 +482,7 @@ def _compute_changes_after_approval(
                         else raw_diff
                     )
 
+    diff_unavailable = False
     if diff_files is None and head_oid:
         try:
             cmp_data = cli_attr("gh_rest_json", gh_rest_json)(
@@ -484,14 +503,33 @@ def _compute_changes_after_approval(
                     if not changed_set or f["path"] in changed_set
                 ]
                 diff_files.sort(key=lambda r: (-r["lines"], r["path"]))
+            else:
+                diff_unavailable = True
+                diff_files = []
         except Exception:
+            diff_unavailable = True
             diff_files = []
+    elif diff_files is None:
+        diff_unavailable = True
 
     return {
         "status": "changed",
         "approved_oid": approved_oid,
         "files": diff_files or [],
+        "diff_unavailable": diff_unavailable,
     }
+
+
+def _update_fence(fence: str | None, line: str) -> tuple[str | None, bool]:
+    """Track Markdown code fences so `#` comments inside code blocks never count as headings."""
+    match = _FENCE_RE.match(line)
+    if fence is not None:
+        if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+            return None, True
+        return fence, True
+    if match:
+        return match.group(1), True
+    return None, False
 
 
 def _parse_pr_acceptance_mapping(pr_body: str) -> list[dict[str, Any]]:
@@ -499,7 +537,11 @@ def _parse_pr_acceptance_mapping(pr_body: str) -> list[dict[str, Any]]:
     in_section = False
     section_level = 0
     collected: list[str] = []
+    fence: str | None = None
     for line in lines:
+        fence, fenced = _update_fence(fence, line)
+        if fenced:
+            continue
         heading = _ANY_HEADING_RE.match(line.strip())
         if heading:
             level = len(heading.group(1))
@@ -552,7 +594,7 @@ def _fetch_ticket_body(
             f"repos/{remote.owner}/{remote.name}/issues/{issue_num}",
             host=remote.host,
         )
-        if isinstance(iss, dict):
+        if isinstance(iss, dict) and "pull_request" not in iss:
             return str(iss.get("body") or "")
     except Exception:
         return ""
@@ -564,7 +606,11 @@ def _extract_ticket_numbered_checks(ticket_body: str) -> list[str]:
     in_section = False
     section_level = 0
     scoped: list[str] = []
+    fence: str | None = None
     for line in lines:
+        fence, fenced = _update_fence(fence, line)
+        if fenced:
+            continue
         heading = _ANY_HEADING_RE.match(line.strip())
         if heading:
             level = len(heading.group(1))
@@ -577,9 +623,10 @@ def _extract_ticket_numbered_checks(ticket_body: str) -> list[str]:
         if in_section:
             scoped.append(line)
 
-    candidates = scoped if scoped else lines
+    if not scoped:
+        return []
     checks: list[str] = []
-    for line in candidates:
+    for line in scoped:
         m = _NUMBERED_ITEM_RE.match(line)
         if m:
             checks.append(m.group(1).strip())
@@ -682,14 +729,31 @@ def _load_matching_past_escapes(
             and str(obj.get("repo_slug")) != remote.repo_slug
         ):
             continue
-        rec_pr = int(obj.get("pr") or 0)
+        raw_pr = obj.get("pr")
+        if raw_pr is None:
+            rec_pr = 0
+        elif isinstance(raw_pr, int) and not isinstance(raw_pr, bool):
+            rec_pr = raw_pr
+        elif isinstance(raw_pr, str) and raw_pr.strip().isdigit():
+            rec_pr = int(raw_pr.strip())
+        else:
+            malformed += 1
+            continue
+        raw_fix_files = obj.get("fix_files")
+        raw_pr_files = obj.get("pr_changed_files")
+        if (raw_fix_files is not None and not isinstance(raw_fix_files, list)) or (
+            raw_pr_files is not None and not isinstance(raw_pr_files, list)
+        ):
+            malformed += 1
+            continue
         if rec_pr == pr_num:
             continue
-        if str(obj.get("classification") or "").lower() == "not_escape":
+        explicit_class = str(obj.get("classification") or "").lower()
+        if explicit_class != "escape" and classify_stored_escape(obj)[0] != "escape":
             continue
         rec_files = {
             str(p).strip()
-            for p in [*(obj.get("fix_files") or []), *(obj.get("pr_changed_files") or [])]
+            for p in [*(raw_fix_files or []), *(raw_pr_files or [])]
             if str(p).strip()
         }
         intersect = sorted(rec_files & changed_set)
@@ -697,13 +761,13 @@ def _load_matching_past_escapes(
             continue
 
         finding = str(obj.get("finding") or "").strip()
-        if not finding:
-            for item in obj.get("findings") or []:
+        if not finding and isinstance(obj.get("findings"), list):
+            for item in obj["findings"]:
                 if isinstance(item, dict) and str(item.get("summary") or item.get("body") or ""):
                     finding = str(item.get("summary") or item.get("body") or "").strip()
                     break
-        if not finding:
-            for cm in obj.get("reviewer_comments") or []:
+        if not finding and isinstance(obj.get("reviewer_comments"), list):
+            for cm in obj["reviewer_comments"]:
                 if isinstance(cm, dict) and str(cm.get("body") or "").strip():
                     finding = str(cm.get("body") or "").strip()
                     break
@@ -740,6 +804,48 @@ def _load_matching_past_escapes(
     }, warnings
 
 
+def _current_gh_login(gh_cli: str, host: str) -> str | None:
+    try:
+        user = cli_attr("gh_rest_json", gh_rest_json)(gh_cli, "user", host=host)
+        if isinstance(user, dict) and isinstance(user.get("login"), str):
+            login = user["login"].strip()
+            return login or None
+    except Exception:
+        return None
+    return None
+
+
+def _find_existing_reading_guide_comment_id(
+    comments: list[dict[str, Any]],
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+) -> int | None:
+    anchored = [
+        cm
+        for cm in comments
+        if isinstance(cm.get("id"), int)
+        and str(cm.get("body") or "").lstrip().startswith(READING_GUIDE_MARKER)
+    ]
+    if not anchored:
+        return None
+    if len(anchored) > 1:
+        login = _current_gh_login(gh_cli, remote.host)
+        if login:
+            authored = [
+                cm for cm in anchored if str((cm.get("author") or {}).get("login") or "") == login
+            ]
+            if authored:
+                anchored = authored
+    anchored.sort(
+        key=lambda cm: (
+            parse_iso_timestamp(cm.get("created_at") or cm.get("createdAt"))
+            or datetime.max.replace(tzinfo=UTC),
+            int(cm["id"]),
+        )
+    )
+    return int(anchored[0]["id"])
+
+
 def build_reading_guide_data(
     repo_root: Path,
     cfg: dict[str, Any],
@@ -766,12 +872,18 @@ def build_reading_guide_data(
         if isinstance(v, int) or (isinstance(v, str) and v.isdigit())
     }
     closing_issues, related_issues = extract_pr_issue_refs(pr_title, pr_body, head_branch, nit_nums)
+    backlog_source = resolve_backlog_source(repo_root, cfg)
+    if backlog_source == "github":
+        closing_issues.discard(pr_num)
+        related_issues.discard(pr_num)
     issue_num: int | None = issue_override if issue_override and issue_override > 0 else None
     if issue_num is None:
         if closing_issues:
             issue_num = sorted(closing_issues)[0]
         elif related_issues:
             issue_num = sorted(related_issues)[0]
+    if backlog_source == "github" and issue_num == pr_num:
+        issue_num = None
 
     raw_files = _fetch_paginated_rest_list(
         remote, gh_cli, f"repos/{remote.owner}/{remote.name}/pulls/{pr_num}/files"
@@ -878,12 +990,7 @@ def build_reading_guide_data(
     past_escapes, escape_warnings = _load_matching_past_escapes(
         repo_root, remote, pr_num, changed_file_paths
     )
-    existing_guide_comment_id: int | None = None
-    for cm in comments:
-        if READING_GUIDE_MARKER in cm.get("body", ""):
-            cid = cm.get("id")
-            if isinstance(cid, int):
-                existing_guide_comment_id = cid
+    existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
 
     data: dict[str, Any] = {
         "pr": pr_num,
@@ -955,8 +1062,8 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             return
         lines.append(f"**{heading}**")
         for item in group_items:
-            esc_path = escape_markdown_text(item["path"], max_len=240)
-            lines.append(f"- `{esc_path}` (+{item['additions']}/-{item['deletions']})")
+            code_path = format_markdown_code_span(item["path"], max_len=240)
+            lines.append(f"- {code_path} (+{item['additions']}/-{item['deletions']})")
 
     if data.get("sensitive_paths_enabled", True) and sensitive_items:
         _append_group("Sensitive paths (read first)", sensitive_items)
@@ -970,22 +1077,25 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
     lines.extend(["", "### Changes after last adversarial approval"])
     c_status = caa["status"]
     app_oid = caa.get("approved_oid")
+    app_span = format_markdown_code_span(str(app_oid), max_len=40) if app_oid else ""
     if c_status == "no_approval":
         lines.append(
             "- No adversarial approval is on record: "
             "**all changed files are unreviewed by an agent**."
         )
     elif c_status == "unchanged":
-        lines.append(f"- Nothing changed after adversarial approval (`{app_oid}`).")
+        lines.append(f"- Nothing changed after adversarial approval ({app_span}).")
     elif c_status == "pure_main_merge":
         lines.append(
-            f"- Only a pure main-branch merge landed after adversarial approval (`{app_oid}`)."
+            f"- Only a pure main-branch merge landed after adversarial approval ({app_span})."
         )
+    elif caa.get("diff_unavailable"):
+        lines.append(f"- Could not compute diff since adversarial approval ({app_span}).")
     else:
-        lines.append(f"- Changes since adversarial approval (`{app_oid}`):")
+        lines.append(f"- Changes since adversarial approval ({app_span}):")
         for f in caa.get("files") or []:
-            esc_path = escape_markdown_text(f["path"], max_len=240)
-            lines.append(f"  - `{esc_path}` (+{f['additions']}/-{f['deletions']})")
+            code_path = format_markdown_code_span(f["path"], max_len=240)
+            lines.append(f"  - {code_path} (+{f['additions']}/-{f['deletions']})")
 
     um = data["unmatched_source_files"]
     lines.extend(["", "### Source files without a matching test change (filename hint)"])
@@ -996,7 +1106,7 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
         if um["zero_test_files_changed"]:
             lines.append("- Zero test files changed in this PR; all changed source files:")
         for p in um["files"]:
-            lines.append(f"- `{escape_markdown_text(p, max_len=240)}`")
+            lines.append(f"- {format_markdown_code_span(p, max_len=240)}")
 
     ac = data["acceptance_checks"]
     prior = data["prior_blocking_issues"]
@@ -1004,7 +1114,7 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
     if ac["source"] == "pr_mapping":
         for item in ac["items"]:
             chk = escape_markdown_text(item["check"], max_len=200)
-            mapped = ", ".join(f"`{escape_markdown_text(p, max_len=160)}`" for p in item["files"])
+            mapped = ", ".join(format_markdown_code_span(p, max_len=160) for p in item["files"])
             lines.append(f"- **{chk}:** {mapped}")
     elif ac["source"] == "ticket_fallback":
         for idx, item in enumerate(ac["items"], 1):
@@ -1012,7 +1122,7 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             lines.append(f"- Check {idx}: {chk}")
         if ac["changed_test_files"]:
             test_list = ", ".join(
-                f"`{escape_markdown_text(p, max_len=160)}`" for p in ac["changed_test_files"]
+                format_markdown_code_span(p, max_len=160) for p in ac["changed_test_files"]
             )
             lines.append(f"- Changed test files: {test_list}")
     else:
@@ -1024,7 +1134,7 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             r_tag = f"Round {finding['round']}" if finding.get("round") else "Prior round"
             files_part = (
                 " ("
-                + ", ".join(f"`{escape_markdown_text(p, max_len=160)}`" for p in finding["files"])
+                + ", ".join(format_markdown_code_span(p, max_len=160) for p in finding["files"])
                 + ")"
                 if finding.get("files")
                 else ""
@@ -1036,9 +1146,9 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
     lines.extend(["", "### Past escapes on the same files"])
     if pe["shown"]:
         for esc in pe["shown"]:
-            cause = escape_markdown_text(esc["cause"], max_len=60)
+            cause = format_markdown_code_span(esc["cause"], max_len=60)
             finding = escape_markdown_text(esc["finding"], max_len=220)
-            lines.append(f'- PR #{esc["pr"]} (`{cause}`): "{finding}"')
+            lines.append(f'- PR #{esc["pr"]} ({cause}): "{finding}"')
         if pe["overflow_count"] > 0:
             lines.append(f"- ...and {pe['overflow_count']} more older escape(s) on these files.")
     else:

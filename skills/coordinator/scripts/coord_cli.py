@@ -321,6 +321,7 @@ from coord_lib.reading_guide import (  # noqa: E402
     build_reading_guide_data as build_reading_guide_data,
     cmd_reading_guide as cmd_reading_guide,
     escape_markdown_text as escape_markdown_text,
+    format_markdown_code_span as format_markdown_code_span,
     publish_reading_guide as publish_reading_guide,
     render_reading_guide_markdown as render_reading_guide_markdown,
     resolve_generated_file_globs as resolve_generated_file_globs,

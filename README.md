@@ -142,7 +142,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 ```
 swarm-coordinator/
-├── plugin.json                # Antigravity plugin manifest (v0.5.5)
+├── plugin.json                # Antigravity plugin manifest (v0.5.6)
 ├── CHANGELOG.md               # What changed in each release
 ├── .github/                   # Issue forms, pull request template and workflows
 ├── assets/logo.svg            # Plugin icon
@@ -225,7 +225,7 @@ This adds a folder named `.agents/coordinator/` to your repo. It holds a setting
 
 An open issue without that label is listed as `not_ready` and is never dispatched. `init` writes this line for a new project, unless the code host says the repository is private. A project that was set up earlier is left as it is. While its setting is empty and the repository is public, `init` and `backlog` print a warning.
 
-The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.5 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
+The footer of the board shows which version is running, for example `Swarm Coordinator 0.5.6 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
 
 With the default settings, a clean pull request on a repo that requires no reviews merges on its own. To stop automatic merges while you try things out, set `"dry_run": true` in `coordinator.local.json`, or set `"auto_merge": false` so clean pull requests wait for you to merge them.
 

@@ -58,4 +58,4 @@ A check on each pull request fails when the pull request closes no issue, or clo
 
 If you open a good pull request with no issue, a maintainer files the issue from it and links the two. You do not have to start over.
 
-Questions go to [Discussions](https://github.com/GoogleCloudLabs/swarm-coordinator/discussions), not to issues. Report a security problem as [SECURITY.md](SECURITY.md) says. Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Maintainers will find the label flow in [docs/triage.md](docs/triage.md). To find where code lives inside the two largest files, start with the [code map](docs/code-map.md).
+Questions go to [Discussions](https://github.com/GoogleCloudLabs/swarm-coordinator/discussions), not to issues. Report a security problem as [SECURITY.md](SECURITY.md) says. Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Maintainers will find the label flow in [docs/triage.md](docs/triage.md). To find where each area lives across the CLI and board modules, start with the [code map](docs/code-map.md).

@@ -4,7 +4,7 @@ This page says how Swarm Coordinator is built. For what it is for, read the [pro
 
 ## 1. Overview and design rules
 
-Swarm Coordinator is an experimental plugin for Antigravity, version 0.5.5. It is not an officially supported Google product. The plugin is three things in one folder: a manifest (`plugin.json`), a skill (`skills/coordinator/`) and a board (`sidecars/board/`).
+Swarm Coordinator is an experimental plugin for Antigravity, version 0.5.6. It is not an officially supported Google product. The plugin is three things in one folder: a manifest (`plugin.json`), a skill (`skills/coordinator/`) and a board (`sidecars/board/`).
 
 It turns a list of tickets into GitHub pull requests, or into tested Git branches. Each ticket gets several agents of its own, so a wave spends far more tokens than one chat does.
 
@@ -57,7 +57,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 
 | Path | Responsibility |
 | :--- | :--- |
-| `plugin.json` | Antigravity plugin manifest (`version: "0.5.5"`, Apache-2.0 metadata, logo, and suggested prompts). |
+| `plugin.json` | Antigravity plugin manifest (`version: "0.5.6"`, Apache-2.0 metadata, logo, and suggested prompts). |
 | `skills/coordinator/SKILL.md` | Coordinator playbook: setup, the escalation contract, a short form of triage and model routing, all six gates with their entry and exit conditions, and the loop limits. Its body stays under 24,000 bytes, the most some hosts load; `oss_hygiene.py` fails the check when a skill or reference file is over. |
 | `skills/coordinator/references/*.md` (not `role-*`) | The long detail for one topic each: setup and backends, backlog and file locks, model routing, Gates 1 to 4, Gate 5, Gate 6, bot pull requests, and review loops. Each is linked from the place in `SKILL.md` where it is needed, with a line saying when to read it. |
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
@@ -78,7 +78,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/models.py` | Reads live model quota pools, selects cross-family reviewers, tracks local workers, and runs `models`, `register-worker`, and `spawn-reviewer`. |
 | `skills/coordinator/scripts/*_workflow.py` | Optional `run_workflow` scripts for Gate 1 Plan-of-3 and UI Prototype-of-3 exploration. |
 | `skills/coordinator/templates/` | Starter `coordinator.example.json` and `review-pitfalls.starter.md` used by `coord_cli.py init`. |
-| `sidecars/board/sidecar.json` | Sidecar manifest (`v0.5.5`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
+| `sidecars/board/sidecar.json` | Sidecar manifest (`v0.5.6`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
 | `sidecars/board/main.mjs` | Node.js entry point for the board: starts the server or runs the Scorecard, project-data check, and self-test commands, and re-exports the moved board modules for callers and tests. |
 | `sidecars/board/lib/runtime.mjs` | Reads the plugin version, checks for on-disk plugin updates, finds runtime folders, and loads or saves operator state and warnings. |
 | `sidecars/board/lib/models.mjs` | Groups model names by family, reads five-hour and weekly quota windows, and works out cross-family reserve status. |
@@ -494,9 +494,9 @@ So the board sends one page with everything in it. `buildBoardHtml()` puts `styl
 | `/api/audit-project-data` | `GET` | Runs the read-only audit strictly scoped to the board page's open project (`workspaceUri` / conversation project) and reports grouped findings, `reportFingerprint`, and live-swarm status. |
 | `/api/audit-project-data/remove` | `POST` | Synchronized single-writer removal strictly scoped to the board page's open project: flushes pending store state, verifies `reportFingerprint` and no live swarm, writes hash-checked `.bak` copies, atomically updates files keeping kept records byte-for-byte identical, and reloads `LedgerStore` and operator-state caches. |
 
-A fourth route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
+A sixth route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
 
-To stay cheap, the board reads a file again only when its size or its time of change is different. For a worker's live activity and tail it reads only the last 128 KiB of its transcript; for token counts (`input_tokens`, `output_tokens`, `cache_read_tokens`), it reads incrementally from byte 0 cached by byte offset (handling partial trailing lines and resetting on truncation or file replacement). Calls to the command-line tool run in the background, and each answer is kept for 15 to 60 seconds.
+To stay cheap, the board reads a file again only when its size or its time of change is different. For a worker's live activity and tail it reads only the last 128 KiB of its transcript (also flagging when a worker called `swarm_wait` while a background command was still active so the ticket card shows a one-click nudge button); for token counts (`input_tokens`, `output_tokens`, `cache_read_tokens`), it reads incrementally from byte 0 cached by byte offset (handling partial trailing lines and resetting on truncation or file replacement). Calls to the command-line tool run in the background, and each answer is kept for 15 to 60 seconds.
 
 ### 7.2 The board history
 

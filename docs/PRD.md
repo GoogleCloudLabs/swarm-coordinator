@@ -2,7 +2,7 @@
 
 ## 1. What it is
 
-Swarm Coordinator is a plugin for Antigravity. This is version 0.5.5. It is experimental, it is open source (Apache 2.0), it is not an officially supported Google product.
+Swarm Coordinator is a plugin for Antigravity. This is version 0.5.6. It is experimental, it is open source (Apache 2.0), it is not an officially supported Google product.
 
 You bring a list of tickets. The plugin puts several coding agents to work on your Git repository at one time. Out come pull requests for a person to review. If you do not use GitHub, out come tested branches on disk.
 
@@ -184,11 +184,11 @@ Seven measures, all taken from the project's own history files.
 
 ## 9. This release and later
 
-### 9.1 What 0.5.5 contains
+### 9.1 What 0.5.6 contains
 
-- **The command-line tool,** `coord_cli.py`, with 29 commands and no outside packages. They cover setup, tickets, pull requests, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
-- **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
-- **The board,** in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the 24-hour archive, the four Scorecard panels and demo mode.
+- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 30 commands and no outside packages. They cover setup, tickets, pull requests, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
+- **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, stuck-wait guards, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
+- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use and gate-order checks), and demo mode.
 
 One script, `./scripts/check.sh`, runs the hygiene check and every test.
 

@@ -14,7 +14,7 @@
 
 [project]
 name = "swarm-coordinator"
-version = "0.5.5"
+version = "0.5.6"
 description = "Portable 6-Gate multi-agent backlog coordinator and live pipeline sidecar."
 readme = "README.md"
 license = { file = "LICENSE" }

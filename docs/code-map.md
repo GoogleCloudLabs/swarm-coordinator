@@ -185,7 +185,7 @@ Maps model names to families, groups five-hour and weekly quota windows, and com
 Discovers the Git repository and config, parses remote URLs, and summarizes worker transcript steps.
 
 - Starts at: `parseGitRemoteUrl`
-- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/board_module_split.test.mjs`
+- Tests: `tests/node/remote_url.test.mjs`, `tests/node/board.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split.test.mjs`
 
 ### Swarm Discovery and Active Selection
 
@@ -210,7 +210,7 @@ Caches GitHub issues and merged pull requests on disk and builds REST requests f
 Infers each ticket's gate, area labels, sub-phases, bounce state, and signal tokens from board posts, transitions, worktrees, and pull requests.
 
 - Starts at: `isRealTicketTitle`
-- Tests: `tests/node/board.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part2.test.mjs`
+- Tests: `tests/node/board.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split_part2.test.mjs`
 
 ## `sidecars/board/lib/up_next.mjs`
 
@@ -336,7 +336,7 @@ Draws the repository header, swarm picker, archived-swarm banner, data warnings 
 Draws the Gate 0 Up Next strip, Gate 5 Human Review Queue, ticket cards, and the six-gate Kanban columns.
 
 - Starts at: `isLockedWarning`
-- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/ui/scorecard.js`
 

@@ -1,0 +1,1832 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Git worktree management, push guards, local check gates, and CI parity."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+from coord_lib import cli_attr
+from coord_lib.config import (
+    DEFAULT_PR_COMMIT_SETS_TTL_SECONDS,
+    SCRIPT_DIR,
+    RemoteRepoInfo,
+    _ci_required,
+    _configured_base_branch,
+    _remote_cache_key,
+    _resolve_max_parallel_gates,
+    _runtime_context,
+    _try_git_origin,
+    _utc_now,
+    _view_only,
+    config_files_in_use,
+    detect_host_capacity,
+    gh_rest_json,
+    matches_any_pattern,
+    read_gh_meta_cache,
+    resolve_config_path,
+    update_gh_meta_cache,
+)
+from coord_lib.pr_enrichment import (
+    _default_worktree,
+)
+from coord_lib.pr_queries import (
+    _rest_list_all_pages,
+)
+from coord_lib.transitions import (
+    _runtime_dir_path,
+)
+
+
+def _find_live_processes_in_paths(paths: list[Path]) -> dict[Path, list[str]]:
+    """Return live processes (owned by current user) whose cwd or cmdline references each path."""
+    uid = os.getuid()
+    resolved = [p.resolve() for p in paths if p.exists()]
+    hits: dict[Path, list[str]] = {p: [] for p in resolved}
+    proc_root = Path("/proc")
+    if not proc_root.exists() or not resolved:
+        return hits
+    my_pid = os.getpid()
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == my_pid:
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            cwd_str = os.readlink(entry / "cwd")
+        except OSError:
+            cwd_str = ""
+        try:
+            raw_cmd = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\x00", b" ")
+                .decode("utf-8", "replace")
+                .strip()
+            )
+        except OSError:
+            raw_cmd = ""
+        for wt in resolved:
+            wt_s = str(wt)
+            if cwd_str == wt_s or cwd_str.startswith(wt_s + "/") or wt_s in raw_cmd:
+                hits[wt].append(f"pid={entry.name} ({raw_cmd[:80]})")
+    return hits
+
+
+def _fetch_pr_commit_sets(
+    remote: RemoteRepoInfo,
+    *,
+    gh_cli: str,
+    repo_root: Path | None = None,
+    use_cache: bool = True,
+    ttl_seconds: float = DEFAULT_PR_COMMIT_SETS_TTL_SECONDS,
+) -> tuple[dict[str, int], dict[str, int], set[str], dict[str, int]]:
+    """Return (open_branch_to_pr, open_oid_to_pr, merged_oids, merged_branch_to_pr) via REST."""
+    remote_key = _remote_cache_key(remote)
+    now_ts = time.time()
+    if repo_root is not None and use_cache and ttl_seconds > 0:
+        meta = read_gh_meta_cache(repo_root)
+        fetched_at = meta.get("pr_commit_sets_fetched_at")
+        cached_remote = meta.get("pr_commit_sets_remote")
+        cached = meta.get("pr_commit_sets")
+        if (
+            isinstance(fetched_at, (int, float))
+            and (now_ts - float(fetched_at)) <= float(ttl_seconds)
+            and (not cached_remote or cached_remote == remote_key)
+            and isinstance(cached, dict)
+        ):
+            open_b = {
+                str(k): int(v)
+                for k, v in (cached.get("open_branch_to_pr") or {}).items()
+                if str(k) and int(v or 0) > 0
+            }
+            open_o = {
+                str(k): int(v)
+                for k, v in (cached.get("open_oid_to_pr") or {}).items()
+                if str(k) and int(v or 0) > 0
+            }
+            merged_o = {str(x) for x in (cached.get("merged_oids") or []) if str(x)}
+            merged_b = {
+                str(k): int(v)
+                for k, v in (cached.get("merged_branch_to_pr") or {}).items()
+                if str(k) and int(v or 0) > 0
+            }
+            return open_b, open_o, merged_o, merged_b
+
+    open_branch_to_pr: dict[str, int] = {}
+    open_oid_to_pr: dict[str, int] = {}
+    merged_oids: set[str] = set()
+    merged_branch_to_pr: dict[str, int] = {}
+    base_ep = f"repos/{remote.owner}/{remote.name}/pulls"
+    # Callers delete worktrees and branches that have no open pull request, so a partial
+    # or unreadable list must be an error and never an empty list.
+    open_raw, open_complete = _rest_list_all_pages(
+        gh_cli, remote, f"{base_ep}?state=open&sort=updated&direction=desc"
+    )
+    if not open_complete:
+        raise RuntimeError(
+            f"Could not list every open pull request for {remote.repo_slug} "
+            f"(read {len(open_raw)} before the list stopped)."
+        )
+    for p in open_raw:
+        num = int(p.get("number") or 0)
+        head = p.get("head") or {}
+        ref = str(head.get("ref") or "")
+        sha = str(head.get("sha") or "")
+        if num > 0 and ref:
+            open_branch_to_pr[ref] = num
+        if num > 0 and sha:
+            open_oid_to_pr[sha] = num
+
+    closed_raw = cli_attr("gh_rest_json", gh_rest_json)(
+        gh_cli,
+        f"{base_ep}?state=closed&sort=updated&direction=desc&per_page=50",
+        host=remote.host,
+    )
+    for p in closed_raw if isinstance(closed_raw, list) else []:
+        if not isinstance(p, dict) or not p.get("merged_at"):
+            continue
+        num = int(p.get("number") or 0)
+        head = p.get("head") or {}
+        ref = str(head.get("ref") or "")
+        sha = str(head.get("sha") or "")
+        m_sha = str(p.get("merge_commit_sha") or "")
+        if num > 0 and ref:
+            merged_branch_to_pr[ref] = num
+        if sha:
+            merged_oids.add(sha)
+        if m_sha:
+            merged_oids.add(m_sha)
+
+    if repo_root is not None:
+        update_gh_meta_cache(
+            repo_root,
+            pr_commit_sets={
+                "open_branch_to_pr": open_branch_to_pr,
+                "open_oid_to_pr": open_oid_to_pr,
+                "merged_oids": sorted(merged_oids),
+                "merged_branch_to_pr": merged_branch_to_pr,
+            },
+            pr_commit_sets_fetched_at=time.time(),
+            pr_commit_sets_remote=remote_key,
+        )
+
+    return open_branch_to_pr, open_oid_to_pr, merged_oids, merged_branch_to_pr
+
+
+def _resolve_git_base_ref(repo_dir: Path, base_branch: str) -> str:
+    remote_ref = f"origin/{base_branch}"
+    chk = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"{remote_ref}^{{commit}}"],
+        capture_output=True,
+    )
+    if chk.returncode == 0:
+        return remote_ref
+    return base_branch
+
+
+def _is_commit_accounted_for(
+    repo_dir: Path,
+    oid: str,
+    merged_oids: set[str],
+    *,
+    base_ref: str = "origin/main",
+    depth: int = 0,
+) -> tuple[bool, str]:
+    """Fail-closed check: is oid in base_ref, a merged PR, or a trial-merge of accounted commits?"""
+    if oid in merged_oids:
+        return True, "merged_pr_commit"
+    in_main = subprocess.run(
+        ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", oid, base_ref],
+        capture_output=True,
+    )
+    if in_main.returncode == 0:
+        return True, f"ancestor_of_{base_ref.replace('/', '_')}"
+
+    for m_oid in merged_oids:
+        chk = subprocess.run(
+            ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", oid, m_oid],
+            capture_output=True,
+        )
+        if chk.returncode == 0:
+            return True, f"ancestor_of_merged_pr_head:{m_oid[:7]}"
+
+    if depth < 6:
+        parents_out = (
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "rev-list", "--parents", "-n", "1", oid],
+                capture_output=True,
+                text=True,
+            )
+            .stdout.strip()
+            .split()
+        )
+        parents = parents_out[1:]
+        if len(parents) >= 2 and all(
+            _is_commit_accounted_for(repo_dir, p, merged_oids, base_ref=base_ref, depth=depth + 1)[
+                0
+            ]
+            for p in parents
+        ):
+            return True, "trial_merge_of_merged_parents"
+
+    cherry = subprocess.run(
+        ["git", "-C", str(repo_dir), "cherry", base_ref, oid],
+        capture_output=True,
+        text=True,
+    )
+    if cherry.returncode == 0:
+        lines = [ln for ln in cherry.stdout.splitlines() if ln.strip()]
+        if lines and all(ln.startswith("- ") for ln in lines):
+            return True, f"patch_id_in_{base_ref.replace('/', '_')}"
+
+    return False, "unmerged_commits_present"
+
+
+def _dir_size_mb(path: Path) -> float:
+    res = subprocess.run(["du", "-sm", str(path)], capture_output=True, text=True)
+    if res.returncode == 0 and res.stdout.strip():
+        try:
+            return float(res.stdout.split()[0])
+        except ValueError:
+            pass
+    return 0.0
+
+
+def _sanitize_slug(raw: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip()).strip("-").lower()
+    return slug or "slice"
+
+
+_COORD_HOOK_MARKER = ".installed_v2"
+
+
+def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
+    """Install worktree-scoped Git hooks blocking un-gated pushes in linked worker worktrees."""
+    gd_proc = subprocess.run(
+        ["git", "-C", str(wt_path), "rev-parse", "--path-format=absolute", "--git-dir"],
+        capture_output=True,
+        text=True,
+    )
+    cd_proc = subprocess.run(
+        ["git", "-C", str(wt_path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if gd_proc.returncode != 0 or cd_proc.returncode != 0:
+        return False
+    git_dir = Path(gd_proc.stdout.strip()).resolve()
+    common_dir = Path(cd_proc.stdout.strip()).resolve()
+    if git_dir == common_dir or wt_path.resolve() == repo_root.resolve():
+        return False
+
+    hooks_dir = git_dir / "coord-hooks"
+    marker = hooks_dir / _COORD_HOOK_MARKER
+    cli_path = (SCRIPT_DIR / "coord_cli.py").resolve()
+    repo_abs = repo_root.resolve()
+
+    if not marker.exists():
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        for passthrough in ("pre-commit", "commit-msg", "prepare-commit-msg"):
+            script = (
+                "#!/usr/bin/env bash\n"
+                "set -uo pipefail\n"
+                'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
+                f'if [ -x "$top/.githooks/{passthrough}" ]; then\n'
+                f'  exec "$top/.githooks/{passthrough}" "$@"\n'
+                f'elif [ -x "{common_dir}/hooks/{passthrough}" ]; then\n'
+                f'  exec "{common_dir}/hooks/{passthrough}" "$@"\n'
+                "fi\n"
+                "exit 0\n"
+            )
+            hp = hooks_dir / passthrough
+            hp.write_text(script, encoding="utf-8")
+            hp.chmod(0o755)
+
+        pre_push_script = (
+            "#!/usr/bin/env bash\n"
+            "set -uo pipefail\n"
+            'payload="$(cat)"\n'
+            "receipt_verified=0\n"
+            'if [ "${COORD_ALLOW_UNGATED_PUSH:-0}" != "1" ]; then\n'
+            "  while read -r local_ref local_sha remote_ref remote_sha; do\n"
+            '    [ -n "${local_sha:-}" ] || continue\n'
+            f'    "{sys.executable}" "{cli_path}" --repo-dir "{repo_abs}" '
+            'check-push-receipt --sha "$local_sha" --ref "${local_ref:-}" '
+            '--worktree "$(pwd)" || exit 1\n'
+            '  done <<< "$payload"\n'
+            "  export COORD_VERIFIED_PUSH_RECEIPT=1\n"
+            "  receipt_verified=1\n"
+            "fi\n"
+            'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
+            'if [ -x "$top/.githooks/pre-push" ]; then\n'
+            '  if [ "$receipt_verified" != "1" ] || '
+            '[ "${COORD_CHAIN_REPO_PRE_PUSH:-0}" = "1" ]; then\n'
+            '    printf "%s\\n" "$payload" | "$top/.githooks/pre-push" "$@" || exit 1\n'
+            "  fi\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        pp = hooks_dir / "pre-push"
+        pp.write_text(pre_push_script, encoding="utf-8")
+        pp.chmod(0o755)
+        old_v1 = hooks_dir / ".installed_v1"
+        if old_v1.exists():
+            old_v1.unlink(missing_ok=True)
+        marker.write_text("2\n", encoding="utf-8")
+
+    subprocess.run(
+        ["git", "-C", str(repo_abs), "config", "extensions.worktreeConfig", "true"],
+        capture_output=True,
+        check=False,
+    )
+    subprocess.run(
+        ["git", "-C", str(wt_path), "config", "--worktree", "core.hooksPath", str(hooks_dir)],
+        capture_output=True,
+        check=False,
+    )
+    return True
+
+
+def _configure_worktree_git_defaults(wt_path: Path, repo_root: Path) -> None:
+    for key, val in (
+        ("merge.conflictStyle", "zdiff3"),
+        ("rerere.enabled", "true"),
+        ("rerere.autoupdate", "true"),
+    ):
+        subprocess.run(
+            ["git", "-C", str(wt_path), "config", key, val],
+            capture_output=True,
+            check=False,
+        )
+    if not _install_worktree_push_guard(wt_path, repo_root) and (repo_root / ".githooks").is_dir():
+        subprocess.run(
+            ["git", "-C", str(wt_path), "config", "core.hooksPath", ".githooks"],
+            capture_output=True,
+            check=False,
+        )
+
+
+_WORKER_LOCAL_BRANCH_RE = re.compile(
+    r"^(?:(?:feat|fix|chore|docs|refactor|test|perf|ci|build)/|swarm-|pr-\d+$)"
+)
+
+
+def _prune_safe_local_branches(
+    repo_dir: Path,
+    *,
+    base_branch: str,
+    base_ref: str,
+    kept_rows: list[dict[str, Any]],
+    open_branch_to_pr: dict[str, int],
+    open_oid_to_pr: dict[str, int],
+    merged_oids: set[str],
+    merged_branch_to_pr: dict[str, int],
+) -> list[str]:
+    protected: set[str] = {
+        base_branch,
+        "main",
+        "master",
+        "develop",
+        "v1-snapshot",
+        *open_branch_to_pr.keys(),
+    }
+    for row in kept_rows:
+        if row.get("branch"):
+            protected.add(str(row["branch"]))
+        if not row.get("is_main") and row.get("path"):
+            protected.add(Path(str(row["path"])).name)
+
+    refs_proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_dir),
+            "for-each-ref",
+            "--format=%(refname:short) %(objectname)",
+            "refs/heads",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if refs_proc.returncode != 0:
+        return []
+
+    pruned: list[str] = []
+    for raw_line in refs_proc.stdout.splitlines():
+        parts = raw_line.strip().split()
+        if len(parts) != 2:
+            continue
+        br, oid = parts
+        if br in protected or oid in open_oid_to_pr:
+            continue
+        if br not in merged_branch_to_pr and not _WORKER_LOCAL_BRANCH_RE.match(br):
+            continue
+        is_accounted = (
+            br in merged_branch_to_pr
+            or (_is_commit_accounted_for(repo_dir, oid, merged_oids, base_ref=base_ref)[0])
+        )
+        if not is_accounted:
+            continue
+        del_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "branch", "-D", br],
+            capture_output=True,
+            text=True,
+        )
+        if del_proc.returncode == 0:
+            pruned.append(br)
+    return pruned
+
+
+DEFAULT_WORKTREE_PRUNE_MIN_AGE_MINUTES = 30.0
+
+
+def _resolve_worktree_prune_min_age(cfg: dict[str, Any], cli_value: float | None) -> float:
+    """Minutes a worktree must have existed before pruning may remove it."""
+    raw: Any = cli_value if cli_value is not None else cfg.get("worktree_prune_min_age_minutes")
+    if raw is None or raw == "":
+        return DEFAULT_WORKTREE_PRUNE_MIN_AGE_MINUTES
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_WORKTREE_PRUNE_MIN_AGE_MINUTES
+
+
+def _worktree_age_minutes(wt_path: Path, now_ts: float | None = None) -> float | None:
+    """Minutes since a linked worktree was created, or None when that cannot be told.
+
+    Read from the two files git writes once when it adds a worktree: the `.git` file in
+    the worktree and `commondir` in its admin folder.
+    """
+    stamps: list[float] = []
+    gitfile = wt_path / ".git"
+    try:
+        if gitfile.is_file():
+            stamps.append(gitfile.stat().st_mtime)
+            text = gitfile.read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("gitdir:"):
+                admin = Path(text.split(":", 1)[1].strip())
+                if not admin.is_absolute():
+                    admin = (wt_path / admin).resolve()
+                commondir = admin / "commondir"
+                if commondir.is_file():
+                    stamps.append(commondir.stat().st_mtime)
+    except OSError:
+        return None
+    if not stamps:
+        return None
+    now = time.time() if now_ts is None else now_ts
+    return max(0.0, (now - min(stamps)) / 60.0)
+
+
+def _commits_past_base(repo_dir: Path, head: str, base_ref: str) -> int | None:
+    """How many commits `head` has that the base branch does not. None when unknown."""
+    if not head:
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-list", "--count", f"{base_ref}..{head}"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        return int(proc.stdout.strip())
+    except ValueError:
+        return None
+
+
+def cmd_worktrees(args: argparse.Namespace) -> int:
+    repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
+    # Always the main checkout, even when --repo-dir names a linked worktree. Otherwise the
+    # linked worktree would be taken for the main one and the real main checkout would be
+    # judged like any other worktree.
+    repo_dir = repo_root
+    base_branch = _configured_base_branch(cfg)
+
+    if args.create:
+        issue_str, raw_slug = args.create
+        issue_num = int(issue_str)
+        slug = _sanitize_slug(raw_slug)
+        branch = f"feat/{issue_num}-{slug}"
+
+        if not args.offline:
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "fetch", "-q", "origin"],
+                capture_output=True,
+            )
+        base_ref = args.base or _resolve_git_base_ref(repo_dir, base_branch)
+        wt_root_cfg = args.worktree_root or cfg.get("worktree_root")
+        wt_root = (
+            Path(str(wt_root_cfg)).expanduser().resolve()
+            if wt_root_cfg
+            else (repo_dir.parent / ".coord-worktrees").resolve()
+        )
+        wt_root.mkdir(parents=True, exist_ok=True)
+        wt_path = wt_root / f"{repo_dir.name}-{issue_num}-{slug}"
+
+        if not wt_path.exists():
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_dir),
+                    "worktree",
+                    "add",
+                    "-B",
+                    branch,
+                    str(wt_path),
+                    base_ref,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        _configure_worktree_git_defaults(wt_path, repo_dir)
+        head_oid = subprocess.run(
+            ["git", "-C", str(wt_path), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        payload = {
+            "issue": issue_num,
+            "branch": branch,
+            "base_ref": base_ref,
+            "path": str(wt_path),
+            "head": head_oid[:7],
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Created worktree {wt_path} on branch {branch} (base {base_ref})")
+        return 0
+
+    if not args.offline and not _view_only():
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "fetch", "-q", "origin"],
+            capture_output=True,
+        )
+    base_ref = _resolve_git_base_ref(repo_dir, base_branch)
+
+    raw_wt = subprocess.run(
+        ["git", "-C", str(repo_dir), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+    entries: list[dict[str, str]] = []
+    cur: dict[str, str] = {}
+    for line in raw_wt.splitlines() + [""]:
+        if not line.strip():
+            if "worktree" in cur:
+                entries.append(cur)
+            cur = {}
+            continue
+        parts = line.split(" ", 1)
+        cur[parts[0]] = parts[1] if len(parts) > 1 else "true"
+
+    wt_paths = [Path(e["worktree"]) for e in entries]
+    live_procs = _find_live_processes_in_paths(wt_paths)
+
+    open_branch_to_pr: dict[str, int] = {}
+    open_oid_to_pr: dict[str, int] = {}
+    merged_oids: set[str] = set()
+    merged_branch_to_pr: dict[str, int] = {}
+    # When the list of open pull requests cannot be read, nothing may be removed: a
+    # worktree whose pull request is open would look unclaimed.
+    pr_list_error: str | None = None
+    if not args.offline and cli_attr("_try_git_origin", _try_git_origin)(repo_dir) is not None:
+        use_cache = not bool(getattr(args, "no_cache", False) or getattr(args, "force", False))
+        try:
+            (
+                open_branch_to_pr,
+                open_oid_to_pr,
+                merged_oids,
+                merged_branch_to_pr,
+            ) = cli_attr("_fetch_pr_commit_sets", _fetch_pr_commit_sets)(
+                remote,
+                gh_cli=gh_cli,
+                repo_root=repo_root,
+                use_cache=use_cache,
+            )
+        except Exception as exc:
+            pr_list_error = str(exc) or exc.__class__.__name__
+    min_age_minutes = _resolve_worktree_prune_min_age(cfg, getattr(args, "min_age_minutes", None))
+    now_ts = time.time()
+
+    report: list[dict[str, Any]] = []
+    for entry_idx, e in enumerate(entries):
+        p = Path(e["worktree"])
+        head = e.get("HEAD", "")
+        branch_ref = e.get("branch", "")
+        branch = branch_ref.removeprefix("refs/heads/") if branch_ref else None
+
+        # git lists the main worktree first; it is never a candidate for removal.
+        if p.resolve() == repo_dir or (entry_idx == 0 and "bare" not in e):
+            report.append(
+                {
+                    "path": str(p),
+                    "branch": branch,
+                    "head": head[:7],
+                    "is_main": True,
+                    "verdict": "KEEP_MAIN",
+                    "classification": "KEEP_MAIN",
+                    "reason": "primary repository checkout",
+                    "size_mb": 0.0,
+                }
+            )
+            continue
+
+        if not p.exists():
+            report.append(
+                {
+                    "path": str(p),
+                    "branch": branch,
+                    "head": head[:7],
+                    "is_main": False,
+                    "verdict": "SAFE_TO_REMOVE",
+                    "classification": "SAFE_TO_REMOVE",
+                    "reason": "directory already missing on disk (prune metadata)",
+                    "size_mb": 0.0,
+                }
+            )
+            continue
+
+        rp = p.resolve()
+        # The push guard is for worktrees of a project the Coordinator works in. A project
+        # the board is only looking at keeps its worktrees and git settings as they are.
+        if not getattr(args, "no_install_hooks", False) and not _view_only():
+            _install_worktree_push_guard(p, repo_dir)
+        procs = live_procs.get(rp, [])
+        status_out = subprocess.run(
+            ["git", "-C", str(p), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        size_mb = _dir_size_mb(p) if not args.skip_sizes else 0.0
+        commits_past_base = _commits_past_base(repo_dir, head, base_ref)
+        age_minutes = _worktree_age_minutes(p, now_ts)
+
+        if procs:
+            verdict = "KEEP_LIVE_PROCESS"
+            reason = f"active process: {procs[0]}"
+        elif branch and branch in open_branch_to_pr:
+            verdict = "KEEP_OPEN_PR"
+            reason = f"open PR #{open_branch_to_pr[branch]} on branch {branch}"
+        elif head in open_oid_to_pr:
+            verdict = "KEEP_OPEN_PR"
+            reason = f"commit in open PR #{open_oid_to_pr[head]}"
+        elif status_out:
+            sample = ", ".join(s.strip() for s in status_out[:3])
+            verdict = "HOLD_DIRTY"
+            reason = f"{len(status_out)} dirty/untracked path(s): {sample}"
+        elif commits_past_base == 0:
+            # A worktree with no commits of its own looks "already merged" to every git
+            # test. It is most often a worker that has just started, so it is never pruned.
+            verdict = "KEEP_NO_COMMITS"
+            reason = (
+                f"no commits past {base_ref} yet (a worker may have just started); "
+                "remove it by hand with `git worktree remove` if it is abandoned"
+            )
+        else:
+            ok, why = _is_commit_accounted_for(repo_dir, head, merged_oids, base_ref=base_ref)
+            if commits_past_base is None:
+                verdict = "HOLD_UNMERGED"
+                reason = f"could not compare HEAD with {base_ref}"
+            elif not ok:
+                verdict = "HOLD_UNMERGED"
+                reason = f"clean tree, but HEAD has commits not found in {base_ref} or merged PRs"
+            elif pr_list_error is not None:
+                verdict = "HOLD_PR_LIST_UNKNOWN"
+                reason = "open pull requests could not be listed, so nothing is removed"
+            elif age_minutes is None or age_minutes < min_age_minutes:
+                verdict = "KEEP_TOO_NEW"
+                age_txt = "unknown age" if age_minutes is None else f"{age_minutes:.0f} min old"
+                reason = (
+                    f"{age_txt}; pruning waits until a worktree is {min_age_minutes:g} min old "
+                    "(worktree_prune_min_age_minutes or --min-age-minutes)"
+                )
+            else:
+                pr_note = (
+                    f" (merged PR #{merged_branch_to_pr[branch]})"
+                    if branch and branch in merged_branch_to_pr
+                    else ""
+                )
+                verdict = "SAFE_TO_REMOVE"
+                reason = f"clean & accounted for: {why}{pr_note}"
+
+        report.append(
+            {
+                "path": str(p),
+                "branch": branch,
+                "head": head[:7],
+                "is_main": False,
+                "verdict": verdict,
+                "classification": verdict,
+                "reason": reason,
+                "size_mb": size_mb,
+                "commits_past_base": commits_past_base,
+                "age_minutes": round(age_minutes, 1) if age_minutes is not None else None,
+            }
+        )
+
+    do_prune = bool(args.prune_merged or args.gc_apply)
+    safe_rows = [r for r in report if r["verdict"] == "SAFE_TO_REMOVE"]
+    kept_rows = [r for r in report if r["verdict"] != "SAFE_TO_REMOVE"]
+    removed = 0
+    freed_mb = 0.0
+    pruned_branches: list[str] = []
+    prune_aborted = bool(do_prune and pr_list_error is not None)
+    if prune_aborted:
+        print(
+            "Pruning aborted: open pull requests could not be listed "
+            f"({pr_list_error}). Nothing was deleted. Retry when the code host answers, "
+            "or pass --offline to prune on local git state alone.",
+            file=sys.stderr,
+        )
+    elif do_prune:
+        for r in safe_rows:
+            target = Path(r["path"])
+            if target.exists() and target.resolve() != repo_dir:
+                shutil.rmtree(target)
+                removed += 1
+                freed_mb += float(r["size_mb"])
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "worktree", "prune"],
+            check=True,
+            capture_output=True,
+        )
+        pruned_branches = _prune_safe_local_branches(
+            repo_dir,
+            base_branch=base_branch,
+            base_ref=base_ref,
+            kept_rows=kept_rows,
+            open_branch_to_pr=open_branch_to_pr,
+            open_oid_to_pr=open_oid_to_pr,
+            merged_oids=merged_oids,
+            merged_branch_to_pr=merged_branch_to_pr,
+        )
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 2 if prune_aborted else 0
+
+    by_verdict: dict[str, list[dict[str, Any]]] = {}
+    for item in report:
+        by_verdict.setdefault(item["verdict"], []).append(item)
+
+    for v in (
+        "SAFE_TO_REMOVE",
+        "KEEP_OPEN_PR",
+        "KEEP_LIVE_PROCESS",
+        "KEEP_NO_COMMITS",
+        "KEEP_TOO_NEW",
+        "HOLD_DIRTY",
+        "HOLD_UNMERGED",
+        "HOLD_PR_LIST_UNKNOWN",
+        "KEEP_MAIN",
+    ):
+        rows = by_verdict.get(v, [])
+        if not rows:
+            continue
+        tot_mb = sum(r["size_mb"] for r in rows)
+        print(f"\n=== {v} ({len(rows)} worktree(s), {tot_mb:.0f} MB) ===")
+        for r in rows:
+            br = r["branch"] or "detached"
+            sz = f"{r['size_mb']:>6.0f} MB " if not args.skip_sizes else ""
+            print(f"  {sz}[{r['head']}] ({br}) {r['path']}\n            -> {r['reason']}")
+
+    if do_prune and (safe_rows or pruned_branches):
+        br_note = (
+            f" and pruned {len(pruned_branches)} merged local branch ref(s)"
+            if pruned_branches
+            else ""
+        )
+        print(
+            f"\nRemoved {removed} safe worktree(s) ({freed_mb:.0f} MB freed),"
+            f" ran `git worktree prune`{br_note}."
+        )
+    elif safe_rows:
+        tot_free = sum(r["size_mb"] for r in safe_rows)
+        print(
+            f"\nDry run complete: {len(safe_rows)} worktree(s) ({tot_free:.0f} MB)"
+            " are SAFE_TO_REMOVE. Pass --prune-merged (or --gc-apply) to delete them cleanly."
+        )
+    return 2 if prune_aborted else 0
+
+
+def _collect_branch_diff_entries(worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:
+    """Return list of (status_code, old_or_rel_path, new_or_rel_path) from base_ref to worktree."""
+    mb_proc = subprocess.run(
+        ["git", "-C", str(worktree), "merge-base", base_ref, "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    anchor = (
+        mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base_ref
+    )
+
+    diff_proc = subprocess.run(
+        ["git", "-C", str(worktree), "diff", "--name-status", "-M", anchor],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    entries: list[tuple[str, str, str]] = []
+    seen_paths: set[str] = set()
+    for line in diff_proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        code = parts[0].strip()
+        if code.startswith("R") and len(parts) >= 3:
+            old_p, new_p = parts[1].strip(), parts[2].strip()
+            entries.append(("R", old_p, new_p))
+            seen_paths.update({old_p, new_p})
+        elif len(parts) >= 2:
+            rel_p = parts[1].strip()
+            entries.append((code[0], rel_p, rel_p))
+            seen_paths.add(rel_p)
+
+    untracked = subprocess.run(
+        ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
+        capture_output=True,
+        text=True,
+    )
+    for ln in untracked.stdout.splitlines():
+        rel_p = ln.strip()
+        if rel_p and rel_p not in seen_paths:
+            entries.append(("A", rel_p, rel_p))
+    return entries
+
+
+_SECRET_TOKEN_PREFIX_RE = re.compile(
+    r"(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|sk-(?:ant|proj)-[A-Za-z0-9_-]{16,}"
+    r"|AIza[0-9A-Za-z_-]{32,}"
+    r"|gh[pousr]_[A-Za-z0-9]{30,}"
+    r"|github_pat_[A-Za-z0-9_]{30,}"
+    r"|xox[baprs]-[0-9A-Za-z-]{20,})"
+)
+_HEX_LITERAL_RE = re.compile(r"(?<![0-9a-fA-F])([0-9a-fA-F]{32,128})(?![0-9a-fA-F])")
+
+
+def _scan_branch_diff_for_secret_leaks(
+    worktree: Path, base_ref: str, *, test_globs: list[str]
+) -> list[dict[str, str]]:
+    mb_proc = subprocess.run(
+        ["git", "-C", str(worktree), "merge-base", base_ref, "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    anchor = (
+        mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base_ref
+    )
+    diff_proc = subprocess.run(
+        ["git", "-C", str(worktree), "diff", "-U0", "--no-color", anchor],
+        capture_output=True,
+        text=True,
+    )
+    if diff_proc.returncode != 0:
+        return []
+
+    findings: list[dict[str, str]] = []
+    cur_file = ""
+    for line in diff_proc.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = line[6:].strip()
+            continue
+        if not line.startswith("+") or line.startswith("+++") or not cur_file:
+            continue
+        if cur_file.startswith(".agents/coordinator/runtime/"):
+            continue
+        added = line[1:]
+        tok_match = _SECRET_TOKEN_PREFIX_RE.search(added)
+        if tok_match:
+            findings.append(
+                {
+                    "path": cur_file,
+                    "kind": "secret_token_pattern",
+                    "detail": f"Matched credential/key prefix ({tok_match.group(0)[:14]}...)",
+                }
+            )
+            continue
+        if matches_any_pattern(cur_file, test_globs):
+            for hex_match in _HEX_LITERAL_RE.finditer(added):
+                lit = hex_match.group(1)
+                if len(set(lit.lower())) >= 8:
+                    findings.append(
+                        {
+                            "path": cur_file,
+                            "kind": "high_entropy_test_hex",
+                            "detail": (
+                                f"High-entropy {len(lit)}-char hex literal in test file"
+                                " (use low-entropy placeholder like '0' * 64)"
+                            ),
+                        }
+                    )
+                    break
+    return findings
+
+
+_GHES_BAD_ARTIFACT_RE = re.compile(
+    r"actions/(?:upload|download)-artifact@v(?:[4-9]|\d{2,})\b", re.IGNORECASE
+)
+_GIT_DIFF_NAME_ONLY_RE = re.compile(r"\bgit\s+diff\b[^\n]*\b--name-only\b")
+
+
+def _scan_workflow_files_for_hazards(
+    worktree: Path, changed_files: list[str], *, is_ghes: bool
+) -> list[dict[str, str]]:
+    findings: list[dict[str, str]] = []
+    for rel_p in changed_files:
+        if not (
+            rel_p.startswith(".github/workflows/")
+            and (rel_p.endswith(".yml") or rel_p.endswith(".yaml"))
+        ):
+            continue
+        fp = worktree / rel_p
+        if not fp.is_file():
+            continue
+        content = fp.read_text(encoding="utf-8", errors="replace")
+        if is_ghes and _GHES_BAD_ARTIFACT_RE.search(content):
+            findings.append(
+                {
+                    "path": rel_p,
+                    "kind": "ghes_unsupported_artifact_v4",
+                    "detail": (
+                        "GHES rejects actions/upload-artifact@v4+ and download-artifact@v4+;"
+                        " use @v3-node20 instead"
+                    ),
+                }
+            )
+        for m in _GIT_DIFF_NAME_ONLY_RE.finditer(content):
+            if "--no-renames" not in m.group(0):
+                findings.append(
+                    {
+                        "path": rel_p,
+                        "kind": "git_diff_missing_no_renames",
+                        "detail": (
+                            "Workflow path-scoping 'git diff --name-only' omits '--no-renames'"
+                            " (file moves hide source paths)"
+                        ),
+                    }
+                )
+                break
+    return findings
+
+
+def _split_glob_patterns(raw: str) -> tuple[str, ...]:
+    return tuple(p.strip() for p in str(raw or "").split(",") if p.strip())
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.is_file():
+        try:
+            stat_txt = stat_path.read_text(encoding="utf-8", errors="replace")
+            rparen = stat_txt.rfind(")")
+            if rparen != -1 and stat_txt[rparen + 1 : rparen + 4] == " Z ":
+                return False
+        except OSError:
+            pass
+    return True
+
+
+def _gate_queue_paths(repo_root: Path) -> tuple[Path, Path]:
+    rt = _runtime_dir_path(repo_root)
+    return rt / "gate_queue.json", rt / "gate_queue.lock"
+
+
+def _read_gate_queue_unlocked(queue_path: Path) -> dict[str, Any]:
+    if not queue_path.exists():
+        return {"next_seq": 1, "entries": []}
+    try:
+        raw = json.loads(queue_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            entries = raw.get("entries")
+            return {
+                "next_seq": max(1, int(raw.get("next_seq") or 1)),
+                "max_parallel_gates": raw.get("max_parallel_gates"),
+                "entries": list(entries) if isinstance(entries, list) else [],
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"next_seq": 1, "entries": []}
+
+
+def _write_gate_queue_unlocked(queue_path: Path, data: dict[str, Any]) -> None:
+    tmp_path = queue_path.with_name(f".gate_queue.json.tmp.{os.getpid()}")
+    payload = {
+        **data,
+        "updated_at": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, queue_path)
+
+
+def _prune_dead_gate_queue_entries(repo_root: Path) -> None:
+    queue_path, lock_path = _gate_queue_paths(repo_root)
+    if not queue_path.exists():
+        return
+    with lock_path.open("a+", encoding="utf-8") as lfh:
+        fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+        try:
+            data = _read_gate_queue_unlocked(queue_path)
+            before = data.get("entries") or []
+            alive = [
+                e for e in before if isinstance(e, dict) and _is_pid_alive(int(e.get("pid") or 0))
+            ]
+            if len(alive) != len(before):
+                data["entries"] = alive
+                _write_gate_queue_unlocked(queue_path, data)
+        finally:
+            fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _verify_gate_fifo_slot(
+    repo_root: Path,
+    *,
+    issue: int,
+    worktree: Path,
+    max_parallel_gates: int,
+    timeout_seconds: int,
+    usable_cpus: int | None = None,
+) -> Iterator[tuple[int, float, int]]:
+    queue_path, lock_path = _gate_queue_paths(repo_root)
+    my_pid = os.getpid()
+    my_seq = 0
+    chosen_slot = 0
+    active_running_gates = 1
+    eff_usable_cpus = (
+        max(2, int(usable_cpus))
+        if usable_cpus is not None
+        else int(detect_host_capacity()["usable_cpus"])
+    )
+    t_enqueue = time.monotonic()
+
+    try:
+        while True:
+            with lock_path.open("a+", encoding="utf-8") as lfh:
+                fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+                try:
+                    data = _read_gate_queue_unlocked(queue_path)
+                    entries = [
+                        e
+                        for e in (data.get("entries") or [])
+                        if isinstance(e, dict) and _is_pid_alive(int(e.get("pid") or 0))
+                    ]
+                    now_iso = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+                    if my_seq == 0:
+                        max_seen = max((int(e.get("seq") or 0) for e in entries), default=0)
+                        my_seq = max(int(data.get("next_seq") or 1), max_seen + 1)
+                        data["next_seq"] = my_seq + 1
+                        entries.append(
+                            {
+                                "seq": my_seq,
+                                "issue": int(issue),
+                                "pid": my_pid,
+                                "worktree": str(worktree),
+                                "state": "queued",
+                                "slot": None,
+                                "max_parallel_gates": max_parallel_gates,
+                                "active_running_gates": None,
+                                "workers_allocated": None,
+                                "enqueued_at": now_iso,
+                                "started_at": None,
+                            }
+                        )
+
+                    running = [e for e in entries if e.get("state") == "running"]
+                    queued = sorted(
+                        [e for e in entries if e.get("state") == "queued"],
+                        key=lambda x: int(x.get("seq") or 0),
+                    )
+                    avail = max_parallel_gates - len(running)
+                    my_idx = next(
+                        (
+                            idx
+                            for idx, e in enumerate(queued)
+                            if int(e.get("seq") or 0) == my_seq and int(e.get("pid") or 0) == my_pid
+                        ),
+                        -1,
+                    )
+
+                    if avail > 0 and 0 <= my_idx < avail:
+                        used_slots = {
+                            int(r["slot"])
+                            for r in running
+                            if r.get("slot") is not None and str(r.get("slot")).isdigit()
+                        }
+                        chosen_slot = next(
+                            (s for s in range(max_parallel_gates) if s not in used_slots),
+                            len(running),
+                        )
+                        active_running_gates = max(1, len(running) + 1)
+                        workers_allocated = max(2, min(28, eff_usable_cpus // active_running_gates))
+                        for e in entries:
+                            if (
+                                int(e.get("seq") or 0) == my_seq
+                                and int(e.get("pid") or 0) == my_pid
+                            ):
+                                e["state"] = "running"
+                                e["slot"] = chosen_slot
+                                e["max_parallel_gates"] = max_parallel_gates
+                                e["active_running_gates"] = active_running_gates
+                                e["workers_allocated"] = workers_allocated
+                                e["started_at"] = now_iso
+                                break
+                        data["max_parallel_gates"] = max_parallel_gates
+                        data["entries"] = entries
+                        _write_gate_queue_unlocked(queue_path, data)
+                        break
+
+                    data["max_parallel_gates"] = max_parallel_gates
+                    data["entries"] = entries
+                    _write_gate_queue_unlocked(queue_path, data)
+                finally:
+                    fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+
+            if time.monotonic() - t_enqueue > max(5, int(timeout_seconds)):
+                raise TimeoutError(
+                    f"Timed out after {timeout_seconds}s waiting for verify-gate FIFO slot"
+                )
+            time.sleep(0.05)
+
+        queue_wait_s = round(time.monotonic() - t_enqueue, 2)
+        yield chosen_slot, queue_wait_s, active_running_gates
+    finally:
+        if my_seq > 0:
+            with lock_path.open("a+", encoding="utf-8") as lfh:
+                fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+                try:
+                    data = _read_gate_queue_unlocked(queue_path)
+                    remaining = [
+                        e
+                        for e in (data.get("entries") or [])
+                        if isinstance(e, dict)
+                        and _is_pid_alive(int(e.get("pid") or 0))
+                        and not (
+                            int(e.get("seq") or 0) == my_seq and int(e.get("pid") or 0) == my_pid
+                        )
+                    ]
+                    data["entries"] = remaining
+                    _write_gate_queue_unlocked(queue_path, data)
+                finally:
+                    fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+
+
+DEFAULT_GATE_TIMEOUT_SECONDS = 900
+GATE_TIMEOUT_EXIT_CODE = 124
+_GATE_KILL_GRACE_SECONDS = 5.0
+
+
+def _resolve_gate_timeout_seconds(cfg: dict[str, Any], cli_value: Any) -> int:
+    """Seconds one gate command may run: --timeout-seconds, else gate_timeout_seconds."""
+    for raw in (cli_value, cfg.get("gate_timeout_seconds")):
+        if raw is None or raw == "":
+            continue
+        try:
+            value = int(float(raw))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return DEFAULT_GATE_TIMEOUT_SECONDS
+
+
+def _stop_process_group(proc: subprocess.Popen[Any]) -> None:
+    """Stop a command and everything it started: ask, wait a short while, then force."""
+    pgid = proc.pid  # the command was started as the leader of its own group
+
+    def _group_alive() -> bool:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + _GATE_KILL_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            proc.wait(timeout=0.1)
+        except subprocess.TimeoutExpired:
+            continue
+        if not _group_alive():
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+_GATE_TAIL_READ_BYTES = 256 * 1024
+_GATE_TAIL_MAX_CHARS = 8000
+
+
+@contextlib.contextmanager
+def _exit_cleanly_on_termination() -> Iterator[None]:
+    """While a gate runs, turn SIGTERM and SIGHUP into an exit that runs cleanup.
+
+    The gate runs in its own process group, so a signal sent to this command no longer
+    reaches it. Without this, stopping the command would leave the gate running.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handler(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    previous: dict[int, Any] = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            previous[sig] = signal.signal(sig, _handler)
+        except (ValueError, OSError):
+            continue
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            try:
+                signal.signal(sig, old)
+            except (ValueError, OSError):
+                continue
+
+
+def run_gate_command(
+    command: str,
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout_seconds: int,
+    tail_lines: int = 30,
+) -> dict[str, Any]:
+    """Run one gate command in its own process group, with a time limit.
+
+    Test runners start child processes. Stopping only the shell would leave them running
+    and holding CPU, so on a timeout the whole group is stopped. The same happens when
+    this command is itself told to stop. Output goes to a file, not a pipe, so a child
+    that outlives the shell cannot keep this call waiting, and only its end is read back.
+    """
+    started = time.monotonic()
+    timed_out = False
+    with tempfile.TemporaryFile(mode="w+b") as sink, _exit_cleanly_on_termination():
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=str(cwd),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            try:
+                exit_code = proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _stop_process_group(proc)
+                exit_code = GATE_TIMEOUT_EXIT_CODE
+        finally:
+            if proc.poll() is None:
+                _stop_process_group(proc)
+        duration = round(time.monotonic() - started, 2)
+        size = sink.seek(0, os.SEEK_END)
+        sink.seek(max(0, size - _GATE_TAIL_READ_BYTES))
+        output = sink.read().decode("utf-8", errors="replace")
+    tail = "\n".join(output.strip().splitlines()[-tail_lines:])[-_GATE_TAIL_MAX_CHARS:]
+    if timed_out:
+        note = (
+            f"timed out after {timeout_seconds}s; the command and its child processes were "
+            "stopped. Raise gate_timeout_seconds in coordinator.json or pass "
+            "--timeout-seconds if the gate needs longer."
+        )
+        tail = f"{tail}\n{note}" if tail else note
+    return {
+        "exit_code": int(exit_code),
+        "duration_seconds": duration,
+        "output_tail": tail,
+        "timed_out": timed_out,
+    }
+
+
+def cmd_verify_gate(args: argparse.Namespace) -> int:
+    repo_root, cfg, remote, _, _ = _runtime_context(args)
+    # Settings are read from the main checkout, not from the worktree under test. The gate
+    # command itself runs in the worktree, so a gate script kept in the repository comes
+    # from the branch being tested. The files used are shown so that this is never a guess.
+    settings_files = config_files_in_use(
+        repo_root, getattr(args, "sub_config_file", None) or getattr(args, "config_file", None)
+    )
+    target_wt = Path(args.worktree).resolve() if args.worktree else _default_worktree(args)
+    if target_wt != repo_root.resolve():
+        _install_worktree_push_guard(target_wt, repo_root)
+    if not args.skip_command:
+        _prune_dead_gate_queue_entries(repo_root)
+    base_branch = _configured_base_branch(cfg)
+    base_ref = args.base or _resolve_git_base_ref(target_wt, base_branch)
+
+    test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
+    fast_track_globs = [str(x) for x in (cfg.get("fast_track_globs") or [])]
+    assigned_patterns = list(args.assigned_files or [])
+    locked_patterns = list(args.locked_files or [])
+
+    diff_entries = _collect_branch_diff_entries(target_wt, base_ref)
+    ignored_coord_files = {
+        ".agents/coordinator/coordinator.local.json",
+        ".agents/coordinator/nit-backlog.md",
+    }
+    changed_files = sorted(
+        {
+            new_p
+            for code, _, new_p in diff_entries
+            if new_p
+            and not new_p.startswith(".agents/coordinator/runtime/")
+            and new_p not in ignored_coord_files
+        }
+    )
+
+    deleted_test_files: list[str] = []
+    for code, old_p, new_p in diff_entries:
+        if code == "D" and matches_any_pattern(old_p, test_globs):
+            deleted_test_files.append(old_p)
+        elif (
+            code == "R"
+            and matches_any_pattern(old_p, test_globs)
+            and not matches_any_pattern(new_p, test_globs)
+        ):
+            deleted_test_files.append(old_p)
+    deleted_test_files = sorted(set(deleted_test_files))
+
+    assigned_file_drift: list[str] = []
+    if assigned_patterns:
+        for path_str in changed_files:
+            if matches_any_pattern(path_str, test_globs):
+                continue
+            if not matches_any_pattern(path_str, assigned_patterns):
+                assigned_file_drift.append(path_str)
+
+    locked_file_collisions: list[str] = []
+    if locked_patterns:
+        for path_str in changed_files:
+            if matches_any_pattern(path_str, locked_patterns):
+                locked_file_collisions.append(path_str)
+
+    fast_track_eligible = bool(
+        changed_files
+        and not deleted_test_files
+        and all(matches_any_pattern(p, fast_track_globs) for p in changed_files)
+    )
+
+    secret_leak_findings = (
+        []
+        if getattr(args, "allow_secret_literals", False)
+        else _scan_branch_diff_for_secret_leaks(target_wt, base_ref, test_globs=test_globs)
+    )
+    is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
+    workflow_hazard_findings = _scan_workflow_files_for_hazards(
+        target_wt, changed_files, is_ghes=is_ghes_host
+    )
+    test_deletion_violation = bool(deleted_test_files and not args.allow_test_deletion)
+    static_preflight_failed = bool(
+        assigned_file_drift
+        or locked_file_collisions
+        or test_deletion_violation
+        or secret_leak_findings
+        or workflow_hazard_findings
+    )
+
+    scoped_gate_pattern: str | None = None
+    gate_cmd = args.gate_command or str(cfg.get("gate_command") or "")
+    raw_scoped_gates = cfg.get("scoped_gates")
+    if changed_files and not args.gate_command and isinstance(raw_scoped_gates, dict):
+        for raw_pattern, fast_cmd in raw_scoped_gates.items():
+            sub_patterns = list(_split_glob_patterns(str(raw_pattern)))
+            cmd_str = str(fast_cmd or "").strip()
+            if not sub_patterns or not cmd_str:
+                continue
+            if all(matches_any_pattern(p, sub_patterns) for p in changed_files):
+                scoped_gate_pattern = str(raw_pattern)
+                gate_cmd = cmd_str
+                break
+
+    host_cap = detect_host_capacity()
+    cpu_count = int(host_cap["cpu_count"])
+    usable_cpus = int(host_cap["usable_cpus"])
+    max_parallel_gates = _resolve_max_parallel_gates(
+        cfg, getattr(args, "max_parallel_gates", None), host_capacity=host_cap
+    )
+    active_running_gates = 0
+    pytest_workers = max(2, min(28, usable_cpus))
+    vitest_workers = max(2, min(12, pytest_workers // 2))
+
+    cmd_exit_code = 0
+    cmd_duration_s = 0.0
+    queue_wait_s = 0.0
+    gate_slot: int | None = None
+    output_tail = ""
+    timed_out = False
+    gate_timeout_s = _resolve_gate_timeout_seconds(cfg, getattr(args, "timeout_seconds", None))
+    path_gate_results: list[dict[str, Any]] = []
+    raw_path_gates = cfg.get("path_gates")
+
+    should_execute_commands = bool(
+        not args.skip_command
+        and not static_preflight_failed
+        and (gate_cmd or isinstance(raw_path_gates, dict))
+    )
+    if should_execute_commands:
+        with _verify_gate_fifo_slot(
+            repo_root,
+            issue=int(args.issue),
+            worktree=target_wt,
+            max_parallel_gates=max_parallel_gates,
+            timeout_seconds=gate_timeout_s,
+            usable_cpus=usable_cpus,
+        ) as (slot_idx, waited_s, running_now):
+            gate_slot = slot_idx
+            queue_wait_s = waited_s
+            active_running_gates = max(1, int(running_now))
+            pytest_workers = max(2, min(28, usable_cpus // active_running_gates))
+            vitest_workers = max(2, min(12, pytest_workers // 2))
+            gate_env = dict(os.environ)
+            gate_env["COORD_HOST_CPUS"] = str(cpu_count)
+            gate_env["COORD_GATE_MAX_WORKERS"] = str(pytest_workers)
+            if not gate_env.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+                gate_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(pytest_workers)
+            gate_env["VITEST_MAX_THREADS"] = str(vitest_workers)
+            gate_env["VITEST_MIN_THREADS"] = "1"
+            if gate_cmd:
+                gate_run = run_gate_command(
+                    gate_cmd, cwd=target_wt, env=gate_env, timeout_seconds=gate_timeout_s
+                )
+                cmd_duration_s = float(gate_run["duration_seconds"])
+                cmd_exit_code = int(gate_run["exit_code"])
+                output_tail = str(gate_run["output_tail"])
+                timed_out = bool(gate_run["timed_out"])
+
+            if cmd_exit_code == 0 and isinstance(raw_path_gates, dict):
+                scoped_pat_tuple = (
+                    _split_glob_patterns(scoped_gate_pattern)
+                    if scoped_gate_pattern is not None
+                    else ()
+                )
+                for raw_pattern, extra_cmd in raw_path_gates.items():
+                    pat_tuple = _split_glob_patterns(str(raw_pattern))
+                    if scoped_pat_tuple and pat_tuple == scoped_pat_tuple:
+                        continue
+                    sub_patterns = list(pat_tuple)
+                    cmd_str = str(extra_cmd or "").strip()
+                    if not sub_patterns or not cmd_str:
+                        continue
+                    if any(matches_any_pattern(p, sub_patterns) for p in changed_files):
+                        pg_run = run_gate_command(
+                            cmd_str,
+                            cwd=target_wt,
+                            env=gate_env,
+                            timeout_seconds=gate_timeout_s,
+                            tail_lines=20,
+                        )
+                        path_gate_results.append(
+                            {
+                                "pattern": str(raw_pattern),
+                                "command": cmd_str,
+                                "exit_code": pg_run["exit_code"],
+                                "duration_seconds": pg_run["duration_seconds"],
+                                "output_tail": pg_run["output_tail"],
+                                "timed_out": pg_run["timed_out"],
+                            }
+                        )
+                        if pg_run["exit_code"] != 0:
+                            cmd_exit_code = int(pg_run["exit_code"])
+                            output_tail = str(pg_run["output_tail"])
+                            timed_out = bool(pg_run["timed_out"])
+                            break
+
+    passed = bool(cmd_exit_code == 0 and not static_preflight_failed)
+    path_gates_seconds = round(
+        sum(float(r.get("duration_seconds") or 0.0) for r in path_gate_results), 2
+    )
+    total_duration_s = round(cmd_duration_s + path_gates_seconds, 2)
+
+    head_proc = subprocess.run(
+        ["git", "-C", str(target_wt), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    head_oid = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    clean_for_receipt = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
+    receipt_recorded = False
+    receipt_warning: str | None = None
+    if passed and not args.skip_command and head_oid and clean_for_receipt:
+        receipt_path = cli_attr("_gate_receipts_file_path")(repo_root, ensure_dir=True)
+        receipt_row = {
+            "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "issue": int(args.issue),
+            "head_oid": head_oid,
+            "passed": True,
+            "duration_seconds": total_duration_s,
+            "gate_cmd_seconds": cmd_duration_s,
+            "path_gates_seconds": path_gates_seconds,
+            "scoped_gate_pattern": scoped_gate_pattern,
+            "changed_files": changed_files,
+        }
+        with receipt_path.open("a", encoding="utf-8") as rfh:
+            fcntl.flock(rfh.fileno(), fcntl.LOCK_EX)
+            try:
+                rfh.write(json.dumps(receipt_row) + "\n")
+                rfh.flush()
+            finally:
+                fcntl.flock(rfh.fileno(), fcntl.LOCK_UN)
+        receipt_recorded = True
+    elif passed and not args.skip_command and not clean_for_receipt:
+        receipt_warning = (
+            "Working tree has uncommitted changes outside .agents/coordinator/ — "
+            "no push receipt recorded yet! Commit changes and re-run verify-gate before git push."
+        )
+    elif (
+        not passed
+        and not args.skip_command
+        and not static_preflight_failed
+        and head_oid
+        and total_duration_s > 0
+    ):
+        receipt_path = cli_attr("_gate_receipts_file_path")(repo_root, ensure_dir=True)
+        failed_row = {
+            "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "issue": int(args.issue),
+            "head_oid": head_oid,
+            "passed": False,
+            "duration_seconds": total_duration_s,
+            "gate_cmd_seconds": cmd_duration_s,
+            "path_gates_seconds": path_gates_seconds,
+            "scoped_gate_pattern": scoped_gate_pattern,
+            "changed_files": changed_files,
+        }
+        if timed_out:
+            failed_row["timed_out"] = True
+            failed_row["failure"] = "timed out"
+            failed_row["timeout_seconds"] = gate_timeout_s
+        with receipt_path.open("a", encoding="utf-8") as rfh:
+            fcntl.flock(rfh.fileno(), fcntl.LOCK_EX)
+            try:
+                rfh.write(json.dumps(failed_row) + "\n")
+                rfh.flush()
+            finally:
+                fcntl.flock(rfh.fileno(), fcntl.LOCK_UN)
+
+    payload = {
+        "issue": int(args.issue),
+        "worktree": str(target_wt),
+        "head_oid": head_oid or None,
+        "receipt_recorded": receipt_recorded,
+        "receipt_warning": receipt_warning,
+        "base_ref": base_ref,
+        "passed": passed,
+        "fast_track_eligible": fast_track_eligible,
+        "changed_files": changed_files,
+        "assigned_file_drift": assigned_file_drift,
+        "locked_file_collisions": locked_file_collisions,
+        "deleted_test_files": deleted_test_files,
+        "secret_leak_findings": secret_leak_findings,
+        "workflow_hazard_findings": workflow_hazard_findings,
+        "path_gate_results": path_gate_results,
+        "scoped_gate_pattern": scoped_gate_pattern,
+        "gate_command": None if args.skip_command else gate_cmd,
+        "settings_files": settings_files,
+        "command_exit_code": cmd_exit_code,
+        "timed_out": timed_out,
+        "timeout_seconds": gate_timeout_s,
+        "duration_seconds": total_duration_s,
+        "gate_cmd_seconds": cmd_duration_s,
+        "path_gates_seconds": path_gates_seconds,
+        "queue_wait_seconds": queue_wait_s,
+        "gate_slot": gate_slot,
+        "max_parallel_gates": max_parallel_gates,
+        "active_running_gates": active_running_gates,
+        "workers_per_slot": pytest_workers,
+        "vitest_workers": vitest_workers,
+        "output_tail": output_tail,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        verdict_label = "PASS" if passed else "FAIL"
+        print(f"[verify-gate #{args.issue}] {verdict_label} ({len(changed_files)} file(s) changed)")
+        if settings_files:
+            print(f"  settings: {', '.join(settings_files)}")
+        else:
+            print(
+                "  settings: built-in defaults "
+                f"(no settings file at {resolve_config_path(repo_root, None)})"
+            )
+        if receipt_warning:
+            print(f"  WARNING: {receipt_warning}")
+        if assigned_file_drift:
+            print(f"  assigned_file_drift: {assigned_file_drift}")
+        if locked_file_collisions:
+            print(f"  locked_file_collisions: {locked_file_collisions}")
+        if test_deletion_violation:
+            print(f"  deleted_test_files (unapproved): {deleted_test_files}")
+        if secret_leak_findings:
+            print(f"  secret_leak_findings: {secret_leak_findings}")
+        if workflow_hazard_findings:
+            print(f"  workflow_hazard_findings: {workflow_hazard_findings}")
+        if timed_out:
+            print(f"  gate timed out after {gate_timeout_s}s:\n{output_tail}")
+        elif cmd_exit_code != 0:
+            print(f"  gate_command exited {cmd_exit_code}:\n{output_tail}")
+    return 0 if passed else 1
+
+
+def cmd_check_push_receipt(args: argparse.Namespace) -> int:
+    repo_root, cfg, _, _, _ = _runtime_context(args)
+    if os.environ.get("COORD_ALLOW_UNGATED_PUSH") == "1" or not bool(
+        cfg.get("enforce_push_receipts", True)
+    ):
+        return 0
+
+    ref_name = str(args.ref or "").strip()
+    if ref_name.startswith("refs/heads/prototype/"):
+        return 0
+
+    sha = str(args.sha or "").strip()
+    wt = Path(args.worktree).resolve() if args.worktree else _default_worktree(args)
+    if not sha:
+        hp = subprocess.run(
+            ["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True
+        )
+        sha = hp.stdout.strip() if hp.returncode == 0 else ""
+
+    if not sha or set(sha) == {"0"}:
+        return 0
+
+    verified_shas = cli_attr("_read_verified_gate_shas")(repo_root)
+    ok = sha in verified_shas
+    if args.json:
+        print(json.dumps({"sha": sha, "verified": ok}, indent=2))
+        return 0 if ok else 1
+
+    if ok:
+        return 0
+
+    cli_path = (SCRIPT_DIR / "coord_cli.py").resolve()
+    sys.stderr.write(
+        f"[Swarm Coordinator pre-push] BLOCKED: commit {sha[:7]} has no verify-gate pass receipt!\n"
+        "  Every pushed worker commit must pass 'coord_cli.py verify-gate' on committed HEAD.\n"
+        "  (Post-gate edits like 'ruff --fix' or uncommitted files invalidate the receipt.)\n"
+        "  Fix:\n"
+        "    1. Ensure 'git status' is clean (commit all changes first).\n"
+        f'    2. Run: python3 "{cli_path}" --repo-dir "{repo_root}" '
+        'verify-gate --issue <N> --worktree "$(pwd)"\n'
+        "    3. Confirm receipt_recorded=true, then run 'git push' again.\n"
+    )
+    return 1
+
+
+_CI_PARITY_TOOL_PROBES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
+    ("ruff", re.compile(r"\bruff\b"), False),
+    ("mypy", re.compile(r"\bmypy\b"), False),
+    ("pytest", re.compile(r"\bpytest\b"), False),
+    (
+        "frontend_npm",
+        re.compile(r"\b(?:npm|pnpm|yarn)\b[^\n]*\b(?:test|lint|typecheck|vitest|eslint)\b"),
+        False,
+    ),
+    ("terraform", re.compile(r"\bterraform\s+(?:validate|fmt)\b"), False),
+    ("gitleaks", re.compile(r"\bgitleaks\b"), True),
+)
+
+
+def cmd_audit_ci_parity(args: argparse.Namespace) -> int:
+    repo_root, cfg, _, _, _ = _runtime_context(args)
+    wf_dir = repo_root / ".github" / "workflows"
+    wf_texts: list[str] = []
+    wf_files: list[str] = []
+    if wf_dir.is_dir():
+        for wf in sorted([*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")]):
+            wf_files.append(wf.relative_to(repo_root).as_posix())
+            wf_texts.append(wf.read_text(encoding="utf-8", errors="replace"))
+
+    combined_ci = "\n".join(wf_texts)
+    local_parts: list[str] = [str(cfg.get("gate_command") or "")]
+    raw_sg = cfg.get("scoped_gates")
+    if isinstance(raw_sg, dict):
+        local_parts.extend(str(v) for v in raw_sg.values())
+    raw_pg = cfg.get("path_gates")
+    if isinstance(raw_pg, dict):
+        local_parts.extend(str(v) for v in raw_pg.values())
+    for hook_rel in (".githooks/pre-commit", ".githooks/pre-push", "scripts/local_gate.sh"):
+        hp = repo_root / hook_rel
+        if hp.is_file():
+            local_parts.append(hp.read_text(encoding="utf-8", errors="replace"))
+    combined_local = "\n".join(local_parts)
+
+    covered: list[str] = []
+    missing_gaps: list[str] = []
+    for name, rx, builtin_covered in _CI_PARITY_TOOL_PROBES:
+        if not rx.search(combined_ci):
+            continue
+        if builtin_covered or rx.search(combined_local):
+            covered.append(name)
+        else:
+            missing_gaps.append(name)
+
+    blind_spots = cli_attr("find_scoped_gate_blind_spots")(repo_root, cfg)
+    ci_required = _ci_required(cfg)
+    ci_hint = ""
+    if ci_required and not wf_files:
+        ci_hint = (
+            "No workflow files were found under .github/workflows. If this repository has no "
+            'CI at all, set "ci": "none" in .agents/coordinator/coordinator.json; otherwise '
+            "every PR stays in WAITING_CI and promote-ready reports NO_PASSING_CHECKS."
+        )
+    elif not ci_required and wf_files:
+        ci_hint = (
+            f'"ci" is "none" but {len(wf_files)} workflow file(s) exist. Checks that report on '
+            "a PR are still honoured; remove the setting if these workflows run on PRs."
+        )
+    out = {
+        "ci": "auto" if ci_required else "none",
+        "ci_hint": ci_hint,
+        "workflows_scanned": wf_files,
+        "covered": covered,
+        "missing_gaps": missing_gaps,
+        "scoped_gate_blind_spots": blind_spots,
+        "passed": len(missing_gaps) == 0 and not blind_spots,
+    }
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        problems = []
+        if missing_gaps:
+            problems.append(f"GAPS_FOUND ({', '.join(missing_gaps)})")
+        if blind_spots:
+            problems.append(f"SCOPED_GATE_BLIND_SPOTS ({len(blind_spots)})")
+        status = "OK" if out["passed"] else "; ".join(problems)
+        print(
+            f"[audit-ci-parity] {status} — covered={covered} "
+            f"across {len(wf_files)} workflow file(s)"
+        )
+        if ci_hint:
+            print(f"  note: {ci_hint}")
+        for spot in blind_spots:
+            print(
+                f'  scoped gate "{spot["pattern"]}" skips {spot["test_file"]}, which reads '
+                f"{spot['prefix']}/ ({spot['reference']}). {spot['fix']}"
+            )
+    return 0 if out["passed"] else 1

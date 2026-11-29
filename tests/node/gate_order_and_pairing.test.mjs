@@ -248,6 +248,9 @@ test('AC2: each violating unit lists issues, failed rules, events on record, HTM
     ledgerRow(106), // Rule 4 & Rule 1 in Cycle 2: REOPENED after MERGED, then Cycle 2 missing PLAN_APPROVED and has event after MERGED
     ledgerRow(107), // Valid: ADV_REVIEW_CLEAN before DRAFT_PR_OPEN (after PLAN_APPROVED & TESTS_APPROVED)
     ledgerRow(108), // Rule 2: LOCAL_PRE_PR_READY recorded BEFORE a later TESTS_APPROVED
+    ledgerRow(109), // Valid: REOPENED followed by pre-PR rework event only (in progress)
+    ledgerRow(110), // Valid: REOPENED followed by new open PR (not merged yet)
+    ledgerRow(111, { pr: 0 }), // Valid: local_branch REOPENED followed by in-progress PLAN_APPROVED
   ];
   const transitions = [
     // 101: DRAFT_PR_OPEN before PLAN_APPROVED -> Rule 1 + Rule 2 (DRAFT_PR_OPEN before TESTS_APPROVED); includes unsafe event name to verify HTML escaping
@@ -306,12 +309,26 @@ test('AC2: each violating unit lists issues, failed rules, events on record, HTM
     trRow(108, 'TESTS_APPROVED', 920, { pr: 1108 }),
     trRow(108, 'ADV_REVIEW_CLEAN', 930, { pr: 1108 }),
     trRow(108, 'MERGED', 940, { pr: 1108 }),
+    // 109: clean first cycle on PR 1109, then REOPENED followed by pre-PR PLAN_APPROVED only -> VALID
+    ...cleanUnitTransitions(109, 1000, { pr: 1109 }),
+    trRow(109, 'REOPENED', 1050, { pr: 1109 }),
+    trRow(109, 'PLAN_APPROVED', 1060, { pr: null }),
+    // 110: clean first cycle on PR 1110, then REOPENED followed by a new still-open PR 2110 -> VALID
+    ...cleanUnitTransitions(110, 1100, { pr: 1110 }),
+    trRow(110, 'REOPENED', 1150, { pr: 1110 }),
+    trRow(110, 'PLAN_APPROVED', 1160, { pr: null }),
+    trRow(110, 'TESTS_APPROVED', 1170, { pr: null }),
+    trRow(110, 'DRAFT_PR_OPEN', 1180, { pr: 2110 }),
+    // 111: local_branch (no PR) clean first cycle, then REOPENED followed by in-progress PLAN_APPROVED -> VALID
+    ...cleanUnitTransitions(111, 1200, { pr: null, includeTakeover: false }),
+    trRow(111, 'REOPENED', 1250, { pr: null }),
+    trRow(111, 'PLAN_APPROVED', 1260, { pr: null }),
   ];
 
   const sc = computeScorecard(records, { repoSlug: SLUG, transitions });
-  assert.equal(sc.kpis.gateOrder.checkedUnits, 8);
+  assert.equal(sc.kpis.gateOrder.checkedUnits, 11);
   assert.equal(sc.kpis.gateOrder.violationUnits, 5);
-  assert.equal(sc.kpis.gateOrder.cleanUnits, 3);
+  assert.equal(sc.kpis.gateOrder.cleanUnits, 6);
   const byIssue = new Map(sc.gateOrderViolations.map((v) => [v.primaryIssue, v]));
   assert.deepEqual([...byIssue.keys()].sort((a, b) => a - b), [101, 102, 103, 106, 108]);
   assert.deepEqual(
@@ -349,7 +366,7 @@ test('AC2: each violating unit lists issues, failed rules, events on record, HTM
   assert.ok(!panelHtml.includes('<img src=x>'), 'raw HTML must not appear');
   assert.ok(panelHtml.includes('&lt;img src=x&gt;&amp;&quot;q&quot;'), 'escaped event text must appear');
   const panelText = visibleText(panelHtml);
-  assert.match(panelText, /5 of 8/);
+  assert.match(panelText, /5 of 11/);
   assert.match(panelText, /PR #1101/);
   assert.match(panelText, /Rule 1/);
   assert.match(panelText, /Rule 2/);

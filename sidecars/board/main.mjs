@@ -11489,12 +11489,15 @@ function evaluateGateOrderForMergedUnits({
     }
     if (cur.length > 0) cycles.push(cur);
 
-    for (const cyc of cycles) {
+    let sawPriorPrCycle = false;
+    for (let cycIdx = 0; cycIdx < cycles.length; cycIdx += 1) {
+      const cyc = cycles[cycIdx];
       const cycPrs = [...new Set(cyc.map((t) => t.pr).filter((p) => p > 0))];
       let targetPrs = cycPrs.filter((p) => unitMap.has(`pr:${p}`));
-      if (targetPrs.length === 0 && linkedPrs.size === 1) {
+      if (targetPrs.length === 0 && cycIdx === 0 && cycPrs.length === 0 && !sawPriorPrCycle && linkedPrs.size === 1) {
         targetPrs = [...linkedPrs];
       }
+      if (cycPrs.length > 0) sawPriorPrCycle = true;
       if (targetPrs.length === 0) continue;
       for (const tr of cyc) {
         if (tr.pr > 0) continue;
@@ -11538,7 +11541,10 @@ function evaluateGateOrderForMergedUnits({
       }
     }
     if (cur.length > 0 || cycles.length === 0) {
-      cycles.push({ events: cur, reopenedAfter: false });
+      // A trailing cycle after REOPENED with no MERGED event yet is still in progress.
+      if (cycles.length === 0 || cur.some((e) => e.ev === 'MERGED')) {
+        cycles.push({ events: cur, reopenedAfter: false });
+      }
     }
 
     const failedRuleMap = new Map();

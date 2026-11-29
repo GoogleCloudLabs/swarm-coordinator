@@ -11320,6 +11320,370 @@ function summarizeDaemonTokenBucket(bucket) {
   };
 }
 
+const GATE_ORDER_PLAN_EVENTS = new Set(['PLAN_APPROVED', 'FAST_TRACK_APPROVED']);
+const GATE_ORDER_PR_READY_EVENTS = new Set(['DRAFT_PR_OPEN', 'LOCAL_PRE_PR_READY']);
+const GATE4_ADV_REVIEW_EVENTS = new Set([
+  'ADV_REVIEW_CLEAN',
+  'ADV_CHANGES_NEEDED',
+  'REREVIEW_NEEDED',
+]);
+
+// Evaluate the 4 gate-order rules for merged units (single tickets or bundled PRs) in the
+// chosen window. Bot pull requests (BOT_PR_*) are excluded from checks and denominators,
+// and merged units with zero transition records are counted separately as "no record".
+function evaluateGateOrderForMergedUnits({
+  list = [],
+  transitionList = [],
+  windowIssues = null,
+  windowPrs = new Set(),
+  mergedKeysByIssue = new Map(),
+} = {}) {
+  const seenKeys = new Set();
+  const deduped = [];
+  (Array.isArray(transitionList) ? transitionList : []).forEach((tr, idx) => {
+    if (!tr || typeof tr.event !== 'string') return;
+    const rawEvent = tr.event.trim();
+    if (!rawEvent) return;
+    const ev = rawEvent.toUpperCase();
+    const issue = Number(tr.issue) || 0;
+    const pr = Number(tr.pr) || 0;
+    const seq = Number(tr.seq) || 0;
+    const ts = String(tr.ts || '');
+    const key =
+      seq > 0
+        ? `${issue}:${seq}:${ev}:${ts}:${pr}`
+        : `idx:${idx}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    deduped.push({
+      seq,
+      ts,
+      ms: tr.tsMissing ? 0 : parseBoardTimeMs(ts) || 0,
+      idx,
+      issue,
+      pr,
+      rawEvent,
+      ev,
+      forced: tr.forced === true,
+    });
+  });
+  deduped.sort((a, b) => a.ms - b.ms || a.seq - b.seq || a.idx - b.idx);
+
+  const rowByIssue = new Map();
+  for (const r of list) {
+    const iss = Number(r.issue);
+    if (iss > 0) rowByIssue.set(iss, r);
+  }
+  const latestEventByIssue = new Map();
+  for (const tr of deduped) {
+    if (tr.issue > 0) latestEventByIssue.set(tr.issue, tr.ev);
+  }
+
+  const unitMap = new Map();
+  const ensureUnit = (unitKey, prNum = 0) => {
+    if (!unitMap.has(unitKey)) {
+      unitMap.set(unitKey, {
+        unitKey,
+        pr: prNum > 0 ? prNum : 0,
+        issues: new Set(),
+        fastTrack: false,
+        eventsByKey: new Map(),
+      });
+    }
+    const u = unitMap.get(unitKey);
+    if (prNum > 0 && !(u.pr > 0)) u.pr = prNum;
+    return u;
+  };
+
+  const mergedRows = list.filter((r) => r.merged || r.gate === 6);
+  for (const r of mergedRows) {
+    const issue = Number(r.issue);
+    const rowPr = Number(r.prNumber) > 0 ? Number(r.prNumber) : 0;
+    let unitKey = rowPr > 0 ? `pr:${rowPr}` : '';
+    let prNum = rowPr;
+    if (!unitKey && issue > 0) {
+      const prKeys = [...(mergedKeysByIssue.get(issue) || [])].filter((k) => k.startsWith('pr:'));
+      if (prKeys.length === 1) {
+        unitKey = prKeys[0];
+        prNum = Number(unitKey.slice(3)) || 0;
+      } else {
+        unitKey = `issue:${issue}`;
+      }
+    }
+    if (!unitKey) continue;
+    const u = ensureUnit(unitKey, prNum);
+    if (issue > 0) u.issues.add(issue);
+    if (r.fastTrack) u.fastTrack = true;
+  }
+
+  for (const tr of deduped) {
+    if (tr.ev !== 'MERGED') continue;
+    const issue = tr.issue;
+    const pr = tr.pr;
+    if (!(issue > 0) && !(pr > 0)) continue;
+    if (windowIssues && !windowIssues.has(issue) && !(pr > 0 && windowPrs.has(pr))) continue;
+    const row = issue > 0 ? rowByIssue.get(issue) : null;
+    if (row && !(row.merged || row.gate === 6) && latestEventByIssue.get(issue) === 'REOPENED') {
+      continue;
+    }
+    const unitKey = pr > 0 ? `pr:${pr}` : `issue:${issue}`;
+    const u = ensureUnit(unitKey, pr);
+    if (issue > 0) u.issues.add(issue);
+  }
+
+  // Link every PR to its issues, and split each issue's transitions into REOPENED cycles so
+  // pre-PR events (pr: null) attach cleanly to the PR unit of their cycle.
+  const prToIssues = new Map();
+  for (const u of unitMap.values()) {
+    if (u.pr > 0) {
+      if (!prToIssues.has(u.pr)) prToIssues.set(u.pr, new Set());
+      for (const iss of u.issues) prToIssues.get(u.pr).add(iss);
+    }
+  }
+  const eventsByIssue = new Map();
+  for (const tr of deduped) {
+    if (tr.pr > 0 && tr.issue > 0) {
+      if (!prToIssues.has(tr.pr)) prToIssues.set(tr.pr, new Set());
+      prToIssues.get(tr.pr).add(tr.issue);
+    }
+    if (tr.issue > 0) {
+      if (!eventsByIssue.has(tr.issue)) eventsByIssue.set(tr.issue, []);
+      eventsByIssue.get(tr.issue).push(tr);
+    }
+  }
+
+  const addUnitEvent = (u, tr) => {
+    const k = `${tr.idx}:${tr.seq}:${tr.ev}:${tr.issue}:${tr.pr}`;
+    if (!u.eventsByKey.has(k)) u.eventsByKey.set(k, tr);
+    if (tr.issue > 0) u.issues.add(tr.issue);
+  };
+
+  for (const tr of deduped) {
+    if (tr.pr > 0) {
+      const u = unitMap.get(`pr:${tr.pr}`);
+      if (u) addUnitEvent(u, tr);
+    }
+  }
+
+  for (const [issue, issEvents] of eventsByIssue.entries()) {
+    const issUnit = unitMap.get(`issue:${issue}`) || null;
+    if (issUnit) {
+      for (const tr of issEvents) addUnitEvent(issUnit, tr);
+    }
+    // Find merged PR units linked to this issue (from transitions or merged ledger rows).
+    const linkedPrs = new Set();
+    for (const [prNum, issSet] of prToIssues.entries()) {
+      if (issSet.has(issue) && unitMap.has(`pr:${prNum}`)) linkedPrs.add(prNum);
+    }
+    if (linkedPrs.size === 0) continue;
+
+    // Split issue transitions on REOPENED so pr-less events in a cycle attach to that cycle's PR.
+    const cycles = [];
+    let cur = [];
+    for (const tr of issEvents) {
+      cur.push(tr);
+      if (tr.ev === 'REOPENED') {
+        cycles.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length > 0) cycles.push(cur);
+
+    for (const cyc of cycles) {
+      const cycPrs = [...new Set(cyc.map((t) => t.pr).filter((p) => p > 0))];
+      let targetPrs = cycPrs.filter((p) => unitMap.has(`pr:${p}`));
+      if (targetPrs.length === 0 && linkedPrs.size === 1) {
+        targetPrs = [...linkedPrs];
+      }
+      if (targetPrs.length === 0) continue;
+      for (const tr of cyc) {
+        if (tr.pr > 0) continue;
+        // Attach pre-PR (pr: null) or REOPENED events to the cycle's PR(s).
+        for (const prNum of targetPrs) {
+          const u = unitMap.get(`pr:${prNum}`);
+          if (u) addUnitEvent(u, tr);
+        }
+      }
+    }
+  }
+
+  let checkedUnits = 0;
+  let violationUnits = 0;
+  let noRecordUnits = 0;
+  let botPrExcluded = 0;
+  const violationsRaw = [];
+
+  for (const u of unitMap.values()) {
+    const events = [...u.eventsByKey.values()].sort(
+      (a, b) => a.ms - b.ms || a.seq - b.seq || a.idx - b.idx
+    );
+    if (events.length === 0) {
+      noRecordUnits += 1;
+      continue;
+    }
+    if (events.some((e) => e.ev.startsWith('BOT_PR_'))) {
+      botPrExcluded += 1;
+      continue;
+    }
+    checkedUnits += 1;
+
+    const cycles = [];
+    let cur = [];
+    for (const e of events) {
+      if (e.ev === 'REOPENED') {
+        cycles.push({ events: cur, reopenedAfter: true });
+        cur = [];
+      } else {
+        cur.push(e);
+      }
+    }
+    if (cur.length > 0 || cycles.length === 0) {
+      cycles.push({ events: cur, reopenedAfter: false });
+    }
+
+    const failedRuleMap = new Map();
+    const noteFailure = (rule, code, label, detail) => {
+      if (!failedRuleMap.has(rule)) {
+        failedRuleMap.set(rule, { rule, code, label, detail });
+      }
+    };
+
+    for (const cyc of cycles) {
+      const evs = cyc.events;
+      if (evs.length === 0) continue;
+
+      // Rule 1: PLAN_APPROVED or FAST_TRACK_APPROVED comes first.
+      const firstPlanIdx = evs.findIndex((e) => GATE_ORDER_PLAN_EVENTS.has(e.ev));
+      if (firstPlanIdx === -1) {
+        noteFailure(
+          1,
+          'PLAN_FIRST',
+          'Rule 1: Plan approved first',
+          'Missing PLAN_APPROVED or FAST_TRACK_APPROVED'
+        );
+      } else if (firstPlanIdx > 0) {
+        noteFailure(
+          1,
+          'PLAN_FIRST',
+          'Rule 1: Plan approved first',
+          `${evs[0].rawEvent} recorded before ${evs[firstPlanIdx].rawEvent}`
+        );
+      }
+
+      // Rule 2: TESTS_APPROVED comes ahead of DRAFT_PR_OPEN and LOCAL_PRE_PR_READY (unless fast-tracked).
+      const isFastTrack = u.fastTrack || evs.some((e) => e.ev === 'FAST_TRACK_APPROVED');
+      if (!isFastTrack) {
+        const firstTestsIdx = evs.findIndex((e) => e.ev === 'TESTS_APPROVED');
+        const firstPrReadyIdx = evs.findIndex((e) => GATE_ORDER_PR_READY_EVENTS.has(e.ev));
+        if (firstTestsIdx === -1) {
+          noteFailure(
+            2,
+            'TESTS_BEFORE_PR',
+            'Rule 2: Tests approved before PR',
+            firstPrReadyIdx >= 0
+              ? `Missing TESTS_APPROVED before ${evs[firstPrReadyIdx].rawEvent}`
+              : 'Missing TESTS_APPROVED'
+          );
+        } else if (firstPrReadyIdx !== -1 && firstPrReadyIdx < firstTestsIdx) {
+          noteFailure(
+            2,
+            'TESTS_BEFORE_PR',
+            'Rule 2: Tests approved before PR',
+            `${evs[firstPrReadyIdx].rawEvent} recorded before TESTS_APPROVED`
+          );
+        }
+      }
+
+      // Rule 3: ADV_REVIEW_CLEAN comes ahead of TAKEOVER, unless TAKEOVER was forced (forced: true).
+      let sawAdvClean = false;
+      let sawForcedTakeover = false;
+      let badTakeover = null;
+      for (const e of evs) {
+        if (e.ev === 'ADV_REVIEW_CLEAN') sawAdvClean = true;
+        else if (e.ev === 'TAKEOVER') {
+          if (e.forced) sawForcedTakeover = true;
+          else if (!sawAdvClean && !badTakeover) badTakeover = e;
+        }
+      }
+      if (badTakeover) {
+        noteFailure(
+          3,
+          'ADV_BEFORE_TAKEOVER',
+          'Rule 3: Adversarial clean before takeover',
+          'Non-forced TAKEOVER recorded without prior ADV_REVIEW_CLEAN'
+        );
+      } else if (!sawAdvClean && !sawForcedTakeover) {
+        noteFailure(
+          3,
+          'ADV_BEFORE_TAKEOVER',
+          'Rule 3: Adversarial clean before takeover',
+          'Missing ADV_REVIEW_CLEAN (no forced TAKEOVER)'
+        );
+      }
+
+      // Rule 4: MERGED comes last, unless REOPENED follows it.
+      const firstMergedIdx = evs.findIndex((e) => e.ev === 'MERGED');
+      if (firstMergedIdx === -1) {
+        noteFailure(4, 'MERGED_LAST', 'Rule 4: MERGED comes last', 'Missing MERGED event');
+      } else {
+        const afterMerged = evs.slice(firstMergedIdx + 1).find((e) => e.ev !== 'MERGED');
+        if (afterMerged) {
+          noteFailure(
+            4,
+            'MERGED_LAST',
+            'Rule 4: MERGED comes last',
+            `${afterMerged.rawEvent} recorded after MERGED without REOPENED`
+          );
+        }
+      }
+    }
+
+    if (failedRuleMap.size > 0) {
+      violationUnits += 1;
+      const issues = [...u.issues].filter((n) => n > 0).sort((a, b) => a - b);
+      const lastEv = events[events.length - 1];
+      violationsRaw.push({
+        unitKey: u.unitKey,
+        pr: u.pr || 0,
+        issues,
+        primaryIssue: issues[0] || 0,
+        failedRules: [...failedRuleMap.values()].sort((a, b) => a.rule - b.rule),
+        events: events.map((e) => ({
+          ts: e.ts,
+          issue: e.issue,
+          pr: e.pr || null,
+          event: e.rawEvent,
+          ...(e.forced ? { forced: true } : {}),
+        })),
+        eventNames: events.map((e) => e.rawEvent),
+        _lastMs: lastEv?.ms || 0,
+        _lastSeq: lastEv?.seq || 0,
+      });
+    }
+  }
+
+  violationsRaw.sort(
+    (a, b) =>
+      b._lastMs - a._lastMs ||
+      b._lastSeq - a._lastSeq ||
+      a.primaryIssue - b.primaryIssue ||
+      a.pr - b.pr
+  );
+  const gateOrderViolations = violationsRaw.map(({ _lastMs, _lastSeq, ...item }) => item);
+
+  return {
+    gateOrder: {
+      checkedUnits,
+      violationUnits,
+      cleanUnits: checkedUnits - violationUnits,
+      noRecordUnits,
+      botPrExcluded,
+      totalMergedUnits: checkedUnits + noRecordUnits,
+    },
+    gateOrderViolations,
+  };
+}
+
 export function computeScorecard(
   records = [],
   {
@@ -11800,6 +12164,14 @@ export function computeScorecard(
     checkedEscapes: summarizeReadyEscapes(checkedReadyPrKeys),
     noReadyRecord: summarizeReadyEscapes(noReadyRecordKeys, { includeRate: false }),
   };
+
+  const gateOrderResult = evaluateGateOrderForMergedUnits({
+    list,
+    transitionList,
+    windowIssues,
+    windowPrs,
+    mergedKeysByIssue,
+  });
 
   // Per-ticket totals, for merged tickets only. A ticket counts as merged when its
   // history row says so or when its records hold a MERGED event.
@@ -12361,10 +12733,31 @@ export function computeScorecard(
     .map(shapeCluster);
 
   // 5. Cross-Family devFamily x advFamily Pairing Matrix
+  const advReviewedIssues = new Set();
+  const advReviewedPrs = new Set();
+  for (const tr of transitionList) {
+    const ev = String(tr.event || '').trim().toUpperCase();
+    if (!GATE4_ADV_REVIEW_EVENTS.has(ev)) continue;
+    const iss = Number(tr.issue);
+    const prNum = Number(tr.pr);
+    if (iss > 0) advReviewedIssues.add(iss);
+    if (prNum > 0) advReviewedPrs.add(prNum);
+  }
   const pairingMap = new Map();
   for (const r of gate4Evaluated) {
     const devFam = coarseModelFamily(familyOfSavedRow(r.devFamily, r.devModel, catalogModels));
     const advFam = coarseModelFamily(familyOfSavedRow(r.advFamily, r.advModel, catalogModels));
+    if (reviewsFromRecords) {
+      const iss = Number(r.issue);
+      const prNum = Number(r.prNumber);
+      const hasAdvTransition =
+        advReviewedIssues.has(iss) || (prNum > 0 && advReviewedPrs.has(prNum));
+      const rev = reviewOf(r);
+      if (!hasAdvTransition && !(rev.gate4Sample && advFam !== 'Unknown')) continue;
+    } else {
+      if (r.fastTrack) continue;
+      if (advFam === 'Unknown' && Number(r.advRounds || 0) <= 0) continue;
+    }
     const pairKey = `${devFam} → ${advFam}`;
     if (!pairingMap.has(pairKey)) {
       pairingMap.set(pairKey, { devFamily: devFam, advFamily: advFam, items: [] });
@@ -12933,6 +13326,7 @@ export function computeScorecard(
       humanEscapeRatePct,
       humanEscapes: humanEscapeCounts,
       forcedReady,
+      gateOrder: gateOrderResult.gateOrder,
       gate2CleanPct: reviewHeadline.gate2Clean.pct,
       workingMinutes,
       pausedOrOfflineMinutes,
@@ -12955,6 +13349,7 @@ export function computeScorecard(
     humanEscapes: sortedEscapes,
     humanEscapeNote,
     forcedReadyEvents,
+    gateOrderViolations: gateOrderResult.gateOrderViolations,
     ciFailures: sortedCi,
     latencySummary,
     latencyBottlenecks: sortedBottlenecks,
@@ -15522,6 +15917,7 @@ const SCORECARD_SUMMARY_LIST_LIMITS = {
   singlePrBlips: 5,
   humanEscapes: 3,
   forcedReadyEvents: 20,
+  gateOrderViolations: 20,
   ciFailures: 3,
   scopedGateBlindSpots: 5,
   byArea: 10,

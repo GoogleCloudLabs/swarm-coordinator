@@ -83,6 +83,7 @@ const ui = {
     humanEscapes: false,
     pitfalls: false,
     forcedReady: false,
+    gateOrder: false,
   },
   showAllMerged: false,
   demoCrossFamily: true,
@@ -4432,6 +4433,125 @@ function renderScorecard() {
     </section>
   `;
 
+  const gateOrder = k.gateOrder || {};
+  const gateOrderViolations = Array.isArray(sc.gateOrderViolations)
+    ? sc.gateOrderViolations
+    : [];
+  const gateOrderChecked = Number(gateOrder.checkedUnits || 0);
+  const gateOrderViolCount = Number(
+    gateOrder.violationUnits ?? gateOrderViolations.length
+  );
+  const gateOrderNoRecord = Number(gateOrder.noRecordUnits || 0);
+  const gateOrderNoRecordNote =
+    gateOrderNoRecord > 0 ? ` · ${gateOrderNoRecord} no record` : '';
+  const gateOrderExpanded = Boolean(ui.scorePanelsExpanded?.gateOrder);
+  const gateOrderHtml = `
+    <section id="score-panel-gateOrder" class="score-panel ${gateOrderExpanded ? '' : 'is-collapsed'}">
+      <div class="review-queue-head">
+        <button
+          type="button"
+          class="up-next-toggle-btn"
+          data-toggle-score-panel="gateOrder"
+          aria-expanded="${String(gateOrderExpanded)}"
+          ${tipAttr(
+            'Gate Event Order (Click to Expand / Collapse)',
+            'Merged units in this window whose recorded gate events were missing or out of order (checked against plan-first, tests-before-PR, adversarial-clean-before-takeover, and merged-last). Bot PRs are excluded and units with no transition events are counted apart as no record.'
+          )}
+        >
+          <span class="mono">${gateOrderExpanded ? '▾' : '▸'}</span>
+          <strong>Gate Event Order (${
+            gateOrderViolCount > 0
+              ? `${gateOrderViolCount} of ${gateOrderChecked} unit${gateOrderChecked === 1 ? '' : 's'}`
+              : 'none'
+          })</strong>
+        </button>
+        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+          <span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">${gateOrderViolCount} of ${gateOrderChecked} merged unit${
+    gateOrderChecked === 1 ? '' : 's'
+  }${gateOrderNoRecordNote}</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-xs"
+            data-toggle-score-panel="gateOrder"
+            ${tipAttr(
+              'Toggle Gate Event Order',
+              gateOrderExpanded
+                ? 'Collapse gate event order violations.'
+                : 'Expand gate event order violations.'
+            )}
+          >${gateOrderExpanded ? 'Hide' : 'Expand'}</button>
+        </div>
+      </div>
+      ${
+        gateOrderExpanded
+          ? gateOrderViolations.length
+            ? gateOrderViolations
+                .map((item) => {
+                  const prNum = Number(item.pr || 0);
+                  const issues = Array.isArray(item.issues) ? item.issues : [];
+                  const failedRules = Array.isArray(item.failedRules) ? item.failedRules : [];
+                  const eventNames = Array.isArray(item.eventNames)
+                    ? item.eventNames
+                    : Array.isArray(item.events)
+                    ? item.events.map((e) => e.event)
+                    : [];
+                  const prLink = prNum
+                    ? `<a href="${esc(
+                        safeHref(`${webBase}/pull/${prNum}`)
+                      )}" target="_blank" rel="noopener noreferrer" class="pill mono inline-gh-link" data-stop-card="1">PR #${prNum} ↗</a>`
+                    : '';
+                  const issueLinks = issues
+                    .map((iss) =>
+                      renderIssueRefLink({
+                        issue: Number(iss),
+                        url: `${webBase}/issues/${Number(iss)}`,
+                        title: '',
+                      })
+                    )
+                    .join(' ');
+                  const rulePills = failedRules
+                    .map(
+                      (r) =>
+                        `<span class="pill mono pill-amber" ${tipAttr(
+                          String(r.label || `Rule ${r.rule}`),
+                          String(r.detail || '')
+                        )}>${esc(r.label || `Rule ${r.rule}`)}</span>`
+                    )
+                    .join('');
+                  const ruleDetails = failedRules
+                    .map((r) => `${esc(r.label || `Rule ${r.rule}`)}: ${esc(r.detail || '')}`)
+                    .join(' · ');
+                  return `
+                    <div class="escape-card">
+                      <div class="review-queue-head">
+                        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+                          ${prLink}
+                          ${issueLinks}
+                          ${rulePills}
+                        </div>
+                      </div>
+                      ${
+                        ruleDetails
+                          ? `<div style="font-size:12px; margin-top:4px;">${ruleDetails}</div>`
+                          : ''
+                      }
+                      <div class="escape-comment mono" style="overflow-wrap:anywhere; font-size:11.5px;">Events on record: ${
+                        eventNames.length ? eventNames.map((n) => esc(n)).join(' → ') : 'none'
+                      }</div>
+                    </div>
+                  `;
+                })
+                .join('')
+            : `<div style="font-size:12px; color:var(--muted-foreground,#94a3b8); margin-top:6px;">No missing or out-of-order gate events in this window.${
+                gateOrderNoRecord > 0
+                  ? ` (${gateOrderNoRecord} merged unit${gateOrderNoRecord === 1 ? '' : 's'} with no transition record.)`
+                  : ''
+              }</div>`
+          : ''
+      }
+    </section>
+  `;
+
   const latSummary = sc.latencySummary || null;
   const latBottlenecks = Array.isArray(sc.latencyBottlenecks) ? sc.latencyBottlenecks : [];
   const latExpanded = Boolean(ui.scorePanelsExpanded?.latency);
@@ -4993,6 +5113,7 @@ function renderScorecard() {
     ${ciFailuresHtml}
     ${escapesHtml}
     ${forcedReadyHtml}
+    ${gateOrderHtml}
     ${pitfallHtml}
     ${pairingHtml}
 
@@ -5206,6 +5327,7 @@ function renderScorecard() {
           humanEscapes: false,
           pitfalls: false,
           forcedReady: false,
+          gateOrder: false,
         };
       }
       // The brief starts open, so an unset value counts as expanded.

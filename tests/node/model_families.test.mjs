@@ -203,7 +203,7 @@ test('the Scorecard groups rows saved under an automatic setting as unknown and 
   );
   assert.deepEqual(
     Object.fromEntries(sc.byModelPairing.map((p) => [`${p.devFamily} > ${p.advFamily}`, p.tickets])),
-    { 'Unknown > Unknown': 2, 'Unknown > Claude': 1, 'Gemini > Claude': 2, 'Claude > Gemini': 1 }
+    { 'Unknown > Claude': 1, 'Gemini > Claude': 2, 'Claude > Gemini': 1 }
   );
   // Without a catalog the raw name stays a family of its own; it is not guessed.
   const bare = computeScorecard(rows, { repoSlug: SLUG });

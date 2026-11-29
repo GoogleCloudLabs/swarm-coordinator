@@ -20,6 +20,7 @@
 // findings agree, and the rule is always quoted from a finding.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -473,7 +474,7 @@ test('Gate 2 TESTS_CHANGES_NEEDED causes never leak into bounceOrigins or Gate 4
 // Runs the real renderScorecard() + click listener in sidecars/board/app.js and forwards
 // any "Ask Coordinator to Analyze" action through real board.executeOperatorAction().
 async function runRealAnalyzeFromCard(sc, { list = 'pitfallCandidates', cardIndex = 0, repoSlug = SLUG } = {}) {
-  const appJs = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
+  const appJs = readBoardUiSource(BOARD_DIR);
   const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   const linkMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   assert.ok(scMatch && linkMatch, 'Expected renderScorecard and linkifyRepoRefs in app.js');

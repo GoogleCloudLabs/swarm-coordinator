@@ -17,6 +17,7 @@
 // walked up to parent folders.
 
 import { TEST_HOME } from './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,7 +30,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BOARD_DIR = path.join(REPO_ROOT, 'sidecars', 'board');
 const MAIN_MJS = path.join(BOARD_DIR, 'main.mjs');
-const APP_JS = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+const APP_JS = readBoardUiSource(BOARD_DIR);
 
 const board = await import(MAIN_MJS);
 const {

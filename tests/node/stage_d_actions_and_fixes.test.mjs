@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,7 +26,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAIN_MJS = path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs');
-const APP_JS = path.join(REPO_ROOT, 'sidecars', 'board', 'app.js');
 const COORD_CLI = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
 
 function initTempGitRepo(prefix = 'stage-d-') {
@@ -412,7 +412,7 @@ test('2.10 & 2.11: Scorecard actions record requested (never done on click), ref
 });
 
 test('2.12: esc() escapes single quotes, board/ticket fields escape HTML, action buttons disable in flight, and escalation replies stay on screen until request succeeds', async () => {
-  const appSource = fs.readFileSync(APP_JS, 'utf8');
+  const appSource = readBoardUiSource();
 
   // 1. Verify esc() escapes &, <, >, ", and '
   const escMatch = /function esc\(s\)\s*\{[\s\S]*?\n\}/.exec(appSource);

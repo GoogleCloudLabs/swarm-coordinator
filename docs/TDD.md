@@ -65,8 +65,30 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/*_workflow.py` | Optional `run_workflow` scripts for Gate 1 Plan-of-3 and UI Prototype-of-3 exploration. |
 | `skills/coordinator/templates/` | Starter `coordinator.example.json` and `review-pitfalls.starter.md` used by `coord_cli.py init`. |
 | `sidecars/board/sidecar.json` | Sidecar manifest (`v0.5.5`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
-| `sidecars/board/main.mjs` | Node.js ESM backend handling HTML asset inlining, swarm/local-board discovery, CLI polling, 3-layer gate inference, 5-bucket latency attribution, `archive.jsonl` ingestion, `LedgerStore`, and operator actions. |
-| `sidecars/board/{index.html,styles.css,app.js}` | Dependency-free frontend rendering the compact quota bar, Gate 0 strip, Kanban columns with live 1s clocks, Peek Drawer waterfall, Review Queue, and Scorecard. |
+| `sidecars/board/main.mjs` | Node.js entry point for the board: starts the server or runs the Scorecard, project-data check, and self-test commands, and re-exports the moved board modules for callers and tests. |
+| `sidecars/board/lib/runtime.mjs` | Reads the plugin version, checks for on-disk plugin updates, finds runtime folders, and loads or saves operator state and warnings. |
+| `sidecars/board/lib/models.mjs` | Groups model names by family, reads five-hour and weekly quota windows, and works out cross-family reserve status. |
+| `sidecars/board/lib/discovery.mjs` | Finds Git repositories and remote addresses, reads worker transcripts, and lists and selects live or archived swarms. |
+| `sidecars/board/lib/pollers.mjs` | Runs background `coord_cli.py` and quota polls and keeps the GitHub issue and pull request caches on disk. |
+| `sidecars/board/lib/gates.mjs` | Works out each ticket's gate, area labels, sub-phases, and bounce state from board messages, recorded events, worktrees, and pull requests. |
+| `sidecars/board/lib/up_next.mjs` | Builds the Gate 0 Up Next queue, wave lane limits, and the Gate 5 human review summary. |
+| `sidecars/board/lib/scorecard_metrics.mjs` | Reads recorded transitions, archives, gate receipts, human escapes, and CI failures to compute step times, review counts, token totals, and gate-order checks. |
+| `sidecars/board/lib/scorecard_insights.mjs` | Groups repeat-bounce patterns, checks `review-pitfalls.md` against its size limit, and ranks the Scorecard action brief cards. |
+| `sidecars/board/lib/scorecard.mjs` | Combines history rows, reviews, escapes, CI failures, and token use into the Scorecard answer. |
+| `sidecars/board/lib/project_audit.mjs` | Runs read-only checks for stray history rows, dismissed banners, and Scorecard marks in a project's saved files. |
+| `sidecars/board/lib/project_audit_remove.mjs` | Checks for running boards or live swarms, writes verified backup copies, and removes audited items while leaving kept lines byte-for-byte unchanged. |
+| `sidecars/board/lib/workstreams.mjs` | Maps workstream lanes, finds ticket worktrees, parses the gate queue, reads escalation messages, and indexes board messages by ticket. |
+| `sidecars/board/lib/ledger.mjs` | Holds `LedgerStore` for `board_ledger.jsonl`, converts older history files, and keeps the highest recorded counts per ticket. |
+| `sidecars/board/lib/state.mjs` | Builds and caches the full board snapshot, checks state rules, and starts background scoped-gate checks. |
+| `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
+| `sidecars/board/lib/server.mjs` | Serves the board pages and JSON endpoints, puts the stylesheets and page scripts inside the HTML page, and runs the Scorecard and audit commands. |
+| `sidecars/board/{index.html,styles.css}` | Page layout and adaptive theme styles for the six-gate pipeline, Up Next strip, review queue, ticket drawer, cleanup modal, and Scorecard. |
+| `sidecars/board/ui/helpers.js` | Shared page state, text escaping, link helpers, tooltips, host bridge calls, action requests, and the compact quota and daemon strip. |
+| `sidecars/board/ui/header.js` | Swarm selector, update and data-warning banners, project-data cleanup modal, and header rendering. |
+| `sidecars/board/ui/pipeline.js` | Gate 0 Up Next strip, Gate 5 review queue, ticket cards, and the six-gate Kanban columns. |
+| `sidecars/board/ui/scorecard.js` | Scorecard summary tiles, breakdown tables, bottleneck panels, action brief, and action buttons. |
+| `sidecars/board/ui/drawer.js` | Slide-over ticket inspector drawer and plugin version footer text. |
+| `sidecars/board/app.js` | Connects top-bar controls, polls `/api/state` and `/api/scorecard`, runs the one-second stage clocks, and listens for workspace changes. |
 | `sidecars/board/demo_fixtures.mjs` | Deterministic sample pipeline, ledger, and escape fixtures for `?demo=1` Showcase Mode. |
 | `docs/architecture.html` | Self-contained offline SVG architecture diagram with inline CSS and interactive filter lenses. |
 | `scripts/oss_hygiene.py` | License header, required disclaimer, binary-artifact, and leak verification gate. |
@@ -557,6 +579,6 @@ The slope limit of 1.3 is 0.21 above the highest healthy slope and 0.17 below th
 
 - Hygiene: license headers, the license file and leaks, over every tracked file and every file Git does not ignore.
 - Python: `ruff format --check`, `ruff check`, then the `unittest` cases in `tests/python/`. They cover every command of the tool, and the safety checks around approval and merging in particular.
-- Node: a syntax check of the board's three script files, then the `node:test` cases in `tests/node/` and `tests/test_board_sidecar.mjs`. They run three times, with the time zone set to UTC, Los Angeles and Tokyo. They cover the board's state, its page, the Scorecard, and that the board and the tool agree.
+- Node: a syntax check of the board's `.mjs` and `.js` script files, then the `node:test` cases in `tests/node/` and `tests/test_board_sidecar.mjs`. They run three times, with the time zone set to UTC, Los Angeles and Tokyo. They cover the board's state, its page, the Scorecard, and that the board and the tool agree.
 
 Each Node test file loads `tests/node/_isolate.mjs` first. It gives the test a scratch home folder and a stand-in `gh` that always fails, so that no test reads your real data or reaches the network. The Python tests use a stand-in `gh` in the same way.

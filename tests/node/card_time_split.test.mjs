@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,7 +29,7 @@ const demo = await import(path.join(BOARD_DIR, 'demo_fixtures.mjs'));
 const { buildFullState, computeScorecard, LedgerStore, WORK_BUCKETS } = board;
 const { renderScorecardHtml } = await import('./_scorecard_page.mjs');
 
-const APP_JS = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
+const APP_JS = readBoardUiSource(BOARD_DIR);
 
 function buildUiRenderers() {
   const ticketHelpers =

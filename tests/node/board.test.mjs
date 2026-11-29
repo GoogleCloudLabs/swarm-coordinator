@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { inTestProject } from './_isolate.mjs';
+import { BOARD_UI_FILES, readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -157,7 +158,7 @@ test('sidecar.json and board assets exist with Apache-2.0 headers and dual entry
   const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/board/index.html'), 'utf8');
   assert.match(indexHtml, /id="up-next-bar"/);
 
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/board/app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /function renderUpNextBar\(/);
   assert.match(appJs, /action:\s*'dispatch_wave'/);
   assert.match(appJs, /action:\s*'dispatch_issue'/);
@@ -171,7 +172,7 @@ test('sidecar.json and board assets exist with Apache-2.0 headers and dual entry
     'sidecars/board/demo_fixtures.mjs',
     'sidecars/board/index.html',
     'sidecars/board/styles.css',
-    'sidecars/board/app.js',
+    ...BOARD_UI_FILES.map((f) => `sidecars/board/${f}`),
   ]) {
     const abs = path.join(REPO_ROOT, rel);
     assert.ok(fs.existsSync(abs), `Missing ${rel}`);
@@ -1964,7 +1965,7 @@ test('Gate 6 merged tickets auto-age after mergedRetentionHours while remaining 
     );
 
     // Verify compact collapsible quota bar & Cross-Model toggle in frontend bundle
-    const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/board/app.js'), 'utf8');
+    const appJs = readBoardUiSource();
     assert.match(appJs, /function renderTelemetryStrip\(/);
     assert.match(appJs, /data-toggle-quota="1"/);
     assert.match(appJs, /action:\s*'set_cross_family'/);
@@ -2599,7 +2600,7 @@ test('summarizeTranscriptSteps and buildFullState surface ERROR_MESSAGE 503 capa
   assert.equal(afterReply.quotaError, false);
 
   // Frontend bundle checks
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars/board/app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /data-open-daemon-conv=/);
   assert.match(appJs, /AGENT HALTED ON ERROR/);
   assert.match(appJs, /Wake Coordinator/);
@@ -4073,7 +4074,7 @@ test('compound multi-issue PR shares workers, live transcript tail, and worktree
   }
 
   // Verify frontend app.js swarm selector formatting & repo-scoped filtering contract
-  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf8');
+  const appJs = readBoardUiSource();
   assert.match(appJs, /function formatSwarmOptionLabel\(/);
   assert.match(appJs, /function buildSwarmSelectHtml\(/);
   assert.match(appJs, /function renderArchivedSwarmBanner\(/);

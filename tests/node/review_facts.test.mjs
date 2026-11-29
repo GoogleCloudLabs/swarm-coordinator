@@ -17,6 +17,7 @@
 // gate and left it.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -790,7 +791,7 @@ test('the page shows a dash for a rate with no sample', () => {
 });
 
 test('the page source holds no average at all', () => {
-  const appJs = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
+  const appJs = readBoardUiSource(BOARD_DIR);
   assert.deepEqual(
     [...appJs.matchAll(/\w*avg\w*/gi)].map((m) => m[0]),
     []

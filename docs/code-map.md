@@ -29,30 +29,64 @@ Matches ticket edit targets against locked or settled files, groups bundle candi
 - Starts at: `edit_intent_text`
 - Tests: `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part1.py`
 
-## `skills/coordinator/scripts/coord_cli.py`
+## `skills/coordinator/scripts/coord_lib/pr_queries.py`
 
-### Pull Request Enrichment and Review Parsing
+### GitHub Queries and Check Deduplication
 
-Fetches open issues and pull requests, parses reviewer verdicts, inspects bot pull requests, syncs project boards, and records nits.
+Fetches open issues and pull requests over GraphQL or REST, deduplicates check runs, and reads bot pull request transitions.
 
 - Starts at: `_rest_issue_has_open_blockers`
-- Commands: `prs`, `assess-bot-pr`, `sync-board`, `set-status`, `resolve-thread`, `append-nits`
-- Tests: `tests/python/test_adversarial_verdict.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_check_run_dedup.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
+
+## `skills/coordinator/scripts/coord_lib/verdicts.py`
+
+### Review Verdict Parsing
+
+Parses adversarial and code review comments into structured LGTM, change-request, or unclear verdicts.
+
+- Starts at: `strip_quotes_and_code`
+- Tests: `tests/python/test_adversarial_verdict.py`, `tests/python/test_review_shapes.py`, `tests/python/test_coord_cli_split_part2_3.py`
+
+## `skills/coordinator/scripts/coord_lib/transitions.py`
+
+### Transition Reason Validation and Log Appenders
+
+Validates change-request reasons and review round numbers, and appends locked records to `board.jsonl` and `transitions.jsonl`.
+
+- Starts at: `_runtime_dir_path`
+- Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_coord_cli_split_part2_3.py`
+
+## `skills/coordinator/scripts/coord_lib/pr_enrichment.py`
+
+### Pull Request Enrichment, Board Sync, and Nits
+
+Enriches open pull request rows, prints `prs`, syncs Projects V2 statuses, and appends deferred nits.
+
+- Starts at: `_enrich_open_pr_node`
+- Commands: `prs`, `sync-board`, `set-status`, `append-nits`
+- Tests: `tests/python/test_coord_cli.py`, `tests/python/test_check_run_dedup.py`, `tests/python/test_coord_cli_split_part2_3.py`
+
+## `skills/coordinator/scripts/coord_lib/worktrees_gates.py`
 
 ### Worktrees and Local Check Gates
 
-Creates and prunes Git worktrees, runs queued local checks, verifies push receipts, and compares CI workflows.
+Creates and prunes Git worktrees, installs pre-push guards, runs queued local checks, verifies push receipts, and compares CI workflows.
 
-- Starts at: `cmd_worktrees`
+- Starts at: `_find_live_processes_in_paths`
 - Commands: `worktrees`, `verify-gate`, `check-push-receipt`, `audit-ci-parity`
-- Tests: `tests/python/test_worktree_prune.py`, `tests/python/test_gate_timeout.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_worktree_prune.py`, `tests/python/test_gate_timeout.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
 
-### Transition Reason Validation
+## `skills/coordinator/scripts/coord_lib/reviews.py`
 
-Validates change-request reasons, review round numbers, and appends locked records to `transitions.jsonl`.
+### Bot Pull Request Assessment and Thread Resolution
 
-- Starts at: `names_a_finding`
-- Tests: `tests/python/test_transition_reasons.py`
+Inspects bot pull request diffs and state concerns, optionally runs a trial gate, and resolves review threads.
+
+- Starts at: `_classify_bot_pr_file`
+- Commands: `assess-bot-pr`, `resolve-thread`
+- Tests: `tests/python/test_check_run_dedup.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
+
+## `skills/coordinator/scripts/coord_lib/ready_watch.py`
 
 ### Ready Check and GitHub Watch
 
@@ -60,7 +94,7 @@ Checks whether a draft pull request meets every Ready rule, promotes it to Ready
 
 - Starts at: `promote_ready_blockers`
 - Commands: `promote-ready`, `watch`
-- Tests: `tests/python/test_ready_check.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_ready_check.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
 
 ### Local Board and Gate Transitions
 
@@ -68,7 +102,9 @@ Appends validated gate events to `transitions.jsonl` (warning on out-of-order se
 
 - Starts at: `_read_prior_transitions_for_order_check`
 - Commands: `transition`, `board`
-- Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_gate_order.py`, `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_gate_order.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
+
+## `skills/coordinator/scripts/coord_cli.py`
 
 ### Human Escapes and CI Failure Tracking
 

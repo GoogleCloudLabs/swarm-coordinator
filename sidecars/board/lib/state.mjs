@@ -1400,7 +1400,11 @@ function buildFullStateWithoutVersion(
           wsTransitions.push(tr);
         }
       }
-      for (const mIdx of boardIndex.byPrCandidate.get(prNum) || []) msgIdx.add(mIdx);
+      for (const mIdx of boardIndex.byPrCandidate.get(prNum) || []) {
+        const entry = boardIndex.entries[mIdx];
+        if (entry?.isTicketScopedWorker && !entry.scopedIssues.includes(prNum)) continue;
+        msgIdx.add(mIdx);
+      }
     }
     wsTransitions.sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0));
 
@@ -1537,13 +1541,20 @@ function buildFullStateWithoutVersion(
       }
     }
 
+    const canAttachPrCandidate = (mIdx) => {
+      const entry = boardIndex.entries[mIdx];
+      if (!entry?.isTicketScopedWorker) return true;
+      return entry.scopedIssues.includes(issue) || entry.scopedIssues.includes(linkedPrNum);
+    };
     const idxSet = new Set();
     for (const mIdx of boardIndex.byIssue.get(issue) || []) idxSet.add(mIdx);
     for (const wn of workerNames) {
       for (const mIdx of boardIndex.byWorker.get(wn) || []) idxSet.add(mIdx);
     }
     if (linkedPrNum) {
-      for (const mIdx of boardIndex.byPrCandidate.get(linkedPrNum) || []) idxSet.add(mIdx);
+      for (const mIdx of boardIndex.byPrCandidate.get(linkedPrNum) || []) {
+        if (canAttachPrCandidate(mIdx)) idxSet.add(mIdx);
+      }
     }
     if (workstream) {
       for (const mIdx of workstream.msgIdx) idxSet.add(mIdx);
@@ -1581,7 +1592,9 @@ function buildFullStateWithoutVersion(
         }
       }
       if (updatedLinkedPr && linkedPrNum) {
-        for (const mIdx of boardIndex.byPrCandidate.get(linkedPrNum) || []) idxSet.add(mIdx);
+        for (const mIdx of boardIndex.byPrCandidate.get(linkedPrNum) || []) {
+          if (canAttachPrCandidate(mIdx)) idxSet.add(mIdx);
+        }
         matchedIndices = [...idxSet].sort((a, b) => a - b);
       }
     }

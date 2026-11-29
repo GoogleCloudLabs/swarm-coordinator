@@ -2,7 +2,7 @@
 
 ## 1. What it is
 
-Swarm Coordinator is a plugin for Antigravity. This is version 0.5.6. It is experimental, it is open source (Apache 2.0), it is not an officially supported Google product.
+Swarm Coordinator is a plugin for Antigravity. It is experimental, it is open source (Apache 2.0), it is not an officially supported Google product.
 
 You bring a list of tickets. The plugin puts several coding agents to work on your Git repository at one time. Out come pull requests for a person to review. If you do not use GitHub, out come tested branches on disk.
 
@@ -77,7 +77,7 @@ GitHub issues can be read; they can be updated. The same goes for Markdown files
 
 ### 5.1 Set up a project
 
-Clone the plugin into Antigravity. Go to a Git repository; run `coord_cli.py init` there. If your tickets are Markdown files, add `--local-tickets`.
+Open a chat in Antigravity and ask the agent to install the plugin, restart Antigravity to turn it on, then open your Git repository and ask the agent to set up Swarm Coordinator (mentioning if your tickets live in Markdown files). The agent runs `coord_cli.py init` for you, or you can run it yourself from the command line (`--local-tickets` for Markdown tickets).
 
 What does `init` do? It finds the remote address, the main branch, the command that runs your checks. It makes a folder, `.agents/coordinator/`. Two files go in: a settings file, plus a file of review lessons. Commit both.
 
@@ -189,13 +189,13 @@ Seven measures, all taken from the project's own history files.
 | Time from approval to merge | Time from human approval, and the end of the wait after CI, to the merge. | One pass over the ready pull requests, with no repeated trial merges. |
 | Time to first wave | Time from cloning the plugin to seeing a live board for a project. | Under 5 minutes, with nothing else to install. |
 
-## 9. This release and later
+## 9. What is included and what may come later
 
-### 9.1 What 0.5.6 contains
+### 9.1 What is included
 
-- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 31 commands and no outside packages. They cover setup, tickets, pull requests, reviewer reading guides, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
+- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 31 commands and no outside packages. They cover setup, tickets, pull requests, reviewer reading guides with risk bands, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
 - **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, stuck-wait guards, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
-- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use and gate-order checks), and demo mode.
+- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, risk-band pills and drawer reasons, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use, gate-order checks, and risk-band calibration), and demo mode.
 
 One script, `./scripts/check.sh`, runs the hygiene check and every test.
 

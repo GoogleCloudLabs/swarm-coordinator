@@ -5218,12 +5218,15 @@ test('writeGhMetaCache preserves coord_cli snapshot/cooldown fields and main.mjs
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs'), 'utf-8');
-  assert.match(mainSrc, /rc\.prs\.updatedAt < 45000/);
-  assert.match(mainSrc, /rc\.worktrees\.updatedAt < 45000/);
-  assert.match(mainSrc, /rc\.backlog\.updatedAt < 120000/);
-  assert.match(mainSrc, /refreshPrs\(repoRoot, force\)\.then\(\(\) =>\s*refreshBacklog\(repoRoot, force, \{ reuseFreshPrCache: true \}\)/);
-  assert.match(mainSrc, /\/\(\?:rate limit\|budget low\|graphql paused\)\/i/);
+  const pollersSrc = fs.readFileSync(
+    path.join(REPO_ROOT, 'sidecars', 'board', 'lib', 'pollers.mjs'),
+    'utf-8'
+  );
+  assert.match(pollersSrc, /rc\.prs\.updatedAt < 45000/);
+  assert.match(pollersSrc, /rc\.worktrees\.updatedAt < 45000/);
+  assert.match(pollersSrc, /rc\.backlog\.updatedAt < 120000/);
+  assert.match(pollersSrc, /refreshPrs\(repoRoot, force\)\.then\(\(\) =>\s*refreshBacklog\(repoRoot, force, \{ reuseFreshPrCache: true \}\)/);
+  assert.match(pollersSrc, /\/\(\?:rate limit\|budget low\|graphql paused\)\/i/);
 });
 
 test('parseBoardTimeMs parses bare native board.jsonl timestamps in host local time without UTC-offset drift', async () => {

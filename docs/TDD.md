@@ -61,7 +61,21 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/SKILL.md` | Coordinator playbook: setup, the escalation contract, a short form of triage and model routing, all six gates with their entry and exit conditions, and the loop limits. Its body stays under 24,000 bytes, the most some hosts load; `oss_hygiene.py` fails the check when a skill or reference file is over. |
 | `skills/coordinator/references/*.md` (not `role-*`) | The long detail for one topic each: setup and backends, backlog and file locks, model routing, Gates 1 to 4, Gate 5, Gate 6, bot pull requests, and review loops. Each is linked from the place in `SKILL.md` where it is needed, with a line saying when to read it. |
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
-| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ CLI implementing 30 repository, backlog, ticket, PR, FIFO gate-queue, model-routing, worktree, and state subcommands. |
+| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ entry point for all 30 subcommands: reads the plugin version, builds the argument parser, runs the chosen command, and re-exports the library modules below. |
+| `skills/coordinator/scripts/coord_lib/__init__.py` | Tracks loaded `coord_cli.py` copies and routes lookups so monkeypatches on one copy stay isolated from others. |
+| `skills/coordinator/scripts/coord_lib/config.py` | Discovers the Git repository and remote host, reads settings layers, calls GitHub over `gh`, manages caches and cooldowns, and runs `init` and `info`. |
+| `skills/coordinator/scripts/coord_lib/backlog.py` | Reads open tickets from GitHub Issues, local Markdown files, or a custom command, checks plan file locks and main-branch merges, and runs `backlog` and `ticket`. |
+| `skills/coordinator/scripts/coord_lib/pr_queries.py` | Fetches open issues and pull requests over GraphQL or REST, deduplicates CI check runs, and reads bot pull request transitions. |
+| `skills/coordinator/scripts/coord_lib/verdicts.py` | Parses test and adversarial review comments into structured approval, change-request, or unclear verdicts. |
+| `skills/coordinator/scripts/coord_lib/transitions.py` | Validates change-request reasons and review round numbers, appends locked entries to `transitions.jsonl` and `board.jsonl`, and archives old merged records. |
+| `skills/coordinator/scripts/coord_lib/pr_enrichment.py` | Enriches open pull request rows and runs `prs`, `sync-board`, `set-status`, and `append-nits`. |
+| `skills/coordinator/scripts/coord_lib/worktrees_gates.py` | Manages Git worktrees, push-receipt hooks and receipts, the local check queue, and runs `worktrees`, `verify-gate`, `check-push-receipt`, and `audit-ci-parity`. |
+| `skills/coordinator/scripts/coord_lib/reviews.py` | Inspects bot pull request diffs and state concerns, runs optional trial checks, and runs `assess-bot-pr` and `resolve-thread`. |
+| `skills/coordinator/scripts/coord_lib/ready_watch.py` | Checks whether a draft pull request is ready, promotes it, polls GitHub over REST, and runs `promote-ready`, `watch`, `transition`, and `board`. |
+| `skills/coordinator/scripts/coord_lib/escapes.py` | Detects, records, reclassifies, and resolves post-review human escapes for `record-escape` and `escapes`. |
+| `skills/coordinator/scripts/coord_lib/ci_failures.py` | Captures, classifies, and resolves failing pull request CI checks for `record-ci-failure` and `ci-failures`. |
+| `skills/coordinator/scripts/coord_lib/scorecard_ops.py` | Runs `operator-action`, `label-areas`, `scorecard`, `pitfalls`, and `audit-project-data`, and checks scoped-gate blind spots. |
+| `skills/coordinator/scripts/coord_lib/models.py` | Reads live model quota pools, selects cross-family reviewers, tracks local workers, and runs `models`, `register-worker`, and `spawn-reviewer`. |
 | `skills/coordinator/scripts/*_workflow.py` | Optional `run_workflow` scripts for Gate 1 Plan-of-3 and UI Prototype-of-3 exploration. |
 | `skills/coordinator/templates/` | Starter `coordinator.example.json` and `review-pitfalls.starter.md` used by `coord_cli.py init`. |
 | `sidecars/board/sidecar.json` | Sidecar manifest (`v0.5.5`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
@@ -470,7 +484,7 @@ The tool and the board ask the host two questions: which models are there, and h
 
 Antigravity puts a check in front of every sidecar page. A request needs a token, in the `X-Sidecar-Token` header or in the address. Inside the host's web view, a plain link to a style sheet or a script carries no token and does not load.
 
-So the board sends one page with everything in it. `buildBoardHtml()` puts `styles.css` and `app.js` inside the page for both views, `/` and `/dashboard`. Calls from the page to `/api/` go through the host's own fetch function, which adds the token. The page also tells the board which folder is open, and the board resolves that to a real path.
+So the board sends one page with everything in it. `buildBoardHtml()` puts `styles.css`, `ui/*.js`, and `app.js` inside the page for both views, `/` and `/dashboard`. Calls from the page to `/api/` go through the host's own fetch function, which adds the token. The page also tells the board which folder is open, and the board resolves that to a real path.
 
 | Endpoint | Method | Behavior |
 | :--- | :--- | :--- |

@@ -104,23 +104,37 @@ Appends validated gate events to `transitions.jsonl` (warning on out-of-order se
 - Commands: `transition`, `board`
 - Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_gate_order.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
 
-## `skills/coordinator/scripts/coord_cli.py`
+## `skills/coordinator/scripts/coord_lib/escapes.py`
 
-### Human Escapes and CI Failure Tracking
+### Human Escapes Tracking
 
-Records, reclassifies, and resolves post-review human escapes and failing pull request checks.
+Records, reclassifies, and resolves post-review human escapes.
 
 - Starts at: `cmd_record_escape`
-- Commands: `record-escape`, `escapes`, `record-ci-failure`, `ci-failures`
-- Tests: `tests/python/test_human_escapes.py`, `tests/python/test_coord_cli.py`
+- Commands: `record-escape`, `escapes`
+- Tests: `tests/python/test_human_escapes.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part4.py`
+
+## `skills/coordinator/scripts/coord_lib/ci_failures.py`
+
+### CI Failure Tracking
+
+Captures, classifies, and resolves failing pull request checks.
+
+- Starts at: `_ci_failures_file_path`
+- Commands: `record-ci-failure`, `ci-failures`
+- Tests: `tests/python/test_coord_cli.py`, `tests/python/test_check_run_dedup.py`, `tests/python/test_coord_cli_split_part4.py`
+
+## `skills/coordinator/scripts/coord_lib/scorecard_ops.py`
 
 ### Scorecard, Area Labels, and Lessons File
 
 Tracks operator actions from the Scorecard, proposes area labels, prints the Scorecard, audits `review-pitfalls.md`, and audits saved project data.
 
-- Starts at: `cmd_operator_action`
+- Starts at: `filter_pitfalls_markdown`
 - Commands: `operator-action`, `label-areas`, `scorecard`, `pitfalls`, `audit-project-data`
-- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`, `tests/python/test_scorecard_token_use.py`, `tests/python/test_gate_order.py`
+- Tests: `tests/python/test_operator_actions_and_pitfalls.py`, `tests/python/test_coord_cli.py`, `tests/python/test_audit_project_data.py`, `tests/python/test_audit_project_data_remove.py`, `tests/python/test_scorecard_token_use.py`, `tests/python/test_gate_order.py`, `tests/python/test_coord_cli_split_part4.py`
+
+## `skills/coordinator/scripts/coord_lib/models.py`
 
 ### Model Quota Routing and Reviewer Spawning
 
@@ -128,14 +142,16 @@ Reads live model quota pools, picks a reviewer from another model family, tracks
 
 - Starts at: `classify_quota_window_kind`
 - Commands: `models`, `register-worker`, `spawn-reviewer`
-- Tests: `tests/python/test_coord_cli.py`
+- Tests: `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part4.py`
+
+## `skills/coordinator/scripts/coord_cli.py`
 
 ### Version Info and Argument Parser
 
-Reads the plugin version and commit id, builds the subcommand parser, and runs the chosen command.
+Reads the plugin version and commit id, builds the subcommand parser, re-exports moved library symbols, and runs the chosen command.
 
 - Starts at: `plugin_version_info`
-- Tests: `tests/python/test_plugin_version.py`, `tests/python/test_code_map.py`
+- Tests: `tests/python/test_plugin_version.py`, `tests/python/test_code_map.py`, `tests/python/test_coord_cli_split_part4.py`
 
 ## `sidecars/board/lib/runtime.mjs`
 

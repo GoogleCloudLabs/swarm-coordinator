@@ -21,6 +21,7 @@ import json
 import os
 import re
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,8 @@ from coord_lib.config import (
     DEFAULT_RUNTIME_REL,
     _utc_now,
     _view_only,
+    parse_iso_timestamp,
+    update_gh_meta_cache,
 )
 
 MENTION_RE = re.compile(r"(?<![A-Za-z0-9._-])@([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -324,3 +327,127 @@ def _format_default_transition_message(tr: dict[str, Any]) -> str:
     if tr.get("reason"):
         msg = f"{msg} — {tr['reason']}"
     return msg
+
+
+GATE2_ORIGIN_BUCKETS = ("MOCK_DRIFT", "MISSING_AC", "WEAK_ASSERTION", "ASYMMETRY", "RACE_CLOCK")
+
+
+def _compact_expired_runtime_records(repo_root: Path, cfg: dict[str, Any]) -> dict[str, int]:
+    """Archive completed MERGED ticket rows older than merged_retention_hours into archive.jsonl."""
+    raw_hours = cfg.get("merged_retention_hours", 24)
+    try:
+        retention_hours = float(raw_hours) if raw_hours is not None else 24.0
+    except (TypeError, ValueError):
+        retention_hours = 24.0
+    if retention_hours <= 0:
+        return {"archived_issues": 0, "archived_rows": 0}
+
+    runtime_dir = (repo_root / DEFAULT_RUNTIME_REL).resolve()
+    tr_path = runtime_dir / "transitions.jsonl"
+    if not tr_path.is_file():
+        return {"archived_issues": 0, "archived_rows": 0}
+
+    now = cli_attr("_utc_now", _utc_now)()
+    cutoff_seconds = retention_hours * 3600.0
+
+    tr_rows: list[tuple[str, dict[str, Any] | None]] = []
+    latest_by_issue: dict[int, tuple[str, datetime | None, int]] = {}
+    for idx, ln in enumerate(tr_path.read_text(encoding="utf-8").splitlines()):
+        if not ln.strip():
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            tr_rows.append((ln, None))
+            continue
+        tr_rows.append((ln, obj))
+        iss = int(obj.get("issue") or 0)
+        if iss <= 0:
+            continue
+        ev = str(obj.get("event") or "").upper()
+        dt = parse_iso_timestamp(str(obj.get("ts") or ""))
+        seq = int(obj.get("seq") or idx)
+        prev = latest_by_issue.get(iss)
+        if prev is None or seq >= prev[2]:
+            latest_by_issue[iss] = (ev, dt, seq)
+
+    expired_issues: set[int] = set()
+    for iss, (ev, dt, _) in latest_by_issue.items():
+        if ev == "MERGED" and dt is not None and (now - dt).total_seconds() > cutoff_seconds:
+            expired_issues.add(iss)
+
+    if not expired_issues:
+        return {"archived_issues": 0, "archived_rows": 0}
+
+    archive_path = runtime_dir / "archive.jsonl"
+    bd_path = runtime_dir / "board.jsonl"
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    archived_entries: list[str] = []
+    kept_tr_lines: list[str] = []
+
+    tombstone_patch: dict[str, dict[str, Any]] = {}
+    for raw_ln, obj in tr_rows:
+        if obj is not None and int(obj.get("issue") or 0) in expired_issues:
+            iss_num = int(obj["issue"])
+            if str(obj.get("event") or "").upper() == "MERGED":
+                tombstone_patch[str(iss_num)] = {
+                    "terminal": True,
+                    "merged_pr": obj.get("pr"),
+                    "merged_at": obj.get("ts") or now_iso,
+                    "seq": obj.get("seq"),
+                }
+            archived_entries.append(
+                json.dumps({"archive_kind": "transition", "archived_at": now_iso, **obj})
+            )
+        else:
+            kept_tr_lines.append(raw_ln)
+
+    kept_bd_lines: list[str] = []
+    has_bd = bd_path.is_file()
+    if has_bd:
+        for raw_ln in bd_path.read_text(encoding="utf-8").splitlines():
+            if not raw_ln.strip():
+                continue
+            try:
+                b_obj = json.loads(raw_ln)
+            except json.JSONDecodeError:
+                kept_bd_lines.append(raw_ln)
+                continue
+            b_iss = int(b_obj.get("issue") or 0)
+            if b_iss in expired_issues:
+                archived_entries.append(
+                    json.dumps({"archive_kind": "board", "archived_at": now_iso, **b_obj})
+                )
+            else:
+                kept_bd_lines.append(raw_ln)
+
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    with archive_path.open("a+", encoding="utf-8") as arch_fh:
+        fcntl.flock(arch_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            if archived_entries:
+                arch_fh.seek(0, os.SEEK_END)
+                arch_fh.write("\n".join(archived_entries) + "\n")
+                arch_fh.flush()
+            tr_tmp = runtime_dir / ".transitions.jsonl.tmp"
+            tr_tmp.write_text(
+                ("\n".join(kept_tr_lines) + "\n") if kept_tr_lines else "",
+                encoding="utf-8",
+            )
+            tr_tmp.replace(tr_path)
+            if has_bd:
+                bd_tmp = runtime_dir / ".board.jsonl.tmp"
+                bd_tmp.write_text(
+                    ("\n".join(kept_bd_lines) + "\n") if kept_bd_lines else "",
+                    encoding="utf-8",
+                )
+                bd_tmp.replace(bd_path)
+        finally:
+            fcntl.flock(arch_fh.fileno(), fcntl.LOCK_UN)
+
+    if tombstone_patch:
+        cli_attr("update_gh_meta_cache", update_gh_meta_cache)(
+            repo_root, tombstones=tombstone_patch
+        )
+
+    return {"archived_issues": len(expired_issues), "archived_rows": len(archived_entries)}

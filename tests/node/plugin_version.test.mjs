@@ -143,7 +143,7 @@ test('a staged change counts as modified', (t) => {
 
 test('the check for changes prints nothing, however many files changed', () => {
   // A listing of changed files can outgrow the buffer and read as "no changes".
-  const src = fs.readFileSync(path.join(BOARD_DIR, 'main.mjs'), 'utf-8');
+  const src = fs.readFileSync(path.join(BOARD_DIR, 'lib', 'runtime.mjs'), 'utf-8');
   const fn = /export function readPluginVersion[\s\S]*?\n\}\n/.exec(src);
   assert.ok(fn);
   assert.match(fn[0], /'diff', '--quiet', 'HEAD'/);

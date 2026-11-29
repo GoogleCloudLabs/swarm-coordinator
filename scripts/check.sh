@@ -39,6 +39,9 @@ if [[ -z "${CI:-}" ]]; then
   export COORD_LOCAL_TIMING=1
 fi
 node --check sidecars/board/main.mjs
+for board_lib in sidecars/board/lib/*.mjs; do
+  node --check "${board_lib}"
+done
 node --check sidecars/board/demo_fixtures.mjs
 node --check sidecars/board/app.js
 TZ=UTC node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs

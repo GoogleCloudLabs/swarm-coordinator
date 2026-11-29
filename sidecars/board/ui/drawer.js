@@ -480,6 +480,41 @@ function renderDrawer() {
         ${pr.requestedReviewers?.length ? ` · <span style="color:var(--muted-foreground,#94a3b8)">Requested: @${esc(pr.requestedReviewers.join(', @'))}</span>` : ''}
         ${pr.humanEscape ? ` · <span class="pill pill-red">Human Escape Recorded</span>` : ''}
       </div>
+      ${
+        t.riskBand
+          ? `<div class="list-item">
+              <strong>Risk Band:</strong>
+              <span class="pill ${
+                t.riskBand.band === 'High'
+                  ? 'pill-red'
+                  : t.riskBand.band === 'Medium'
+                  ? 'pill-amber'
+                  : t.riskBand.band === 'Low'
+                  ? 'pill-green'
+                  : ''
+              }" style="margin-left:6px;">Risk: ${esc(t.riskBand.band)}</span>
+              ${
+                t.riskBand.headOid
+                  ? `<span class="mono" style="margin-left:6px; color:var(--muted-foreground,#94a3b8)">@ ${esc(String(t.riskBand.headOid).slice(0, 7))}</span>`
+                  : ''
+              }
+              ${
+                t.riskBand.reasons?.length
+                  ? `<ul style="margin:6px 0 0 18px; padding:0;">${t.riskBand.reasons
+                      .map((r) => `<li>${esc(r)}</li>`)
+                      .join('')}</ul>`
+                  : ''
+              }
+              ${
+                t.riskBand.missingInputs?.length
+                  ? `<div class="mono" style="margin-top:4px; font-size:11.5px; color:var(--tone-amber);">Missing inputs: ${esc(
+                      t.riskBand.missingInputs.join(', ')
+                    )}</div>`
+                  : ''
+              }
+            </div>`
+          : ''
+      }
       ${(pr.changesRequestedBy || [])
         .map(
           (cr) => `

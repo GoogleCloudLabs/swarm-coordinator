@@ -124,6 +124,13 @@ A drawer opens for each ticket. In it: the transcript, the acceptance criteria, 
 
 The Scorecard sets all tickets beside the last 20. It has four panels. Where does the time go? Which CI checks fail? Which changes did a human send back after the agents had approved them? Which lessons come up again and again? One click turns a repeated finding into a check, or into a written lesson.
 
+### 5.6 Pull request risk band
+
+Every pull request sent to human review carries an informational risk band (`Low`, `Medium`, `High`, or `Unknown`) with plain-English reasons at the top of its reading-guide comment and on its board card and detail drawer. It never blocks a merge, skips a check, or changes reviewer assignment.
+
+- **Fixed thresholds across all projects (no settings in `coordinator.json`):** `High` fires on more than 500 changed source lines (leaving out tests, lockfiles, and generated files), non-merge commits after the last adversarial approval or no adversarial approval on record, 1 or more post-Ready bounces, 3 rounds or more of adversarial review, a `sensitive_paths` file paired with another `Medium` trigger, or 2 or more `Medium` triggers. `Medium` fires on a `sensitive_paths` file alone, 200 to 500 source lines, same model family between developer and adversarial reviewer, 2 rounds of adversarial review, an area with at least a 15% escape rate across 10 merged pull requests or more, a file on an active repeat-finding card, or a scoped local gate. Missing core diff or approval inputs yield `Unknown`; missing model-family pairing or local gate receipt floors at `Medium`; areas with fewer than 10 merged pull requests add a note without penalizing `Low`.
+- **Calibration on the Scorecard:** Merged pull requests are grouped by their first Ready-time band (plus `"no record"` for earlier pull requests) and the Scorecard warns if `High` pull requests do not escape more often than `Low` pull requests.
+
 ## 6. Requirements
 
 | ID | Area | Requirement | Priority |

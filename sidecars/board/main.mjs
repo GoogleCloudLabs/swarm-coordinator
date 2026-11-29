@@ -46,6 +46,7 @@ import {
   refreshWorktrees,
 } from './lib/pollers.mjs';
 import { escapesWereSwept, readCiFailures, readHumanEscapes } from './lib/scorecard_metrics.mjs';
+import { readRiskBands } from './lib/risk_band.mjs';
 import { computeScorecard } from './lib/scorecard.mjs';
 import { getLedgerStore } from './lib/ledger.mjs';
 import { buildFullState } from './lib/state.mjs';
@@ -224,6 +225,15 @@ export {
 } from './lib/state.mjs';
 export { executeOperatorAction } from './lib/actions.mjs';
 export {
+  RISK_BANDS,
+  latestRiskBandForTicket,
+  normalizeRiskBandName,
+  normalizeRiskBandRecord,
+  readRiskBands,
+  resolveInitialRiskBandByUnit,
+  summarizeRiskBandCalibration,
+} from './lib/risk_band.mjs';
+export {
   boardAuditProjectData,
   boardRemoveProjectData,
   buildBoardHtml,
@@ -284,6 +294,7 @@ async function runSelftest() {
           ),
           ciFailures: readCiFailures(snap.repo?.repoRoot || '', snap.repo?.repoSlug || ''),
           catalogModels: snap.availableModels || quotaCache.models || [],
+          riskBands: readRiskBands(snap.repo?.repoRoot || '', snap.repo?.repoSlug || ''),
         }
       );
   console.log(

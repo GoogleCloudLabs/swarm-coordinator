@@ -328,6 +328,20 @@ from coord_lib.reading_guide import (  # noqa: E402
     resolve_sensitive_paths_config as resolve_sensitive_paths_config,
     upsert_reading_guide_comment as upsert_reading_guide_comment,
 )
+from coord_lib.risk_band import (  # noqa: E402
+    ADV_ROUNDS_HIGH as ADV_ROUNDS_HIGH,
+    ADV_ROUNDS_MEDIUM as ADV_ROUNDS_MEDIUM,
+    AREA_ESCAPE_MIN_MERGED_PRS as AREA_ESCAPE_MIN_MERGED_PRS,
+    AREA_ESCAPE_RATE_MEDIUM_PCT as AREA_ESCAPE_RATE_MEDIUM_PCT,
+    BOUNCES_HIGH as BOUNCES_HIGH,
+    RISK_BANDS_FILENAME as RISK_BANDS_FILENAME,
+    RISK_BAND_VALUES as RISK_BAND_VALUES,
+    SOURCE_LINES_HIGH as SOURCE_LINES_HIGH,
+    SOURCE_LINES_MEDIUM_MIN as SOURCE_LINES_MEDIUM_MIN,
+    evaluate_risk_band as evaluate_risk_band,
+    format_risk_band_banner as format_risk_band_banner,
+    record_risk_band as record_risk_band,
+)
 from coord_lib.reviews import (  # noqa: E402
     _LIFECYCLE_SCRIPT_ADDED_RE as _LIFECYCLE_SCRIPT_ADDED_RE,
     _LOCKFILE_NAMES as _LOCKFILE_NAMES,
@@ -1140,6 +1154,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--post",
         action="store_true",
         help="Post or update the reading guide comment on the pull request",
+    )
+    sp_rg.add_argument(
+        "--record",
+        action="store_true",
+        help="Persist this risk band evaluation in runtime/risk_bands.jsonl",
     )
     sp_rg.add_argument("--repo-dir", dest="sub_repo_dir", default=None)
     sp_rg.add_argument("--config-file", dest="sub_config_file", default=None)

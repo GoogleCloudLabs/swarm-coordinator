@@ -576,11 +576,13 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
                 pr_num,
                 post=True,
                 issue_override=linked_issue_num,
+                record_risk=True,
             )
             payload["reading_guide"] = {
                 "posted": guide_result.get("posted"),
                 "comment_action": guide_result.get("comment_action"),
                 "comment_id": guide_result.get("comment_id"),
+                "risk_band": guide_result.get("risk_band"),
             }
         except Exception as exc:  # noqa: BLE001 - comment upsert must not block Ready promotion
             payload["reading_guide_error"] = str(exc)

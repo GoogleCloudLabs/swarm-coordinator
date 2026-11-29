@@ -1035,6 +1035,92 @@ function renderScorecard() {
     </section>
   `;
 
+  const riskBandsSummary = k.riskBands || null;
+  const riskBandsMap = riskBandsSummary?.bands || {};
+  const riskCalibration = riskBandsSummary?.calibration || {};
+  const riskBandsExpanded = Boolean(ui.scorePanelsExpanded?.riskBands);
+  const riskBandRows = [
+    { key: 'Low', label: 'Low', pill: 'pill-green' },
+    { key: 'Medium', label: 'Medium', pill: 'pill-amber' },
+    { key: 'High', label: 'High', pill: 'pill-red' },
+    { key: 'Unknown', label: 'Unknown', pill: '' },
+    { key: 'noRecord', label: 'no record', pill: '' },
+  ];
+  const riskBandRateText = (grp) => {
+    const eCount = Number(grp?.escapes || 0);
+    const mCount = Number(grp?.mergedPrs || 0);
+    const rate = typeof grp?.ratePct === 'number' ? `${grp.ratePct}%` : '—';
+    return `${rate} (${eCount} of ${mCount})`;
+  };
+  const riskBandsHtml = riskBandsSummary
+    ? `
+    <section id="score-panel-riskBands" class="score-panel ${riskBandsExpanded ? '' : 'is-collapsed'}">
+      <div class="review-queue-head">
+        <button
+          type="button"
+          class="up-next-toggle-btn"
+          data-toggle-score-panel="riskBands"
+          aria-expanded="${String(riskBandsExpanded)}"
+          ${tipAttr(
+            'Escapes by Initial Risk Band (Click to Expand / Collapse)',
+            'Evaluates merged PRs strictly by their first Ready-time risk band (is_initial_ready) and flags when High PRs do not escape more often than Low PRs.'
+          )}
+        >
+          <span class="mono">${riskBandsExpanded ? '▾' : '▸'}</span>
+          <strong>Escapes by Initial Risk Band</strong>
+          ${
+            riskCalibration.flagged
+              ? `<span class="pill pill-red" style="margin-left:6px;">⚠ Check calibration</span>`
+              : riskCalibration.status === 'calibrated'
+              ? `<span class="pill pill-green" style="margin-left:6px;">Calibrated</span>`
+              : `<span class="pill" style="margin-left:6px;">Not enough data</span>`
+          }
+        </button>
+        <div class="worker-line" style="flex-wrap:wrap; gap:6px;">
+          <span style="font-size:12px; color:var(--muted-foreground,#94a3b8)">
+            Low ${esc(riskBandRateText(riskBandsMap.Low))} · Medium ${esc(riskBandRateText(riskBandsMap.Medium))} · High ${esc(riskBandRateText(riskBandsMap.High))}
+          </span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-xs"
+            data-toggle-score-panel="riskBands"
+          >${riskBandsExpanded ? 'Hide' : 'Expand'}</button>
+        </div>
+      </div>
+      ${
+        riskCalibration.flagged
+          ? `<div class="kpi-sub" style="color:var(--tone-red); margin-top:6px;">⚠ ${esc(riskCalibration.message)}</div>`
+          : riskCalibration.message
+          ? `<div class="kpi-sub" style="color:var(--muted-foreground,#94a3b8); margin-top:6px;">${esc(riskCalibration.message)}</div>`
+          : ''
+      }
+      ${
+        riskBandsExpanded
+          ? `<div style="margin-top:8px;">
+              <table class="score-table">
+                <thead>
+                  <tr><th>Initial Band</th><th>Merged PRs</th><th>Escapes</th><th>Escape Rate</th></tr>
+                </thead>
+                <tbody>
+                  ${riskBandRows
+                    .map((row) => {
+                      const g = riskBandsMap[row.key] || { mergedPrs: 0, escapes: 0, ratePct: null };
+                      const rateTxt =
+                        typeof g.ratePct === 'number'
+                          ? `${g.ratePct}% (${g.escapes} of ${g.mergedPrs})`
+                          : `— (${g.escapes} of ${g.mergedPrs})`;
+                      return `<tr><td><span class="pill ${row.pill}">${esc(row.label)}</span></td><td class="mono">${esc(g.mergedPrs)}</td><td class="mono">${esc(g.escapes)}</td><td class="mono">${esc(rateTxt)}</td></tr>`;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+          : ''
+      }
+    </section>
+  `
+    : '';
+
   const gateOrder = k.gateOrder || {};
   const gateOrderViolations = Array.isArray(sc.gateOrderViolations)
     ? sc.gateOrderViolations
@@ -1715,6 +1801,7 @@ function renderScorecard() {
     ${ciFailuresHtml}
     ${escapesHtml}
     ${forcedReadyHtml}
+    ${riskBandsHtml}
     ${gateOrderHtml}
     ${pitfallHtml}
     ${pairingHtml}
@@ -1929,6 +2016,7 @@ function renderScorecard() {
           humanEscapes: false,
           pitfalls: false,
           forcedReady: false,
+          riskBands: false,
           gateOrder: false,
         };
       }

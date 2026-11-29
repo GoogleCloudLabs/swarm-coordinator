@@ -53,7 +53,7 @@ const QUOTA_ERR_RE =
 const TRANSCRIPT_TAIL_BYTES = 131072; // 128 KiB tail per worker transcript
 const API_RETRY_ATTEMPT_RE = /API error \(attempt (\d+)\)/i;
 const BG_TASK_RUNNING_RE =
-  /Tool is running as a background task(?:\s+with\s+task\s+id:\s*([A-Za-z0-9._/-]+))?/i;
+  /^(?:(?:Created At|Completed At):[^\n]*\n)*Tool is running as a background task(?:\s+with\s+task\s+id:\s*([A-Za-z0-9._/-]+))?/i;
 const CLI_BOARD_POST_RE = /\bcoord_cli\.py\b[^\n]*\bboard\b[^\n]*--post\b/i;
 const BG_DONE_VERB_RE = /\b(?:finished|completed|exited|done|failed)\b/i;
 const BG_GENERIC_DONE_RE =
@@ -608,6 +608,10 @@ function cleanTranscriptError(raw) {
     .trim();
 }
 
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function hasPendingBgTaskBeforeSwarmWait(safeSteps) {
   const pendingTasks = [];
   let toolQueue = [];
@@ -640,9 +644,15 @@ function hasPendingBgTaskBeforeSwarmWait(safeSteps) {
       const msgText = String(st.content || st.text || '');
       for (let j = pendingTasks.length - 1; j >= 0; j--) {
         const pt = pendingTasks[j];
-        const done = pt.taskId
-          ? msgText.includes(pt.taskId) && BG_DONE_VERB_RE.test(msgText)
-          : BG_GENERIC_DONE_RE.test(msgText);
+        let done = false;
+        if (pt.taskId) {
+          const idRe = new RegExp(
+            `(?<![A-Za-z0-9._/-])${escapeRegExp(pt.taskId)}(?![A-Za-z0-9._/-])`
+          );
+          done = idRe.test(msgText) && BG_DONE_VERB_RE.test(msgText);
+        } else {
+          done = BG_GENERIC_DONE_RE.test(msgText);
+        }
         if (done) pendingTasks.splice(j, 1);
       }
       continue;
@@ -666,12 +676,10 @@ function hasPendingBgTaskBeforeSwarmWait(safeSteps) {
       }
       continue;
     }
-    if (meta.isNonDaemonRunCmd) {
+    if (meta.isNonDaemonRunCmd && st.status === 'RUNNING') {
       const text = String(st.content || st.text || '');
       const bgMatch = BG_TASK_RUNNING_RE.exec(text);
-      if (bgMatch || st.status === 'RUNNING') {
-        pendingTasks.push({ taskId: bgMatch?.[1] || '', stepIdx: i });
-      }
+      pendingTasks.push({ taskId: bgMatch?.[1] || '', stepIdx: i });
     }
   }
 

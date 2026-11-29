@@ -25,4 +25,4 @@ The Ready check reads this comment as the approval for that commit. `LOOP_RESOLV
 
 ## Stuck `swarm_wait` After a Background Command
 
-If a worker starts a background shell command and calls `swarm_wait` before posting on the board, a finished background command will not wake that worker. Run a `monitor` worker or a recurring timer to watch for workers parked in `swarm_wait` with a finished or idle background command and automatically ping `@<worker>` on the board so they wake up and read the command result.
+If a worker starts a background shell command and calls `swarm_wait` before posting on the board, a finished background command may not wake that worker. Run a `monitor` worker or a recurring timer to check the board card's stuck-in-`swarm_wait` notice or `read_board` status for any worker parked in `swarm_wait` with an old last post while it still owes a result, and automatically ping `@<worker>` on the board so they wake up and read the command result.

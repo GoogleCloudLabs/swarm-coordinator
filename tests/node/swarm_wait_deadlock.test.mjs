@@ -247,8 +247,8 @@ test('transcript: flags swarm_wait after background run_command with <uuid>/task
       {
         step_index: 11,
         type: 'GENERIC',
-        status: 'DONE',
-        content: `Tool is running as a background task with task id: ${TASK_1}\n`,
+        status: 'RUNNING',
+        content: `Created At: 2026-11-29T05:40:00Z\nTool is running as a background task with task id: ${TASK_1}\n`,
       },
       {
         step_index: 12,
@@ -363,6 +363,8 @@ test('transcript: flags when first of two background tasks finishes but second s
 });
 
 test('transcript: completion SYSTEM_MESSAGE for a different task id does not clear pending task', () => {
+  const task12 = '00000000-0000-0000-0000-000000000001/task-12';
+  const task120 = '00000000-0000-0000-0000-000000000001/task-120';
   const tr = summarizeTranscriptSteps(
     [
       {
@@ -399,6 +401,78 @@ test('transcript: completion SYSTEM_MESSAGE for a different task id does not cle
     NOW_MS
   );
   assert.equal(tr.swarmWaitBgStalled, true);
+
+  // Prefix collision: task-120 finishing must NOT clear pending task-12.
+  const prefixTr = summarizeTranscriptSteps(
+    [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest c', WaitMsBeforeAsync: 500 } }],
+      },
+      {
+        step_index: 2,
+        type: 'GENERIC',
+        status: 'RUNNING',
+        content: `Tool is running as a background task with task id: ${task12}`,
+      },
+      {
+        step_index: 3,
+        type: 'SYSTEM_MESSAGE',
+        status: 'DONE',
+        content: `<SYSTEM_MESSAGE>[Message] sender=${task120} content=Task id "${task120}" finished with result: ok</SYSTEM_MESSAGE>`,
+      },
+      {
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'swarm_wait', args: { since: 11 } }],
+      },
+      {
+        step_index: 5,
+        type: 'GENERIC',
+        status: 'DONE',
+        content: 'Waiting for a message that calls on you by name, or on @all, posted after #11.',
+      },
+    ],
+    NOW_MS
+  );
+  assert.equal(prefixTr.swarmWaitBgStalled, true);
+});
+
+test('transcript: does NOT flag finished foreground command whose output quotes background task text', () => {
+  const tr = summarizeTranscriptSteps(
+    [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'grep -n "background task" transcript.jsonl' } }],
+      },
+      {
+        step_index: 2,
+        type: 'GENERIC',
+        status: 'DONE',
+        content: `Created At: 2026-11-29T05:40:00Z\nCompleted At: 2026-11-29T05:40:01Z\nCommand exited with code 0.\n\nCommand output:\n11:Tool is running as a background task with task id: ${TASK_1}`,
+      },
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'swarm_wait', args: { since: 12 } }],
+      },
+      {
+        step_index: 4,
+        type: 'GENERIC',
+        status: 'DONE',
+        content: 'Waiting for a message that calls on you by name, or on @all, posted after #12.',
+      },
+    ],
+    NOW_MS
+  );
+  assert.equal(tr.parkedInSwarmWait, true);
+  assert.equal(tr.swarmWaitBgStalled, false);
 });
 
 test('transcript: does NOT flag when post_message ran before swarm_wait', () => {
@@ -722,6 +796,53 @@ test('buildFullState exposes swarmWaitBgStalled on both worker and ticket state'
   assert.equal(t72.swarmWaitBgStalled, false);
   assert.equal(t72.activeWorker?.swarmWaitBgStalled, false);
   assert.equal(t72.workers.find((w) => w.name === 'dev-72')?.swarmWaitBgStalled, false);
+
+  // Gate 5 ticket with pr-mgr daemon and a stuck worker surfaces the stuck worker ahead of pr-mgr.
+  const gate5Snap = buildFullState(
+    {},
+    {
+      nowMs: NOW_MS,
+      swarm: {
+        id: '11111111-1111-4111-8111-000000000009',
+        isLocalBoard: false,
+        title: 'Wave 70 Gate 5',
+        members: {
+          'pr-mgr': {
+            conversation_id: '22222222-2222-4222-8222-000000000090',
+            role: 'pr-mgr',
+            model: 'flash-model',
+            killed: false,
+            tr: makeNormalWaitingSummary(),
+          },
+          'dev-75': {
+            conversation_id: '22222222-2222-4222-8222-000000000075',
+            role: 'dev',
+            model: 'pro-model',
+            killed: false,
+            tr: makeStalledSummary(),
+          },
+        },
+      },
+      repo: {
+        repoSlug: 'acme-org/widget-api',
+        webBaseUrl: 'https://github.com/acme-org/widget-api',
+        mergedRetentionHours: 24,
+        settleSeconds: 300,
+      },
+      boardMsgs: [],
+      transitions: [
+        { seq: 1, ts: '2026-11-29T05:30:00Z', issue: 75, pr: 175, event: 'TAKEOVER', agent: 'coordinator' },
+      ],
+      issues: { 75: { number: 75, title: 'Gate 5 stuck dev', state: 'OPEN', labels: [] } },
+      prs: [],
+      prsUpdatedAt: NOW_MS,
+    },
+    { nowMs: NOW_MS }
+  );
+  const t75 = gate5Snap.tickets.find((t) => t.issue === 75);
+  assert.equal(t75.gate, 5);
+  assert.equal(t75.swarmWaitBgStalled, true);
+  assert.equal(t75.activeWorker?.name, 'dev-75');
 });
 
 test('pipeline.js renders stalled-wait notice with nudge button and click dispatches nudge_worker', () => {

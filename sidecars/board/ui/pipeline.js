@@ -841,7 +841,7 @@ function renderTicketCard(t) {
                 (sw) => `
         <div class="bounce-box bounce-amber" ${tipAttr(
           'Stuck in swarm_wait After Background Command',
-          `@${sw.name} started a background command and called swarm_wait without posting on the board, so the command finishing will not wake it.`
+          `@${sw.name} started a background command and called swarm_wait without posting on the board, so the command finishing may not wake it.`
         )}>
           <div class="bounce-headline">
             <span>⏳ @${esc(sw.name)} is stuck in swarm_wait after a background command</span>
@@ -858,7 +858,7 @@ function renderTicketCard(t) {
               )}
             >Nudge @${esc(sw.name)}</button>
           </div>
-          <div class="bounce-detail">This worker started a background command and called swarm_wait without posting on the board, so completion will not wake it.</div>
+          <div class="bounce-detail">This worker started a background command and called swarm_wait without posting on the board, so completion may not wake it.</div>
         </div>
       `
               )

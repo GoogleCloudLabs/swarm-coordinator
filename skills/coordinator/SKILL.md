@@ -158,6 +158,6 @@ The Ready check reads this comment as the approval for that commit. `LOOP_RESOLV
 
 Shortcuts that are forbidden under pressure: a weak (`flash-lite`) model on a feature or on a review; one more developer on a family below 15% quota; skipping anything but Gate 2 for a docs fix; merging before `ci_settled_5m: true`; a fourth adversarial round for polish.
 
-**Stuck `swarm_wait` recovery.** Run a `monitor` worker or a timer to watch for any worker parked in `swarm_wait` with a finished or idle background command and ping `@<worker>` on the board automatically.
+**Stuck `swarm_wait` recovery.** Run a `monitor` worker or a timer to watch for the card's stuck-in-`swarm_wait` notice or `read_board` status showing a worker parked on `swarm_wait` with an old last post after a background command and ping `@<worker>` on the board automatically.
 
 Read `<SKILL_DIR>/references/review-loops-and-red-flags.md` when a worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, or when you are tempted by one of those shortcuts: it gives the mandatory action for each.

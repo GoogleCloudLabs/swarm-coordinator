@@ -16,6 +16,7 @@
 // Board-side removal of audited project data (AC1..AC10, AC12).
 
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -28,7 +29,7 @@ import vm from 'node:vm';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD_DIR = path.join(REPO_ROOT, 'sidecars', 'board');
-const APP_JS = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+const APP_JS = readBoardUiSource(BOARD_DIR);
 const board = await import(path.join(BOARD_DIR, 'main.mjs'));
 
 const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-board-audit-remove-')));

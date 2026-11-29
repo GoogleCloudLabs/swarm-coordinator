@@ -19,6 +19,7 @@
 // Every path, host and project name here is made up.
 
 import { parentCheckoutOf, listCoordinatorFiles, changedFiles } from './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -30,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const APP_JS_TEXT = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf-8');
+const APP_JS_TEXT = readBoardUiSource();
 const board = await import(path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs'));
 const {
   buildFullState,
@@ -1036,7 +1037,7 @@ test('a folder that init has set up is a project even with no git folder', async
 // The page
 // ---------------------------------------------------------------------------
 
-const APP_JS = fs.readFileSync(path.join(REPO_ROOT, 'sidecars', 'board', 'app.js'), 'utf-8');
+const APP_JS = APP_JS_TEXT;
 
 function functionSource(name) {
   const start = APP_JS.indexOf(`function ${name}(`);

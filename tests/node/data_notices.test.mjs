@@ -17,6 +17,7 @@
 // limit, and cannot be closed. Closing is kept in the board's memory only.
 
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
+import { readBoardBackendSource, readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -27,10 +28,10 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD = path.join(REPO_ROOT, 'sidecars', 'board');
-const APP_JS = fs.readFileSync(path.join(BOARD, 'app.js'), 'utf-8');
+const APP_JS = readBoardUiSource(BOARD);
 const INDEX_HTML = fs.readFileSync(path.join(BOARD, 'index.html'), 'utf-8');
 const STYLES = fs.readFileSync(path.join(BOARD, 'styles.css'), 'utf-8');
-const MAIN_SRC = fs.readFileSync(path.join(BOARD, 'main.mjs'), 'utf-8');
+const MAIN_SRC = readBoardBackendSource(BOARD);
 
 const OLD_FILE = path.join(TEST_DATA_DIR, 'operator_state.json');
 const RECORD = path.join(TEST_DATA_DIR, 'operator_state_carried_over.json');

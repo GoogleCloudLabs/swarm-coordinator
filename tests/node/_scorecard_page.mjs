@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 
 const BOARD_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -36,7 +37,7 @@ const escHtml = (s) =>
     .replace(/"/g, '&quot;');
 
 export function renderScorecardHtml(card, { slug = 'acme-org/widget-api', expanded = {} } = {}) {
-  const appJs = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf8');
+  const appJs = readBoardUiSource(BOARD_DIR);
   const fnMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   assert.ok(fnMatch, 'Expected renderScorecard in app.js');
   const root = { innerHTML: '', querySelectorAll: () => [] };

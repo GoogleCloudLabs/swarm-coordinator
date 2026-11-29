@@ -15,6 +15,7 @@
 // Tests for opt-in stepped demo mode (?demo=1&walk=1 / demoStep=0..5).
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -169,7 +170,7 @@ test('snapshot cache keeps plain demo and each demo step isolated', () => {
 });
 
 test('page startup, syncUrlQuery, pollState, and walk timer obey ?demo=1 vs ?demo=1&walk=1', async () => {
-  const appSrc = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+  const appSrc = readBoardUiSource(BOARD_DIR);
   const sliceBetween = (startMarker, endMarker) => {
     const start = appSrc.indexOf(startMarker);
     assert.ok(start >= 0, `missing marker: ${startMarker}`);

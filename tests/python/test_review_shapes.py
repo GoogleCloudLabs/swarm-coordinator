@@ -325,7 +325,9 @@ class LoopRulingFormatTests(_ParserCase):
         title = self.doc["loop_ruling_title"]
         self.assertIn(title, SKILL_MD.read_text(encoding="utf-8"))
         # The board keeps the title in one constant and uses it in both messages.
-        board = BOARD_MAIN.read_text(encoding="utf-8")
+        board_dir = BOARD_MAIN.parent
+        board_files = [BOARD_MAIN, *sorted((board_dir / "lib").glob("*.mjs"))]
+        board = "\n".join(p.read_text(encoding="utf-8") for p in board_files)
         self.assertIn(f"const LOOP_RULING_TITLE = '{title}';", board)
         self.assertEqual(board.count("${LOOP_RULING_TITLE}"), 2)
         self.assertNotIn("post LOOP_RESOLVED", board)

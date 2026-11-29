@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,7 +25,6 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAIN_MJS = path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs');
-const APP_JS = path.join(REPO_ROOT, 'sidecars', 'board', 'app.js');
 const COORD_CLI = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
 const SLUG = 'acme-corp/widget-app';
 const SWARM = '11111111-2222-3333-4444-555555555555';
@@ -120,7 +120,7 @@ test('a done action is kept, the compact card shows its state, and pending items
 
   // The page: nothing is marked actioned on click, and pending or finished items have no
   // action button.
-  const appJs = fs.readFileSync(APP_JS, 'utf8');
+  const appJs = readBoardUiSource();
   assert.doesNotMatch(appJs, /\.actioned = true/);
   const scMatch = /function renderScorecard\(\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   const linkMatch = /function linkifyRepoRefs\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
@@ -353,7 +353,7 @@ test('nothing is saved as sent when the message could not be delivered, and a CL
 });
 
 test('an action in flight cannot be sent twice from a redrawn button, and the page is not redrawn under it', async () => {
-  const appJs = fs.readFileSync(APP_JS, 'utf8');
+  const appJs = readBoardUiSource();
   const postMatch = /async function postOperatorAction\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(appJs);
   let release;
   let fetches = 0;

@@ -16,6 +16,7 @@
 // #6 (no-swarm / missing-ticket action guards and stale paused entries).
 
 import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -29,7 +30,6 @@ import vm from 'node:vm';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAIN_MJS = path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs');
-const APP_JS_PATH = path.join(REPO_ROOT, 'sidecars', 'board', 'app.js');
 
 const board = await import(MAIN_MJS);
 const {
@@ -833,7 +833,7 @@ test('#6 AC18: stale paused entries are never dropped by saves, returned in stat
   );
 
   // Page side: renderKanban renders the stale entries escaped and clears via resume_ticket.
-  const appSrc = fs.readFileSync(APP_JS_PATH, 'utf-8');
+  const appSrc = readBoardUiSource();
   const decodeAttr = (v) =>
     v
       .replace(/&lt;/g, '<')

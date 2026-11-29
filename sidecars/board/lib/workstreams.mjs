@@ -627,7 +627,7 @@ const BOARD_LOCAL_PRE_PR_RE = /\bLOCAL_PRE_PR_READY\b/i;
 const BRIEF_LEADING_MENTION_RE = /^@([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*)\b/;
 const LEADING_MSG_TAG_BLOCK_RE = /^(?:\s*(?:@[a-zA-Z0-9._-]+|\[\s*#\d{1,6}\s*\]))+/;
 const DEPENDENCY_PROSE_PREFIX_RE =
-  /\b(?:Blocked\s+by|Part\s+of|Related(?:\s+to)?|fixture)\b[^.!?\n]{0,24}$/i;
+  /\b(?:Blocked\s+by|Part\s+of|Related(?:\s+to)?|fixture)\s*(?:[:\-–—(]\s*)?(?:["'`]\s*)?$/i;
 const BRIEF_BUNDLE_PHRASE_RE =
   /\b(?:issues?|tickets?|slices?|bundle(?:\s+[a-z0-9-]+)?)\s*(?:\([^)\n]{0,140}\)|[:\s]+)?(?:for\s+)?[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?)+/gi;
 const BRIEF_BULLET_ISSUE_RE = /^\s*[-*]\s+[`'"]?#(\d{1,6})[`'"]?\s*:/gm;
@@ -809,14 +809,12 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       }
       if (txt.includes('(')) {
         for (const m of txt.matchAll(BOARD_PAREN_ISSUE_RE)) {
-          if (hasDependencyProsePrefix(txt, m.index)) continue;
           const n = Number(m[1]);
           if (n > 0) issueSetLocal.add(n);
         }
       }
       if (txt.includes('Closes') || txt.includes('closes') || txt.includes('CLOSES')) {
         for (const span of txt.matchAll(BOARD_CLOSES_GROUP_RE)) {
-          if (hasDependencyProsePrefix(txt, span.index)) continue;
           for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
             const n = Number(hm[1]);
             if (n > 0) issueSetLocal.add(n);

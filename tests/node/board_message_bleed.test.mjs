@@ -586,6 +586,77 @@ test('AC4: positive baseline — compound dev-39-42 and untagged coordinator/pr-
 
   assert.equal(snapSinglePr.tickets.find((t) => t.issue === 10)?.gate, 6);
 
+  // 4b-2. Untagged pr-mgr announcements with prose containing "part of" / "related" before (Closes #10)
+  for (const mergeText of [
+    '@coordinator MERGED PR #279 as part of the release (Closes #10).',
+    '@coordinator MERGED PR #279 fix: related-ticket links (Closes #10).',
+  ]) {
+    // Without prior dev-10 DRAFT_PR_OPEN and without mergedPrs (relies purely on Closes #10 indexing)
+    const snapDirectMerge = buildFullState(
+      {},
+      makeBoardFixture({
+        nowMs,
+        members: {
+          'dev-10': { ...makeMember(10, 'dev'), killed: true },
+        },
+        issues: {
+          10: { number: 10, title: 'Ticket ten', state: 'OPEN', labels: [] },
+        },
+        boardMsgs: [
+          {
+            seq: 1,
+            time: '2026-11-29 10:30:00 UTC',
+            agent: 'pr-mgr',
+            kind: 'post',
+            text: mergeText,
+          },
+        ],
+      }),
+      { nowMs }
+    );
+    assert.equal(
+      snapDirectMerge.tickets.find((t) => t.issue === 10)?.gate,
+      6,
+      `pr-mgr prose "${mergeText}" must index Closes #10 and move #10 to Gate 6`
+    );
+
+    // With prior dev-10 DRAFT_PR_OPEN PR #279
+    const snapAfterDraft = buildFullState(
+      {},
+      makeBoardFixture({
+        nowMs,
+        members: {
+          'dev-10': { ...makeMember(10, 'dev'), killed: true },
+        },
+        issues: {
+          10: { number: 10, title: 'Ticket ten', state: 'OPEN', labels: [] },
+        },
+        boardMsgs: [
+          {
+            seq: 1,
+            time: '2026-11-29 09:00:00 UTC',
+            agent: 'dev-10',
+            kind: 'post',
+            text: '@coordinator [#10] DRAFT_PR_OPEN PR #279.',
+          },
+          {
+            seq: 2,
+            time: '2026-11-29 10:30:00 UTC',
+            agent: 'pr-mgr',
+            kind: 'post',
+            text: mergeText,
+          },
+        ],
+      }),
+      { nowMs }
+    );
+    assert.equal(
+      snapAfterDraft.tickets.find((t) => t.issue === 10)?.gate,
+      6,
+      `pr-mgr prose "${mergeText}" after DRAFT_PR_OPEN must advance #10 from Gate 4 to Gate 6`
+    );
+  }
+
   // 4c. Untagged pr-mgr multi-PR announcement (MERGED PR #279 & PR #283 / Closes #10, Closes #11)
   const snapMultiPr = buildFullState(
     {},
@@ -894,6 +965,24 @@ test('AC1/AC3 standalone inferTicketFromSignals guards against ticket-scoped for
       },
       {
         seq: 2,
+        time: '04:05:00',
+        rawTime: '2026-11-28 04:05:00 UTC',
+        timeMs: Date.parse('2026-11-28T04:05:00Z'),
+        agent: 'test-rev-4',
+        kind: 'post',
+        rawText: '@dev-4 TESTS_APPROVED\n[#1] fixture note (Round 3).',
+      },
+      {
+        seq: 3,
+        time: '04:10:00',
+        rawTime: '2026-11-28 04:10:00 UTC',
+        timeMs: Date.parse('2026-11-28T04:10:00Z'),
+        agent: 'test-rev-129-1',
+        kind: 'post',
+        rawText: '@coordinator TESTS_APPROVED — copy 1 of #129 (Round 3).',
+      },
+      {
+        seq: 4,
         time: '11:55:00',
         rawTime: '2026-11-29 11:55:00 UTC',
         timeMs: Date.parse('2026-11-29T11:55:00Z'),

@@ -24,7 +24,9 @@ import {
   TAG_ISSUE_RE,
   extractLeadingBranchIssues,
   extractLeadingTagIssues,
+  extractMergedPrNumbers,
   parseWorkerNameIssues,
+  parseWorkerNameNumbers,
 } from './gates.mjs';
 import {
   WORKSTREAM_ID_BASE,
@@ -615,18 +617,48 @@ const BOARD_CLOSES_GROUP_RE =
   /\bCloses\s+[`'"]?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*(?:Closes\s+)?[`'"]?#\d{1,6}[`'"]?)*/gi;
 const BOARD_HASH_NUM_RE = /#(\d{1,6})\b/g;
 const BOARD_MENTION_RE = /@([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*)/g;
-const BOARD_PR_CANDIDATE_RE = /\bPR\s+#?(\d{1,6})\b|#(\d{1,6})\b/gi;
+const BOARD_PR_CANDIDATE_STRICT_RE =
+  /\b(?:PR|DRAFT_PR_(?:OPEN|READY)|TAKEOVER\s+PR)\s+#?(\d{1,6})\b/gi;
 const BOARD_EXPLICIT_PR_RE = /\bPR\s+#(\d{1,6})\b/gi;
 const BOARD_EPIC_RE = /Parent:\s*Epic\s*#(\d+)/i;
 const BOARD_DISPATCH_SIGNAL_RE =
   /PLAN_APPROVED|FAST_TRACK_APPROVED|RED_TESTS|TESTS_APPROVED|DRAFT_PR|LOCAL_PRE_PR_READY|TAKEOVER|MERGED|@dev-|@test-rev-|@adv-rev-/;
 const BOARD_LOCAL_PRE_PR_RE = /\bLOCAL_PRE_PR_READY\b/i;
 const BRIEF_LEADING_MENTION_RE = /^@([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*)\b/;
+const LEADING_MSG_TAG_BLOCK_RE = /^(?:\s*(?:@[a-zA-Z0-9._-]+|\[\s*#\d{1,6}\s*\]))+/;
+const DEPENDENCY_PROSE_PREFIX_RE =
+  /\b(?:Blocked\s+by|Part\s+of|Related(?:\s+to)?|fixture)\s*(?:[:\-–—(]\s*)?(?:["'`]\s*)?$/i;
 const BRIEF_BUNDLE_PHRASE_RE =
   /\b(?:issues?|tickets?|slices?|bundle(?:\s+[a-z0-9-]+)?)\s*(?:\([^)\n]{0,140}\)|[:\s]+)?(?:for\s+)?[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?)+/gi;
 const BRIEF_BULLET_ISSUE_RE = /^\s*[-*]\s+[`'"]?#(\d{1,6})[`'"]?\s*:/gm;
 const PR_ANNOT_CLOSES_RE =
   /`?\bPR\s*`?#(\d{1,6})`?\s*\(([^)\n]{1,600})\)/gi;
+
+function extractLeadingMsgBlock(txt) {
+  const m = LEADING_MSG_TAG_BLOCK_RE.exec(txt);
+  if (!m) return { tags: [], mentions: [] };
+  const block = m[0];
+  const tags = [];
+  if (block.includes('[#')) {
+    for (const tm of block.matchAll(TAG_ISSUE_RE)) {
+      const n = Number(tm[1]);
+      if (n > 0 && !tags.includes(n)) tags.push(n);
+    }
+  }
+  const mentions = [];
+  if (block.includes('@')) {
+    for (const mm of block.matchAll(BOARD_MENTION_RE)) {
+      if (mm[1] && !mentions.includes(mm[1])) mentions.push(mm[1]);
+    }
+  }
+  return { tags, mentions };
+}
+
+function hasDependencyProsePrefix(source, matchIndex) {
+  if (matchIndex <= 0) return false;
+  const slice = source.slice(Math.max(0, matchIndex - 40), matchIndex);
+  return DEPENDENCY_PROSE_PREFIX_RE.test(slice);
+}
 
 function extractBriefBundleIssues(txt) {
   const seen = new Set();
@@ -681,6 +713,18 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
   };
 
   const timeMsCache = new Map();
+  const agentScopeCache = new Map();
+  const getAgentScope = (name) => {
+    let cached = agentScopeCache.get(name);
+    if (!cached) {
+      const parsedNum = parseWorkerNameNumbers(name);
+      const parsedWs = parsedNum ? null : parseWorkerNameWorkstream(name);
+      cached = { parsedNum, parsedWs };
+      agentScopeCache.set(name, cached);
+    }
+    return cached;
+  };
+
   for (let idx = 0; idx < ticketBoardMsgs.length; idx++) {
     const msg = ticketBoardMsgs[idx];
     const txt = String(msg.text || '');
@@ -698,21 +742,67 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
     const hasHash = txt.includes('#');
     const hasAt = txt.includes('@');
     const hasPrLetter = txt.includes('PR') || txt.includes('pr') || txt.includes('Pr');
+    const agentScope = getAgentScope(agent);
+    const isTicketScopedWorker = kind !== 'brief' && Boolean(agentScope.parsedNum);
+    const isWorkstreamWorker = kind !== 'brief' && Boolean(agentScope.parsedWs);
+
+    const trimmedTxt = txt.trimStart();
+    const leadingBlock =
+      (hasAt || hasHash) && (trimmedTxt.startsWith('[#') || trimmedTxt.startsWith('@'))
+        ? extractLeadingMsgBlock(trimmedTxt)
+        : { tags: [], mentions: [] };
+    const isExplicitlyTagged =
+      kind !== 'brief' && (issueField > 0 || leadingBlock.tags.length > 0);
+
+    let briefTargetWorker = '';
+    let briefBundleIssues = [];
+    if (kind === 'brief') {
+      const lead = BRIEF_LEADING_MENTION_RE.exec(trimmedTxt);
+      if (lead?.[1]) briefTargetWorker = lead[1];
+      briefBundleIssues = extractBriefBundleIssues(txt);
+    }
 
     const tagIssues = [];
     const prRefs = [];
     const issueSetLocal = new Set();
     if (issueField > 0) issueSetLocal.add(issueField);
 
-    if (hasHash) {
+    if (kind === 'brief') {
+      for (const n of leadingBlock.tags) {
+        tagIssues.push(n);
+        issueSetLocal.add(n);
+      }
+      for (const n of briefBundleIssues) issueSetLocal.add(n);
+      if (briefTargetWorker) {
+        const targetScope = getAgentScope(briefTargetWorker);
+        if (targetScope.parsedNum) issueSetLocal.add(targetScope.parsedNum.numbers[0]);
+      }
+    } else if (isTicketScopedWorker) {
+      for (const n of leadingBlock.tags) {
+        tagIssues.push(n);
+        issueSetLocal.add(n);
+      }
+      issueSetLocal.add(agentScope.parsedNum.numbers[0]);
+    } else if (isExplicitlyTagged || isWorkstreamWorker) {
+      for (const n of leadingBlock.tags) {
+        tagIssues.push(n);
+        issueSetLocal.add(n);
+      }
+    } else if (hasHash) {
       if (txt.includes('[#')) {
         for (const n of extractLeadingTagIssues(txt)) {
           tagIssues.push(n);
           issueSetLocal.add(n);
         }
       }
-      if (txt.includes('issue') || txt.includes('Issue') || txt.includes('ISSUE')) {
-        for (const m of txt.matchAll(BOARD_ISSUE_WORD_RE)) {
+      const nlIdx = txt.indexOf('\n');
+      const firstLine = nlIdx === -1 ? txt : txt.slice(0, nlIdx);
+      if (
+        firstLine.includes('#') &&
+        (firstLine.includes('issue') || firstLine.includes('Issue') || firstLine.includes('ISSUE'))
+      ) {
+        for (const m of firstLine.matchAll(BOARD_ISSUE_WORD_RE)) {
+          if (hasDependencyProsePrefix(firstLine, m.index)) continue;
           const n = Number(m[1]);
           if (n > 0) issueSetLocal.add(n);
         }
@@ -735,17 +825,28 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
 
     const workerSetLocal = new Set();
     if (agent) workerSetLocal.add(agent);
-    if (hasAt) {
+    if (kind === 'brief') {
+      if (briefTargetWorker) workerSetLocal.add(briefTargetWorker);
+    } else if (isTicketScopedWorker) {
+      // Ticket-scoped workers never index body @mentions into byWorker.
+    } else if (isExplicitlyTagged || isWorkstreamWorker) {
+      for (const mn of leadingBlock.mentions) workerSetLocal.add(mn);
+    } else if (hasAt) {
       for (const m of txt.matchAll(BOARD_MENTION_RE)) {
-        if (m[1]) workerSetLocal.add(m[1]);
+        if (m[1] && !hasDependencyProsePrefix(txt, m.index)) workerSetLocal.add(m[1]);
       }
     }
 
     const prSetLocal = new Set();
-    if (hasHash || hasPrLetter) {
-      for (const m of txt.matchAll(BOARD_PR_CANDIDATE_RE)) {
-        const n = Number(m[1] || m[2]);
+    if (hasPrLetter || txt.includes('DRAFT_PR_') || txt.includes('TAKEOVER')) {
+      for (const m of txt.matchAll(BOARD_PR_CANDIDATE_STRICT_RE)) {
+        const n = Number(m[1]);
         if (n > 0) prSetLocal.add(n);
+      }
+    }
+    if (hasHash && (txt.includes('MERGED') || txt.includes('merged'))) {
+      for (const mNum of extractMergedPrNumbers(txt)) {
+        if (mNum > 0) prSetLocal.add(mNum);
       }
     }
 
@@ -757,7 +858,7 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
           prRefs.push(prNum);
         }
       }
-      if (txt.includes('(')) {
+      if (!isTicketScopedWorker && txt.includes('(')) {
         for (const pm of txt.matchAll(PR_ANNOT_CLOSES_RE)) {
           const prNum = Number(pm[1]);
           const inner = String(pm[2] || '').trim();
@@ -779,14 +880,6 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       }
     }
 
-    let briefTargetWorker = '';
-    let briefBundleIssues = [];
-    if (kind === 'brief') {
-      const lead = BRIEF_LEADING_MENTION_RE.exec(txt.trimStart());
-      if (lead?.[1]) briefTargetWorker = lead[1];
-      briefBundleIssues = extractBriefBundleIssues(txt);
-    }
-
     const epicMatch = txt.includes('Epic') || txt.includes('epic') ? BOARD_EPIC_RE.exec(txt) : null;
     const entry = {
       idx,
@@ -803,6 +896,8 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       hasLocalPrePrReady:
         (txt.includes('LOCAL_PRE') || txt.includes('local_pre')) && BOARD_LOCAL_PRE_PR_RE.test(txt),
       hasDispatchSignal: BOARD_DISPATCH_SIGNAL_RE.test(txt),
+      isTicketScopedWorker,
+      scopedIssues: [...issueSetLocal],
       tagIssues,
       prRefs,
       briefTargetWorker,

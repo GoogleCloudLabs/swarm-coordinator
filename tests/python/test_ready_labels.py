@@ -847,21 +847,21 @@ class HumanAndEpicLabelCaseTests(unittest.TestCase):
 
     def test_changelog_mentions_case_insensitive_matching_and_what_to_change(self) -> None:
         text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        match = re.search(r"(?ms)^## [^\n]+\n.*?(?=^## |\Z)", text)
-        self.assertIsNotNone(match, "CHANGELOG.md must have a release/unreleased section")
-        newest = match.group(0)
-        paragraphs = [p.strip() for p in re.split(r"(?m)\n\s*\n|^-\s+", newest) if p.strip()]
+        match = re.search(r"(?ms)^## 0\.5\.6\b[^\n]*\n.*?(?=^## |\Z)", text)
+        self.assertIsNotNone(match, "CHANGELOG.md must have a 0.5.6 release section")
+        section = match.group(0)
+        paragraphs = [p.strip() for p in re.split(r"(?m)\n\s*\n|^-\s+", section) if p.strip()]
         self.assertTrue(
             any(
                 "human_only_labels" in p and "epic_labels" in p and re.search(r"(?i)\bcase\b", p)
                 for p in paragraphs
             ),
-            "newest CHANGELOG section must cover human_only_labels, epic_labels, and case",
+            "0.5.6 CHANGELOG section must cover human_only_labels, epic_labels, and case",
         )
         self.assertRegex(
-            newest,
+            section,
             r"(?i)\b(rename|remove|relabel|change|upgrade)\b",
-            "newest CHANGELOG section must tell projects what to change",
+            "0.5.6 CHANGELOG section must tell projects what to change",
         )
 
 

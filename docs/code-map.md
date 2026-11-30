@@ -108,7 +108,7 @@ Appends validated gate events to `transitions.jsonl` (warning on out-of-order se
 
 ### Reviewer Reading Guide
 
-Builds structured size breakdowns, ordered reading lists, post-approval diffs, filename test hints, acceptance-check mappings, and past-escape notes, and posts or updates the reading-guide comment.
+Builds human-friendly reading guides with grouped file ordering, optional `### Review notes` parsing, post-approval diffs, quieter missing-test checks, acceptance-check wording, cleaned prior findings, and past human-review misses, and posts or updates the reading-guide comment.
 
 - Starts at: `resolve_sensitive_paths_config`
 - Commands: `reading-guide`

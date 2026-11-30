@@ -122,7 +122,102 @@ DEFAULT_SENSITIVE_PATHS: tuple[str, ...] = (
     "docker-compose*.yml",
 )
 
+DEFAULT_UI_FILE_GLOBS: tuple[str, ...] = (
+    "**/ui/**",
+    "*.css",
+    "**/*.css",
+    "*.scss",
+    "**/*.scss",
+    "*.less",
+    "**/*.less",
+    "*.html",
+    "**/*.html",
+    "*.jsx",
+    "**/*.jsx",
+    "*.tsx",
+    "**/*.tsx",
+    "*.vue",
+    "**/*.vue",
+    "*.svelte",
+    "**/*.svelte",
+)
+
+DEFAULT_BOILERPLATE_GLOBS: tuple[str, ...] = (
+    "*.rst",
+    "**/*.rst",
+    "CHANGELOG*",
+    "**/CHANGELOG*",
+    "README*",
+    "**/README*",
+    "**/*fixture*",
+    "**/fixtures/**",
+    "**/demo_*",
+    "**/*_demo.*",
+    "**/examples/**",
+    "**/*.example",
+    "**/*.example.*",
+    "**/.env.example",
+    "**/templates/**",
+    "**/*.tmpl",
+    "**/*.template",
+)
+
+_EXECUTABLE_CODE_EXTS = frozenset(
+    {
+        ".py",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".vue",
+        ".svelte",
+        ".go",
+        ".rs",
+        ".rb",
+        ".java",
+        ".kt",
+        ".sh",
+        ".bash",
+    }
+)
+_BARREL_FILENAMES = frozenset(
+    {"__init__.py", "index.js", "index.mjs", "index.cjs", "index.ts", "index.tsx"}
+)
+_LANG_GROUP_BY_EXT: dict[str, str] = {
+    ".py": "python",
+    ".js": "web_js",
+    ".mjs": "web_js",
+    ".cjs": "web_js",
+    ".jsx": "web_js",
+    ".ts": "web_js",
+    ".tsx": "web_js",
+    ".vue": "web_js",
+    ".svelte": "web_js",
+    ".css": "web_js",
+    ".scss": "web_js",
+    ".less": "web_js",
+    ".html": "web_js",
+    ".go": "go",
+    ".rs": "rust",
+    ".rb": "ruby",
+    ".java": "jvm",
+    ".kt": "jvm",
+    ".sh": "shell",
+    ".bash": "shell",
+}
+HUMAN_GROUP_ORDER: tuple[str, ...] = (
+    "sensitive",
+    "core_logic",
+    "ui",
+    "boilerplate_docs",
+    "tests",
+    "lockfiles_generated",
+)
+
 _CHECK_HEADING_RE = re.compile(r"^(#{2,3})\s+Acceptance\s+checks\b", re.IGNORECASE)
+_REVIEW_NOTES_HEADING_RE = re.compile(r"^(#{1,6})\s+Review\s+notes\b", re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _MAPPING_LINE_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+([^:\n]+?)\s*:\s*(.+?)\s*$")
@@ -136,6 +231,18 @@ _BLOCKING_LABEL_RE = re.compile(
     r"^(?:#{1,6}\s+[*_`]*|(?:[-+*]\s+)?(?:\*\*|__)?)"
     r"(?:Blocking|Blockers?)(?:\s+(?:issues|findings|items))?\b",
     re.IGNORECASE,
+)
+_B_PREFIX_RE = re.compile(
+    r"^(?:\*\*|__)?B\d+\b(?:\s*\([^)]*\))?(?:\s*\[ORIGIN\s*:[^\]]+\])?\s*:?(?:\*\*|__)?\s*:?\s*",
+    re.IGNORECASE,
+)
+_ORIGIN_INLINE_RE = re.compile(r"\s*\[ORIGIN\s*:\s*[A-Za-z_]+\]\s*", re.IGNORECASE)
+_WIRING_START_RE = re.compile(
+    r"^(?:import\b|from\s+[A-Za-z0-9_.']+\s+import\b|"
+    r"export\s*(?:\*|\{)|module\.exports\b|__all__\s*=)"
+)
+_CODE_CONTROL_RE = re.compile(
+    r"^(?:def|async\s+def|class|function|async\s+function|if|elif|else|for|while|return|raise|throw|try|switch)\b"
 )
 
 
@@ -286,6 +393,7 @@ def _normalize_pr_files(raw_files: list[dict[str, Any]]) -> list[dict[str, Any]]
             "deletions": dels,
             "lines": lines,
             "status": str(row.get("status") or "modified"),
+            "patch": str(row.get("patch") or ""),
         }
     return [by_path[p] for p in sorted(by_path)]
 
@@ -660,6 +768,15 @@ def _extract_ticket_numbered_checks(ticket_body: str) -> list[str]:
     return checks
 
 
+def _clean_blocking_issue_text(raw: str) -> str:
+    """Strip agent blocker markup such as `**B1 (...):**` and `[ORIGIN: ...]` tags."""
+    cleaned = str(raw or "").strip()
+    cleaned = _B_PREFIX_RE.sub("", cleaned)
+    cleaned = _ORIGIN_INLINE_RE.sub(" ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    return cleaned.lstrip(":").strip()
+
+
 def _extract_prior_blocking_issues(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     for cm, parsed, _when in _verdict_comments_in_order(comments, "adversarial"):
@@ -706,12 +823,13 @@ def _extract_prior_blocking_issues(comments: list[dict[str, Any]]) -> list[dict[
                 if "/" in cleaned or cleaned.endswith((".py", ".js", ".mjs", ".ts", ".md", ".sql")):
                     if cleaned not in files:
                         files.append(cleaned)
+            summary_txt = _clean_blocking_issue_text(item_txt) or item_txt
             findings.append(
                 {
                     "round": round_num,
                     "commit": commit,
                     "files": files,
-                    "summary": item_txt,
+                    "summary": summary_txt,
                 }
             )
     return findings
@@ -728,12 +846,12 @@ def _load_matching_past_escapes(
     if not escapes_path.exists():
         return {"total_matches": 0, "shown": [], "overflow_count": 0}, warnings
     if not escapes_path.is_file():
-        warnings.append(f"{escapes_path.name} exists but is not a regular file.")
+        warnings.append("Past human-review records path exists but is not a regular file.")
         return {"total_matches": 0, "shown": [], "overflow_count": 0}, warnings
     try:
         raw_text = escapes_path.read_text(encoding="utf-8")
     except OSError as exc:
-        warnings.append(f"{escapes_path.name} could not be read: {exc}")
+        warnings.append(f"Past human-review records could not be read: {exc}")
         return {"total_matches": 0, "shown": [], "overflow_count": 0}, warnings
 
     changed_set = set(changed_files)
@@ -819,7 +937,7 @@ def _load_matching_past_escapes(
 
     if malformed:
         warnings.append(
-            f"human_escapes.jsonl contains {malformed} malformed line(s) that were skipped."
+            f"Past human-review log contains {malformed} malformed line(s) that were skipped."
         )
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     total = len(matches)
@@ -875,6 +993,458 @@ def _find_existing_reading_guide_comment_id(
     return int(anchored[0]["id"])
 
 
+def _resolve_local_diff_base(repo_dir: Path, base_branch: str, head_oid: str) -> str | None:
+    """Return a verified local base ref when both base and head commits exist on disk."""
+    if not repo_dir.exists() or not head_oid:
+        return None
+    head_ok = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"{head_oid}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    if head_ok.returncode != 0:
+        return None
+    for ref in (f"origin/{base_branch}", base_branch):
+        if not ref:
+            continue
+        base_ok = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            capture_output=True,
+            check=False,
+        )
+        if base_ok.returncode == 0:
+            return ref
+    return None
+
+
+def _patch_is_whitespace_only(patch: str) -> bool:
+    """Return True when a unified diff patch changes only whitespace or blank lines."""
+    if not patch:
+        return False
+    removed: list[str] = []
+    added: list[str] = []
+    for ln in patch.splitlines():
+        if ln.startswith(("+++", "---", "@@")):
+            continue
+        if ln.startswith("-"):
+            norm = re.sub(r"\s+", "", ln[1:])
+            if norm:
+                removed.append(norm)
+        elif ln.startswith("+"):
+            norm = re.sub(r"\s+", "", ln[1:])
+            if norm:
+                added.append(norm)
+    return bool(removed or added or patch.strip()) and removed == added
+
+
+def _is_whitespace_only_diff(
+    path: str,
+    status: str,
+    *,
+    patch: str,
+    repo_dir: Path,
+    base_ref: str | None,
+    head_oid: str,
+) -> bool:
+    """Detect formatting/whitespace-only modified files locally or via patch fallback."""
+    if status.lower() in {"added", "deleted", "removed"}:
+        return False
+    if base_ref and head_oid:
+        raw_proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "diff",
+                "--numstat",
+                f"{base_ref}...{head_oid}",
+                "--",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if raw_proc.returncode == 0 and raw_proc.stdout.strip():
+            ws_proc = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_dir),
+                    "diff",
+                    "-w",
+                    "--ignore-blank-lines",
+                    "--numstat",
+                    f"{base_ref}...{head_oid}",
+                    "--",
+                    path,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if ws_proc.returncode == 0:
+                return not ws_proc.stdout.strip()
+    return _patch_is_whitespace_only(patch)
+
+
+def _diff_lines_are_pure_wiring(diff_text: str) -> bool:
+    """Return True when non-blank/non-comment changed lines are strictly import/export wiring."""
+    changed: list[str] = []
+    for ln in diff_text.splitlines():
+        if ln.startswith(("+++", "---", "@@", "diff --git", "index ")):
+            continue
+        if ln.startswith(("+", "-")):
+            changed.append(ln[1:])
+
+    cleaned_lines: list[str] = []
+    for raw in changed:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith(("#", "//", "/*", "*")):
+            continue
+        cleaned_lines.append(stripped)
+    if not cleaned_lines:
+        return False
+
+    bracket_depth = 0
+    in_wiring_block = False
+    for line in cleaned_lines:
+        if _CODE_CONTROL_RE.match(line):
+            return False
+        opens = line.count("(") + line.count("{") + line.count("[")
+        closes = line.count(")") + line.count("}") + line.count("]")
+        if _WIRING_START_RE.match(line):
+            bracket_depth = max(0, opens - closes)
+            in_wiring_block = bracket_depth > 0
+            continue
+        if in_wiring_block:
+            bracket_depth = max(0, bracket_depth + opens - closes)
+            if bracket_depth == 0:
+                in_wiring_block = False
+            continue
+        if re.match(r"^[A-Za-z0-9_.*,\s{}()\[\]\"':;]+$", line) and (
+            line.endswith(",") or line.startswith(("from ", "} from "))
+        ):
+            continue
+        return False
+    return True
+
+
+def _is_thin_wiring_edit(
+    path: str,
+    status: str,
+    lines: int,
+    *,
+    patch: str,
+    repo_dir: Path,
+    base_ref: str | None,
+    head_oid: str,
+) -> bool:
+    """Return True for small barrel files or pure import/re-export wiring edits (<= 30 lines)."""
+    if lines > 30:
+        return False
+    if Path(path).name.lower() in _BARREL_FILENAMES:
+        return True
+    if status.lower() in {"deleted", "removed"} or lines <= 0:
+        return False
+
+    diff_text = ""
+    if base_ref and head_oid:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo_dir),
+                "diff",
+                "--unified=0",
+                f"{base_ref}...{head_oid}",
+                "--",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            diff_text = proc.stdout
+    if not diff_text:
+        diff_text = patch
+    return bool(diff_text) and _diff_lines_are_pure_wiring(diff_text)
+
+
+def _language_group(path: str) -> str:
+    return _LANG_GROUP_BY_EXT.get(Path(path).suffix.lower(), "other")
+
+
+def _subsystem_prefix(path: str) -> str:
+    parts = Path(path.strip().lstrip("./")).parts
+    if len(parts) >= 3:
+        return "/".join(parts[:2])
+    return ""
+
+
+def _is_missing_test_candidate(path: str, group: str) -> bool:
+    if group in {"core_logic", "ui"}:
+        return True
+    if group == "sensitive":
+        return Path(path).suffix.lower() in _EXECUTABLE_CODE_EXTS
+    return False
+
+
+def _find_unmatched_candidates(
+    *,
+    candidates: list[str],
+    test_paths: list[str],
+    pr_files_by_path: dict[str, dict[str, Any]],
+    mapped_checks: list[dict[str, Any]],
+    repo_dir: Path,
+) -> list[str]:
+    """Compute clearly uncovered substantive code files using Decision A rules."""
+    if not candidates:
+        return []
+    if not test_paths:
+        return sorted(candidates)
+
+    test_set = set(test_paths)
+    test_stems = {_test_stem(p) for p in test_paths}
+    candidate_stems = {_source_stem(c) for c in candidates}
+
+    acceptance_paired: set[str] = set()
+    for item in mapped_checks:
+        item_files = {str(p).strip().lstrip("./") for p in (item.get("files") or [])}
+        if item_files & test_set:
+            acceptance_paired.update(item_files)
+
+    test_contents: list[str] = []
+    test_langs: set[str] = set()
+    behavioral_langs: set[str] = set()
+    for tp in test_paths:
+        lang = _language_group(tp)
+        test_langs.add(lang)
+        if _test_stem(tp) not in candidate_stems:
+            behavioral_langs.add(lang)
+        chunks: list[str] = []
+        disk_path = repo_dir / tp
+        if disk_path.is_file():
+            try:
+                chunks.append(disk_path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+        patch = str((pr_files_by_path.get(tp) or {}).get("patch") or "")
+        if patch:
+            chunks.append(patch)
+        if chunks:
+            test_contents.append("\n".join(chunks))
+
+    combined_test_text = "\n".join(test_contents)
+    covered: set[str] = set()
+    covered_subsystems_by_lang: dict[str, set[str]] = {}
+
+    for cand in candidates:
+        stem = _source_stem(cand)
+        is_cov = False
+        if stem in test_stems or cand in acceptance_paired:
+            is_cov = True
+        elif combined_test_text:
+            if cand in combined_test_text or (
+                len(stem) >= 3
+                and re.search(
+                    rf"(?<![A-Za-z0-9_]){re.escape(stem)}(?![A-Za-z0-9_])",
+                    combined_test_text,
+                )
+            ):
+                is_cov = True
+        if is_cov:
+            covered.add(cand)
+            sub = _subsystem_prefix(cand)
+            if sub:
+                covered_subsystems_by_lang.setdefault(_language_group(cand), set()).add(sub)
+
+    for cand in candidates:
+        if cand in covered:
+            continue
+        lang = _language_group(cand)
+        if lang not in test_langs:
+            continue
+        sub = _subsystem_prefix(cand)
+        if lang in behavioral_langs or (sub and sub in covered_subsystems_by_lang.get(lang, set())):
+            covered.add(cand)
+
+    return sorted(c for c in candidates if c not in covered)
+
+
+def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
+    """Parse optional fence-aware `### Review notes` block from PR body or review comment."""
+    lines = (markdown_text or "").replace("\r\n", "\n").splitlines()
+    in_section = False
+    section_level = 0
+    collected: list[str] = []
+    fence: str | None = None
+    for line in lines:
+        fence, fenced = _update_fence(fence, line)
+        if fenced:
+            continue
+        heading = _ANY_HEADING_RE.match(line.strip())
+        if heading:
+            level = len(heading.group(1))
+            if _REVIEW_NOTES_HEADING_RE.match(line.strip()):
+                in_section = True
+                section_level = level
+                continue
+            if in_section and level <= section_level:
+                break
+        if in_section:
+            collected.append(line)
+
+    explicit_summary = ""
+    prose_lines: list[str] = []
+    file_notes: dict[str, str] = {}
+    round1_fix_notes: list[str] = []
+
+    for raw in collected:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        fix_match = re.match(
+            r"^(?:[-+*]\s+)?(?:\*\*)?(?:Round\s*1\s*fix(?:es)?|Fixes?)(?:\*\*)?\s*[:—–-]\s*(.+)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if fix_match:
+            val = fix_match.group(1).strip()
+            if val:
+                round1_fix_notes.append(val)
+            continue
+
+        sum_match = re.match(
+            r"^(?:[-+*]\s+)?(?:\*\*)?(?:Summary|Bottom\s+line)(?:\*\*)?\s*[:—–-]\s*(.+)$",
+            stripped,
+            re.IGNORECASE,
+        )
+        if sum_match:
+            explicit_summary = sum_match.group(1).strip()
+            continue
+
+        file_match = re.match(
+            r"^(?:[-+*]\s+)?`?([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+)`?\s*[:—–-]\s*(.+)$",
+            stripped,
+        )
+        if file_match:
+            fpath = file_match.group(1).strip().lstrip("./")
+            note = file_match.group(2).strip()
+            if fpath and note:
+                file_notes[fpath] = note
+            continue
+
+        if not stripped.startswith(("-", "*", "+")):
+            prose_lines.append(stripped)
+
+    summary = explicit_summary or " ".join(prose_lines).strip()
+    return {
+        "summary": summary,
+        "file_notes": file_notes,
+        "round1_fix_notes": round1_fix_notes,
+    }
+
+
+def _collect_review_notes(pr_body: str, comments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Combine PR body and latest approving adversarial review `### Review notes` (review wins)."""
+    pr_notes = _parse_review_notes_section(pr_body)
+    adv_comments = [
+        cm
+        for cm, parsed, _when in _verdict_comments_in_order(comments, "adversarial")
+        if parsed.get("verdict") == VERDICT_LGTM
+    ]
+    adv_notes = (
+        _parse_review_notes_section(str(adv_comments[-1].get("body") or ""))
+        if adv_comments
+        else {"summary": "", "file_notes": {}, "round1_fix_notes": []}
+    )
+    summary = adv_notes["summary"] or pr_notes["summary"]
+    file_notes = {**pr_notes["file_notes"], **adv_notes["file_notes"]}
+    round1_fix_notes = adv_notes["round1_fix_notes"] or pr_notes["round1_fix_notes"]
+    sources: list[str] = []
+    if pr_notes["summary"] or pr_notes["file_notes"] or pr_notes["round1_fix_notes"]:
+        sources.append("pr_body")
+    if adv_notes["summary"] or adv_notes["file_notes"] or adv_notes["round1_fix_notes"]:
+        sources.append("approving_review")
+    return {
+        "summary": summary,
+        "file_notes": file_notes,
+        "round1_fix_notes": round1_fix_notes,
+        "sources": sources,
+    }
+
+
+def _default_what_changed_sentence(pr_title: str, group_stats: dict[str, dict[str, int]]) -> str:
+    """Build a short deterministic plain-English summary when `### Review notes` is absent."""
+    clean_title = re.sub(r"\s*\(#\d+\)\s*$", "", str(pr_title or "").strip())
+    clean_title = re.sub(r"^[a-z]+(?:\([^)]+\))?:\s*", "", clean_title, flags=re.IGNORECASE)
+    parts: list[str] = []
+    if group_stats["sensitive"]["files"]:
+        parts.append("sensitive paths")
+    if group_stats["core_logic"]["files"]:
+        parts.append("core logic")
+    if group_stats["ui"]["files"]:
+        parts.append("UI files")
+    if group_stats["boilerplate_docs"]["files"]:
+        parts.append("docs/boilerplate")
+    if group_stats["tests"]["files"]:
+        parts.append("tests")
+    scope = ", ".join(parts) if parts else "the repository"
+    if clean_title:
+        lead = clean_title[0].upper() + clean_title[1:]
+        if not lead.endswith("."):
+            lead += "."
+        return f"Changes {scope}: {lead}"
+    return f"Updates {scope}."
+
+
+def _format_bottom_line(
+    *,
+    size_breakdown: dict[str, Any],
+    pr_title: str,
+    review_notes: dict[str, Any],
+) -> str:
+    """Format the opening plain-English bottom line separating product code from tests/docs."""
+    total_lines = int(size_breakdown["total_lines"])
+    prod = size_breakdown["product_code"]
+    tst = size_breakdown["tests"]
+    bp = size_breakdown["boilerplate_docs"]
+    lck = size_breakdown["lockfiles"]
+    gen = size_breakdown["generated"]
+    test_pct = int(size_breakdown["test_pct"])
+
+    if total_lines == 0:
+        headline = "**Bottom line:** No changed lines reported."
+    else:
+        clauses: list[str] = []
+        if prod["files"] > 0:
+            clauses.append(
+                f"{prod['lines']:,} product-code lines across {_format_file_unit(prod['files'])}"
+            )
+        if tst["files"] > 0:
+            clauses.append(
+                f"{tst['lines']:,} test lines in {_format_file_unit(tst['files'])} "
+                f"({test_pct}% of the diff)"
+            )
+        if bp["files"] > 0:
+            clauses.append(
+                f"{bp['lines']:,} docs/boilerplate lines in {_format_file_unit(bp['files'])}"
+            )
+        if lck["files"] > 0:
+            clauses.append(f"{lck['lines']:,} lockfile lines in {_format_file_unit(lck['files'])}")
+        if gen["files"] > 0:
+            clauses.append(f"{gen['lines']:,} generated lines in {_format_file_unit(gen['files'])}")
+        headline = f"**Bottom line:** {', '.join(clauses)} ({total_lines:,} total lines)."
+
+    what_changed = review_notes.get("summary") or _default_what_changed_sentence(
+        pr_title, size_breakdown["groups"]
+    )
+    safe_summary = escape_markdown_text(what_changed, max_len=320)
+    return f"{headline} {safe_summary}".strip()
+
+
 def build_reading_guide_data(
     repo_root: Path,
     cfg: dict[str, Any],
@@ -924,8 +1494,13 @@ def build_reading_guide_data(
     comments = _normalize_rest_comments(raw_comments)
 
     test_globs = [str(g) for g in (cfg.get("test_file_globs") or DEFAULT_CONFIG["test_file_globs"])]
+    fast_track_globs = [
+        str(g) for g in (cfg.get("fast_track_globs") or DEFAULT_CONFIG["fast_track_globs"])
+    ]
+    boilerplate_globs = [*fast_track_globs, *DEFAULT_BOILERPLATE_GLOBS]
     generated_globs = resolve_generated_file_globs(cfg)
     sensitive_globs, sensitive_enabled, is_custom_sensitive = resolve_sensitive_paths_config(cfg)
+    local_base_ref = _resolve_local_diff_base(repo_dir, base_branch, head_oid)
 
     buckets: dict[str, dict[str, int]] = {
         "source": {"lines": 0, "files": 0},
@@ -933,35 +1508,67 @@ def build_reading_guide_data(
         "lockfiles": {"lines": 0, "files": 0},
         "generated": {"lines": 0, "files": 0},
     }
+    group_stats: dict[str, dict[str, int]] = {
+        grp: {"lines": 0, "files": 0} for grp in HUMAN_GROUP_ORDER
+    }
+    group_rank = {grp: idx for idx, grp in enumerate(HUMAN_GROUP_ORDER)}
+
     sensitive_matched: list[str] = []
     reading_order: list[dict[str, Any]] = []
-    source_paths: list[str] = []
     test_paths: list[str] = []
-    group_rank = {"sensitive": 0, "source": 1, "tests": 2, "safe_to_skip": 3}
+    candidate_paths: list[str] = []
+    pr_files_by_path = {f["path"]: f for f in files}
 
     for f in files:
         path = f["path"]
         lines = int(f["lines"])
+        status = str(f.get("status") or "modified")
+        patch = str(f.get("patch") or "")
         bucket = _classify_file_bucket(path, test_globs=test_globs, generated_globs=generated_globs)
         buckets[bucket]["lines"] += lines
         buckets[bucket]["files"] += 1
-        if bucket == "source":
-            source_paths.append(path)
-        elif bucket == "tests":
-            test_paths.append(path)
 
         is_sensitive = bool(sensitive_enabled and matches_any_pattern(path, sensitive_globs))
         if is_sensitive:
             sensitive_matched.append(path)
 
         if bucket in {"lockfiles", "generated"} and not (is_custom_sensitive and is_sensitive):
-            group = "safe_to_skip"
+            group = "lockfiles_generated"
         elif is_sensitive:
             group = "sensitive"
-        elif bucket == "source":
-            group = "source"
-        else:
+        elif bucket == "tests":
             group = "tests"
+            test_paths.append(path)
+        elif (
+            matches_any_pattern(path, boilerplate_globs)
+            or _is_whitespace_only_diff(
+                path,
+                status,
+                patch=patch,
+                repo_dir=repo_dir,
+                base_ref=local_base_ref,
+                head_oid=head_oid,
+            )
+            or _is_thin_wiring_edit(
+                path,
+                status,
+                lines,
+                patch=patch,
+                repo_dir=repo_dir,
+                base_ref=local_base_ref,
+                head_oid=head_oid,
+            )
+        ):
+            group = "boilerplate_docs"
+        elif matches_any_pattern(path, DEFAULT_UI_FILE_GLOBS):
+            group = "ui"
+        else:
+            group = "core_logic"
+
+        group_stats[group]["lines"] += lines
+        group_stats[group]["files"] += 1
+        if _is_missing_test_candidate(path, group):
+            candidate_paths.append(path)
 
         reading_order.append(
             {
@@ -979,6 +1586,28 @@ def build_reading_guide_data(
     total_lines = sum(b["lines"] for b in buckets.values())
     changed_file_paths = [f["path"] for f in files]
 
+    test_pct = round(100 * buckets["tests"]["lines"] / total_lines) if total_lines > 0 else 0
+    product_code_lines = (
+        group_stats["sensitive"]["lines"]
+        + group_stats["core_logic"]["lines"]
+        + group_stats["ui"]["lines"]
+    )
+    product_code_files = (
+        group_stats["sensitive"]["files"]
+        + group_stats["core_logic"]["files"]
+        + group_stats["ui"]["files"]
+    )
+    size_breakdown: dict[str, Any] = {
+        "total_lines": total_lines,
+        "total_files": len(files),
+        **buckets,
+        "product_code": {"lines": product_code_lines, "files": product_code_files},
+        "ui": dict(group_stats["ui"]),
+        "boilerplate_docs": dict(group_stats["boilerplate_docs"]),
+        "test_pct": test_pct,
+        "groups": group_stats,
+    }
+
     changes_after = _compute_changes_after_approval(
         repo_root=repo_root,
         repo_dir=repo_dir,
@@ -992,33 +1621,52 @@ def build_reading_guide_data(
         comments=comments,
     )
 
-    zero_tests = len(test_paths) == 0
-    if zero_tests:
-        unmatched_sources = sorted(source_paths)
-    else:
-        test_stems = {_test_stem(p) for p in test_paths}
-        unmatched_sources = sorted(p for p in source_paths if _source_stem(p) not in test_stems)
-
     ticket_body, ticket_labels = _fetch_ticket_details(repo_root, cfg, remote, gh_cli, issue_num)
+    ticket_checks = _extract_ticket_numbered_checks(ticket_body)
     mapped_checks = _parse_pr_acceptance_mapping(pr_body)
     if mapped_checks:
+        enriched_items: list[dict[str, Any]] = []
+        for item in mapped_checks:
+            chk_label = str(item["check"])
+            desc = ""
+            m_num = re.match(r"^Check\s+(\d+)$", chk_label.strip(), re.IGNORECASE)
+            if m_num:
+                idx = int(m_num.group(1)) - 1
+                if 0 <= idx < len(ticket_checks):
+                    desc = ticket_checks[idx]
+            enriched_items.append(
+                {
+                    "check": chk_label,
+                    "files": item["files"],
+                    **({"description": desc} if desc else {}),
+                }
+            )
         acceptance_checks: dict[str, Any] = {
             "source": "pr_mapping",
-            "items": mapped_checks,
+            "items": enriched_items,
             "changed_test_files": sorted(test_paths),
         }
     else:
-        ticket_checks = _extract_ticket_numbered_checks(ticket_body)
         acceptance_checks = {
             "source": "ticket_fallback" if (ticket_checks or test_paths) else "none",
             "items": [{"check": c, "files": []} for c in ticket_checks],
             "changed_test_files": sorted(test_paths),
         }
 
+    zero_tests = len(test_paths) == 0
+    unmatched_sources = _find_unmatched_candidates(
+        candidates=candidate_paths,
+        test_paths=test_paths,
+        pr_files_by_path=pr_files_by_path,
+        mapped_checks=mapped_checks,
+        repo_dir=repo_dir,
+    )
+
     prior_blocking = _extract_prior_blocking_issues(comments)
     past_escapes, escape_warnings = _load_matching_past_escapes(
         repo_root, remote, pr_num, changed_file_paths
     )
+    review_notes = _collect_review_notes(pr_body, comments)
     existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
     risk_band = cli_attr("evaluate_risk_band", evaluate_risk_band)(
         repo_root,
@@ -1038,6 +1686,43 @@ def build_reading_guide_data(
         cfg=cfg,
     )
 
+    changes_clean = changes_after["status"] in {
+        "unchanged",
+        "pure_main_merge",
+    } and not changes_after.get("diff_unavailable")
+    past_escapes_clean = (past_escapes["total_matches"] == 0) and (len(escape_warnings) == 0)
+    acceptance_checks_clean = not (
+        acceptance_checks["source"] == "ticket_fallback"
+        and bool(acceptance_checks["items"])
+        and zero_tests
+        and bool(candidate_paths)
+    )
+    missing_tests_warning = len(unmatched_sources) > 0
+    checks_status = {
+        "all_clear": (
+            changes_clean
+            and past_escapes_clean
+            and acceptance_checks_clean
+            and not missing_tests_warning
+        ),
+        "changes_after_approval_clean": changes_clean,
+        "past_escapes_clean": past_escapes_clean,
+        "acceptance_checks_clean": acceptance_checks_clean,
+        "missing_tests_warning": missing_tests_warning,
+    }
+
+    file_groups: dict[str, list[dict[str, Any]]] = {}
+    for grp in HUMAN_GROUP_ORDER:
+        items = [r for r in reading_order if r["group"] == grp]
+        if items:
+            file_groups[grp] = items
+
+    bottom_line = _format_bottom_line(
+        size_breakdown=size_breakdown,
+        pr_title=pr_title,
+        review_notes=review_notes,
+    )
+
     data: dict[str, Any] = {
         "pr": pr_num,
         "issue": issue_num,
@@ -1046,15 +1731,14 @@ def build_reading_guide_data(
         "is_draft": bool(pr_meta.get("draft")),
         "marker": READING_GUIDE_MARKER,
         "existing_comment_id": existing_guide_comment_id,
+        "bottom_line": bottom_line,
         "risk_band": risk_band,
-        "size_breakdown": {
-            "total_lines": total_lines,
-            "total_files": len(files),
-            **buckets,
-        },
+        "diff_readable": diff_readable,
+        "size_breakdown": size_breakdown,
         "sensitive_paths_enabled": sensitive_enabled,
         "sensitive_paths_matched": sorted(sensitive_matched),
         "reading_order": reading_order,
+        "file_groups": file_groups,
         "changes_after_approval": changes_after,
         "unmatched_source_files": {
             "zero_test_files_changed": zero_tests,
@@ -1063,6 +1747,8 @@ def build_reading_guide_data(
         "acceptance_checks": acceptance_checks,
         "prior_blocking_issues": prior_blocking,
         "past_escapes": past_escapes,
+        "checks_status": checks_status,
+        "review_notes": review_notes,
         "warnings": escape_warnings,
     }
     data["markdown"] = render_reading_guide_markdown(data)
@@ -1074,113 +1760,100 @@ def _format_file_unit(count: int) -> str:
 
 
 def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = "") -> str:
-    """Render deterministic Markdown reading guide from structured section data."""
+    """Render deterministic human-friendly Markdown reading guide from structured data."""
     lines: list[str] = [READING_GUIDE_MARKER]
     short_head = str(data.get("head_oid") or "")[:7]
     head_suffix = f" (`{short_head}`)" if short_head else ""
     lines.append(f"## Reviewer Reading Guide{head_suffix}")
+
+    bottom_line = str(data.get("bottom_line") or "").strip()
+    if bottom_line:
+        lines.extend(["", bottom_line])
+
     effective_banner = header_banner.strip()
     if not effective_banner and isinstance(data.get("risk_band"), dict):
         effective_banner = format_risk_band_banner(data["risk_band"]).strip()
     if effective_banner:
-        lines.append("")
-        lines.append(effective_banner)
+        lines.extend(["", effective_banner])
 
-    sb = data["size_breakdown"]
-    src, tst, lck, gen = sb["source"], sb["tests"], sb["lockfiles"], sb["generated"]
-    lines.extend(
-        [
-            "",
-            (
-                f"**Size breakdown:** {sb['total_lines']:,} lines "
-                f"({src['lines']:,} source in {_format_file_unit(src['files'])}, "
-                f"{tst['lines']:,} tests in {_format_file_unit(tst['files'])}, "
-                f"{lck['lines']:,} lockfile in {_format_file_unit(lck['files'])}, "
-                f"{gen['lines']:,} generated in {_format_file_unit(gen['files'])})"
-            ),
-        ]
-    )
-
-    lines.extend(["", "### Reading order"])
     ro = data["reading_order"]
-    sensitive_items = [r for r in ro if r["group"] == "sensitive"]
-    source_items = [r for r in ro if r["group"] == "source"]
-    test_items = [r for r in ro if r["group"] == "tests"]
-    skip_items = [r for r in ro if r["group"] == "safe_to_skip"]
+    file_notes = (data.get("review_notes") or {}).get("file_notes") or {}
+    sb = data["size_breakdown"]
+    test_pct = int(sb.get("test_pct") or 0)
 
-    def _append_group(heading: str, group_items: list[dict[str, Any]]) -> None:
+    def _append_group_section(
+        heading: str, group_items: list[dict[str, Any]], *, show_notes: bool = False
+    ) -> None:
         if not group_items:
             return
-        lines.append(f"**{heading}**")
+        lines.extend(["", f"### {heading}"])
         for item in group_items:
             code_path = format_markdown_code_span(item["path"], max_len=240)
-            lines.append(f"- {code_path} (+{item['additions']}/-{item['deletions']})")
+            note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
+            note_suffix = f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
+            lines.append(f"- {code_path} (+{item['additions']}/-{item['deletions']}){note_suffix}")
+
+    sensitive_items = [r for r in ro if r["group"] == "sensitive"]
+    core_items = [r for r in ro if r["group"] == "core_logic"]
+    ui_items = [r for r in ro if r["group"] == "ui"]
+    boilerplate_items = [r for r in ro if r["group"] == "boilerplate_docs"]
+    test_items = [r for r in ro if r["group"] == "tests"]
+    skip_items = [r for r in ro if r["group"] == "lockfiles_generated"]
 
     if data.get("sensitive_paths_enabled", True) and sensitive_items:
-        _append_group("Sensitive paths (read first)", sensitive_items)
-    _append_group("Source files", source_items)
-    _append_group("Test files", test_items)
-    _append_group("Lockfiles and generated files (safe to skip unless needed)", skip_items)
+        _append_group_section("Sensitive files (read first)", sensitive_items, show_notes=True)
+    _append_group_section("Start here (core logic)", core_items, show_notes=True)
+    _append_group_section("UI changes", ui_items, show_notes=True)
+    _append_group_section(
+        "Boilerplate, wiring, formatting and docs (safe to skim)", boilerplate_items
+    )
+    if test_items:
+        _append_group_section(
+            f"Tests ({test_pct}% of diff — safe to skip unless checking coverage)",
+            test_items,
+        )
+    _append_group_section("Lockfiles and generated files (safe to skip)", skip_items)
     if not ro:
-        lines.append("- No changed files reported.")
-
-    caa = data["changes_after_approval"]
-    lines.extend(["", "### Changes after last adversarial approval"])
-    c_status = caa["status"]
-    app_oid = caa.get("approved_oid")
-    app_span = format_markdown_code_span(str(app_oid), max_len=40) if app_oid else ""
-    if c_status == "no_approval":
-        lines.append(
-            "- No adversarial approval is on record: "
-            "**all changed files are unreviewed by an agent**."
-        )
-    elif c_status == "unchanged":
-        lines.append(f"- Nothing changed after adversarial approval ({app_span}).")
-    elif c_status == "pure_main_merge":
-        lines.append(
-            f"- Only a pure main-branch merge landed after adversarial approval ({app_span})."
-        )
-    elif caa.get("diff_unavailable"):
-        lines.append(f"- Could not compute diff since adversarial approval ({app_span}).")
-    else:
-        lines.append(f"- Changes since adversarial approval ({app_span}):")
-        for f in caa.get("files") or []:
-            code_path = format_markdown_code_span(f["path"], max_len=240)
-            lines.append(f"  - {code_path} (+{f['additions']}/-{f['deletions']})")
+        lines.extend(["", "### Where to look"])
+        if data.get("diff_readable", True):
+            lines.append("- No changed files reported.")
+        else:
+            lines.append("- Diff files could not be read.")
 
     um = data["unmatched_source_files"]
-    lines.extend(["", "### Source files without a matching test change (filename hint)"])
-    lines.append("*Note: this is a filename-based hint only, not a measure of test coverage.*")
-    if not um["files"]:
-        lines.append("- Every changed source file has a stem-matching changed test file.")
-    else:
+    if um["files"]:
+        lines.extend(["", "### Missing tests"])
         if um["zero_test_files_changed"]:
-            lines.append("- Zero test files changed in this PR; all changed source files:")
+            lines.append("- Zero test files changed alongside these code files:")
+        else:
+            lines.append("- Changed code files with no matching test coverage found:")
         for p in um["files"]:
             lines.append(f"- {format_markdown_code_span(p, max_len=240)}")
 
     ac = data["acceptance_checks"]
-    prior = data["prior_blocking_issues"]
-    lines.extend(["", "### What the agents checked"])
-    if ac["source"] == "pr_mapping":
-        for item in ac["items"]:
-            chk = escape_markdown_text(item["check"], max_len=200)
-            mapped = ", ".join(format_markdown_code_span(p, max_len=160) for p in item["files"])
-            lines.append(f"- **{chk}:** {mapped}")
-    elif ac["source"] == "ticket_fallback":
-        for idx, item in enumerate(ac["items"], 1):
-            chk = escape_markdown_text(item["check"], max_len=240)
-            lines.append(f"- Check {idx}: {chk}")
-        if ac["changed_test_files"]:
-            test_list = ", ".join(
-                format_markdown_code_span(p, max_len=160) for p in ac["changed_test_files"]
-            )
-            lines.append(f"- Changed test files: {test_list}")
-    else:
-        lines.append("- No acceptance-check mapping or linked ticket checks were found.")
+    if ac["items"] or (ac["source"] == "ticket_fallback" and ac["changed_test_files"]):
+        lines.extend(["", "### What the agents checked"])
+        if ac["source"] == "pr_mapping":
+            for item in ac["items"]:
+                desc = str(item.get("description") or "").strip()
+                chk = escape_markdown_text(item["check"], max_len=120)
+                label = f"{chk} ({escape_markdown_text(desc, max_len=220)})" if desc else chk
+                mapped = ", ".join(format_markdown_code_span(p, max_len=160) for p in item["files"])
+                lines.append(f"- **{label}:** {mapped}")
+        elif ac["source"] == "ticket_fallback":
+            for idx, item in enumerate(ac["items"], 1):
+                chk = escape_markdown_text(item["check"], max_len=240)
+                lines.append(f"- Check {idx}: {chk}")
+            if ac["changed_test_files"]:
+                test_list = ", ".join(
+                    format_markdown_code_span(p, max_len=160) for p in ac["changed_test_files"]
+                )
+                lines.append(f"- Changed test files: {test_list}")
 
-    if prior:
-        lines.append("**Prior adversarial review blocking issues**")
+    prior = data["prior_blocking_issues"]
+    round1_fix_notes = (data.get("review_notes") or {}).get("round1_fix_notes") or []
+    if prior or round1_fix_notes:
+        lines.extend(["", "### What the agent review caught and fixed"])
         for finding in prior:
             r_tag = f"Round {finding['round']}" if finding.get("round") else "Prior round"
             files_part = (
@@ -1192,20 +1865,54 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             )
             summary = escape_markdown_text(finding["summary"], max_len=240)
             lines.append(f"- {r_tag}{files_part}: {summary}")
+        for note in round1_fix_notes:
+            lines.append(f"- Round 1 fix: {escape_markdown_text(note, max_len=240)}")
 
+    checks_status = data.get("checks_status") or {}
+    caa = data["changes_after_approval"]
     pe = data["past_escapes"]
-    lines.extend(["", "### Past escapes on the same files"])
-    if pe["shown"]:
-        for esc in pe["shown"]:
-            cause = format_markdown_code_span(esc["cause"], max_len=60)
-            finding = escape_markdown_text(esc["finding"], max_len=220)
-            lines.append(f'- PR #{esc["pr"]} ({cause}): "{finding}"')
-        if pe["overflow_count"] > 0:
-            lines.append(f"- ...and {pe['overflow_count']} more older escape(s) on these files.")
+    warnings = data.get("warnings") or []
+
+    if checks_status.get("all_clear"):
+        lines.extend(
+            [
+                "",
+                (
+                    "**All clear:** No commits after adversarial approval, no past "
+                    "human-review misses on these files, and ticket checks are accounted for."
+                ),
+            ]
+        )
     else:
-        lines.append("- None recorded in `human_escapes.jsonl` for these files.")
-    for warn in data.get("warnings") or []:
-        lines.append(f"- Warning: {escape_markdown_text(warn, max_len=220)}")
+        if not checks_status.get("changes_after_approval_clean", False):
+            lines.extend(["", "### Changes after last adversarial approval"])
+            c_status = caa["status"]
+            app_oid = caa.get("approved_oid")
+            app_span = format_markdown_code_span(str(app_oid), max_len=40) if app_oid else ""
+            if c_status == "no_approval":
+                lines.append(
+                    "- No adversarial approval is on record: "
+                    "**all changed files are unreviewed by an agent**."
+                )
+            elif caa.get("diff_unavailable"):
+                lines.append(f"- Could not compute diff since adversarial approval ({app_span}).")
+            else:
+                lines.append(f"- Changes since adversarial approval ({app_span}):")
+                for f in caa.get("files") or []:
+                    code_path = format_markdown_code_span(f["path"], max_len=240)
+                    lines.append(f"  - {code_path} (+{f['additions']}/-{f['deletions']})")
+
+        if not checks_status.get("past_escapes_clean", True):
+            lines.extend(["", "### Past human-review misses on these files"])
+            for esc in pe["shown"]:
+                cause = format_markdown_code_span(esc["cause"], max_len=60)
+                finding = escape_markdown_text(esc["finding"], max_len=220)
+                lines.append(f'- PR #{esc["pr"]} ({cause}): "{finding}"')
+            if pe["overflow_count"] > 0:
+                lines.append(f"- ...and {pe['overflow_count']} more older miss(es) on these files.")
+            for warn in warnings:
+                safe_warn = str(warn).replace("human_escapes.jsonl", "past human-review records")
+                lines.append(f"- Warning: {escape_markdown_text(safe_warn, max_len=220)}")
 
     lines.extend(
         [

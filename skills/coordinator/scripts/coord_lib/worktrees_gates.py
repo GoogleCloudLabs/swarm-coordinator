@@ -22,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -287,6 +288,76 @@ def _sanitize_slug(raw: str) -> str:
 
 
 _COORD_HOOK_MARKER = ".installed_v2"
+_PRIOR_HOOKS_FILE = "prior_hooks_path.json"
+
+
+def _resolve_hooks_path_value(raw: str, wt_path: Path, repo_root: Path) -> Path | None:
+    """Resolve a git core.hooksPath value to an absolute Path."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    candidate = Path(cleaned).expanduser()
+    if candidate.is_absolute():
+        return candidate.resolve()
+    wt_rel = (wt_path / candidate).resolve()
+    if wt_rel.exists():
+        return wt_rel
+    return (repo_root / candidate).resolve()
+
+
+def _read_scoped_hooks_path(
+    wt_path: Path, scope: str, hooks_dir_resolved: Path, repo_root: Path
+) -> Path | None:
+    """Read core.hooksPath for a specific git config scope, ignoring coord-hooks itself."""
+    proc = subprocess.run(
+        ["git", "-C", str(wt_path), "config", f"--{scope}", "--get", "core.hooksPath"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    resolved = _resolve_hooks_path_value(proc.stdout.strip(), wt_path, repo_root)
+    if resolved is None or resolved == hooks_dir_resolved:
+        return None
+    return resolved
+
+
+def _read_saved_prior_hooks(prior_file: Path, hooks_dir_resolved: Path) -> tuple[str, Path] | None:
+    if not prior_file.is_file():
+        return None
+    try:
+        data = json.loads(prior_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    scope = str(data.get("scope", "")).strip()
+    raw_path = str(data.get("path", "")).strip()
+    if not scope or not raw_path:
+        return None
+    resolved = Path(raw_path).resolve()
+    if resolved == hooks_dir_resolved:
+        return None
+    return scope, resolved
+
+
+def _resolve_prior_hooks_path(
+    wt_path: Path, repo_root: Path, hooks_dir_resolved: Path
+) -> tuple[str, Path] | None:
+    """Find the prior effective core.hooksPath across worktree, local, and global config."""
+    wt_prior = _read_scoped_hooks_path(wt_path, "worktree", hooks_dir_resolved, repo_root)
+    if wt_prior is not None:
+        return ("worktree", wt_prior)
+
+    saved = _read_saved_prior_hooks(hooks_dir_resolved / _PRIOR_HOOKS_FILE, hooks_dir_resolved)
+    if saved is not None and saved[0] == "worktree":
+        return saved
+
+    for scope in ("local", "global"):
+        scoped = _read_scoped_hooks_path(wt_path, scope, hooks_dir_resolved, repo_root)
+        if scoped is not None:
+            return (scope, scoped)
+    return None
 
 
 def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
@@ -309,13 +380,50 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
         return False
 
     hooks_dir = git_dir / "coord-hooks"
+    hooks_dir_resolved = hooks_dir.resolve()
     marker = hooks_dir / _COORD_HOOK_MARKER
+    prior_file = hooks_dir / _PRIOR_HOOKS_FILE
     cli_path = (SCRIPT_DIR / "coord_cli.py").resolve()
     repo_abs = repo_root.resolve()
 
-    if not marker.exists():
-        hooks_dir.mkdir(parents=True, exist_ok=True)
-        for passthrough in ("pre-commit", "commit-msg", "prepare-commit-msg"):
+    prior = _resolve_prior_hooks_path(wt_path, repo_abs, hooks_dir_resolved)
+    prior_path = prior[1] if prior is not None else None
+    prior_q = shlex.quote(str(prior_path)) if prior_path is not None else ""
+    self_hooks_q = shlex.quote(str(hooks_dir_resolved))
+
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    if prior is not None:
+        prior_file.write_text(
+            json.dumps({"scope": prior[0], "path": str(prior[1])}),
+            encoding="utf-8",
+        )
+    elif prior_file.exists():
+        prior_file.unlink(missing_ok=True)
+    prior_val_q = prior_q if prior_path is not None else '""'
+
+    for passthrough in ("pre-commit", "commit-msg", "prepare-commit-msg"):
+        if prior_path is not None:
+            script = (
+                "#!/usr/bin/env bash\n"
+                "set -uo pipefail\n"
+                'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
+                f"prior_dir={prior_q}\n"
+                f"self_dir={self_hooks_q}\n"
+                'if [ "$prior_dir" != "$self_dir" ] && '
+                f'[ -x "$prior_dir/{passthrough}" ]; then\n'
+                f'  "$prior_dir/{passthrough}" "$@" || exit $?\n'
+                "fi\n"
+                f'if [ -x "$top/.githooks/{passthrough}" ]; then\n'
+                '  top_hooks="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
+                '  prior_real="$(cd -P "$prior_dir" 2>/dev/null && pwd || true)"\n'
+                '  if [ -z "$prior_real" ]; then prior_real="$prior_dir"; fi\n'
+                '  if [ "$top_hooks" != "$prior_real" ] && [ "$top_hooks" != "$self_dir" ]; then\n'
+                f'    "$top/.githooks/{passthrough}" "$@" || exit $?\n'
+                "  fi\n"
+                "fi\n"
+                "exit 0\n"
+            )
+        else:
             script = (
                 "#!/usr/bin/env bash\n"
                 "set -uo pipefail\n"
@@ -327,41 +435,67 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
                 "fi\n"
                 "exit 0\n"
             )
-            hp = hooks_dir / passthrough
-            hp.write_text(script, encoding="utf-8")
-            hp.chmod(0o755)
+        hp = hooks_dir / passthrough
+        hp.write_text(script, encoding="utf-8")
+        hp.chmod(0o755)
 
-        pre_push_script = (
-            "#!/usr/bin/env bash\n"
-            "set -uo pipefail\n"
-            'payload="$(cat)"\n'
-            "receipt_verified=0\n"
-            'if [ "${COORD_ALLOW_UNGATED_PUSH:-0}" != "1" ]; then\n'
-            "  while read -r local_ref local_sha remote_ref remote_sha; do\n"
-            '    [ -n "${local_sha:-}" ] || continue\n'
-            f'    "{sys.executable}" "{cli_path}" --repo-dir "{repo_abs}" '
-            'check-push-receipt --sha "$local_sha" --ref "${local_ref:-}" '
-            '--worktree "$(pwd)" || exit 1\n'
-            '  done <<< "$payload"\n'
-            "  export COORD_VERIFIED_PUSH_RECEIPT=1\n"
-            "  receipt_verified=1\n"
-            "fi\n"
-            'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
-            'if [ -x "$top/.githooks/pre-push" ]; then\n'
-            '  if [ "$receipt_verified" != "1" ] || '
+    prior_pre_push_block = ""
+    if prior_path is not None:
+        prior_pre_push_block = (
+            f"prior_dir={prior_q}\n"
+            f"self_dir={self_hooks_q}\n"
+            'prior_real="$(cd -P "$prior_dir" 2>/dev/null && pwd || printf "%s" "$prior_dir")"\n'
+            'top_githooks_real="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
+            'if [ "$prior_real" != "$self_dir" ] && [ -x "$prior_dir/pre-push" ]; then\n'
+            '  if [ -n "$top_githooks_real" ] && [ "$prior_real" = "$top_githooks_real" ]; then\n'
+            '    if [ "$receipt_verified" != "1" ] || '
             '[ "${COORD_CHAIN_REPO_PRE_PUSH:-0}" = "1" ]; then\n'
-            '    printf "%s\\n" "$payload" | "$top/.githooks/pre-push" "$@" || exit 1\n'
+            '      printf "%s\\n" "$payload" | "$prior_dir/pre-push" "$@" || exit 1\n'
+            "    fi\n"
+            "  else\n"
+            '    printf "%s\\n" "$payload" | "$prior_dir/pre-push" "$@" || exit 1\n'
             "  fi\n"
             "fi\n"
-            "exit 0\n"
         )
-        pp = hooks_dir / "pre-push"
-        pp.write_text(pre_push_script, encoding="utf-8")
-        pp.chmod(0o755)
-        old_v1 = hooks_dir / ".installed_v1"
-        if old_v1.exists():
-            old_v1.unlink(missing_ok=True)
-        marker.write_text("2\n", encoding="utf-8")
+
+    pre_push_script = (
+        "#!/usr/bin/env bash\n"
+        "set -uo pipefail\n"
+        'payload="$(cat)"\n'
+        "receipt_verified=0\n"
+        'if [ "${COORD_ALLOW_UNGATED_PUSH:-0}" != "1" ]; then\n'
+        "  while read -r local_ref local_sha remote_ref remote_sha; do\n"
+        '    [ -n "${local_sha:-}" ] || continue\n'
+        f'    "{sys.executable}" "{cli_path}" --repo-dir "{repo_abs}" '
+        'check-push-receipt --sha "$local_sha" --ref "${local_ref:-}" '
+        '--worktree "$(pwd)" || exit 1\n'
+        '  done <<< "$payload"\n'
+        "  export COORD_VERIFIED_PUSH_RECEIPT=1\n"
+        "  receipt_verified=1\n"
+        "fi\n"
+        'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
+        f"{prior_pre_push_block}"
+        'if [ -x "$top/.githooks/pre-push" ]; then\n'
+        '  top_hooks_check="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
+        f"  prior_check={prior_val_q}\n"
+        '  prior_check_real="$(cd -P "$prior_check" 2>/dev/null && pwd || true)"\n'
+        '  if [ -z "$prior_check_real" ]; then prior_check_real="$prior_check"; fi\n'
+        '  if [ "$top_hooks_check" != "$prior_check_real" ]; then\n'
+        '    if [ "$receipt_verified" != "1" ] || '
+        '[ "${COORD_CHAIN_REPO_PRE_PUSH:-0}" = "1" ]; then\n'
+        '      printf "%s\\n" "$payload" | "$top/.githooks/pre-push" "$@" || exit 1\n'
+        "    fi\n"
+        "  fi\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    pp = hooks_dir / "pre-push"
+    pp.write_text(pre_push_script, encoding="utf-8")
+    pp.chmod(0o755)
+    old_v1 = hooks_dir / ".installed_v1"
+    if old_v1.exists():
+        old_v1.unlink(missing_ok=True)
+    marker.write_text("2\n", encoding="utf-8")
 
     subprocess.run(
         ["git", "-C", str(repo_abs), "config", "extensions.worktreeConfig", "true"],
@@ -376,7 +510,9 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
     return True
 
 
-def _configure_worktree_git_defaults(wt_path: Path, repo_root: Path) -> None:
+def _configure_worktree_git_defaults(
+    wt_path: Path, repo_root: Path, *, install_hooks: bool = True
+) -> None:
     for key, val in (
         ("merge.conflictStyle", "zdiff3"),
         ("rerere.enabled", "true"),
@@ -387,12 +523,16 @@ def _configure_worktree_git_defaults(wt_path: Path, repo_root: Path) -> None:
             capture_output=True,
             check=False,
         )
-    if not _install_worktree_push_guard(wt_path, repo_root) and (repo_root / ".githooks").is_dir():
-        subprocess.run(
-            ["git", "-C", str(wt_path), "config", "core.hooksPath", ".githooks"],
-            capture_output=True,
-            check=False,
-        )
+    if install_hooks:
+        if (
+            not _install_worktree_push_guard(wt_path, repo_root)
+            and (repo_root / ".githooks").is_dir()
+        ):
+            subprocess.run(
+                ["git", "-C", str(wt_path), "config", "core.hooksPath", ".githooks"],
+                capture_output=True,
+                check=False,
+            )
 
 
 _WORKER_LOCAL_BRANCH_RE = re.compile(
@@ -524,36 +664,206 @@ def _commits_past_base(repo_dir: Path, head: str, base_ref: str) -> int | None:
         return None
 
 
-def cmd_worktrees(args: argparse.Namespace) -> int:
-    repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
-    # Always the main checkout, even when --repo-dir names a linked worktree. Otherwise the
-    # linked worktree would be taken for the main one and the real main checkout would be
-    # judged like any other worktree.
-    repo_dir = repo_root
-    base_branch = _configured_base_branch(cfg)
+def _rev_parse_commit(repo_dir: Path, ref: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    val = proc.stdout.strip()
+    return val or None
 
-    if args.create:
-        issue_str, raw_slug = args.create
-        issue_num = int(issue_str)
-        slug = _sanitize_slug(raw_slug)
-        branch = f"feat/{issue_num}-{slug}"
 
-        if not args.offline:
-            subprocess.run(
-                ["git", "-C", str(repo_dir), "fetch", "-q", "origin"],
-                capture_output=True,
-            )
-        base_ref = args.base or _resolve_git_base_ref(repo_dir, base_branch)
-        wt_root_cfg = args.worktree_root or cfg.get("worktree_root")
-        wt_root = (
-            Path(str(wt_root_cfg)).expanduser().resolve()
-            if wt_root_cfg
-            else (repo_dir.parent / ".coord-worktrees").resolve()
+def _git_merge_base(repo_dir: Path, ref_a: str, ref_b: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "merge-base", ref_a, ref_b],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None
+    val = proc.stdout.strip()
+    return val or None
+
+
+def _cmd_worktrees_install_hooks(args: argparse.Namespace, repo_dir: Path) -> int:
+    target = Path(str(args.install_hooks)).expanduser()
+    if not target.is_dir():
+        print(f"Worktree path does not exist: {target}", file=sys.stderr)
+        return 1
+    target_abs = target.resolve()
+    repo_abs = repo_dir.resolve()
+    if target_abs == repo_abs:
+        print(
+            f"Refused: {target_abs} is the main repository checkout, not a linked worktree.",
+            file=sys.stderr,
         )
-        wt_root.mkdir(parents=True, exist_ok=True)
-        wt_path = wt_root / f"{repo_dir.name}-{issue_num}-{slug}"
+        return 1
 
-        if not wt_path.exists():
+    wt_gd = subprocess.run(
+        ["git", "-C", str(target_abs), "rev-parse", "--path-format=absolute", "--git-dir"],
+        capture_output=True,
+        text=True,
+    )
+    wt_cd = subprocess.run(
+        ["git", "-C", str(target_abs), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    repo_cd = subprocess.run(
+        ["git", "-C", str(repo_abs), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if (
+        wt_gd.returncode != 0
+        or wt_cd.returncode != 0
+        or repo_cd.returncode != 0
+        or Path(wt_gd.stdout.strip()).resolve() == Path(wt_cd.stdout.strip()).resolve()
+        or Path(wt_cd.stdout.strip()).resolve() != Path(repo_cd.stdout.strip()).resolve()
+    ):
+        print(
+            f"Refused: {target_abs} is not a linked worktree of {repo_abs}.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if not _install_worktree_push_guard(target_abs, repo_abs):
+        print(f"Failed to install push-guard hooks in {target_abs}.", file=sys.stderr)
+        return 1
+
+    payload = {"worktree": str(target_abs), "installed": True}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Installed push-guard hooks in {target_abs}")
+    return 0
+
+
+def _cmd_worktrees_create(
+    args: argparse.Namespace, repo_dir: Path, cfg: dict[str, Any], base_branch: str
+) -> int:
+    issue_str, raw_slug = args.create
+    issue_num = int(issue_str)
+    slug = _sanitize_slug(raw_slug)
+    branch = f"feat/{issue_num}-{slug}"
+
+    if not args.offline:
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "fetch", "-q", "origin"],
+            capture_output=True,
+        )
+    default_base_ref = _resolve_git_base_ref(repo_dir, base_branch)
+    explicit_base = getattr(args, "base", None)
+    base_ref = explicit_base or default_base_ref
+    reset_requested = bool(getattr(args, "reset", False))
+
+    wt_root_cfg = args.worktree_root or cfg.get("worktree_root")
+    wt_root = (
+        Path(str(wt_root_cfg)).expanduser().resolve()
+        if wt_root_cfg
+        else (repo_dir.parent / ".coord-worktrees").resolve()
+    )
+    wt_root.mkdir(parents=True, exist_ok=True)
+    wt_path = wt_root / f"{repo_dir.name}-{issue_num}-{slug}"
+
+    existing_branch_sha = _rev_parse_commit(repo_dir, f"refs/heads/{branch}")
+    target_base_sha: str | None = None
+    if explicit_base is not None:
+        target_base_sha = _rev_parse_commit(repo_dir, explicit_base)
+        if target_base_sha is None:
+            print(f"Cannot resolve --base ref '{explicit_base}'", file=sys.stderr)
+            return 1
+
+    def _has_conflicting_base() -> bool:
+        if existing_branch_sha is None or explicit_base is None or reset_requested:
+            return False
+        assert target_base_sha is not None
+        default_sha = _rev_parse_commit(repo_dir, default_base_ref)
+        default_mb = (
+            _git_merge_base(repo_dir, existing_branch_sha, default_sha) if default_sha else None
+        )
+        if target_base_sha == existing_branch_sha or (
+            default_mb is not None and target_base_sha == default_mb
+        ):
+            return False
+        print(
+            f"Refused to move existing branch {branch} ({existing_branch_sha}) to "
+            f"--base {explicit_base} ({target_base_sha}); pass --reset to overwrite.",
+            file=sys.stderr,
+        )
+        return True
+
+    if wt_path.exists():
+        cur_br = subprocess.run(
+            ["git", "-C", str(wt_path), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+        )
+        if cur_br.returncode != 0 or cur_br.stdout.strip() != branch:
+            found_br = cur_br.stdout.strip() if cur_br.returncode == 0 else "not a git worktree"
+            print(
+                f"Existing path {wt_path} is on '{found_br}', expected branch '{branch}'.",
+                file=sys.stderr,
+            )
+            return 1
+        if _has_conflicting_base():
+            return 1
+        if reset_requested:
+            dirty = subprocess.run(
+                ["git", "-C", str(wt_path), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+            )
+            if dirty.stdout.strip():
+                print(
+                    f"Refused --reset on {wt_path}: worktree has uncommitted changes.",
+                    file=sys.stderr,
+                )
+                return 1
+            reset_sha = _rev_parse_commit(repo_dir, base_ref)
+            if reset_sha is None:
+                print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
+                return 1
+            subprocess.run(
+                ["git", "-C", str(wt_path), "reset", "--hard", reset_sha],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            action = "reset"
+        else:
+            action = "existing"
+    elif existing_branch_sha is None:
+        if _rev_parse_commit(repo_dir, base_ref) is None:
+            print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
+            return 1
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "worktree", "prune"],
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "worktree", "add", "-b", branch, str(wt_path), base_ref],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        action = "created"
+    else:
+        if _has_conflicting_base():
+            return 1
+        subprocess.run(
+            ["git", "-C", str(repo_dir), "worktree", "prune"],
+            capture_output=True,
+            text=True,
+        )
+        if reset_requested:
+            if _rev_parse_commit(repo_dir, base_ref) is None:
+                print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
+                return 1
             subprocess.run(
                 [
                     "git",
@@ -570,25 +880,67 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
                 capture_output=True,
                 text=True,
             )
-        _configure_worktree_git_defaults(wt_path, repo_dir)
-        head_oid = subprocess.run(
-            ["git", "-C", str(wt_path), "rev-parse", "HEAD"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        payload = {
-            "issue": issue_num,
-            "branch": branch,
-            "base_ref": base_ref,
-            "path": str(wt_path),
-            "head": head_oid[:7],
-        }
-        if args.json:
-            print(json.dumps(payload, indent=2))
+            action = "reset"
         else:
-            print(f"Created worktree {wt_path} on branch {branch} (base {base_ref})")
-        return 0
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "worktree", "add", str(wt_path), branch],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            action = "resumed"
+
+    _configure_worktree_git_defaults(
+        wt_path, repo_dir, install_hooks=not getattr(args, "no_install_hooks", False)
+    )
+    head_oid = subprocess.run(
+        ["git", "-C", str(wt_path), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    payload = {
+        "issue": issue_num,
+        "branch": branch,
+        "base_ref": base_ref,
+        "path": str(wt_path),
+        "head": head_oid[:7],
+        "resumed": action == "resumed",
+        "reset": action == "reset",
+        "existing": action == "existing",
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    elif action == "resumed":
+        print(f"Resumed existing branch {branch} at worktree {wt_path} (head {head_oid[:7]})")
+    elif action == "reset":
+        print(f"Reset branch {branch} to {base_ref} at worktree {wt_path} (head {head_oid[:7]})")
+    elif action == "existing":
+        print(f"Worktree {wt_path} already exists on branch {branch} (head {head_oid[:7]})")
+    else:
+        print(f"Created worktree {wt_path} on branch {branch} (base {base_ref})")
+    return 0
+
+
+def cmd_worktrees(args: argparse.Namespace) -> int:
+    repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
+    # Always the main checkout, even when --repo-dir names a linked worktree. Otherwise the
+    # linked worktree would be taken for the main one and the real main checkout would be
+    # judged like any other worktree.
+    repo_dir = repo_root
+    base_branch = _configured_base_branch(cfg)
+
+    if getattr(args, "install_hooks", None):
+        if args.create or args.prune_merged or args.gc_apply:
+            print(
+                "--install-hooks cannot be combined with --create or --prune-merged.",
+                file=sys.stderr,
+            )
+            return 1
+        return _cmd_worktrees_install_hooks(args, repo_dir)
+
+    if args.create:
+        return _cmd_worktrees_create(args, repo_dir, cfg, base_branch)
 
     if not args.offline and not _view_only():
         subprocess.run(
@@ -683,10 +1035,6 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
             continue
 
         rp = p.resolve()
-        # The push guard is for worktrees of a project the Coordinator works in. A project
-        # the board is only looking at keeps its worktrees and git settings as they are.
-        if not getattr(args, "no_install_hooks", False) and not _view_only():
-            _install_worktree_push_guard(p, repo_dir)
         procs = live_procs.get(rp, [])
         status_out = subprocess.run(
             ["git", "-C", str(p), "status", "--porcelain"],

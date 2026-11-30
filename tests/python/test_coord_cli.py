@@ -3553,12 +3553,18 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
-            # Polling `coord_cli.py worktrees --offline --json` auto-arms pre-push guard on `wt`!
+            # Listing `worktrees --offline --json` is read-only and leaves hooks unconfigured.
             wt_buf = io.StringIO()
             with redirect_stdout(wt_buf):
                 self.cli.main(
                     ["--repo-dir", str(work), "worktrees", "--skip-sizes", "--offline", "--json"]
                 )
+            # Explicit opt-in arms the pre-push guard on `wt`.
+            with redirect_stdout(io.StringIO()):
+                rc_hooks = self.cli.main(
+                    ["--repo-dir", str(work), "worktrees", "--install-hooks", str(wt), "--json"]
+                )
+            self.assertEqual(rc_hooks, 0)
 
             (wt / "src" / "app.py").write_text("X = 2\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(wt), "add", "."], check=True, capture_output=True)
@@ -4254,12 +4260,20 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
             (old_hooks / ".installed_v1").write_text("1\n", encoding="utf-8")
             (old_hooks / "pre-push").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
 
-            # Polling worktrees upgrades .installed_v1 -> .installed_v2
+            # Listing worktrees is read-only and leaves .installed_v1 untouched.
             wt_buf = io.StringIO()
             with redirect_stdout(wt_buf):
                 self.cli.main(
                     ["--repo-dir", str(work), "worktrees", "--skip-sizes", "--offline", "--json"]
                 )
+            self.assertFalse((old_hooks / ".installed_v2").exists())
+
+            # Explicit --install-hooks upgrades .installed_v1 -> .installed_v2
+            with redirect_stdout(io.StringIO()):
+                rc_hooks = self.cli.main(
+                    ["--repo-dir", str(work), "worktrees", "--install-hooks", str(wt), "--json"]
+                )
+            self.assertEqual(rc_hooks, 0)
             self.assertTrue((old_hooks / ".installed_v2").exists())
 
             (wt / "feature.py").write_text("OK = True\n", encoding="utf-8")

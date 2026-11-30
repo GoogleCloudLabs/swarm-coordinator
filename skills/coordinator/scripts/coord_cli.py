@@ -916,6 +916,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Create isolated worktree for <ISSUE> <SLUG> with zdiff3 and rerere enabled",
     )
     sp_wt.add_argument("--base", default=None, help="Optional git base ref for --create")
+    sp_wt.add_argument(
+        "--reset",
+        action="store_true",
+        help="With --create: reset an existing local ticket branch back to base_ref",
+    )
     sp_wt.add_argument("--worktree-root", default=None, help="Override worktree parent directory")
     sp_wt.add_argument("--skip-sizes", action="store_true", help="Skip du -sm disk size scan")
     sp_wt.add_argument(
@@ -949,9 +954,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Alias for --no-cache",
     )
     sp_wt.add_argument(
+        "--install-hooks",
+        default=None,
+        metavar="WORKTREE_PATH",
+        help="Install worktree pre-push receipt hooks on a linked worker worktree",
+    )
+    sp_wt.add_argument(
         "--no-install-hooks",
         action="store_true",
-        help="Skip auto-installing worktree pre-push receipt hooks",
+        help="Skip installing worktree pre-push receipt hooks during --create",
     )
     sp_wt.add_argument("--json", action="store_true")
     sp_wt.set_defaults(func=cmd_worktrees)

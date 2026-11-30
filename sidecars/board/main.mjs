@@ -217,6 +217,7 @@ export {
   LEDGER_FORMAT,
   LedgerStore,
   getLedgerStore,
+  summarizeTicketTokenUsage,
 } from './lib/ledger.mjs';
 export {
   buildFullState,

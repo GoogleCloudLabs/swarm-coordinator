@@ -109,7 +109,7 @@ import {
   workstreamSlugById,
   workstreamTicketId,
 } from './workstreams.mjs';
-import { getLedgerStore } from './ledger.mjs';
+import { getLedgerStore, summarizeTicketTokenUsage } from './ledger.mjs';
 import { latestRiskBandForTicket, readRiskBands } from './risk_band.mjs';
 
 // The project of a list of workspace folders, as the page sends them. Folders in more
@@ -1777,6 +1777,14 @@ function buildFullStateWithoutVersion(
       repoSlug: repoInfo?.repoSlug || '',
     });
     if (riskBand) ticket.riskBand = riskBand;
+    const prIssues = linkedPrNum ? [...(prNonTrackerIssues.get(linkedPrNum) || [])] : [];
+    const bundleIssues = [...new Set([...siblingPrIssues, ...prIssues])].sort((a, b) => a - b);
+    ticket.tokenUsage = summarizeTicketTokenUsage({
+      workers: issueWorkers,
+      ledgerRecord: prevLedgerRecord,
+      bundled: bundleIssues.length > 1,
+      bundleIssues,
+    });
     tickets.push(ticket);
   }
 

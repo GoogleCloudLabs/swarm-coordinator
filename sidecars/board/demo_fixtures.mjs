@@ -1849,7 +1849,54 @@ export function buildDemoState({ step = null } = {}) {
     },
   };
   applyDemoWalkStep(tickets, demoLatencyByIssue, step, base);
+  const toDemoTokenUsage = (rows) => {
+    const workers = rows.map(([name, role, model, input_tokens, output_tokens, cache_read_tokens]) => ({
+      name,
+      role,
+      model,
+      conversationId: `demo-conv-${name}`,
+      input_tokens,
+      output_tokens,
+      uncached_tokens: input_tokens + output_tokens,
+      cache_read_tokens,
+    }));
+    const input_tokens = workers.reduce((s, w) => s + w.input_tokens, 0);
+    const output_tokens = workers.reduce((s, w) => s + w.output_tokens, 0);
+    const cache_read_tokens = workers.reduce((s, w) => s + w.cache_read_tokens, 0);
+    return {
+      known: workers.length > 0,
+      input_tokens,
+      output_tokens,
+      uncached_tokens: input_tokens + output_tokens,
+      cache_read_tokens,
+      bundled: false,
+      bundleIssues: [],
+      workers,
+    };
+  };
+  const rows418 =
+    step === 1
+      ? [['dev-418', 'developer', 'gemini-2.5-pro', 6200, 1450, 18900], ['test-rev-418', 'test_reviewer', 'claude-sonnet-4-6', 2100, 520, 6100]]
+      : step === 2
+      ? [['dev-418', 'developer', 'gemini-2.5-pro', 8900, 2100, 26400], ['test-rev-418', 'test_reviewer', 'claude-sonnet-4-6', 2400, 610, 7200]]
+      : step === 3
+      ? [['dev-418', 'developer', 'gemini-2.5-pro', 10400, 2450, 31200], ['test-rev-418', 'test_reviewer', 'claude-sonnet-4-6', 2400, 610, 7200], ['adv-rev-418', 'code_reviewer', 'claude-opus-4-6', 3300, 820, 10800]]
+      : step === 4 || step === 5
+      ? [['dev-418', 'developer', 'gemini-2.5-pro', 11500, 2700, 34800], ['test-rev-418', 'test_reviewer', 'claude-sonnet-4-6', 2400, 610, 7200], ['adv-rev-418', 'code_reviewer', 'claude-opus-4-6', 4200, 1050, 13600]]
+      : [['dev-418', 'developer', 'gemini-2.5-pro', 4100, 950, 12400]];
+  const demoTokensByIssue = {
+    418: toDemoTokenUsage(rows418),
+    419: toDemoTokenUsage([['dev-419', 'developer', 'gemini-2.5-pro', 7800, 1850, 23100], ['test-rev-419', 'test_reviewer', 'claude-sonnet-4-6', 2600, 640, 7900]]),
+    420: toDemoTokenUsage([['dev-420', 'developer', 'gemini-2.5-flash', 3400, 820, 9800]]),
+    412: toDemoTokenUsage([['dev-412', 'developer', 'gemini-2.5-pro', 14200, 3300, 43500], ['test-rev-412', 'test_reviewer', 'claude-sonnet-4-6', 2900, 710, 8400], ['adv-rev-412', 'code_reviewer', 'claude-opus-4-6', 5100, 1250, 16900]]),
+    415: toDemoTokenUsage([['dev-415', 'developer', 'claude-sonnet-4-6', 19400, 4600, 58200], ['test-rev-415', 'test_reviewer', 'gemini-2.5-pro', 3200, 780, 9600], ['adv-rev-415', 'code_reviewer', 'gemini-2.5-pro', 7400, 1800, 24100]]),
+    407: toDemoTokenUsage([['dev-407', 'developer', 'claude-sonnet-4-6', 11800, 2750, 35200], ['test-rev-407', 'test_reviewer', 'gemini-2.5-pro', 2200, 540, 6500], ['adv-rev-407', 'code_reviewer', 'gemini-2.5-pro', 3600, 880, 11400]]),
+    409: toDemoTokenUsage([['dev-409', 'developer', 'gemini-2.5-pro', 13100, 3050, 39400], ['test-rev-409', 'test_reviewer', 'claude-sonnet-4-6', 2450, 590, 7100], ['adv-rev-409', 'code_reviewer', 'claude-opus-4-6', 3900, 950, 12800]]),
+    405: toDemoTokenUsage([['dev-405', 'developer', 'claude-opus-4-6', 16500, 3900, 49600], ['test-rev-405', 'test_reviewer', 'gemini-2.5-pro', 3000, 720, 8900], ['adv-rev-405', 'code_reviewer', 'gemini-2.5-pro', 4800, 1150, 15400]]),
+    401: toDemoTokenUsage([['dev-401', 'developer', 'claude-opus-4-6', 12600, 3100, 39000], ['test-rev-401', 'test_reviewer', 'gemini-2.5-pro', 2300, 550, 6800], ['adv-rev-401', 'code_reviewer', 'gemini-2.5-pro', 3500, 900, 11800]]),
+  };
   for (const t of tickets) {
+    if (demoTokensByIssue[t.issue]) t.tokenUsage = demoTokensByIssue[t.issue];
     const lat = demoLatencyByIssue[t.issue];
     if (lat) {
       Object.assign(t, {

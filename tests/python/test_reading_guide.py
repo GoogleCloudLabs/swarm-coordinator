@@ -1852,6 +1852,92 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertNotIn("Ignored fenced summary", fenced_data["markdown"])
         self.assertNotIn("Ignored fenced file note", fenced_data["markdown"])
 
+    def test_round1_b1_b2_b3_sensitive_test_wiring_and_dotpath_notes(self) -> None:
+        # B1: sensitive-named test file counts as a test without double-counting product_code.
+        head = commit_file(self.repo, "src/session.py", "def ok():\n    return 1\n", "session")
+        b1_files = [
+            {"filename": "src/session.py", "additions": 50, "deletions": 0, "status": "added"},
+            {
+                "filename": "tests/test_auth_session.py",
+                "additions": 200,
+                "deletions": 0,
+                "status": "added",
+            },
+        ]
+        _, b1_data, _, _ = self._run_reading_guide(head_oid=head, pr_files=b1_files)
+        self.assertFalse(b1_data["unmatched_source_files"]["zero_test_files_changed"])
+        self.assertNotIn("tests/test_auth_session.py", b1_data["unmatched_source_files"]["files"])
+        self.assertEqual(
+            b1_data["acceptance_checks"]["changed_test_files"],
+            ["tests/test_auth_session.py"],
+        )
+        self.assertEqual(b1_data["size_breakdown"]["product_code"], {"lines": 50, "files": 1})
+        self.assertEqual(b1_data["size_breakdown"]["tests"], {"lines": 200, "files": 1})
+        self.assertEqual(b1_data["size_breakdown"]["test_pct"], 80)
+        self.assertIn("50 product-code lines", b1_data["bottom_line"])
+        self.assertIn("80%", b1_data["bottom_line"])
+
+        # B2: barrel filenames with logic and `module.exports = function...` stay core_logic,
+        # while pure object/identifier re-exports count as boilerplate_docs wiring.
+        b2_files = [
+            {
+                "filename": "src/index.js",
+                "additions": 3,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "@@ -1,0 +1,2 @@\n+if (req.query.admin) req.user = {role:'admin'};",
+            },
+            {
+                "filename": "src/legacy.js",
+                "additions": 2,
+                "deletions": 0,
+                "status": "modified",
+                "patch": (
+                    "@@ -1,0 +1,2 @@\n+module.exports = function handler(req) { return req; };"
+                ),
+            },
+            {
+                "filename": "src/barrel.js",
+                "additions": 3,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "@@ -1,0 +1,3 @@\n+module.exports = {\n+  alpha,\n+};",
+            },
+        ]
+        _, b2_data, _, _ = self._run_reading_guide(head_oid=head, pr_files=b2_files)
+        b2_groups = {item["path"]: item["group"] for item in b2_data["reading_order"]}
+        self.assertEqual(b2_groups["src/index.js"], "core_logic")
+        self.assertEqual(b2_groups["src/legacy.js"], "core_logic")
+        self.assertEqual(b2_groups["src/barrel.js"], "boilerplate_docs")
+        self.assertEqual(
+            b2_data["unmatched_source_files"]["files"],
+            ["src/index.js", "src/legacy.js"],
+        )
+
+        # B3: dot-path review notes (e.g. `.github/workflows/ci.yml`) keep their leading dot.
+        b3_files = [
+            {
+                "filename": ".github/workflows/ci.yml",
+                "additions": 4,
+                "deletions": 1,
+                "status": "modified",
+            },
+        ]
+        b3_body = (
+            "Closes #1\n\n"
+            "### Review notes\n"
+            "- `.github/workflows/ci.yml`: Verify read-only token permissions.\n"
+        )
+        _, b3_data, _, _ = self._run_reading_guide(
+            head_oid=head,
+            pr_files=b3_files,
+            pr_body=b3_body,
+        )
+        self.assertIn(".github/workflows/ci.yml", b3_data["review_notes"]["file_notes"])
+        sens_sec = b3_data["markdown"][b3_data["markdown"].index("### Sensitive files") :]
+        ci_line = next(ln for ln in sens_sec.splitlines() if ".github/workflows/ci.yml" in ln)
+        self.assertIn("Verify read-only token permissions.", ci_line)
+
 
 if __name__ == "__main__":
     unittest.main()

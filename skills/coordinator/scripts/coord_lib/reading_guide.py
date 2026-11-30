@@ -182,9 +182,6 @@ _EXECUTABLE_CODE_EXTS = frozenset(
         ".bash",
     }
 )
-_BARREL_FILENAMES = frozenset(
-    {"__init__.py", "index.js", "index.mjs", "index.cjs", "index.ts", "index.tsx"}
-)
 _LANG_GROUP_BY_EXT: dict[str, str] = {
     ".py": "python",
     ".js": "web_js",
@@ -238,12 +235,24 @@ _B_PREFIX_RE = re.compile(
 )
 _ORIGIN_INLINE_RE = re.compile(r"\s*\[ORIGIN\s*:\s*[A-Za-z_]+\]\s*", re.IGNORECASE)
 _WIRING_START_RE = re.compile(
-    r"^(?:import\b|from\s+[A-Za-z0-9_.']+\s+import\b|"
-    r"export\s*(?:\*|\{)|module\.exports\b|__all__\s*=)"
+    r"^(?:import\s+(?:\*|\{|['\"]|[A-Za-z_$])|"
+    r"from\s+[A-Za-z0-9_.']+\s+import\b|"
+    r"export\s*(?:\*|\{)|"
+    r"export\s+default\s+[A-Za-z_$][A-Za-z0-9_$]*\s*;?$|"
+    r"module\.exports\s*=\s*(?:\{|(?=[A-Za-z_$][A-Za-z0-9_$]*\s*;?$)[A-Za-z_$][A-Za-z0-9_$]*\s*;?$)|"
+    r"__all__\s*=\s*[\[(])"
 )
 _CODE_CONTROL_RE = re.compile(
-    r"^(?:def|async\s+def|class|function|async\s+function|if|elif|else|for|while|return|raise|throw|try|switch)\b"
+    r"(?:^|[=:\s,(])(?:def|async\s+def|class|function|async\s+function|if|elif|else|for|while|return|raise|throw|try|switch)\b|=>"
 )
+
+
+def _strip_dot_slash(path: str) -> str:
+    """Strip leading `./` prefixes without stripping leading dots from dotfiles."""
+    cleaned = str(path or "").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
 
 
 def resolve_sensitive_paths_config(cfg: dict[str, Any]) -> tuple[list[str], bool, bool]:
@@ -1109,7 +1118,7 @@ def _diff_lines_are_pure_wiring(diff_text: str) -> bool:
     bracket_depth = 0
     in_wiring_block = False
     for line in cleaned_lines:
-        if _CODE_CONTROL_RE.match(line):
+        if _CODE_CONTROL_RE.search(line):
             return False
         opens = line.count("(") + line.count("{") + line.count("[")
         closes = line.count(")") + line.count("}") + line.count("]")
@@ -1140,11 +1149,9 @@ def _is_thin_wiring_edit(
     base_ref: str | None,
     head_oid: str,
 ) -> bool:
-    """Return True for small barrel files or pure import/re-export wiring edits (<= 30 lines)."""
+    """Return True for pure import/re-export wiring edits (<= 30 lines)."""
     if lines > 30:
         return False
-    if Path(path).name.lower() in _BARREL_FILENAMES:
-        return True
     if status.lower() in {"deleted", "removed"} or lines <= 0:
         return False
 
@@ -1177,13 +1184,15 @@ def _language_group(path: str) -> str:
 
 
 def _subsystem_prefix(path: str) -> str:
-    parts = Path(path.strip().lstrip("./")).parts
+    parts = Path(_strip_dot_slash(path)).parts
     if len(parts) >= 3:
         return "/".join(parts[:2])
     return ""
 
 
-def _is_missing_test_candidate(path: str, group: str) -> bool:
+def _is_missing_test_candidate(path: str, group: str, bucket: str) -> bool:
+    if bucket != "source":
+        return False
     if group in {"core_logic", "ui"}:
         return True
     if group == "sensitive":
@@ -1211,7 +1220,7 @@ def _find_unmatched_candidates(
 
     acceptance_paired: set[str] = set()
     for item in mapped_checks:
-        item_files = {str(p).strip().lstrip("./") for p in (item.get("files") or [])}
+        item_files = {_strip_dot_slash(str(p)) for p in (item.get("files") or [])}
         if item_files & test_set:
             acceptance_paired.update(item_files)
 
@@ -1330,7 +1339,7 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
             stripped,
         )
         if file_match:
-            fpath = file_match.group(1).strip().lstrip("./")
+            fpath = _strip_dot_slash(file_match.group(1))
             note = file_match.group(2).strip()
             if fpath and note:
                 file_notes[fpath] = note
@@ -1517,6 +1526,8 @@ def build_reading_guide_data(
     reading_order: list[dict[str, Any]] = []
     test_paths: list[str] = []
     candidate_paths: list[str] = []
+    product_code_lines = 0
+    product_code_files = 0
     pr_files_by_path = {f["path"]: f for f in files}
 
     for f in files:
@@ -1527,6 +1538,8 @@ def build_reading_guide_data(
         bucket = _classify_file_bucket(path, test_globs=test_globs, generated_globs=generated_globs)
         buckets[bucket]["lines"] += lines
         buckets[bucket]["files"] += 1
+        if bucket == "tests":
+            test_paths.append(path)
 
         is_sensitive = bool(sensitive_enabled and matches_any_pattern(path, sensitive_globs))
         if is_sensitive:
@@ -1538,7 +1551,6 @@ def build_reading_guide_data(
             group = "sensitive"
         elif bucket == "tests":
             group = "tests"
-            test_paths.append(path)
         elif (
             matches_any_pattern(path, boilerplate_globs)
             or _is_whitespace_only_diff(
@@ -1567,7 +1579,10 @@ def build_reading_guide_data(
 
         group_stats[group]["lines"] += lines
         group_stats[group]["files"] += 1
-        if _is_missing_test_candidate(path, group):
+        if bucket == "source" and group in {"sensitive", "core_logic", "ui"}:
+            product_code_lines += lines
+            product_code_files += 1
+        if _is_missing_test_candidate(path, group, bucket):
             candidate_paths.append(path)
 
         reading_order.append(
@@ -1587,16 +1602,6 @@ def build_reading_guide_data(
     changed_file_paths = [f["path"] for f in files]
 
     test_pct = round(100 * buckets["tests"]["lines"] / total_lines) if total_lines > 0 else 0
-    product_code_lines = (
-        group_stats["sensitive"]["lines"]
-        + group_stats["core_logic"]["lines"]
-        + group_stats["ui"]["lines"]
-    )
-    product_code_files = (
-        group_stats["sensitive"]["files"]
-        + group_stats["core_logic"]["files"]
-        + group_stats["ui"]["files"]
-    )
     size_breakdown: dict[str, Any] = {
         "total_lines": total_lines,
         "total_files": len(files),

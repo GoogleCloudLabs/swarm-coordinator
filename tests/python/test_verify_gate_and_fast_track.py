@@ -75,6 +75,8 @@ class Issue119VerifyGateHeadPinningTests(unittest.TestCase):
         self.assertEqual(code, 0, err or out)
         payload = json.loads(out)
         self.assertTrue(payload["passed"])
+        self.assertFalse(payload["head_moved"])
+        self.assertFalse(payload["retry_required"])
         self.assertTrue(payload["receipt_recorded"])
         self.assertIsNone(payload["receipt_warning"])
         self.assertEqual(payload["start_head_oid"], start_sha)
@@ -113,7 +115,12 @@ class Issue119VerifyGateHeadPinningTests(unittest.TestCase):
         )
         end_sha = git(self.repo, "rev-parse", "HEAD")
         self.assertNotEqual(start_sha, end_sha)
+        self.assertEqual(code, 1, err or out)
         payload = json.loads(out)
+        self.assertFalse(payload["passed"], err or out)
+        self.assertTrue(payload["head_moved"], err or out)
+        self.assertTrue(payload["retry_required"], err or out)
+        self.assertEqual(payload["command_exit_code"], 0, err or out)
         self.assertFalse(payload["receipt_recorded"], err or out)
         self.assertEqual(payload["start_head_oid"], start_sha)
         self.assertEqual(payload["end_head_oid"], end_sha)
@@ -220,7 +227,11 @@ class Issue119VerifyGateHeadPinningTests(unittest.TestCase):
         self.assertFalse(thread.is_alive(), "verify-gate thread did not finish")
 
         _code, out, err = result["out"]
+        self.assertEqual(_code, 1, err or out)
         payload = json.loads(out)
+        self.assertFalse(payload["passed"], err or out)
+        self.assertTrue(payload["head_moved"], err or out)
+        self.assertTrue(payload["retry_required"], err or out)
         self.assertFalse(payload["receipt_recorded"], err or out)
         self.assertEqual(payload["start_head_oid"], start_sha)
         self.assertEqual(payload["end_head_oid"], end_sha)
@@ -906,6 +917,399 @@ class StructuralPathPolicyTests(unittest.TestCase):
                 continue
             count = len(py_path.read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(count, 2500, f"{py_path.name} exceeded 2500 lines ({count})")
+
+
+class Issue133RenameAndCopyTouchedPathsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = make_repo(self.tmp / "repo")
+        self.gate_log = self.tmp / "gate_exec.log"
+        self.full_gate_cmd = (
+            f'python3 -c "import pathlib; '
+            f"p = pathlib.Path({str(self.gate_log)!r}); "
+            f"p.write_text((p.read_text() if p.exists() else '') + 'FULL_GATE\\n')\""
+        )
+        self.docs_scoped_cmd = (
+            f'python3 -c "import pathlib; '
+            f"p = pathlib.Path({str(self.gate_log)!r}); "
+            f"p.write_text((p.read_text() if p.exists() else '') + 'SCOPED_DOCS\\n')\""
+        )
+        self.templates_path_cmd = (
+            f'python3 -c "import pathlib; '
+            f"p = pathlib.Path({str(self.gate_log)!r}); "
+            f"p.write_text((p.read_text() if p.exists() else '') + 'TEMPLATES_PATH_GATE\\n')\""
+        )
+        template_lines = "\n".join(f"welcome line {i}" for i in range(1, 21)) + "\n"
+        commit_file(self.repo, "templates/welcome.txt", template_lines, "feat: add template")
+        commit_file(
+            self.repo,
+            ".github/workflows/old.yml",
+            "name: old\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: echo ok\n",
+            "ci: add workflow",
+        )
+        write_config(
+            self.repo,
+            gate_command=self.full_gate_cmd,
+            fast_track_globs=["[!.]*.md", "docs/**", "LICENSE", ".gitignore"],
+            settle_seconds=0,
+            default_reviewers=[],
+        )
+        git(self.repo, "add", "--", ".agents/coordinator/coordinator.json")
+        git(self.repo, "commit", "-q", "-m", "chore: config")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+    def test_133_ac1_rename_and_copy_to_docs_are_not_fast_track_and_expose_touched_files(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/133-rename-docs", "origin/main")
+        (self.repo / "docs" / "examples").mkdir(parents=True, exist_ok=True)
+        git(self.repo, "mv", "templates/welcome.txt", "docs/examples/welcome.txt")
+        git(self.repo, "commit", "-q", "-m", "docs: move welcome template")
+
+        code, out, err = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--skip-command",
+                "--json",
+            ],
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertFalse(payload["fast_track_eligible"], payload)
+        self.assertEqual(payload["changed_files"], ["docs/examples/welcome.txt"])
+        self.assertEqual(
+            payload["touched_files"],
+            ["docs/examples/welcome.txt", "templates/welcome.txt"],
+        )
+
+        # Copy detection: modifying and copying captures both old_p and new_p in diff entries.
+        git(self.repo, "checkout", "-q", "-b", "feat/133-copy-docs", "origin/main")
+        orig = (self.repo / "templates/welcome.txt").read_text(encoding="utf-8")
+        (self.repo / "docs/examples").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/examples/welcome.txt").write_text(orig, encoding="utf-8")
+        (self.repo / "templates/welcome.txt").write_text(orig + "extra\n", encoding="utf-8")
+        git(self.repo, "add", "docs/examples/welcome.txt", "templates/welcome.txt")
+        git(self.repo, "commit", "-q", "-m", "docs: copy welcome template")
+
+        entries = self.cli._collect_branch_diff_entries(self.repo, "origin/main")
+        copy_entries = [e for e in entries if e[0] == "C"]
+        self.assertTrue(copy_entries, f"Expected copy diff entry, got {entries}")
+        self.assertEqual(
+            copy_entries[0][1:], ("templates/welcome.txt", "docs/examples/welcome.txt")
+        )
+        code_cp, out_cp, err_cp = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--skip-command",
+                "--json",
+            ],
+        )
+        self.assertEqual(code_cp, 0, err_cp or out_cp)
+        cp_payload = json.loads(out_cp)
+        self.assertFalse(cp_payload["fast_track_eligible"], cp_payload)
+        self.assertIn("templates/welcome.txt", cp_payload["touched_files"])
+        self.assertIn("docs/examples/welcome.txt", cp_payload["touched_files"])
+
+    def test_133_ac2_scoped_gates_runs_full_gate_command_when_rename_source_outside_scope(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        write_config(
+            self.repo,
+            gate_command=self.full_gate_cmd,
+            scoped_gates={"docs/**": self.docs_scoped_cmd},
+            fast_track_globs=["[!.]*.md", "docs/**", "LICENSE", ".gitignore"],
+            settle_seconds=0,
+        )
+        git(self.repo, "add", "--", ".agents/coordinator/coordinator.json")
+        git(self.repo, "commit", "-q", "-m", "chore: add docs scoped gate")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+        git(self.repo, "checkout", "-q", "-b", "feat/133-scoped", "origin/main")
+        (self.repo / "docs/examples").mkdir(parents=True, exist_ok=True)
+        git(self.repo, "mv", "templates/welcome.txt", "docs/examples/welcome.txt")
+        git(self.repo, "commit", "-q", "-m", "move template to docs")
+
+        code, out, err = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--json",
+            ],
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertIsNone(payload["scoped_gate_pattern"], payload)
+        self.assertEqual(payload["gate_command"], self.full_gate_cmd)
+        self.assertEqual(self.gate_log.read_text(encoding="utf-8").splitlines(), ["FULL_GATE"])
+
+    def test_133_ac3_path_gates_triggers_on_rename_source_pattern(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        write_config(
+            self.repo,
+            gate_command="true",
+            path_gates={"templates/**": self.templates_path_cmd},
+            settle_seconds=0,
+        )
+        git(self.repo, "add", "--", ".agents/coordinator/coordinator.json")
+        git(self.repo, "commit", "-q", "-m", "chore: add templates path gate")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+        git(self.repo, "checkout", "-q", "-b", "feat/133-path-gate", "origin/main")
+        (self.repo / "docs/examples").mkdir(parents=True, exist_ok=True)
+        git(self.repo, "mv", "templates/welcome.txt", "docs/examples/welcome.txt")
+        git(self.repo, "commit", "-q", "-m", "move template to docs")
+
+        code, out, err = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--json",
+            ],
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertEqual(len(payload["path_gate_results"]), 1, payload)
+        self.assertEqual(payload["path_gate_results"][0]["pattern"], "templates/**")
+        self.assertEqual(
+            self.gate_log.read_text(encoding="utf-8").splitlines(), ["TEMPLATES_PATH_GATE"]
+        )
+
+    def test_133_ac4_rename_out_of_locked_or_unassigned_dir_and_workflow_rename_safe(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/133-locks-drift", "origin/main")
+        (self.repo / "docs/examples").mkdir(parents=True, exist_ok=True)
+        git(self.repo, "mv", "templates/welcome.txt", "docs/examples/welcome.txt")
+        git(self.repo, "mv", ".github/workflows/old.yml", "docs/old.md")
+        git(self.repo, "commit", "-q", "-m", "move template and workflow out")
+
+        code_lock, out_lock, err_lock = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--locked-files",
+                "templates/**",
+                "--skip-command",
+                "--json",
+            ],
+        )
+        self.assertEqual(code_lock, 1, err_lock or out_lock)
+        lock_payload = json.loads(out_lock)
+        self.assertFalse(lock_payload["passed"])
+        self.assertIn("templates/welcome.txt", lock_payload["locked_file_collisions"])
+
+        code_drift, out_drift, err_drift = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--assigned-files",
+                "docs/**",
+                "--skip-command",
+                "--json",
+            ],
+        )
+        self.assertEqual(code_drift, 1, err_drift or out_drift)
+        drift_payload = json.loads(out_drift)
+        self.assertFalse(drift_payload["passed"])
+        self.assertIn("templates/welcome.txt", drift_payload["assigned_file_drift"])
+
+        # Deleted workflow source path (.github/workflows/old.yml) must not crash hazard scan.
+        code_wf, out_wf, err_wf = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--skip-command",
+                "--json",
+            ],
+        )
+        self.assertEqual(code_wf, 0, err_wf or out_wf)
+        wf_payload = json.loads(out_wf)
+        self.assertIn(".github/workflows/old.yml", wf_payload["touched_files"])
+        self.assertFalse(wf_payload["fast_track_eligible"])
+
+    def test_133_ac5_collect_touched_paths_public_helper_handles_all_diff_codes(self) -> None:
+        diff_entries = [
+            ("R", "templates/welcome.txt", "docs/examples/welcome.txt"),
+            ("C", "src/base.py", "docs/copied.md"),
+            ("D", "legacy/old.py", "legacy/old.py"),
+            ("A", "src/added.py", "src/added.py"),
+            ("D", "legacy/old_empty.py", ""),
+            ("A", "", "src/added_empty.py"),
+            ("M", "src/mod.py", "src/mod.py"),
+            (
+                "M",
+                ".agents/coordinator/runtime/gate_queue.json",
+                ".agents/coordinator/runtime/gate_queue.json",
+            ),
+            (
+                "M",
+                ".agents/coordinator/coordinator.local.json",
+                ".agents/coordinator/coordinator.local.json",
+            ),
+            ("M", ".agents/coordinator/nit-backlog.md", ".agents/coordinator/nit-backlog.md"),
+        ]
+        touched = self.cli.collect_touched_paths(diff_entries)
+        self.assertEqual(
+            touched,
+            [
+                "docs/copied.md",
+                "docs/examples/welcome.txt",
+                "legacy/old.py",
+                "legacy/old_empty.py",
+                "src/added.py",
+                "src/added_empty.py",
+                "src/base.py",
+                "src/mod.py",
+                "templates/welcome.txt",
+            ],
+        )
+        unfiltered = self.cli.collect_touched_paths(diff_entries, include_ignored=True)
+        self.assertIn(".agents/coordinator/runtime/gate_queue.json", unfiltered)
+        self.assertIn(".agents/coordinator/coordinator.local.json", unfiltered)
+        self.assertIn(".agents/coordinator/nit-backlog.md", unfiltered)
+
+
+class Issue135VerifyGateHeadMovedExitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = make_repo(self.tmp / "repo")
+        write_config(self.repo, gate_command="true", settle_seconds=0, default_reviewers=[])
+        git(self.repo, "add", "--", ".agents/coordinator/coordinator.json")
+        git(self.repo, "commit", "-q", "-m", "chore: config")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+    def test_135_ac1_ac3_head_moved_mid_run_exits_one_and_clean_run_exits_zero(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/135-move", "origin/main")
+        commit_file(self.repo, "src/app.py", "VAL = 1\n", "feat: clean base")
+
+        # Clean unchanged run: exit 0, passed=True, head_moved=False, retry_required=False.
+        code_ok, out_ok, err_ok = run_cli(
+            self.cli,
+            ["--repo-dir", str(self.repo), "verify-gate", "--issue", "135", "--json"],
+        )
+        self.assertEqual(code_ok, 0, err_ok or out_ok)
+        ok_payload = json.loads(out_ok)
+        self.assertTrue(ok_payload["passed"], ok_payload)
+        self.assertFalse(ok_payload["head_moved"], ok_payload)
+        self.assertFalse(ok_payload["retry_required"], ok_payload)
+        self.assertTrue(ok_payload["receipt_recorded"], ok_payload)
+        self.assertEqual(ok_payload["command_exit_code"], 0, ok_payload)
+
+        # Mid-run HEAD advance with command exit 0: exit 1, passed=False, retry_required=True.
+        advance_cmd = (
+            'python3 -c "'
+            "import pathlib, subprocess; "
+            "pathlib.Path('src/mid.py').write_text('MID = 1\\n', encoding='utf-8'); "
+            "subprocess.run(['git', 'add', 'src/mid.py'], check=True); "
+            "subprocess.run(['git', 'commit', '-q', '-m', 'feat: mid commit'], check=True)"
+            '"'
+        )
+        code_mv, out_mv, err_mv = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "135",
+                "--gate-command",
+                advance_cmd,
+                "--json",
+            ],
+        )
+        end_sha = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(code_mv, 1, err_mv or out_mv)
+        mv_payload = json.loads(out_mv)
+        self.assertFalse(mv_payload["passed"], mv_payload)
+        self.assertTrue(mv_payload["head_moved"], mv_payload)
+        self.assertTrue(mv_payload["retry_required"], mv_payload)
+        self.assertFalse(mv_payload["receipt_recorded"], mv_payload)
+        self.assertEqual(mv_payload["command_exit_code"], 0, mv_payload)
+        self.assertIn(end_sha, str(mv_payload.get("receipt_warning") or ""))
+
+        # Text mode also exits 1, prints FAIL, and tells operator to re-run on end_head_oid.
+        advance_txt_cmd = (
+            'python3 -c "'
+            "import pathlib, subprocess; "
+            "pathlib.Path('src/mid_txt.py').write_text('MID = 2\\n', encoding='utf-8'); "
+            "subprocess.run(['git', 'add', 'src/mid_txt.py'], check=True); "
+            "subprocess.run(['git', 'commit', '-q', '-m', 'feat: mid txt commit'], check=True)"
+            '"'
+        )
+        code_txt, out_txt, _err_txt = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "135",
+                "--gate-command",
+                advance_txt_cmd,
+            ],
+        )
+        new_end_sha = git(self.repo, "rev-parse", "HEAD")
+        self.assertEqual(code_txt, 1)
+        self.assertIn("FAIL", out_txt)
+        self.assertIn(new_end_sha, out_txt)
 
 
 if __name__ == "__main__":

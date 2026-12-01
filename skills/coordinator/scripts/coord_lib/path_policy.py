@@ -260,3 +260,159 @@ def fast_track_globs_warnings(cfg: dict[str, Any] | None) -> list[str]:
         f"never fast-tracked in code, and tighter defaults are {list(DEFAULT_FAST_TRACK_GLOBS)} "
         "(use '[!.]*.md' instead of '**/*.md' and omit '.agents/**')."
     ]
+
+
+IGNORED_COORD_DIFF_PREFIX = ".agents/coordinator/runtime/"
+IGNORED_COORD_DIFF_FILES: frozenset[str] = frozenset(
+    {
+        ".agents/coordinator/coordinator.local.json",
+        ".agents/coordinator/nit-backlog.md",
+    }
+)
+
+
+def split_glob_patterns(raw: str) -> tuple[str, ...]:
+    """Split a comma-separated glob string into trimmed non-empty patterns."""
+    return tuple(p.strip() for p in str(raw or "").split(",") if p.strip())
+
+
+def is_ignored_coord_diff_path(rel_path: str) -> bool:
+    """Return True for coordinator runtime/local files excluded from diff policy lists."""
+    norm = strip_dot_slash(rel_path, strip_leading_slash=True)
+    return bool(
+        norm and (norm.startswith(IGNORED_COORD_DIFF_PREFIX) or norm in IGNORED_COORD_DIFF_FILES)
+    )
+
+
+def parse_diff_name_status_lines(raw_output: str) -> tuple[list[tuple[str, str, str]], set[str]]:
+    """Parse `git diff --name-status -M -C` output into `(code, old_p, new_p)` tuples."""
+    entries: list[tuple[str, str, str]] = []
+    seen_paths: set[str] = set()
+    for line in raw_output.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        code = parts[0].strip()
+        if not code:
+            continue
+        if code[0] in {"R", "C"} and len(parts) >= 3:
+            old_p, new_p = parts[1].strip(), parts[2].strip()
+            entries.append((code[0], old_p, new_p))
+            seen_paths.update(p for p in (old_p, new_p) if p)
+        elif len(parts) >= 2:
+            rel_p = parts[1].strip()
+            entries.append((code[0], rel_p, rel_p))
+            if rel_p:
+                seen_paths.add(rel_p)
+    return entries, seen_paths
+
+
+def collect_touched_paths(
+    diff_entries: list[tuple[str, str, str]],
+    *,
+    include_ignored: bool = False,
+) -> list[str]:
+    """Return sorted paths touched by `diff_entries`, including both sides of renames/copies."""
+    touched: set[str] = set()
+    for code, old_p, new_p in diff_entries:
+        tag = str(code or "")[:1]
+        if tag in {"R", "C"}:
+            candidates = (old_p, new_p)
+        elif tag == "D":
+            candidates = (old_p or new_p,)
+        else:
+            candidates = (new_p or old_p,)
+        for path in candidates:
+            if not path:
+                continue
+            if not include_ignored and is_ignored_coord_diff_path(path):
+                continue
+            touched.add(path)
+    return sorted(touched)
+
+
+def collect_changed_dest_paths(diff_entries: list[tuple[str, str, str]]) -> list[str]:
+    """Return sorted non-ignored destination paths from `diff_entries`."""
+    return sorted(
+        {new_p for _, _, new_p in diff_entries if new_p and not is_ignored_coord_diff_path(new_p)}
+    )
+
+
+def evaluate_verify_gate_policy(
+    diff_entries: list[tuple[str, str, str]],
+    *,
+    cfg: dict[str, Any],
+    test_globs: list[str],
+    fast_track_globs: list[str],
+    assigned_patterns: list[str],
+    locked_patterns: list[str],
+    cli_gate_command: str | None,
+) -> dict[str, Any]:
+    """Evaluate path-based verify-gate policies from branch diff entries."""
+    changed_files = collect_changed_dest_paths(diff_entries)
+    touched_files = collect_touched_paths(diff_entries)
+
+    deleted_tests: list[str] = []
+    for code, old_p, new_p in diff_entries:
+        if code == "D" and matches_any_pattern(old_p, test_globs):
+            deleted_tests.append(old_p)
+        elif (
+            code == "R"
+            and matches_any_pattern(old_p, test_globs)
+            and not matches_any_pattern(new_p, test_globs)
+        ):
+            deleted_tests.append(old_p)
+    deleted_test_files = sorted(set(deleted_tests))
+
+    assigned_file_drift = (
+        [
+            p
+            for p in touched_files
+            if not matches_any_pattern(p, test_globs)
+            and not matches_any_pattern(p, assigned_patterns)
+        ]
+        if assigned_patterns
+        else []
+    )
+    locked_file_collisions = (
+        [p for p in touched_files if matches_any_pattern(p, locked_patterns)]
+        if locked_patterns
+        else []
+    )
+
+    all_diff_paths = collect_touched_paths(diff_entries, include_ignored=True)
+    touches_sensitive = any(is_effective_sensitive_path(p, cfg) for p in all_diff_paths)
+    fast_track_eligible = bool(
+        touched_files
+        and not deleted_test_files
+        and not touches_sensitive
+        and all(
+            is_path_fast_track_eligible(p, cfg, fast_track_globs=fast_track_globs)
+            for p in touched_files
+        )
+    )
+
+    scoped_gate_pattern: str | None = None
+    gate_cmd = cli_gate_command or str(cfg.get("gate_command") or "")
+    raw_scoped_gates = cfg.get("scoped_gates")
+    if touched_files and not cli_gate_command and isinstance(raw_scoped_gates, dict):
+        for raw_pattern, fast_cmd in raw_scoped_gates.items():
+            sub_patterns = list(split_glob_patterns(str(raw_pattern)))
+            cmd_str = str(fast_cmd or "").strip()
+            if not sub_patterns or not cmd_str:
+                continue
+            if all(matches_any_pattern(p, sub_patterns) for p in touched_files):
+                scoped_gate_pattern = str(raw_pattern)
+                gate_cmd = cmd_str
+                break
+
+    return {
+        "changed_files": changed_files,
+        "touched_files": touched_files,
+        "deleted_test_files": deleted_test_files,
+        "assigned_file_drift": assigned_file_drift,
+        "locked_file_collisions": locked_file_collisions,
+        "fast_track_eligible": fast_track_eligible,
+        "scoped_gate_pattern": scoped_gate_pattern,
+        "gate_command": gate_cmd,
+    }

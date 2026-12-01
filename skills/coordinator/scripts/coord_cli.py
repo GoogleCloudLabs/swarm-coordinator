@@ -222,11 +222,15 @@ from coord_lib.path_policy import (  # noqa: E402
     DEFAULT_FAST_TRACK_GLOBS as DEFAULT_FAST_TRACK_GLOBS,
     DEFAULT_SENSITIVE_PATH_GLOBS as DEFAULT_SENSITIVE_PATH_GLOBS,
     HARD_FLOOR_SENSITIVE_PATHS as HARD_FLOOR_SENSITIVE_PATHS,
+    collect_changed_dest_paths as collect_changed_dest_paths,
+    collect_touched_paths as collect_touched_paths,
+    evaluate_verify_gate_policy as evaluate_verify_gate_policy,
     fast_track_globs_warnings as fast_track_globs_warnings,
     find_legacy_fast_track_globs as find_legacy_fast_track_globs,
     is_effective_sensitive_path as is_effective_sensitive_path,
     is_path_fast_track_eligible as is_path_fast_track_eligible,
     resolve_effective_sensitive_paths as resolve_effective_sensitive_paths,
+    split_glob_patterns as split_glob_patterns,
 )
 from coord_lib.pr_enrichment import (  # noqa: E402
     _compute_pr_rows as _compute_pr_rows,

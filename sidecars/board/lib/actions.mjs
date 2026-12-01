@@ -14,8 +14,18 @@
 
 // Operator UI action delivery, local board fallback, and Scorecard action tracking.
 
-import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import {
@@ -26,6 +36,7 @@ import {
   runtimeStateDir,
   saveOperatorState,
   withProjectStoreLock,
+  writeFileAtomicSync,
 } from './runtime.mjs';
 import { fileCache, oneLine, readLocalRepoMetadataSync } from './discovery.mjs';
 import {
@@ -57,7 +68,236 @@ import {
 } from './workstreams.mjs';
 import { buildFullState, invalidateStateSnapshotCache, workspaceOfRequest } from './state.mjs';
 
-function appendLocalBoardDirective(
+const FALLBACK_PY_LOCKED_APPEND = `
+import errno, fcntl, json, os, sys, tempfile, time
+from pathlib import Path
+
+payload = json.loads(sys.stdin.read())
+runtime_dir = Path(payload["runtimeDir"])
+entry_tpl = payload["entry"]
+timeout_s = max(0.05, float(payload.get("timeoutMs", 5000)) / 1000.0)
+
+def safe_seq_int(val):
+    if isinstance(val, bool) or val is None:
+        return 0
+    if isinstance(val, int):
+        return val if val > 0 else 0
+    if isinstance(val, float):
+        return int(val) if val.is_integer() and val > 0 else 0
+    if isinstance(val, str):
+        s = val.strip()
+        if not s.isdigit():
+            return 0
+        parsed = int(s)
+        return parsed if parsed > 0 else 0
+    return 0
+
+def archive_matches_board(obj):
+    kind = obj.get("archive_kind")
+    if kind is not None:
+        return str(kind) == "board"
+    return "text" in obj and "event" not in obj
+
+def max_seq_in_jsonl(path, is_archive=False):
+    if not path.is_file():
+        return 0
+    max_seq = 0
+    with path.open("r", encoding="utf-8") as fh:
+        for ln in fh:
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except (ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if is_archive and not archive_matches_board(obj):
+                continue
+            max_seq = max(max_seq, safe_seq_int(obj.get("seq")))
+    return max_seq
+
+def read_seq_state(seq_path):
+    state = {"board": 0, "transitions": 0}
+    if not seq_path.is_file():
+        return state
+    try:
+        raw = json.loads(seq_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return state
+    if not isinstance(raw, dict):
+        return state
+    return {
+        "board": safe_seq_int(raw.get("board")),
+        "transitions": safe_seq_int(raw.get("transitions")),
+    }
+
+def atomic_write_text(target_path, content):
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_path.parent,
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+            tmp_fh.write(content)
+            tmp_fh.flush()
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+runtime_dir.mkdir(parents=True, exist_ok=True)
+lock_path = runtime_dir / "runtime.lock"
+board_path = runtime_dir / "board.jsonl"
+archive_path = runtime_dir / "archive.jsonl"
+seq_path = runtime_dir / "seq_state.json"
+
+deadline = time.monotonic() + timeout_s
+with lock_path.open("a+", encoding="utf-8") as lock_fh:
+    while True:
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit(2)
+            time.sleep(0.015)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                if time.monotonic() >= deadline:
+                    sys.exit(2)
+                time.sleep(0.015)
+            else:
+                raise
+    try:
+        state = read_seq_state(seq_path)
+        current_max = max(
+            state["board"],
+            max_seq_in_jsonl(board_path, is_archive=False),
+            max_seq_in_jsonl(archive_path, is_archive=True),
+        )
+        next_seq = current_max + 1
+        next_state = {"board": next_seq, "transitions": state["transitions"]}
+        entry = {
+            "seq": next_seq,
+            "time": entry_tpl["time"],
+            "agent": entry_tpl["agent"],
+            "kind": entry_tpl["kind"],
+            "channel": entry_tpl["channel"],
+            "issue": entry_tpl["issue"],
+            "mentions": entry_tpl["mentions"],
+            "text": entry_tpl["text"],
+        }
+        with board_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\\n")
+            fh.flush()
+        atomic_write_text(seq_path, json.dumps(next_state, indent=2) + "\\n")
+    finally:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+`;
+
+function safeSeqInt(val) {
+  if (typeof val === 'boolean' || val === null || val === undefined) return 0;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val > 0 ? val : 0;
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const parsed = Number(val.trim());
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
+
+function archiveRowMatchesBoard(obj) {
+  const kind = Object.prototype.hasOwnProperty.call(obj, 'archive_kind')
+    ? obj.archive_kind
+    : undefined;
+  if (kind !== undefined && kind !== null) {
+    return String(kind) === 'board';
+  }
+  return (
+    Object.prototype.hasOwnProperty.call(obj, 'text') &&
+    !Object.prototype.hasOwnProperty.call(obj, 'event')
+  );
+}
+
+function maxSeqInJsonlSync(filePath, { archiveBoardOnly = false } = {}) {
+  if (!existsSync(filePath)) return 0;
+  let maxSeq = 0;
+  for (const ln of readFileSync(filePath, 'utf-8').split('\n')) {
+    if (!ln.trim()) continue;
+    try {
+      const obj = JSON.parse(ln);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+      if (archiveBoardOnly && !archiveRowMatchesBoard(obj)) continue;
+      const seq = safeSeqInt(Object.prototype.hasOwnProperty.call(obj, 'seq') ? obj.seq : 0);
+      if (seq > maxSeq) maxSeq = seq;
+    } catch {
+      // skip malformed JSONL line
+    }
+  }
+  return maxSeq;
+}
+
+function readSeqStateSync(seqStatePath) {
+  const fallback = { board: 0, transitions: 0 };
+  if (!existsSync(seqStatePath)) return fallback;
+  try {
+    const raw = JSON.parse(readFileSync(seqStatePath, 'utf-8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+    return {
+      board: safeSeqInt(Object.prototype.hasOwnProperty.call(raw, 'board') ? raw.board : 0),
+      transitions: safeSeqInt(
+        Object.prototype.hasOwnProperty.call(raw, 'transitions') ? raw.transitions : 0
+      ),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function sleepSync(ms) {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function acquireNodeFallbackLockSync(lockFilePath, timeoutMs, staleLockMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      const fd = openSync(lockFilePath, 'wx');
+      try {
+        writeFileSync(fd, `${process.pid}\n${Date.now()}\n`, 'utf-8');
+      } finally {
+        closeSync(fd);
+      }
+      return true;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return false;
+      try {
+        const st = statSync(lockFilePath);
+        if (Date.now() - st.mtimeMs > staleLockMs) {
+          unlinkSync(lockFilePath);
+          continue;
+        }
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') continue;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      sleepSync(Math.min(15, remaining));
+    }
+  }
+}
+
+export function appendLocalBoardDirective(
   repoRoot,
   { issue = null, text = '', kind = 'directive', preserveMentions = false } = {}
 ) {
@@ -103,38 +343,79 @@ function appendLocalBoardDirective(
   return Promise.resolve(appendLocalBoardFallbackSync(repoRoot, { issue, text: formatted, kind }));
 }
 
-function appendLocalBoardFallbackSync(repoRoot, { issue = null, text = '', kind = 'directive' }) {
+export function appendLocalBoardFallbackSync(
+  repoRoot,
+  { issue = null, text = '', kind = 'directive' } = {}
+) {
   try {
     if (!runtimeStateDir(repoRoot)) return false;
     const runtimeDir = join(repoRoot, '.agents', 'coordinator', 'runtime');
     mkdirSync(runtimeDir, { recursive: true });
-    const boardPath = join(runtimeDir, 'board.jsonl');
-    let maxSeq = 0;
-    if (existsSync(boardPath)) {
-      for (const ln of readFileSync(boardPath, 'utf-8').split('\n')) {
-        if (!ln.trim()) continue;
-        try {
-          const obj = JSON.parse(ln);
-          if (typeof obj?.seq === 'number' && obj.seq > maxSeq) maxSeq = obj.seq;
-        } catch {
-          // skip
-        }
-      }
-    }
     const nowIso = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-    const parsedMentions = [...new Set([...String(text).matchAll(/@([A-Za-z0-9_-]+)/g)].map((m) => m[1]))];
-    const entry = {
-      seq: maxSeq + 1,
+    const parsedMentions = [
+      ...new Set([...String(text).matchAll(/@([A-Za-z0-9_-]+)/g)].map((m) => m[1])),
+    ];
+    const entryTemplate = {
       time: nowIso,
       agent: 'operator-ui',
-      kind,
+      kind: kind || 'directive',
       channel: 'main',
       issue: issue || null,
       mentions: parsedMentions.length > 0 ? parsedMentions : ['coordinator'],
       text,
     };
-    appendFileSync(boardPath, `${JSON.stringify(entry)}\n`, 'utf-8');
-    return true;
+
+    const rawTimeout = Number(process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS);
+    const lockTimeoutMs =
+      Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, 30_000) : 5000;
+    const rawStale = Number(process.env.COORD_FALLBACK_STALE_LOCK_MS);
+    const staleLockMs =
+      Number.isFinite(rawStale) && rawStale > 0 ? Math.min(rawStale, 300_000) : 30_000;
+
+    // Coordinate via Python fcntl.flock on runtime.lock across the entire critical section.
+    const pyRes = spawnSync('python3', ['-c', FALLBACK_PY_LOCKED_APPEND], {
+      input: JSON.stringify({ runtimeDir, entry: entryTemplate, timeoutMs: lockTimeoutMs }),
+      encoding: 'utf-8',
+      timeout: lockTimeoutMs + 3000,
+    });
+    if (!pyRes.error && pyRes.status === 0) {
+      return true;
+    }
+    if (pyRes.status === 2 || pyRes.error?.code === 'ETIMEDOUT') {
+      return false;
+    }
+    if (pyRes.error?.code !== 'ENOENT') {
+      return false;
+    }
+
+    // Pure-Node atomic O_EXCL fallback when python3 is unavailable on PATH.
+    const lockFilePath = join(runtimeDir, 'runtime.lock.excl');
+    if (!acquireNodeFallbackLockSync(lockFilePath, lockTimeoutMs, staleLockMs)) {
+      return false;
+    }
+    try {
+      const boardPath = join(runtimeDir, 'board.jsonl');
+      const archivePath = join(runtimeDir, 'archive.jsonl');
+      const seqStatePath = join(runtimeDir, 'seq_state.json');
+      const state = readSeqStateSync(seqStatePath);
+      const nextSeq =
+        Math.max(
+          state.board,
+          maxSeqInJsonlSync(boardPath),
+          maxSeqInJsonlSync(archivePath, { archiveBoardOnly: true })
+        ) + 1;
+      const nextState = { board: nextSeq, transitions: state.transitions };
+      const entry = { seq: nextSeq, ...entryTemplate };
+      appendFileSync(boardPath, `${JSON.stringify(entry)}\n`, 'utf-8');
+      writeFileAtomicSync(seqStatePath, `${JSON.stringify(nextState, null, 2)}\n`);
+      return true;
+    } finally {
+      try {
+        unlinkSync(lockFilePath);
+      } catch {
+        // lock already cleared
+      }
+    }
   } catch {
     return false;
   }
@@ -507,7 +788,10 @@ async function executeOperatorActionInner(
     // The note goes on the project's own board file only when that board is what is shown.
     // Writing it for a project with no swarm would start a local board there.
     if (snap.swarm?.mode === 'local-board') {
-      appendLocalBoardFallbackSync(repoRoot, { text: `@coordinator [POLICY] ${policyNote}`, kind: 'directive' });
+      await appendLocalBoardDirective(repoRoot, {
+        text: `@coordinator [POLICY] ${policyNote}`,
+        kind: 'directive',
+      });
     }
 
     const targetConv =

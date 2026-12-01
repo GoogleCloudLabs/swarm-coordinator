@@ -228,7 +228,6 @@ def _count_adv_rounds_and_bounces(
             head_oid,
             trusted_logins=trusted_logins,
             viewer_resolver=viewer_resolver,
-            require_trusted=True,
         ).get("adv_review_rounds")
     )
 

@@ -318,7 +318,7 @@ class LoopCircuitBreakerDocsTests(unittest.TestCase):
 
         # docs/TDD.md: section 4.1 paragraph states 3/3/2 caps + bounded 1-pass extension.
         with self.subTest(doc="docs/TDD.md#caps"):
-            m_tdd_caps = re.search(r"(?m)^.*(?:test-review rounds|Gate-2 rounds).*$", tdd_txt)
+            m_tdd_caps = re.search(r"(?m)^.*test-review rounds.*$", tdd_txt)
             self.assertIsNotNone(m_tdd_caps, "Expected review loop cap summary in docs/TDD.md")
             tdd_caps_para = m_tdd_caps.group(0)
             m_t = re.search(
@@ -339,12 +339,13 @@ class LoopCircuitBreakerDocsTests(unittest.TestCase):
             self.assertRegex(tdd_caps_para, r"(?i)converg")
 
         # Worktree cleanup docs: anchored to the --prune-merged paragraph in both docs.
+        delete_ignored_re = r"(?i)(?<!worktree )\b(?:deletes?|removes?)\b[^.\n]*\.gitignore`?d"
         with self.subTest(worktree_doc="docs/TDD.md"):
             m_wt = re.search(r"(?m)^`--prune-merged`.*$", tdd_txt)
             self.assertIsNotNone(m_wt, "Expected `--prune-merged` paragraph in docs/TDD.md")
             wt_para = m_wt.group(0)
             self.assertIn("git worktree remove", wt_para)
-            self.assertRegex(wt_para, r"(?i)\b(?:deletes?|removes?)\b[^.\n]*\.gitignore`?d")
+            self.assertRegex(wt_para, delete_ignored_re)
             self.assertRegex(wt_para, r"(?<!\w)`?\.env`?(?!\w)")
 
         with self.subTest(worktree_doc="gate-6-after-merge.md"):
@@ -354,5 +355,5 @@ class LoopCircuitBreakerDocsTests(unittest.TestCase):
             )
             g6_para = m_g6.group(0)
             self.assertIn("git worktree remove", g6_para)
-            self.assertRegex(g6_para, r"(?i)\b(?:deletes?|removes?)\b[^.\n]*\.gitignore`?d")
+            self.assertRegex(g6_para, delete_ignored_re)
             self.assertRegex(g6_para, r"(?<!\w)`?\.env`?(?!\w)")

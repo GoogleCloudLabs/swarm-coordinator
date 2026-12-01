@@ -447,7 +447,6 @@ def _enrich_open_pr_node(
         head_oid,
         trusted_logins=eff_trusted_logins,
         viewer_resolver=_viewer_login,
-        require_trusted=True,
     )
     had_prior_adv_review = bool(adv["had_prior_adv_review"])
     had_prior_adv_lgtm = bool(adv["had_prior_adv_lgtm"])
@@ -676,7 +675,6 @@ def _enrich_open_pr_node(
             "bot_pr",
             trusted_logins=eff_trusted_logins,
             viewer_resolver=_viewer_login,
-            require_trusted=True,
         ):
             c_sha = _verdict_commit_for_head(parsed["shas"], head_oid)
             if c_sha and head_oid and not head_oid.startswith(c_sha):

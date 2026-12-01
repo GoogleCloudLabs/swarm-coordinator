@@ -160,7 +160,6 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
         merged_head_oid,
         trusted_logins=eff_trusted,
         viewer_resolver=_viewer_login,
-        require_trusted=True,
     )
     had_prior_adv_lgtm = bool(adv["had_prior_adv_lgtm"])
     first_adv_lgtm_dt: datetime | None = adv["first_adv_lgtm_dt"]

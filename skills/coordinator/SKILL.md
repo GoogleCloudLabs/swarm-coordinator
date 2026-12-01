@@ -89,7 +89,7 @@ Each gate below gives who owns it, when a ticket enters, what must be done, and 
 
 ### Gate 1 — Scope, File Locks & `AC1..ACk` Plan (`dev-<N>`)
 - **Enter:** the ticket is dispatchable and its files are clear of every lock.
-- **Do:** create an isolated worktree (`coord_cli.py worktrees --create <N> <slug>`) or spawn `dev-<N>` with `workspace: "branch"`. Tell it to read `<SKILL_DIR>/references/role-developer.md` and to load pitfalls with `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
+- **Do:** create an isolated worktree (`coord_cli.py worktrees --create <N> <slug>`, which owns branch setup and resumption, merge helpers, and worktree-scoped hooks) or spawn `dev-<N>` with `workspace: "branch"`. Tell it to read `<SKILL_DIR>/references/role-developer.md` and to load pitfalls with `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
 - **Exit:** the plan has a numbered `AC1..ACk` list traced from the issue, each criterion mapped to a public interface to test, and exact `ASSIGNED_FILES` with zero overlap. Record `coord_cli.py transition --issue <N> --event PLAN_APPROVED --agent coordinator` and reply `@dev-<N> PLAN_APPROVED`. Grant `FAST_TRACK_APPROVED` only when every planned file matches `fast_track_globs`; it skips Gate 2 only.
 
 ### Gate 2 — Failing Behavioral Tests & `AC1..ACk` Audit (`test-rev-<N>`)

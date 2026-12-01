@@ -386,6 +386,7 @@ class Issue102SensitivePathsAndFastTrackTests(ReadingGuideSecurityAndWhitespaceB
         record_gate_pass(self.repo, plain_sha, issue=1)
         plain_lgtm = {
             "id": 10,
+            "author_association": "MEMBER",
             "user": {"login": "adv"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=1, sha=plain_sha[:7]),
@@ -415,6 +416,7 @@ class Issue102SensitivePathsAndFastTrackTests(ReadingGuideSecurityAndWhitespaceB
                 record_gate_pass(self.repo, sha, issue=1)
                 lgtm = {
                     "id": 20 + idx,
+                    "author_association": "MEMBER",
                     "user": {"login": "adv"},
                     "created_at": "2026-11-07T12:00:00Z",
                     "body": LGTM_TMPL.format(k=1, sha=sha[:7]),

@@ -572,6 +572,7 @@ Nothing that comes from a message, a transcript, a ticket or a request is read a
 ## 8. Security and hygiene
 
 - **Guardrails.** The role guides, `verify-gate` and the hold settings of `prs` stop writes to production, rewrites of history on a pull request branch, and test data that looks like a secret.
+- **Reviewer trust model.** Pull request reviews, verdict comments, and inline review threads follow the trusted-author rules and untrusted-thread handling documented in the [Reviewer Trust Model](../SECURITY.md#reviewer-trust-model) section of `SECURITY.md`.
 - **Bot pull requests.** A pull request is treated as a bot pull request only when the author is a `Bot` account (`author.__typename == "Bot"` or REST `user.type == "Bot"`), the login matches `bot_logins`, and the pull request comes from the same repository (`isCrossRepository == false`). Approval comes only from a matching `BOT_PR_APPROVED` entry in `transitions.jsonl` for `head_oid`, never from comments or reviews. `--run-gate` skips fork pull requests, unverified authors, and pull requests with high-severity static concerns before fetching `pull/<N>/head` or running `gate_command`, and `conftest.py`, `setup.py`, and `setup.cfg` count as executable code.
 - **No shell strings.** The tool and the board call `git`, `gh`, `agentapi` and `python3` with a list of arguments and a time limit. No command line is built by joining strings.
 - **No outside requests.** Neither the board page nor `docs/architecture.html` loads anything from another site.

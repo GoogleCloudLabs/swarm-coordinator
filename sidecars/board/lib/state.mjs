@@ -355,6 +355,67 @@ export function buildFullState(...args) {
   return state;
 }
 
+/**
+ * Filters open PRs on an archived swarm to those evidenced by this swarm's own
+ * board messages and members, excluding PRs already merged in its transitions.
+ */
+function filterArchivedSwarmOpenPrs(
+  rawPrsList,
+  { boardIndex, enrichedMembers, transitions, skipTrackerIssues }
+) {
+  if (!Array.isArray(rawPrsList) || rawPrsList.length === 0) return [];
+  const swarmPrNums = new Set(boardIndex.explicitPrRefs);
+  for (const pNum of boardIndex.byPrCandidate.keys()) swarmPrNums.add(pNum);
+
+  const swarmIssueNums = new Set();
+  for (const entry of boardIndex.entries) {
+    if (entry.issueField > 0) swarmIssueNums.add(entry.issueField);
+    if (entry.kind === 'brief') {
+      for (const n of entry.briefBundleIssues) swarmIssueNums.add(n);
+    }
+    for (const n of entry.tagIssues) swarmIssueNums.add(n);
+  }
+  const swarmWorkstreamSlugs = [];
+  for (const mem of Object.values(enrichedMembers || {})) {
+    const parsed = parseWorkerNameIssues(mem.name, (n) => swarmIssueNums.has(n));
+    if (parsed) {
+      for (const n of parsed.issues) swarmIssueNums.add(n);
+    } else {
+      const ws = parseWorkerNameWorkstream(mem.name);
+      if (ws?.slug) swarmWorkstreamSlugs.push(ws.slug);
+    }
+  }
+
+  const swarmMergedPrNums = new Set();
+  for (const tr of transitions || []) {
+    if (String(tr.event || '').toUpperCase() !== 'MERGED') continue;
+    const tPr = Number(tr.pr || 0);
+    const tIss = Number(tr.issue || 0);
+    if (tPr > 0 && (swarmIssueNums.has(tIss) || swarmPrNums.has(tPr))) {
+      swarmMergedPrNums.add(tPr);
+    }
+  }
+
+  return rawPrsList.filter((pr) => {
+    const prNum = Number(pr?.number || 0);
+    if (!(prNum > 0) || swarmMergedPrNums.has(prNum)) return false;
+    if (swarmPrNums.has(prNum)) return true;
+    const directIssues = [
+      ...(Array.isArray(pr?.closing_issues) ? pr.closing_issues : []),
+      ...(Array.isArray(pr?.related_issues) ? pr.related_issues : []),
+      ...extractIssuesFromPr(pr, (n) => swarmIssueNums.has(n)),
+    ]
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n > 0 && !skipTrackerIssues.has(n));
+    if (directIssues.some((n) => swarmIssueNums.has(n))) return true;
+    if (directIssues.length === 0 && swarmWorkstreamSlugs.length > 0 && pr?.head_branch) {
+      const br = String(pr.head_branch).trim().replace(/^refs\/heads\//i, '');
+      return swarmWorkstreamSlugs.some((slug) => workstreamSlugTokenRe(slug).test(br));
+    }
+    return false;
+  });
+}
+
 function buildFullStateWithoutVersion(
   {
     requestedSwarmId = '',
@@ -679,6 +740,10 @@ function buildFullStateWithoutVersion(
     kickRepoRefresh(repoRoot, false);
   }
   const repoInfo = fixture?.repo || rc.info.data;
+  const skipTrackerIssues = new Set([
+    ...Object.values(repoInfo.nitCollectorIssues || {}).map((n) => Number(n)),
+    ...(repoInfo.trackerIssueNumbers || []).map((n) => Number(n)),
+  ]);
   const archiveData = fixture
     ? fixture.archive || { transitions: [], boardMsgs: [] }
     : parseArchiveRecords(repoRoot);
@@ -706,10 +771,22 @@ function buildFullStateWithoutVersion(
   const rawPrsList = fixture
     ? fixture.prs || (Array.isArray(fixture.ghMetaCache?.open_prs) ? fixture.ghMetaCache.open_prs : [])
     : rc.prs.list;
-  // Never overlay current open PRs onto a retired/archived swarm snapshot
-  const prsList = isArchivedSwarm ? [] : rawPrsList;
-  const suppressedOpenPrCount = isArchivedSwarm ? rawPrsList.length : 0;
-  const prsUpdatedAt = isArchivedSwarm ? 0 : fixture ? fixture.prsUpdatedAt ?? 0 : rc.prs.updatedAt;
+  // On archived swarms, only retain open PRs evidenced by this swarm's own boardMsgs/members.
+  const prsList = isArchivedSwarm
+    ? filterArchivedSwarmOpenPrs(rawPrsList, {
+        boardIndex,
+        enrichedMembers,
+        transitions,
+        skipTrackerIssues,
+      })
+    : rawPrsList;
+  const suppressedOpenPrCount = isArchivedSwarm ? rawPrsList.length - prsList.length : 0;
+  const prsUpdatedAt =
+    isArchivedSwarm && prsList.length === 0
+      ? 0
+      : fixture
+      ? fixture.prsUpdatedAt ?? 0
+      : rc.prs.updatedAt;
   const diskMeta = fixture
     ? fixture.ghMetaCache || (fixture.repoRoot ? readGhMetaCache(fixture.repoRoot) : null)
     : null;
@@ -759,11 +836,6 @@ function buildFullStateWithoutVersion(
       }
     }
   }
-
-  const skipTrackerIssues = new Set([
-    ...Object.values(repoInfo.nitCollectorIssues || {}).map((n) => Number(n)),
-    ...(repoInfo.trackerIssueNumbers || []).map((n) => Number(n)),
-  ]);
 
   // Issues that something other than a worker, branch or folder name shows to be in the
   // pipeline. A later number in such a name (`dev-300-301`, `adv-rev-129-1`) counts as an
@@ -2097,13 +2169,6 @@ function buildFullStateWithoutVersion(
     (t) => t.pr?.nextAction === 'READY_TO_MERGE'
   ).length;
 
-  const reviewQueue = isArchivedSwarm ? [] : sortHumanReviewQueue(visibleTickets);
-  const reviewDigestMarkdown = formatReviewDigestMarkdown(reviewQueue, repoInfo);
-  const effectiveWebBaseUrl = fixture?.webBaseUrl || repoInfo?.webBaseUrl || '';
-  const upNext = buildUpNextQueue(backlogData, tickets, effectiveWebBaseUrl, {
-    recommendedWaveLanes: resolveRecommendedWaveLanes(repoInfo),
-  });
-
   const activeRepoSlug = repoInfo?.repoSlug || '';
   const liveReplacement = isArchivedSwarm
     ? swarms.find(
@@ -2114,6 +2179,16 @@ function buildFullStateWithoutVersion(
           swarmMatchesRepo(s, repoRoot, activeRepoSlug)
       ) || null
     : null;
+
+  const reviewQueue =
+    isArchivedSwarm && (Boolean(liveReplacement) || prsList.length === 0)
+      ? []
+      : sortHumanReviewQueue(visibleTickets);
+  const reviewDigestMarkdown = formatReviewDigestMarkdown(reviewQueue, repoInfo);
+  const effectiveWebBaseUrl = fixture?.webBaseUrl || repoInfo?.webBaseUrl || '';
+  const upNext = buildUpNextQueue(backlogData, tickets, effectiveWebBaseUrl, {
+    recommendedWaveLanes: resolveRecommendedWaveLanes(repoInfo),
+  });
 
   const cachedTitlesMap = {};
   for (const [num, issObj] of Object.entries(issuesMap || {})) {

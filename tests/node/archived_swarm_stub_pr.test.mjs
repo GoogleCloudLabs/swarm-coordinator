@@ -1,0 +1,616 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import './_isolate.mjs';
+import { readBoardUiSource } from './_board_ui_src.mjs';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const BOARD_DIR = path.join(REPO_ROOT, 'sidecars', 'board');
+
+const { buildFullState, inferTicketFromSignals } = await import(
+  path.join(BOARD_DIR, 'main.mjs')
+);
+
+const APP_JS = readBoardUiSource(BOARD_DIR);
+
+function buildCardRenderer() {
+  const escMatch = /function esc\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const tipMatch = /function tipAttr\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const fmtSettleMatch = /function formatSettleShortLabel\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const fmtDurMatch = /function formatStageDuration\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const fmtClockMatch = /function formatClock\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const ticketHelpers =
+    /function ticketLabel\(t\) \{[\s\S]*?\n\}\n\nfunction ticketDevHandle\(t\) \{[\s\S]*?\n\}\n/.exec(
+      APP_JS
+    );
+  const checksBadgeMatch = /function prChecksBadge\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const cardMatch = /function renderTicketCard\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  assert.ok(
+    escMatch &&
+      tipMatch &&
+      fmtSettleMatch &&
+      fmtDurMatch &&
+      fmtClockMatch &&
+      ticketHelpers &&
+      checksBadgeMatch &&
+      cardMatch,
+    'Expected card rendering helpers in board UI source'
+  );
+
+  return new Function(
+    'ui',
+    'safeHref',
+    'renderIssueRefLink',
+    'renderEpicPill',
+    'renderReviewLoopBanner',
+    'explainWorkerState',
+    'explainWorkerRole',
+    'explainSubPhase',
+    `${escMatch[0]}; ${tipMatch[0]}; ${fmtSettleMatch[0]}; ${fmtDurMatch[0]}; ${fmtClockMatch[0]}; ${ticketHelpers[0]}; ${checksBadgeMatch[0]}; ${cardMatch[0]}; return { renderTicketCard };`
+  )(
+    { lastData: { repo: { settleSeconds: 300 } } },
+    (u) => u || '#',
+    ({ issue }) => `#${issue}`,
+    (ep) => (ep ? `<span>${ep}</span>` : ''),
+    () => '',
+    () => 'waiting',
+    () => 'worker',
+    (s) => s
+  );
+}
+
+const { renderTicketCard } = buildCardRenderer();
+
+function assertNoFakeStubTelemetryHtml(html, context) {
+  assert.doesNotMatch(html, /Bot Settle/i, `${context}: must not render Bot Settle`);
+  assert.doesNotMatch(html, /05:00 left/, `${context}: must not render 05:00 left`);
+  assert.doesNotMatch(html, /Bot settle window/i, `${context}: must not render Bot settle window`);
+  assert.doesNotMatch(
+    html,
+    /Decision:\s*<strong>\s*PENDING/i,
+    `${context}: must not render Decision: PENDING`
+  );
+  assert.doesNotMatch(html, /Fast Merge/i, `${context}: must not render Fast Merge`);
+  assert.doesNotMatch(html, /Trial Gate Needed/i, `${context}: must not render Trial Gate Needed`);
+  assert.doesNotMatch(html, /Idle handoff/i, `${context}: must not render Idle handoff`);
+}
+
+test('AC1 & AC2: latest archived swarm (no live replacement) keeps matched open PR #120, skips earlier merged #100/#450, populates reviewQueue, and suppresses unrelated #510', () => {
+  const nowMs = Date.parse('2026-11-14T12:00:00Z');
+  const archivedId = 'aaaa1111-2222-4333-8444-555566667777';
+  const swarms = [
+    {
+      id: archivedId,
+      shortId: 'aaaa1111',
+      title: 'Wave E Sign-Off',
+      isLocalBoard: false,
+      isLive: false,
+      isArchived: true,
+      liveWorkerCount: 0,
+      killedWorkerCount: 4,
+      retiredReason: 'All 4 workers completed and reaped',
+      repoRoot: '/workspace/widget-api',
+      repoSlug: 'acme-org/widget-api',
+      members: {
+        'adv-rev-93': {
+          conversation_id: '11111111-1111-4111-8111-111111111111',
+          model: 'gemini-2.5-pro',
+          killed: true,
+        },
+        coordinator: {
+          conversation_id: archivedId,
+          role: 'coordinator',
+          killed: true,
+        },
+        'dev-401': {
+          conversation_id: '44444444-4444-4444-8444-444444444444',
+          model: 'claude-sonnet-4-6',
+          killed: true,
+        },
+        'dev-93': {
+          conversation_id: '22222222-2222-4222-8222-222222222222',
+          model: 'claude-sonnet-4-6',
+          killed: true,
+        },
+        'test-rev-93': {
+          conversation_id: '33333333-3333-4333-8333-333333333333',
+          model: 'gemini-2.5-pro',
+          killed: true,
+        },
+      },
+    },
+  ];
+
+  const snap = buildFullState(
+    { swarmId: archivedId },
+    {
+      nowMs,
+      swarms,
+      swarm: swarms[0],
+      repo: {
+        repoRoot: '/workspace/widget-api',
+        repoSlug: 'acme-org/widget-api',
+        webBaseUrl: 'https://github.com/acme-org/widget-api',
+        mergedRetentionHours: 24,
+        settleSeconds: 300,
+        autoMerge: false,
+      },
+      boardMsgs: [
+        {
+          seq: 1,
+          ts: '2026-11-14T09:00:00Z',
+          agent: 'dev-401',
+          issue: 401,
+          text: '[#401] MERGED PR #450',
+        },
+        {
+          seq: 2,
+          ts: '2026-11-14T09:10:00Z',
+          agent: 'coordinator',
+          kind: 'brief',
+          issue: 93,
+          text: '@dev-93 [#93] Fix archived Ready PR card',
+        },
+        {
+          seq: 3,
+          ts: '2026-11-14T09:30:00Z',
+          agent: 'dev-93',
+          issue: 93,
+          text: '[#93] DRAFT_PR_OPEN #100',
+        },
+        {
+          seq: 4,
+          ts: '2026-11-14T09:45:00Z',
+          agent: 'coordinator',
+          issue: 93,
+          text: '[#93] MERGED PR #100',
+        },
+        {
+          seq: 5,
+          ts: '2026-11-14T10:15:00Z',
+          agent: 'test-rev-93',
+          issue: 93,
+          text: '[#93] TESTS_APPROVED',
+        },
+        {
+          seq: 6,
+          ts: '2026-11-14T10:35:00Z',
+          agent: 'dev-93',
+          issue: 93,
+          text: '[#93] DRAFT_PR_OPEN #120 head=abc1234',
+        },
+        {
+          seq: 7,
+          ts: '2026-11-14T10:45:00Z',
+          agent: 'adv-rev-93',
+          issue: 93,
+          text: '[#93] ADV_REVIEW_CLEAN PR #120 head=abc1234',
+        },
+        {
+          seq: 8,
+          ts: '2026-11-14T10:50:00Z',
+          agent: 'coordinator',
+          issue: 93,
+          text: '[#93] TAKEOVER PR #120 — Ready for human sign-off',
+        },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-11-14T09:00:00Z', issue: 401, pr: 450, event: 'MERGED', agent: 'coordinator' },
+        { seq: 2, ts: '2026-11-14T09:30:00Z', issue: 93, pr: 100, event: 'DRAFT_PR_OPEN', agent: 'dev-93' },
+        { seq: 3, ts: '2026-11-14T09:45:00Z', issue: 93, pr: 100, event: 'MERGED', agent: 'coordinator' },
+        { seq: 4, ts: '2026-11-14T10:00:00Z', issue: 93, event: 'REOPENED', agent: 'coordinator' },
+        { seq: 5, ts: '2026-11-14T10:35:00Z', issue: 93, pr: 120, event: 'DRAFT_PR_OPEN', agent: 'dev-93' },
+        { seq: 6, ts: '2026-11-14T10:45:00Z', issue: 93, pr: 120, event: 'ADV_REVIEW_CLEAN', agent: 'adv-rev-93' },
+        { seq: 7, ts: '2026-11-14T10:50:00Z', issue: 93, pr: 120, event: 'TAKEOVER', agent: 'coordinator' },
+      ],
+      mergedPrs: {
+        100: { number: 100, title: 'fix: earlier merged attempt (#93)', mergedAt: '2026-11-14T09:45:00Z' },
+        450: { number: 450, title: 'feat: sibling merged slice (#401)', mergedAt: '2026-11-14T09:00:00Z' },
+      },
+      prs: [
+        {
+          number: 120,
+          title: 'fix: archived Ready PR card (#93)',
+          is_draft: false,
+          head_branch: 'fix/93-archived-ready',
+          head_oid: 'abc1234000000000000000000000000000000001',
+          closing_issues: [93],
+          related_issues: [93],
+          passing_checks_count: 4,
+          pending_checks: [],
+          failing_checks: [],
+          adv_lgtm_on_head: true,
+          ci_settled_5m: true,
+          merge_fast_path: true,
+          next_action: 'WAITING_HUMAN_REVIEW',
+          requested_reviewers: ['alice'],
+        },
+        {
+          number: 510,
+          title: 'feat: unrelated open PR (#465)',
+          is_draft: false,
+          head_branch: 'feat/465-unrelated',
+          head_oid: 'def5678000000000000000000000000000000002',
+          closing_issues: [465],
+          related_issues: [465],
+          pending_checks: [],
+          failing_checks: [],
+          ci_settled_5m: true,
+          next_action: 'WAITING_HUMAN_REVIEW',
+        },
+      ],
+      prsUpdatedAt: Date.parse('2026-11-14T11:55:00Z'),
+      issues: {
+        93: { number: 93, title: 'Archived swarm with open Ready PRs', state: 'OPEN', labels: ['area:board'] },
+        401: { number: 401, title: 'Sibling closed slice', state: 'CLOSED', closedAt: '2026-11-14T09:00:00Z', labels: ['area:board'] },
+        465: { number: 465, title: 'Unrelated newer ticket', state: 'OPEN', labels: ['area:board'] },
+      },
+    },
+    { nowMs }
+  );
+
+  assert.equal(snap.swarm.isArchived, true);
+  assert.equal(snap.swarm.liveReplacementSwarmId, '');
+  assert.equal(snap.swarm.suppressedOpenPrCount, 1, 'Only unrelated PR #510 should be suppressed');
+  assert.deepEqual(
+    snap.tickets.map((t) => t.issue),
+    [93, 401],
+    'Ticket #465 from unrelated PR #510 must not appear on archived swarm'
+  );
+  assert.deepEqual(
+    snap.reviewQueue.map((q) => q.issue),
+    [93],
+    'Latest archived swarm with matched Ready PR #120 must populate reviewQueue with #93 only'
+  );
+
+  const t93 = snap.tickets.find((t) => t.issue === 93);
+  assert.ok(t93);
+  assert.equal(t93.gate, 5);
+  assert.ok(t93.pr, 'Expected live PR object on #93');
+  assert.equal(t93.pr.isStub, false);
+  assert.equal(t93.pr.number, 120, '#93 must bind to open PR #120 rather than earlier merged #100');
+  assert.equal(t93.pr.ciSettled5m, true);
+  assert.equal(t93.pr.settleRemaining, 0);
+  assert.equal(t93.batonBucket, 'human_wait');
+  assert.equal(t93.batonLabel, '👤 Awaiting human review');
+  assert.equal(t93.subPhase, 'WAITING_HUMAN_REVIEW');
+
+  const t401 = snap.tickets.find((t) => t.issue === 401);
+  assert.ok(t401);
+  assert.equal(t401.gate, 6);
+  assert.equal(t401.mergedPr, 450);
+  assert.ok(!t401.pr || t401.pr.isStub === true, 'Closed sibling #401 must not receive an open/live PR');
+
+  const cardHtml = renderTicketCard(t93);
+  assert.match(cardHtml, /Settled ✓/);
+  assert.doesNotMatch(cardHtml, /05:00 left/);
+  assert.doesNotMatch(cardHtml, /Bot settle window/i);
+  assert.doesNotMatch(cardHtml, /Idle handoff/i);
+});
+
+test('AC2: superseded archived swarm (with live replacement) keeps matched open PR, suppresses unrelated PR, and clears reviewQueue', () => {
+  const nowMs = Date.parse('2026-11-14T12:00:00Z');
+  const archivedId = 'bbbb1111-2222-4333-8444-555566667777';
+  const liveId = 'cccc1111-2222-4333-8444-555566667777';
+  const swarms = [
+    {
+      id: archivedId,
+      shortId: 'bbbb1111',
+      title: 'Wave C Archived',
+      isLocalBoard: false,
+      isLive: false,
+      isArchived: true,
+      liveWorkerCount: 0,
+      killedWorkerCount: 2,
+      repoRoot: '/workspace/widget-api',
+      repoSlug: 'acme-org/widget-api',
+      members: {
+        coordinator: { conversation_id: archivedId, role: 'coordinator', killed: true },
+        'dev-93': { conversation_id: '22222222-2222-4222-8222-222222222222', killed: true },
+      },
+    },
+    {
+      id: liveId,
+      shortId: 'cccc1111',
+      title: 'Wave D Live',
+      isLocalBoard: false,
+      isLive: true,
+      isArchived: false,
+      liveWorkerCount: 1,
+      killedWorkerCount: 0,
+      repoRoot: '/workspace/widget-api',
+      repoSlug: 'acme-org/widget-api',
+      members: {
+        coordinator: { conversation_id: liveId, role: 'coordinator', killed: false },
+        'dev-465': { conversation_id: '44444444-4444-4444-8444-444444444444', killed: false },
+      },
+    },
+  ];
+
+  const snap = buildFullState(
+    { swarmId: archivedId },
+    {
+      nowMs,
+      swarms,
+      swarm: swarms[0],
+      repo: {
+        repoRoot: '/workspace/widget-api',
+        repoSlug: 'acme-org/widget-api',
+        webBaseUrl: 'https://github.com/acme-org/widget-api',
+        mergedRetentionHours: 24,
+        settleSeconds: 300,
+      },
+      boardMsgs: [
+        { seq: 1, ts: '2026-11-14T10:00:00Z', agent: 'dev-93', issue: 93, text: '[#93] DRAFT_PR_OPEN #120' },
+        { seq: 2, ts: '2026-11-14T10:10:00Z', agent: 'coordinator', issue: 93, text: '[#93] TAKEOVER PR #120' },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-11-14T10:10:00Z', issue: 93, pr: 120, event: 'TAKEOVER', agent: 'coordinator' },
+        { seq: 2, ts: '2026-11-14T11:30:00Z', issue: 465, pr: 510, event: 'DRAFT_PR_OPEN', agent: 'dev-465' },
+      ],
+      prs: [
+        {
+          number: 120,
+          title: 'fix: matched archived Ready PR (#93)',
+          is_draft: false,
+          head_branch: 'fix/93-matched',
+          head_oid: 'abc1234000000000000000000000000000000001',
+          closing_issues: [93],
+          related_issues: [93],
+          pending_checks: [],
+          failing_checks: [],
+          ci_settled_5m: true,
+          next_action: 'WAITING_HUMAN_REVIEW',
+        },
+        {
+          number: 510,
+          title: 'feat: unrelated Wave D PR (#465)',
+          is_draft: false,
+          head_branch: 'feat/465-wave-d',
+          head_oid: 'def5678000000000000000000000000000000002',
+          closing_issues: [465],
+          related_issues: [465],
+          pending_checks: [],
+          failing_checks: [],
+          ci_settled_5m: true,
+          next_action: 'WAITING_HUMAN_REVIEW',
+        },
+      ],
+      prsUpdatedAt: nowMs,
+      issues: {
+        93: { number: 93, title: 'Matched archived ticket', state: 'OPEN', labels: ['area:board'] },
+        465: { number: 465, title: 'Unrelated newer ticket', state: 'OPEN', labels: ['area:board'] },
+      },
+    },
+    { nowMs }
+  );
+
+  assert.equal(snap.swarm.liveReplacementSwarmId, liveId);
+  assert.equal(snap.swarm.suppressedOpenPrCount, 1);
+  assert.deepEqual(
+    snap.tickets.map((t) => t.issue),
+    [93],
+    'Only matched ticket #93 should render; unrelated PR #510 / #465 must stay hidden'
+  );
+  assert.equal(snap.tickets[0].pr.isStub, false);
+  assert.equal(snap.tickets[0].pr.number, 120);
+  assert.deepEqual(snap.reviewQueue, [], 'Superseded archived swarm with live replacement keeps reviewQueue empty');
+});
+
+test('AC3: isStub: true placeholder PRs omit synthetic Bot Settle, Decision: PENDING, Fast Merge, and Idle handoff in state and UI', () => {
+  const nowMs = Date.parse('2026-11-14T12:00:00Z');
+  const stubTicket = inferTicketFromSignals({
+    issue: 93,
+    nowMs,
+    settleWindowSeconds: 300,
+    linkedPrNum: 210,
+    pr: null,
+    events: [
+      {
+        seq: 1,
+        time: '2026-11-14 10:00:00 UTC',
+        rawTime: '2026-11-14T10:00:00Z',
+        agent: 'dev-93',
+        kind: 'post',
+        rawText: '[#93] DRAFT_PR_OPEN #210',
+        text: 'DRAFT_PR_OPEN #210',
+      },
+      {
+        seq: 2,
+        time: '2026-11-14 10:15:00 UTC',
+        rawTime: '2026-11-14T10:15:00Z',
+        agent: 'coordinator',
+        kind: 'post',
+        rawText: '[#93] TAKEOVER PR #210',
+        text: 'TAKEOVER PR #210',
+      },
+    ],
+    issueTransitions: [
+      { seq: 1, ts: '2026-11-14T10:00:00Z', issue: 93, pr: 210, event: 'DRAFT_PR_OPEN', agent: 'dev-93' },
+      { seq: 2, ts: '2026-11-14T10:15:00Z', issue: 93, pr: 210, event: 'TAKEOVER', agent: 'coordinator' },
+    ],
+    issueWorkers: [
+      { name: 'adv-rev-93', kind: 'adv-rev', killed: true, state: 'killed' },
+      { name: 'dev-93', kind: 'dev', killed: true, state: 'killed' },
+      { name: 'test-rev-93', kind: 'test-rev', killed: true, state: 'killed' },
+    ],
+  });
+
+  assert.equal(stubTicket.gate, 5);
+  assert.ok(stubTicket.pr);
+  assert.equal(stubTicket.pr.isStub, true);
+  assert.ok(!(stubTicket.pr.settleRemaining > 0), 'isStub PR must not seed settleRemaining: 300');
+  assert.notEqual(stubTicket.pr.mergeFastPath, true, 'isStub PR must not seed mergeFastPath: true');
+  assert.notEqual(stubTicket.subPhase, 'Bot settle window');
+  assert.notEqual(stubTicket.batonBucket, 'idle_handoff');
+  assert.notEqual(stubTicket.batonLabel, '⚠ Idle handoff');
+  assertNoFakeStubTelemetryHtml(renderTicketCard(stubTicket), 'unmodified inferTicketFromSignals stubTicket');
+
+  // Real buildFullState path where archived swarm references PR #210 missing from `prs: []`.
+  const archivedId = 'dddd1111-2222-4333-8444-555566667777';
+  const stubSnap = buildFullState(
+    { swarmId: archivedId },
+    {
+      nowMs,
+      swarms: [
+        {
+          id: archivedId,
+          shortId: 'dddd1111',
+          title: 'Wave Stub Snapshot',
+          isLocalBoard: false,
+          isLive: false,
+          isArchived: true,
+          liveWorkerCount: 0,
+          killedWorkerCount: 3,
+          repoRoot: '/workspace/widget-api',
+          repoSlug: 'acme-org/widget-api',
+          members: {
+            'adv-rev-93': { conversation_id: '11111111-1111-4111-8111-111111111111', killed: true },
+            coordinator: { conversation_id: archivedId, role: 'coordinator', killed: true },
+            'dev-93': { conversation_id: '22222222-2222-4222-8222-222222222222', killed: true },
+            'test-rev-93': { conversation_id: '33333333-3333-4333-8333-333333333333', killed: true },
+          },
+        },
+      ],
+      repo: {
+        repoRoot: '/workspace/widget-api',
+        repoSlug: 'acme-org/widget-api',
+        webBaseUrl: 'https://github.com/acme-org/widget-api',
+        mergedRetentionHours: 24,
+        settleSeconds: 300,
+      },
+      boardMsgs: [
+        { seq: 1, ts: '2026-11-14T10:00:00Z', agent: 'dev-93', issue: 93, text: '[#93] DRAFT_PR_OPEN #210' },
+        { seq: 2, ts: '2026-11-14T10:15:00Z', agent: 'coordinator', issue: 93, text: '[#93] TAKEOVER PR #210' },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-11-14T10:00:00Z', issue: 93, pr: 210, event: 'DRAFT_PR_OPEN', agent: 'dev-93' },
+        { seq: 2, ts: '2026-11-14T10:15:00Z', issue: 93, pr: 210, event: 'TAKEOVER', agent: 'coordinator' },
+      ],
+      prs: [],
+      prsUpdatedAt: nowMs,
+      issues: {
+        93: { number: 93, title: 'Missing live PR stub ticket', state: 'OPEN', labels: ['area:board'] },
+      },
+    },
+    { nowMs }
+  );
+  const fullStateStubCard = stubSnap.tickets.find((t) => t.issue === 93);
+  assert.ok(fullStateStubCard && fullStateStubCard.pr);
+  assert.equal(fullStateStubCard.pr.isStub, true);
+  assert.equal(fullStateStubCard.pr.number, 210);
+  assert.notEqual(fullStateStubCard.batonBucket, 'idle_handoff');
+  assert.notEqual(fullStateStubCard.subPhase, 'Bot settle window');
+  assertNoFakeStubTelemetryHtml(renderTicketCard(fullStateStubCard), 'buildFullState missing-PR stub card');
+
+  // Also test renderTicketCard directly against a hand-crafted override payload
+  // containing synthetic fields to ensure pipeline.js never renders fake telemetry from isStub.
+  const overrideHtml = renderTicketCard({
+    ...stubTicket,
+    batonBucket: 'idle_handoff',
+    batonLabel: '⚠ Idle handoff',
+    batonElapsedSec: 600,
+    pr: {
+      ...stubTicket.pr,
+      isStub: true,
+      settleRemaining: 300,
+      mergeFastPath: true,
+      reviewDecision: '',
+    },
+  });
+  assertNoFakeStubTelemetryHtml(overrideHtml, 'hand-crafted isStub override card');
+});
+
+test('AC4: retired-ticket worker fallback selects most recently active or latest-stage worker over alphabetical test-rev-*', () => {
+  const nowMs = Date.parse('2026-11-14T12:00:00Z');
+  const alphabeticalWorkers = [
+    { name: 'adv-rev-93', kind: 'adv-rev', killed: true, state: 'killed' },
+    { name: 'dev-93', kind: 'dev', killed: true, state: 'killed' },
+    { name: 'test-rev-93', kind: 'test-rev', killed: true, state: 'killed' },
+  ];
+
+  // 1) Most recent activity timestamp/seq wins (dev-93 pushed a fix after adv-rev-93)
+  const devLatest = inferTicketFromSignals({
+    issue: 93,
+    nowMs,
+    issueWorkers: alphabeticalWorkers,
+    events: [
+      { seq: 1, rawTime: '2026-11-14T10:10:00Z', agent: 'test-rev-93', kind: 'post', rawText: '[#93] TESTS_APPROVED' },
+      { seq: 2, rawTime: '2026-11-14T10:30:00Z', agent: 'adv-rev-93', kind: 'post', rawText: '[#93] ADV_CHANGES_NEEDED' },
+      { seq: 3, rawTime: '2026-11-14T10:45:00Z', agent: 'dev-93', kind: 'post', rawText: '[#93] BOUNCE_FIXED' },
+    ],
+    issueTransitions: [
+      { seq: 1, ts: '2026-11-14T10:10:00Z', issue: 93, event: 'TESTS_APPROVED', agent: 'test-rev-93' },
+      { seq: 2, ts: '2026-11-14T10:30:00Z', issue: 93, event: 'ADV_CHANGES_NEEDED', agent: 'adv-rev-93' },
+      { seq: 3, ts: '2026-11-14T10:45:00Z', issue: 93, event: 'BOUNCE_FIXED', agent: 'dev-93' },
+    ],
+  });
+  assert.equal(devLatest.activeWorker?.name, 'dev-93');
+
+  // 2) When adv-rev-93 posted most recently, adv-rev-93 wins over alphabetical test-rev-93
+  const advLatest = inferTicketFromSignals({
+    issue: 93,
+    nowMs,
+    issueWorkers: alphabeticalWorkers,
+    events: [
+      { seq: 1, rawTime: '2026-11-14T10:10:00Z', agent: 'test-rev-93', kind: 'post', rawText: '[#93] TESTS_APPROVED' },
+      { seq: 2, rawTime: '2026-11-14T10:25:00Z', agent: 'dev-93', kind: 'post', rawText: '[#93] DRAFT_PR_OPEN #120' },
+      { seq: 3, rawTime: '2026-11-14T10:40:00Z', agent: 'adv-rev-93', kind: 'post', rawText: '[#93] ADV_REVIEW_CLEAN PR #120' },
+    ],
+    issueTransitions: [
+      { seq: 1, ts: '2026-11-14T10:40:00Z', issue: 93, pr: 120, event: 'ADV_REVIEW_CLEAN', agent: 'adv-rev-93' },
+    ],
+  });
+  assert.equal(advLatest.activeWorker?.name, 'adv-rev-93');
+
+  // 3) Without worker-authored messages/timestamps, Gate 4/5 fallback picks latest-stage adv-rev-93 (never test-rev-93)
+  const stageFallbackGate5 = inferTicketFromSignals({
+    issue: 93,
+    nowMs,
+    issueWorkers: alphabeticalWorkers,
+    pr: {
+      number: 120,
+      is_draft: false,
+      head_branch: 'fix/93',
+      head_oid: 'abc1234',
+      pending_checks: [],
+      failing_checks: [],
+      ci_settled_5m: true,
+      next_action: 'WAITING_HUMAN_REVIEW',
+    },
+    events: [],
+    issueTransitions: [],
+  });
+  assert.equal(stageFallbackGate5.activeWorker?.name, 'adv-rev-93');
+
+  // 4) Without worker-authored messages/timestamps, Gate 3 fallback picks dev-93 (never test-rev-93)
+  const stageFallbackGate3 = inferTicketFromSignals({
+    issue: 93,
+    nowMs,
+    issueWorkers: alphabeticalWorkers.filter((w) => w.kind !== 'adv-rev'),
+    events: [
+      { seq: 1, rawTime: '2026-11-14T10:10:00Z', agent: 'coordinator', kind: 'post', rawText: '[#93] TESTS_APPROVED' },
+    ],
+    issueTransitions: [
+      { seq: 1, ts: '2026-11-14T10:10:00Z', issue: 93, event: 'TESTS_APPROVED', agent: 'coordinator' },
+    ],
+  });
+  assert.equal(stageFallbackGate3.gate, 3);
+  assert.equal(stageFallbackGate3.activeWorker?.name, 'dev-93');
+});

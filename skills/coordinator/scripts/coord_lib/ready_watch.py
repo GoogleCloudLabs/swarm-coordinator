@@ -143,12 +143,24 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
             {"code": "NO_PASSING_CHECKS", "detail": f"No completed CI check on head {head} yet."}
         )
     human_threads = list(row.get("unresolved_human_threads") or [])
+    untrusted_threads = list(row.get("unresolved_untrusted_threads") or [])
     bot_threads = list(row.get("unresolved_bot_threads") or [])
     if human_threads:
         blockers.append(
             {
                 "code": "UNRESOLVED_HUMAN_THREADS",
                 "detail": f"{len(human_threads)} unresolved human review thread(s).",
+            }
+        )
+    if untrusted_threads:
+        blockers.append(
+            {
+                "code": "UNRESOLVED_UNTRUSTED_THREADS",
+                "detail": (
+                    f"{len(untrusted_threads)} unresolved inline review thread(s) from untrusted "
+                    "author(s); escalate to an operator for triage (never forward untrusted "
+                    "comment text to developer workers)."
+                ),
             }
         )
     if bot_threads:
@@ -626,6 +638,7 @@ ACTIONABLE_NEXT_ACTIONS: frozenset[str] = frozenset(
     {
         "UNRESOLVED_BOT_THREADS",
         "UNRESOLVED_HUMAN_THREADS",
+        "UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR",
         "BOUNCE_FIX_NEEDS_ADV_REREVIEW",
         "CHANGES_REQUESTED_NEEDS_FIX",
         "FAILING_CI",
@@ -957,6 +970,7 @@ def _watch_compact_row(row: dict[str, Any]) -> dict[str, Any]:
         "failing_checks": row.get("failing_checks") or [],
         "pending_checks": row.get("pending_checks") or [],
         "unresolved_human_threads": len(row.get("unresolved_human_threads") or []),
+        "unresolved_untrusted_threads": len(row.get("unresolved_untrusted_threads") or []),
         "unresolved_bot_threads": len(row.get("unresolved_bot_threads") or []),
         "verified_local_gate_on_head": row.get("verified_local_gate_on_head"),
         "effective_adv_lgtm": row.get("effective_adv_lgtm"),

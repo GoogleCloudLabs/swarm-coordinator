@@ -754,6 +754,7 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
 
     if (
         pr_info.get("unresolved_human_threads")
+        or pr_info.get("unresolved_untrusted_threads")
         or pr_info.get("unresolved_bot_threads")
         or pr_info.get("bot_body_inline_reviews_on_head")
     ):

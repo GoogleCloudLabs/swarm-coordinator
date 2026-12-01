@@ -447,6 +447,7 @@ class SweepRetryTests(unittest.TestCase):
             if pr_num == 202:
                 return None
             asked = {
+                "authorAssociation": "COLLABORATOR",
                 "author": {"login": "alice"},
                 "state": "CHANGES_REQUESTED",
                 "submittedAt": "2026-11-07T12:20:00Z",

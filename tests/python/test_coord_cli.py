@@ -1615,6 +1615,7 @@ class Phase36FlywheelAndUpNextTests(unittest.TestCase):
                 "comments": {
                     "nodes": [
                         {
+                            "authorAssociation": "OWNER",
                             "author": {"login": "leaddev"},
                             "body": (
                                 "### Adversarial Review (adv-rev-42)\n"
@@ -1623,6 +1624,7 @@ class Phase36FlywheelAndUpNextTests(unittest.TestCase):
                             "createdAt": "2026-11-07T11:00:00Z",
                         },
                         {
+                            "authorAssociation": "OWNER",
                             "author": {"login": "leaddev"},
                             "body": (
                                 "### Adversarial Review (adv-rev-42)\n"
@@ -1635,6 +1637,7 @@ class Phase36FlywheelAndUpNextTests(unittest.TestCase):
                 "reviews": {
                     "nodes": [
                         {
+                            "authorAssociation": "COLLABORATOR",
                             "author": {"login": "alice"},
                             "state": "CHANGES_REQUESTED",
                             "body": "Replay window check skips negative clock-skew timestamps.",
@@ -1642,6 +1645,7 @@ class Phase36FlywheelAndUpNextTests(unittest.TestCase):
                             "commit": {"oid": adv_oid},
                         },
                         {
+                            "authorAssociation": "COLLABORATOR",
                             "author": {"login": "alice"},
                             "state": "APPROVED",
                             "body": "Thanks for fixing!",
@@ -1659,6 +1663,7 @@ class Phase36FlywheelAndUpNextTests(unittest.TestCase):
                             "comments": {
                                 "nodes": [
                                     {
+                                        "authorAssociation": "COLLABORATOR",
                                         "author": {"login": "alice"},
                                         "body": "Reject `now - ts < -30` as future skew here.",
                                         "path": "src/webhook.py",
@@ -8793,6 +8798,7 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
             "reviews": {
                 "nodes": [
                     {
+                        "authorAssociation": "COLLABORATOR",
                         "author": {"login": "alice"},
                         "state": "COMMENTED",
                         "submittedAt": "2026-11-07T12:22:00Z",

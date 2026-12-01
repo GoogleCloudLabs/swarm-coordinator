@@ -695,6 +695,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         # State 2: head_oid matches latest adversarial approval -> collapses into All clear.
         lgtm1 = {
             "id": 1,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=1, sha=sha1[:7]),
@@ -703,6 +704,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         head_clean = git(self.repo, "rev-parse", "HEAD")
         lgtm_clean = {
             "id": 1,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=1, sha=head_clean[:7]),
@@ -746,6 +748,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         # Two LGTM comments on different SHAs -> latest one (sha2) is chosen.
         lgtm2 = {
             "id": 2,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T13:00:00Z",
             "body": LGTM_TMPL.format(k=2, sha=sha2[:7]),
@@ -784,6 +787,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         # Missing commit locally + compare API failure -> explicit diff_unavailable note.
         missing_lgtm = {
             "id": 3,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T14:00:00Z",
             "body": LGTM_TMPL.format(k=3, sha="deadbeef"),
@@ -832,6 +836,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         commit_file(self.repo, "tests/test_billing.py", "assert True\n", "billing test")
         prior_reject = {
             "id": 11,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T11:30:00Z",
             "body": CHANGES_TMPL.format(
@@ -846,6 +851,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         }
         lgtm = {
             "id": 12,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=2, sha=sha1[:7]),
@@ -1213,6 +1219,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         ]
         reject_comment = {
             "id": 9,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T11:30:00Z",
             "body": CHANGES_TMPL.format(
@@ -1297,6 +1304,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "state": "CHANGES_REQUESTED",
             "submittedAt": "2026-11-07T12:20:00Z",
             "author": {"login": "reviewer1"},
+            "authorAssociation": "COLLABORATOR",
             "commit": {"oid": head},
             "body": "Body-only finding: handle empty input in parse().",
         }
@@ -1384,6 +1392,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         )
         lgtm = {
             "id": 1,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=1, sha=head[:7]),
@@ -1579,6 +1588,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         )
         lgtm = {
             "id": 1,
+            "author_association": "OWNER",
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=1, sha=head[:7]),
@@ -1735,6 +1745,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         commit_file(self.repo, "tests/test_ledger.py", "assert True\n", "ledger test")
         reject = {
             "id": 11,
+            "author_association": "MEMBER",
             "user": {"login": "adv"},
             "created_at": "2026-11-07T11:00:00Z",
             "body": CHANGES_TMPL.format(
@@ -1746,6 +1757,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         }
         lgtm = {
             "id": 12,
+            "author_association": "MEMBER",
             "user": {"login": "adv"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=2, sha=sha[:7]),
@@ -1782,6 +1794,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         )
         prior_reject = {
             "id": 10,
+            "author_association": "MEMBER",
             "user": {"login": "adv"},
             "created_at": "2026-11-07T11:00:00Z",
             "body": CHANGES_TMPL.format(
@@ -1793,6 +1806,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         }
         approving_lgtm = {
             "id": 11,
+            "author_association": "MEMBER",
             "user": {"login": "adv"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": (

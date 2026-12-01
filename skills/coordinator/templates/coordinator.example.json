@@ -73,7 +73,6 @@
     "github-actions[bot]",
     "dependabot[bot]",
     "renovate[bot]",
-    "code-review",
     "code-review[bot]"
   ],
   "ignored_check_names": [],

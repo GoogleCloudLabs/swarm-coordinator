@@ -385,6 +385,7 @@ class AllCommentsAreReadTests(unittest.TestCase):
                 {
                     "id": i,
                     "user": {"login": "leaddev"},
+                    "author_association": "OWNER",
                     "created_at": f"2026-11-07T{10 + i // 60:02d}:{i % 60:02d}:00Z",
                     "body": body,
                 }

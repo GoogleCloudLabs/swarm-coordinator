@@ -550,14 +550,26 @@ function renderReviewLoopBanner(t, includeActions = true) {
       `Wake ${ticketDevHandle(t)} to fix the review findings on PR #${pr?.number || ''}, push a commit, and run delta adversarial re-review.`
     )}>↩ Bounce to Dev</button>`;
   } else if (includeActions && rl.cta === 'assess_bot_pr') {
-    ctaHtml = `<button type="button" class="btn btn-warn btn-xs" data-assess-bot-pr="${t.issue}" data-pr-num="${pr?.number || t.issue}" ${tipAttr(
-      'Run Full Bot PR Assessment',
-      `Instruct Coordinator to run coord_cli.py assess-bot-pr on PR #${pr?.number || t.issue}, post findings, and auto-approve & merge if clean.`
-    )}>🔍 Assess Bot PR</button>`;
+    const isDryRun = Boolean(ui.lastData?.repo?.dryRun);
+    const canAutoMerge = Boolean(ui.lastData?.repo?.autoMerge) && !isDryRun;
+    const assessLabel = canAutoMerge ? '🔍 Assess &amp; Merge Bot PR' : '🔍 Assess Bot PR';
+    const assessTip = canAutoMerge
+      ? `Instruct Coordinator to run coord_cli.py assess-bot-pr on PR #${pr?.number || t.issue}, post findings, and approve & squash-merge (--match-head-commit) if clean.`
+      : isDryRun
+      ? `Instruct Coordinator to run coord_cli.py assess-bot-pr on PR #${pr?.number || t.issue} and post findings (assess-only; dry_run: true holds approve/merge).`
+      : `Instruct Coordinator to run coord_cli.py assess-bot-pr on PR #${pr?.number || t.issue} and post findings (assess-only; auto_merge: false holds approve/merge).`;
+    ctaHtml = `<button type="button" class="btn btn-warn btn-xs" data-assess-bot-pr="${t.issue}" data-pr-num="${pr?.number || t.issue}" data-head-oid="${esc(pr?.head_oid || pr?.headOid || '')}" ${tipAttr(
+      canAutoMerge ? 'Assess & Merge Bot PR' : 'Run Full Bot PR Assessment',
+      assessTip
+    )}>${assessLabel}</button>`;
   } else if (includeActions && rl.cta === 'approve_merge_bot_pr') {
-    ctaHtml = `<button type="button" class="btn btn-success btn-xs" data-approve-bot-pr="${t.issue}" data-pr-num="${pr?.number || t.issue}" ${tipAttr(
+    const isDryRun = Boolean(ui.lastData?.repo?.dryRun);
+    const approveTip = isDryRun
+      ? `Dry-run mode active (dry_run: true): approval and squash-merge for Bot PR #${pr?.number || t.issue} are held.`
+      : `Override concerns and instruct Coordinator / @pr-mgr to approve and squash-merge Bot PR #${pr?.number || t.issue} (--match-head-commit ${pr?.head_oid || pr?.headOid || 'HEAD'}).`;
+    ctaHtml = `<button type="button" class="btn btn-success btn-xs" data-approve-bot-pr="${t.issue}" data-pr-num="${pr?.number || t.issue}" data-head-oid="${esc(pr?.head_oid || pr?.headOid || '')}" ${tipAttr(
       'Approve & Merge Bot PR',
-      `Override concerns and instruct Coordinator / @pr-mgr to approve and squash-merge Bot PR #${pr?.number || t.issue}.`
+      approveTip
     )}>✓ Approve &amp; Merge</button>`;
   }
   return `
@@ -1212,7 +1224,8 @@ function renderKanban() {
       e.stopPropagation();
       const issue = Number(btn.getAttribute('data-assess-bot-pr'));
       const prNumber = Number(btn.getAttribute('data-pr-num')) || issue;
-      postOperatorAction({ action: 'assess_bot_pr', issue, prNumber }, btn);
+      const headOid = btn.getAttribute('data-head-oid') || undefined;
+      postOperatorAction({ action: 'assess_bot_pr', issue, prNumber, headOid }, btn);
     });
   });
 
@@ -1221,7 +1234,8 @@ function renderKanban() {
       e.stopPropagation();
       const issue = Number(btn.getAttribute('data-approve-bot-pr'));
       const prNumber = Number(btn.getAttribute('data-pr-num')) || issue;
-      postOperatorAction({ action: 'approve_merge_bot_pr', issue, prNumber }, btn);
+      const headOid = btn.getAttribute('data-head-oid') || undefined;
+      postOperatorAction({ action: 'approve_merge_bot_pr', issue, prNumber, headOid }, btn);
     });
   });
 

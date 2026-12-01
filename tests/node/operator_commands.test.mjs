@@ -196,12 +196,30 @@ test('Flip Ready asks for promote-ready and never for a direct ready flip', asyn
 });
 
 test('bot pull request actions record their state with the transition command', async () => {
+  const headOid = '0000000000000000000000000000000000000031';
   for (const action of ['assess_bot_pr', 'approve_merge_bot_pr']) {
-    const { delivered } = await sendAction({ action, issue: 31, prNumber: 31 });
+    const { result, delivered } = await sendAction({ action, issue: 31, prNumber: 31, headOid });
+    assert.equal(result.ok, true, action);
     assert.equal(delivered.length, 1, action);
     assert.doesNotMatch(delivered[0], /record-transition/, action);
     assert.match(delivered[0], /" transition --issue 31 --event BOT_PR_/, action);
+    if (action === 'assess_bot_pr') {
+      // Default auto_merge: false is assess-only (no approve or merge command).
+      assert.doesNotMatch(delivered[0], /pr review\b[^\n]*--approve/);
+      assert.doesNotMatch(delivered[0], /\bpr merge\b/);
+    } else {
+      assert.match(delivered[0], new RegExp(`--match-head-commit ${headOid}\\b`));
+    }
   }
+  // approve_merge_bot_pr without headOid must refuse rather than emitting an unpinned merge.
+  const { result: missingRes, delivered: missingDelivered } = await sendAction({
+    action: 'approve_merge_bot_pr',
+    issue: 31,
+    prNumber: 31,
+  });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingDelivered.length, 0);
+
   // The assessment can answer "assess again later". The coordinator must be told what
   // that means, or the pull request would sit in the "assessing" state.
   const { delivered } = await sendAction({ action: 'assess_bot_pr', issue: 31, prNumber: 31 });

@@ -111,7 +111,9 @@ function renderDrawer() {
 
   const liveWorkers = t.workers.filter((w) => !w.killed);
   const models = ui.lastData.availableModels || [];
-  const controlsSig = `${ui.demoMode}|${t.issue}|${t.paused}|${t.gate}|${t.isBotPr ? 1 : 0}|${t.botAssessmentStatus || ''}|${t.pr?.number || 0}|${t.pr?.isDraft}|${t.pr?.headOid || ''}|${t.reviewLoop?.kind || ''}|${t.loopGuard?.tripped ? 1 : 0}|${liveWorkers.map((w) => w.name).join(',')}|${models.length}`;
+  const botDryRun = Boolean(ui.lastData?.repo?.dryRun);
+  const botAutoMerge = Boolean(ui.lastData?.repo?.autoMerge) && !botDryRun;
+  const controlsSig = `${ui.demoMode}|${t.issue}|${t.paused}|${t.gate}|${t.isBotPr ? 1 : 0}|${t.botAssessmentStatus || ''}|${t.pr?.number || 0}|${t.pr?.isDraft}|${t.pr?.headOid || ''}|${t.pr?.head_oid || ''}|${botAutoMerge ? 1 : 0}|${botDryRun ? 1 : 0}|${t.reviewLoop?.kind || ''}|${t.loopGuard?.tripped ? 1 : 0}|${liveWorkers.map((w) => w.name).join(',')}|${models.length}`;
   const controlsEl = document.getElementById('drawer-controls');
 
   if (ui.controlsRenderedForKey !== controlsSig) {
@@ -212,17 +214,23 @@ function renderDrawer() {
                 id="ctl-assess-bot-pr"
                 class="btn ${t.botAssessmentStatus === 'needs_assessment' ? 'btn-warn' : 'btn-secondary'} btn-xs"
                 ${tipAttr(
-                  'Run Full Bot PR Assessment',
-                  `Run coord_cli.py assess-bot-pr --pr ${t.pr?.number || t.issue} --run-gate --record --post --json to audit dependency changes, semver impact, and gates.`
+                  botAutoMerge ? 'Assess & Merge Bot PR' : 'Run Full Bot PR Assessment',
+                  botAutoMerge
+                    ? `Run coord_cli.py assess-bot-pr --pr ${t.pr?.number || t.issue} --run-gate --record --post --json and approve & squash-merge (--match-head-commit) if clean.`
+                    : botDryRun
+                    ? `Run coord_cli.py assess-bot-pr --pr ${t.pr?.number || t.issue} --run-gate --record --post --json to audit dependency changes and gates (assess-only; dry_run: true holds approve/merge).`
+                    : `Run coord_cli.py assess-bot-pr --pr ${t.pr?.number || t.issue} --run-gate --record --post --json to audit dependency changes and gates (assess-only; auto_merge: false holds approve/merge).`
                 )}
-              >🔍 Assess Bot PR</button>
+              >${botAutoMerge ? '🔍 Assess &amp; Merge Bot PR' : '🔍 Assess Bot PR'}</button>
               <button
                 type="button"
                 id="ctl-approve-bot-pr"
                 class="btn btn-success btn-xs"
                 ${tipAttr(
                   'Approve & Squash-Merge Bot PR',
-                  `Instruct Coordinator / @pr-mgr to approve and squash-merge Bot PR #${t.pr?.number || t.issue} once CI checks pass.`
+                  botDryRun
+                    ? `Dry-run mode active (dry_run: true): approval and squash-merge for Bot PR #${t.pr?.number || t.issue} are held.`
+                    : `Instruct Coordinator / @pr-mgr to approve and squash-merge Bot PR #${t.pr?.number || t.issue} (--match-head-commit ${t.pr?.head_oid || t.pr?.headOid || 'HEAD'}) once CI checks pass.`
                 )}
               >✓ Approve &amp; Merge Bot PR</button>`
             : ''
@@ -342,6 +350,7 @@ function renderDrawer() {
           action: 'assess_bot_pr',
           issue: t.issue,
           prNumber: t.pr?.number || t.issue,
+          headOid: t.pr?.head_oid || t.pr?.headOid || undefined,
         },
         ev.currentTarget
       );
@@ -352,6 +361,7 @@ function renderDrawer() {
           action: 'approve_merge_bot_pr',
           issue: t.issue,
           prNumber: t.pr?.number || t.issue,
+          headOid: t.pr?.head_oid || t.pr?.headOid || undefined,
         },
         ev.currentTarget
       );

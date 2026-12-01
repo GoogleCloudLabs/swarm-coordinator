@@ -5157,7 +5157,7 @@ test('bot-created PRs show on board in Gate 4 during assessment/concerns, advanc
   assert.equal(c495Gate6.gate, 6);
   assert.equal(c495Gate6.isBotPr, true);
 
-  // 4. Operator actions assess_bot_pr and approve_merge_bot_pr deliver coordinator instructions
+  // 4. Operator actions assess_bot_pr and approve_merge_bot_pr honor auto_merge and pin --match-head-commit
   const delivered = [];
   const resAssess = await executeOperatorAction(
     { action: 'assess_bot_pr', issue: 495, prNumber: 495 },
@@ -5167,7 +5167,13 @@ test('bot-created PRs show on board in Gate 4 during assessment/concerns, advanc
     }
   );
   assert.equal(resAssess.ok, true);
+  assert.doesNotMatch(resAssess.message, /assess\s*&\s*merge/i);
   assert.ok(delivered.some((m) => m.includes('assess-bot-pr --pr 495')));
+  assert.equal(
+    delivered.some((m) => m.includes('pr merge') || m.includes('--approve')),
+    false,
+    'Default auto_merge: false assess_bot_pr must stay assess-only'
+  );
 
   const resApprove = await executeOperatorAction(
     { action: 'approve_merge_bot_pr', issue: 497, prNumber: 497 },
@@ -5177,7 +5183,14 @@ test('bot-created PRs show on board in Gate 4 during assessment/concerns, advanc
     }
   );
   assert.equal(resApprove.ok, true);
-  assert.ok(delivered.some((m) => m.includes('BOT_PR_APPROVED') && m.includes('497')));
+  assert.ok(
+    delivered.some(
+      (m) =>
+        m.includes('BOT_PR_APPROVED') &&
+        m.includes('497') &&
+        m.includes('--match-head-commit 4970003abcdef')
+    )
+  );
 });
 
 test('writeGhMetaCache preserves coord_cli snapshot/cooldown fields and main.mjs uses relaxed GraphQL cadences', async () => {

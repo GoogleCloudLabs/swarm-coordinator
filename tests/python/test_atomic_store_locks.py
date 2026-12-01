@@ -107,8 +107,8 @@ class AtomicStoreLockTests(unittest.TestCase):
         ):
             _atomic_write_text(target, '{"initial": false}\n')
 
-        self.assertEqual(call_order, ["fsync", "replace"])
-        self.assertEqual(len(fsync_fds), 1)
+        self.assertEqual(call_order, ["fsync", "replace", "fsync"])
+        self.assertEqual(len(fsync_fds), 2)
         self.assertEqual(target.read_text(encoding="utf-8"), '{"initial": false}\n')
         self.assertEqual(sorted(p.name for p in self.runtime.iterdir()), ["sample.json"])
 
@@ -126,6 +126,90 @@ class AtomicStoreLockTests(unittest.TestCase):
                 _atomic_write_text(target, '{"corrupt": true}\n')
         self.assertEqual(target.read_bytes(), original)
         self.assertEqual(sorted(p.name for p in self.runtime.iterdir()), ["sample.json"])
+
+    def test_ac2_atomic_write_text_parent_dir_fsync_closes_fd_and_handles_oserror(self) -> None:
+        """_atomic_write_text fsyncs parent dir, closes dir_fd on error, and ignores OSError."""
+        import errno
+
+        from coord_lib.transitions import _atomic_write_text
+
+        target = self.runtime / "dirsync.json"
+        target.write_text('{"v": 0}\n', encoding="utf-8")
+
+        orig_open = os.open
+        orig_fsync = os.fsync
+        orig_close = os.close
+        sentinel_dir_fd = 98765
+        events: list[str] = []
+
+        def fake_open(path: Any, flags: int, mode: int = 0o777, *args: Any, **kwargs: Any) -> int:
+            if Path(path) == self.runtime and flags == getattr(os, "O_RDONLY", 0):
+                events.append("open_dir")
+                return sentinel_dir_fd
+            return orig_open(path, flags, mode, *args, **kwargs)
+
+        def fake_fsync(fd: int) -> None:
+            if fd == sentinel_dir_fd:
+                events.append("fsync_dir")
+                return
+            orig_fsync(fd)
+
+        def fake_close(fd: int) -> None:
+            if fd == sentinel_dir_fd:
+                events.append("close_dir")
+                return
+            orig_close(fd)
+
+        with (
+            mock.patch("os.open", side_effect=fake_open),
+            mock.patch("os.fsync", side_effect=fake_fsync),
+            mock.patch("os.close", side_effect=fake_close),
+        ):
+            _atomic_write_text(target, '{"v": 1}\n')
+
+        self.assertEqual(events, ["open_dir", "fsync_dir", "close_dir"])
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 1}\n')
+
+        # Dir fsync raising EINVAL still closes dir_fd and succeeds cleanly.
+        events.clear()
+
+        def failing_dir_fsync(fd: int) -> None:
+            if fd == sentinel_dir_fd:
+                events.append("fsync_dir_einval")
+                raise OSError(errno.EINVAL, "Invalid argument")
+            orig_fsync(fd)
+
+        with (
+            mock.patch("os.open", side_effect=fake_open),
+            mock.patch("os.fsync", side_effect=failing_dir_fsync),
+            mock.patch("os.close", side_effect=fake_close),
+        ):
+            _atomic_write_text(target, '{"v": 2}\n')
+
+        self.assertEqual(events, ["open_dir", "fsync_dir_einval", "close_dir"])
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 2}\n')
+
+        # Dir open raising EACCES degrades cleanly without error.
+        events.clear()
+
+        def failing_dir_open(
+            path: Any, flags: int, mode: int = 0o777, *args: Any, **kwargs: Any
+        ) -> int:
+            if Path(path) == self.runtime and flags == getattr(os, "O_RDONLY", 0):
+                events.append("open_dir_eacces")
+                raise OSError(errno.EACCES, "Permission denied")
+            return orig_open(path, flags, mode, *args, **kwargs)
+
+        with (
+            mock.patch("os.open", side_effect=failing_dir_open),
+            mock.patch("os.fsync", side_effect=fake_fsync),
+            mock.patch("os.close", side_effect=fake_close),
+        ):
+            _atomic_write_text(target, '{"v": 3}\n')
+
+        self.assertEqual(events, ["open_dir_eacces"])
+        self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 3}\n')
+        self.assertEqual(sorted(p.name for p in self.runtime.iterdir()), ["dirsync.json"])
 
     def _seed_escapes_file(self) -> tuple[Path, bytes]:
         escapes_path = self.runtime / "human_escapes.jsonl"

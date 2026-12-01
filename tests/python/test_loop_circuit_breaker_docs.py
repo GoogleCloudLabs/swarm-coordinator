@@ -32,6 +32,8 @@ GATES_1_TO_4_MD = REFS_DIR / "gates-1-to-4.md"
 ROLE_TEST_REV_MD = REFS_DIR / "role-test-reviewer.md"
 ROLE_ADV_REV_MD = REFS_DIR / "role-adversarial-reviewer.md"
 PRD_MD = REPO_ROOT / "docs" / "PRD.md"
+TDD_MD = REPO_ROOT / "docs" / "TDD.md"
+GATE_6_MD = REFS_DIR / "gate-6-after-merge.md"
 README_MD = REPO_ROOT / "README.md"
 ARCH_HTML = REPO_ROOT / "docs" / "architecture.html"
 WORD_TO_INT = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
@@ -244,3 +246,42 @@ class LoopCircuitBreakerDocsTests(unittest.TestCase):
         self.assertIn("SPEC", adv_sec)
         self.assertIn("PLAN", adv_sec)
         self.assertRegex(adv_sec, r"(?i)repeat[^\n]*(?:2|two)|bounded[^\n]*extension")
+
+    def test_docs_agree_on_loop_caps_bounded_extension_and_worktree_cleanup(self) -> None:
+        readme_txt = README_MD.read_text(encoding="utf-8")
+        prd_txt = PRD_MD.read_text(encoding="utf-8")
+        tdd_txt = TDD_MD.read_text(encoding="utf-8")
+        gate6_txt = GATE_6_MD.read_text(encoding="utf-8")
+
+        # README.md, docs/PRD.md, and docs/TDD.md all describe the 3/3/2 caps plus
+        # the bounded 1-pass extension for converging rounds.
+        self.assertNotIn(
+            "three on the draft, and two after",
+            readme_txt,
+            "README.md still has stale draft cap wording without bounded extension",
+        )
+        for name, txt in (
+            ("README.md", readme_txt),
+            ("docs/PRD.md", prd_txt),
+            ("docs/TDD.md", tdd_txt),
+        ):
+            with self.subTest(doc=name):
+                self.assertRegex(txt, r"(?i)(?:bounded|extra|one)\s+(?:pass|extension)")
+                self.assertRegex(txt, r"(?i)converg")
+                self.assertRegex(
+                    txt,
+                    r"(?i)(?:2|two)\s+(?:post-ready\s+)?bounces(?:\s+after\s+ready)?|after\s+(?:a\s+pull\s+request\s+is\s+marked\s+)?ready",
+                )
+
+        self.assertRegex(tdd_txt, r"(?i)3\s+test-review\s+rounds|3\s+rounds\s+of\s+test")
+        self.assertRegex(
+            tdd_txt,
+            r"(?i)3\s+adversarial-review\s+rounds|3\s+draft\s+gate-4|3\s+rounds\s+of\s+code",
+        )
+
+        # Worktree cleanup docs explain git worktree remove deletes .gitignored files.
+        for name, txt in (("docs/TDD.md", tdd_txt), ("gate-6-after-merge.md", gate6_txt)):
+            with self.subTest(worktree_doc=name):
+                self.assertIn("git worktree remove", txt)
+                self.assertIn(".gitignore", txt)
+                self.assertIn(".env", txt)

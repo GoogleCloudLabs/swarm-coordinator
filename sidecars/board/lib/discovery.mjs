@@ -379,7 +379,7 @@ function readRepoMetadataOf(root) {
       ? Math.max(0, Math.trunc(Number(rawSettle)))
       : 300;
   const dryRun = Boolean(userCfg.dry_run);
-  const autoMerge = userCfg.auto_merge !== undefined ? Boolean(userCfg.auto_merge) : true;
+  const autoMerge = userCfg.auto_merge !== undefined ? Boolean(userCfg.auto_merge) : false;
   const crossFamilyReview =
     userCfg.cross_family_review !== undefined ? Boolean(userCfg.cross_family_review) : true;
   const minCrossFamilyQuotaPct =

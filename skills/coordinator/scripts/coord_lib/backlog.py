@@ -470,7 +470,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         ignored_checks = {str(x) for x in (cfg.get("ignored_check_names") or [])}
         shared_patterns = [str(x) for x in (cfg.get("shared_contract_patterns") or [])]
         dry_run = bool(cfg.get("dry_run", False))
-        auto_merge = bool(cfg.get("auto_merge", True))
+        auto_merge = bool(cfg.get("auto_merge", False))
         settle_target = _resolve_settle_seconds(cfg)
         gate_receipt_map = cli_attr("_read_gate_receipt_map")(repo_root)
         verified_gate_shas = set(gate_receipt_map.keys())

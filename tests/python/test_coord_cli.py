@@ -499,6 +499,7 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
             (cfg_dir / "coordinator.json").write_text(
                 json.dumps(
                     {
+                        "auto_merge": True,
                         "ignored_check_names": ["org/policy-gate"],
                         "shared_contract_patterns": ["pyproject.toml", "schema/**"],
                     }
@@ -5242,6 +5243,10 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
+            cfg_file = repo / ".agents" / "coordinator" / "coordinator.json"
+            cfg_obj = json.loads(cfg_file.read_text(encoding="utf-8"))
+            cfg_obj["auto_merge"] = True
+            cfg_file.write_text(json.dumps(cfg_obj, indent=2) + "\n", encoding="utf-8")
 
             fake_bin = Path(tmp) / "bin"
             fake_bin.mkdir()
@@ -8999,7 +9004,11 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
             self.assertFalse(row["ci_not_required"])
             self.assertTrue(row["ci_required"])
 
-        for cfg in ({"ci": "none"}, {"ci": "None"}, {"ci_required": False}):
+        for cfg in (
+            {"ci": "none", "auto_merge": True},
+            {"ci": "None", "auto_merge": True},
+            {"ci_required": False, "auto_merge": True},
+        ):
             with tempfile.TemporaryDirectory() as tmp:
                 root = self._repo(tmp, cfg)
                 self._write_takeover(root, 101, "2026-11-07T12:29:30Z")

@@ -576,7 +576,7 @@ export async function refreshRepoInfo(repoRoot, force = false) {
         autoMerge:
           info.auto_merge !== undefined
             ? Boolean(info.auto_merge)
-            : Boolean(rc.info.data.autoMerge ?? true),
+            : Boolean(rc.info.data.autoMerge ?? false),
         crossFamilyReview:
           info.cross_family_review !== undefined
             ? Boolean(info.cross_family_review)

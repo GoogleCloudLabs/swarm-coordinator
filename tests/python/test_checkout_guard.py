@@ -22,6 +22,7 @@ test that writes `.agents/coordinator/` into the checkout is invisible to `git s
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -253,12 +254,16 @@ class CheckoutGuardWiringTests(unittest.TestCase):
 
     def test_ci_runs_the_same_guard(self) -> None:
         workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        before = workflow.index("checkout_guard.py snapshot")
-        first_suite = workflow.index("unittest discover")
-        last_suite = workflow.rindex("node --test")
-        after = workflow.index("checkout_guard.py compare")
-        self.assertLess(before, first_suite)
-        self.assertLess(last_suite, after)
+        for job_name in ("verify", "verify-macos"):
+            match = re.search(rf"(?m)^  {job_name}:\n(?P<body>(?:    .*\n|\s*\n)*)", workflow)
+            self.assertIsNotNone(match, f"expected {job_name} job in ci.yml")
+            body = match.group("body")
+            before = body.index("checkout_guard.py snapshot")
+            first_suite = body.index("unittest discover")
+            last_suite = body.rindex("node --test")
+            after = body.index("checkout_guard.py compare")
+            self.assertLess(before, first_suite)
+            self.assertLess(last_suite, after)
 
 
 if __name__ == "__main__":

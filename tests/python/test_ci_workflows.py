@@ -279,7 +279,9 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 any(re.match(r"^\s*(?:-\s+)?if:", step_line) for step_line in step),
                 f"line {number + 1}: a setup step is skipped under some condition",
             )
-        self.assertEqual(checked, 2, "expected one setup step for Python and one for Node")
+        self.assertEqual(
+            checked, 4, "expected Python and Node setup steps in both verify and verify-macos"
+        )
         self.assertNotIn("preinstalled", text.lower())
 
     def test_the_jobs_keep_the_names_the_rule_on_main_asks_for(self) -> None:
@@ -287,7 +289,48 @@ class RepositoryWorkflowTests(unittest.TestCase):
         ci = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
         linked = (WORKFLOWS_DIR / "pr-issue-link.yml").read_text(encoding="utf-8")
         self.assertRegex(ci, r"(?m)^  verify:\s*$")
+        self.assertRegex(ci, r"(?m)^  verify-macos:\s*$")
         self.assertRegex(linked, r"(?m)^  linked-issue:\s*$")
+
+    def test_ci_includes_verify_macos_job_with_expected_checks(self) -> None:
+        ci = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+        verify_match = re.search(r"(?m)^  verify:\n(?P<body>(?:    .*\n|\s*\n)*)", ci)
+        self.assertIsNotNone(verify_match, "expected verify job in .github/workflows/ci.yml")
+        verify_body = verify_match.group("body")
+        self.assertRegex(verify_body, r"(?m)^    runs-on:\s*ubuntu-latest\s*$")
+        self.assertIn(
+            "TZ=UTC node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs", verify_body
+        )
+        self.assertIn(
+            "TZ=America/Los_Angeles node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs",
+            verify_body,
+        )
+        self.assertIn(
+            "TZ=Asia/Tokyo node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs",
+            verify_body,
+        )
+
+        match = re.search(r"(?m)^  verify-macos:\n(?P<body>(?:    .*\n|\s*\n)*)", ci)
+        self.assertIsNotNone(match, "expected verify-macos job in .github/workflows/ci.yml")
+        body = match.group("body")
+        self.assertRegex(body, r"(?m)^    runs-on:\s*macos-latest\s*$")
+        self.assertIn("persist-credentials: false", body)
+        self.assertIn('python-version: "3.12"', body)
+        self.assertIn('node-version: "22"', body)
+        self.assertIn("scripts/oss_hygiene.py", body)
+        self.assertIn("scripts/checkout_guard.py snapshot", body)
+        self.assertIn("python3 -m unittest discover -s tests/python -p 'test_*.py' -v", body)
+        self.assertIn("node --check sidecars/board/main.mjs", body)
+        self.assertIn("TZ=UTC node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs", body)
+        self.assertIn("scripts/checkout_guard.py compare", body)
+        self.assertNotIn("TZ=America/Los_Angeles", body)
+        self.assertNotIn("TZ=Asia/Tokyo", body)
+
+        verify_uses = re.findall(
+            r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40})", verify_body
+        )
+        macos_uses = re.findall(r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40})", body)
+        self.assertEqual(macos_uses, verify_uses)
 
 
 if __name__ == "__main__":

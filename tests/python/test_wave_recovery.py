@@ -213,35 +213,6 @@ class WaveRecoveryTests(unittest.TestCase):
     def _setup_initial_wave(self) -> dict[str, Any]:
         human = self._setup_human_worktree()
         with mock.patch.object(self.cli, "_utc_now", return_value=self.t0):
-            # Previously merged ticket #100 ready to expire past merged_retention_hours.
-            for idx in (1, 2):
-                code, _o, err = self._run(
-                    "board",
-                    "--post",
-                    "--author",
-                    "dev-100",
-                    "--issue",
-                    "100",
-                    "--message",
-                    f"[#100] pre-merge handoff {idx}",
-                    "--json",
-                )
-                self.assertEqual(code, 0, err)
-            for ev in ("PLAN_APPROVED", "MERGED"):
-                kwargs = ["--pr", "100"] if ev == "MERGED" else []
-                code, _o, err = self._run(
-                    "transition",
-                    "--issue",
-                    "100",
-                    *kwargs,
-                    "--event",
-                    ev,
-                    "--agent",
-                    "pr-mgr" if ev == "MERGED" else "coordinator",
-                    "--json",
-                )
-                self.assertEqual(code, 0, err)
-
             # Active ticket #101 worktree with two local commits ahead of main.
             code1, out1, err1 = self._run(
                 "worktrees", "--create", "101", "alpha", "--offline", "--json"
@@ -345,8 +316,39 @@ class WaveRecoveryTests(unittest.TestCase):
             )
             self.assertEqual(code, 0, err)
 
-        prior_seq = json.loads(b102)["seq"]
-        self.assertGreater(prior_seq, json.loads(b101)["seq"])
+            # Merged ticket #100 posts AFTER #101/#102 so the archived rows hold the newest
+            # seqs at compaction time and the worker's --since cursor sits on them.
+            for idx in (1, 2):
+                code, b100, err = self._run(
+                    "board",
+                    "--post",
+                    "--author",
+                    "dev-100",
+                    "--issue",
+                    "100",
+                    "--message",
+                    f"[#100] pre-merge handoff {idx}",
+                    "--json",
+                )
+                self.assertEqual(code, 0, err)
+            for ev in ("PLAN_APPROVED", "MERGED"):
+                kwargs = ["--pr", "100"] if ev == "MERGED" else []
+                code, _o, err = self._run(
+                    "transition",
+                    "--issue",
+                    "100",
+                    *kwargs,
+                    "--event",
+                    ev,
+                    "--agent",
+                    "pr-mgr" if ev == "MERGED" else "coordinator",
+                    "--json",
+                )
+                self.assertEqual(code, 0, err)
+
+        prior_seq = json.loads(b100)["seq"]
+        self.assertGreater(prior_seq, json.loads(b102)["seq"])
+        self.assertGreater(json.loads(b102)["seq"], json.loads(b101)["seq"])
         return {
             "human": human,
             "wt_101": wt_101,
@@ -508,6 +510,7 @@ class WaveRecoveryTests(unittest.TestCase):
         repo_status_before = _git(REPO_ROOT, "status", "--porcelain", env=self.env).stdout
 
         wave = self._setup_initial_wave()
+        self._assert_unrelated_worktree_hooks_intact(wave["human"], step="baseline")
         wt_101: Path = wave["wt_101"]
         wt_102: Path = wave["wt_102"]
         prior_seq: int = wave["prior_seq"]
@@ -563,9 +566,12 @@ class WaveRecoveryTests(unittest.TestCase):
             archived_rows = _read_jsonl(self.runtime / "archive.jsonl")
             archived_board = [r for r in archived_rows if r.get("archive_kind") == "board"]
             archived_tr = [r for r in archived_rows if r.get("archive_kind") == "transition"]
-            self.assertEqual([r["seq"] for r in archived_board], [1, 2])
+            self.assertEqual([r["seq"] for r in archived_board], [3, 4])
             self.assertEqual([r["issue"] for r in archived_tr], [100, 100])
             archived_max_seq = max(int(r["seq"]) for r in archived_board)
+            self.assertEqual(archived_max_seq, prior_seq)
+            archived_tr_seqs = {int(r["seq"]) for r in archived_tr}
+            archived_tr_max_seq = max(archived_tr_seqs)
 
             for issue_num, msg in post_archival_messages:
                 code_p, _op, err_p = self._run(
@@ -696,6 +702,9 @@ class WaveRecoveryTests(unittest.TestCase):
         active_tr = _read_jsonl(self.runtime / "transitions.jsonl")
         tr_seqs = [int(r["seq"]) for r in active_tr]
         self.assertEqual(tr_seqs, sorted(tr_seqs))
+        self.assertEqual(len(set(tr_seqs)), len(tr_seqs))
+        self.assertTrue(set(tr_seqs).isdisjoint(archived_tr_seqs))
+        self.assertGreater(max(tr_seqs), archived_tr_max_seq)
         self.assertNotIn(100, {int(r["issue"]) for r in active_tr})
         tr_102_events = [r["event"] for r in active_tr if int(r["issue"]) == 102]
         self.assertEqual(
@@ -720,6 +729,7 @@ class WaveRecoveryTests(unittest.TestCase):
     def test_ac4_resetting_resumed_branch_fails_recovery_check(self) -> None:
         """AC4: Resetting a resumed ticket branch fails the branch-preservation invariant."""
         wave = self._setup_initial_wave()
+        self._assert_unrelated_worktree_hooks_intact(wave["human"], step="baseline")
         wt_101: Path = wave["wt_101"]
         shutil.rmtree(wt_101)
         _git(self.repo, "worktree", "prune", env=self.env)
@@ -741,6 +751,13 @@ class WaveRecoveryTests(unittest.TestCase):
             self._assert_resumed_branch_intact(
                 wt_101,
                 reset_payload,
+                wave["alpha_prior_sha"],
+                wave["alpha_commits"],
+            )
+        with self.assertRaisesRegex(AssertionError, "resumed worktree HEAD mismatch"):
+            self._assert_resumed_branch_intact(
+                wt_101,
+                {**reset_payload, "resumed": True},
                 wave["alpha_prior_sha"],
                 wave["alpha_commits"],
             )
@@ -810,7 +827,7 @@ class WaveRecoveryTests(unittest.TestCase):
             self._assert_post_archival_since_messages(
                 returned_rows,
                 prior_seq,
-                archived_max_seq=2,
+                archived_max_seq=prior_seq,
                 expected_messages=expected,
             )
 
@@ -832,6 +849,7 @@ class WaveRecoveryTests(unittest.TestCase):
     def test_ac4_misclassifying_head_advance_direction_a_fails_recovery_check(self) -> None:
         """AC4 (Direction A): Hand-edited merge on #101 drops carryover and fails check."""
         wave = self._setup_initial_wave()
+        self._assert_unrelated_worktree_hooks_intact(wave["human"], step="baseline")
         wt_101: Path = wave["wt_101"]
         wt_102: Path = wave["wt_102"]
 
@@ -890,6 +908,7 @@ class WaveRecoveryTests(unittest.TestCase):
     def test_ac4_misclassifying_head_advance_direction_b_fails_recovery_check(self) -> None:
         """AC4 (Direction B): Clean main merge on #102 keeps carryover and fails hand-edit check."""
         wave = self._setup_initial_wave()
+        self._assert_unrelated_worktree_hooks_intact(wave["human"], step="baseline")
         wt_101: Path = wave["wt_101"]
         wt_102: Path = wave["wt_102"]
 

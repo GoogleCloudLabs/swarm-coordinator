@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -953,6 +954,285 @@ class WaveRecoveryTests(unittest.TestCase):
         self.assertFalse(rows_dir_b[102]["needs_adv_rereview"])
         with self.assertRaisesRegex(AssertionError, "PR #102 hand-edited commit"):
             self._assert_head_advance_carryover_verdicts(rows_dir_b)
+
+    @staticmethod
+    def _extract_gate_a_step1_bash_blocks(role_doc: str) -> list[str]:
+        # Anchors on step 2 ("2. Read:") so step-1 fenced blocks stay bounded.
+        match = re.search(
+            r"## Gate A[^\n]*\n(.*?)(?=\n2\.\s+Read:)",
+            role_doc,
+            flags=re.DOTALL,
+        )
+        if not match:
+            raise AssertionError("Could not locate Gate A step 1 in role-developer.md")
+        return re.findall(r"```bash\n(.*?)```", match.group(1), flags=re.DOTALL)
+
+    def _run_gate_a_step1_blocks(
+        self, wt_path: Path, *, issue: int, slug: str, base_branch: str = "main"
+    ) -> None:
+        role_doc = (
+            REPO_ROOT / "skills" / "coordinator" / "references" / "role-developer.md"
+        ).read_text(encoding="utf-8")
+        bash_blocks = self._extract_gate_a_step1_bash_blocks(role_doc)
+        self.assertGreaterEqual(len(bash_blocks), 1, "expected bash block(s) in Gate A step 1")
+        skill_dir = REPO_ROOT / "skills" / "coordinator"
+        for raw_block in bash_blocks:
+            script = (
+                raw_block.replace("<N>", str(issue))
+                .replace("<short-slug>", slug)
+                .replace("<base_branch>", base_branch)
+                .replace("<SKILL_DIR>", str(skill_dir))
+                .replace("<MAIN_REPO_DIR>", str(self.repo))
+            )
+            leftover = re.findall(r"<[\w-]+>", script)
+            self.assertEqual(leftover, [], f"Unexpanded placeholder(s) in Gate A block: {leftover}")
+            proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                cwd=str(wt_path),
+                env=self.env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"Gate A step 1 failed: {proc.stderr}")
+
+    def test_ac3_resumed_branch_and_worker_commit_preserve_commits_and_main_hooks(self) -> None:
+        """AC3: Resumed branch + Gate A startup + worker commit keeps commits and main hooks."""
+        custom_hooks = self.repo / ".team-hooks"
+        team_log = self.root / "team-hooks.log"
+        _write_exec_hook(
+            custom_hooks,
+            "pre-commit",
+            f'#!/usr/bin/env bash\necho "team-pre-commit" >> "{team_log}"\n',
+        )
+        _git(self.repo, "config", "core.hooksPath", ".team-hooks", env=self.env)
+
+        githooks_log = self.root / "githooks.log"
+        _commit(
+            self.repo,
+            ".githooks/pre-commit",
+            f'#!/usr/bin/env bash\necho "githooks-pre-commit" >> "{githooks_log}"\n',
+            "chore: add repo .githooks",
+            env=self.env,
+        )
+        (self.repo / ".githooks" / "pre-commit").chmod(0o755)
+        _git(self.repo, "add", ".githooks/pre-commit", env=self.env)
+        _git(self.repo, "commit", "-q", "--amend", "--no-edit", env=self.env)
+        _git(self.repo, "push", "-q", "origin", "main", env=self.env)
+        # Clear logs written during setup commits.
+        team_log.unlink(missing_ok=True)
+        githooks_log.unlink(missing_ok=True)
+
+        # Create ticket #118 worktree with two prior commits, then simulate worktree loss.
+        code_c, out_c, err_c = self._run(
+            "worktrees", "--create", "118", "cli-setup", "--offline", "--json"
+        )
+        self.assertEqual(code_c, 0, err_c)
+        wt_118 = Path(json.loads(out_c)["path"])
+        c1 = _commit(wt_118, "src/one.py", "ONE = 1\n", "feat: prior commit one", env=self.env)
+        c2 = _commit(wt_118, "src/two.py", "TWO = 2\n", "feat: prior commit two", env=self.env)
+
+        shutil.rmtree(wt_118)
+        _git(self.repo, "worktree", "prune", env=self.env)
+        self.assertFalse(wt_118.exists())
+
+        # Resume ticket branch via CLI; prior commits and main core.hooksPath stay intact.
+        code_r, out_r, err_r = self._run(
+            "worktrees", "--create", "118", "cli-setup", "--offline", "--json"
+        )
+        self.assertEqual(code_r, 0, err_r)
+        resume_payload = json.loads(out_r)
+        self.assertTrue(resume_payload.get("resumed"), f"expected resumed=true: {resume_payload}")
+        self.assertEqual(
+            _git(
+                self.repo, "config", "--local", "--get", "core.hooksPath", env=self.env
+            ).stdout.strip(),
+            ".team-hooks",
+        )
+
+        # Execute Gate A step 1 commands from role-developer.md inside the resumed worktree.
+        self._run_gate_a_step1_blocks(wt_118, issue=118, slug="cli-setup")
+
+        # Verify worker commit on the resumed branch preserves c1, c2, and worktree hooks.
+        c3 = _commit(
+            wt_118, "src/three.py", "THREE = 3\n", "feat: worker commit three", env=self.env
+        )
+        history = _git(wt_118, "rev-list", "origin/main..HEAD", env=self.env).stdout.splitlines()
+        for sha in (c1, c2, c3):
+            self.assertIn(
+                sha, history, f"missing commit {sha} on resumed branch; history={history}"
+            )
+
+        self.assertEqual(
+            _git(wt_118, "branch", "--show-current", env=self.env).stdout.strip(),
+            "feat/118-cli-setup",
+        )
+        wt_hooks = _git(
+            wt_118, "config", "--worktree", "--get", "core.hooksPath", env=self.env, check=False
+        )
+        self.assertEqual(wt_hooks.returncode, 0, wt_hooks.stderr)
+        self.assertEqual(Path(wt_hooks.stdout.strip()).name, "coord-hooks")
+
+        # Main checkout's custom .team-hooks must be untouched and still active on main commits.
+        self.assertEqual(
+            _git(
+                self.repo, "config", "--local", "--get", "core.hooksPath", env=self.env
+            ).stdout.strip(),
+            ".team-hooks",
+        )
+        # Reset logs right before main commit because coord-hooks forwarded c1..c3 to both dirs.
+        team_log.unlink(missing_ok=True)
+        githooks_log.unlink(missing_ok=True)
+        _commit(self.repo, "docs/main_note.md", "# note\n", "docs: main note", env=self.env)
+        self.assertTrue(
+            team_log.is_file(), "main checkout custom .team-hooks pre-commit did not run"
+        )
+        self.assertEqual(team_log.read_text(encoding="utf-8").splitlines(), ["team-pre-commit"])
+        self.assertFalse(githooks_log.exists(), ".githooks should not replace main .team-hooks")
+
+    def test_ac2_fallback_worktree_resumes_existing_branch_and_installs_worktree_hooks(
+        self,
+    ) -> None:
+        """AC2/AC3: Raw linked worktree resumes existing feat branch at tip & keeps main hooks."""
+        custom_hooks = self.repo / ".team-hooks"
+        _write_exec_hook(custom_hooks, "pre-commit", "#!/usr/bin/env bash\nexit 0\n")
+        _git(self.repo, "config", "core.hooksPath", ".team-hooks", env=self.env)
+        _commit(
+            self.repo,
+            ".githooks/pre-commit",
+            "#!/usr/bin/env bash\nexit 0\n",
+            "chore: hooks",
+            env=self.env,
+        )
+        (self.repo / ".githooks" / "pre-commit").chmod(0o755)
+        _git(self.repo, "add", ".githooks/pre-commit", env=self.env)
+        _git(self.repo, "commit", "-q", "--amend", "--no-edit", env=self.env)
+        _git(self.repo, "push", "-q", "origin", "main", env=self.env)
+
+        # Create prior commits on feat/119-fallback in a temporary worktree, then remove worktree.
+        seed_wt = self.root / "seed-wt"
+        _git(
+            self.repo,
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/119-fallback",
+            str(seed_wt),
+            "origin/main",
+            env=self.env,
+        )
+        c1 = _commit(seed_wt, "src/fb1.py", "FB1 = 1\n", "feat: fallback commit one", env=self.env)
+        c2 = _commit(seed_wt, "src/fb2.py", "FB2 = 2\n", "feat: fallback commit two", env=self.env)
+        _git(self.repo, "worktree", "remove", str(seed_wt), env=self.env)
+
+        # Simulate a raw swarm worktree starting on swarm-dev-119 (not via `worktrees --create`).
+        raw_wt = self.root / "swarm-dev-119"
+        _git(
+            self.repo,
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "swarm-dev-119",
+            str(raw_wt),
+            "origin/main",
+            env=self.env,
+        )
+
+        self._run_gate_a_step1_blocks(raw_wt, issue=119, slug="fallback")
+
+        c3 = _commit(raw_wt, "src/fb3.py", "FB3 = 3\n", "feat: worker commit three", env=self.env)
+        history = _git(raw_wt, "rev-list", "origin/main..HEAD", env=self.env).stdout.splitlines()
+        for sha in (c1, c2, c3):
+            self.assertIn(
+                sha, history, f"missing commit {sha} on fallback branch; history={history}"
+            )
+        self.assertEqual(
+            _git(raw_wt, "branch", "--show-current", env=self.env).stdout.strip(),
+            "feat/119-fallback",
+        )
+        wt_hooks = _git(
+            raw_wt, "config", "--worktree", "--get", "core.hooksPath", env=self.env, check=False
+        )
+        self.assertEqual(wt_hooks.returncode, 0, wt_hooks.stderr)
+        self.assertEqual(Path(wt_hooks.stdout.strip()).name, "coord-hooks")
+        self.assertEqual(
+            _git(
+                self.repo, "config", "--local", "--get", "core.hooksPath", env=self.env
+            ).stdout.strip(),
+            ".team-hooks",
+        )
+
+
+class RoleDeveloperWorktreeSetupTests(unittest.TestCase):
+    """Guard tests ensuring role-developer.md and coordinator docs align with CLI worktree setup."""
+
+    _CHECKOUT_UPPER_B_RE = re.compile(r"\bgit\s+checkout\b[^\n]*\s-B\b|\bcheckout\s+-B\b")
+    _REPO_WIDE_HOOKS_RE = re.compile(
+        r"\bgit(?:\s+-C\s+\S+)?\s+config(?![^\n]*--worktree\b)[^\n]*\bcore\.hooksPath\b"
+    )
+
+    @classmethod
+    def _scan_forbidden_commands(cls, text: str) -> list[str]:
+        findings: list[str] = []
+        if cls._CHECKOUT_UPPER_B_RE.search(text):
+            findings.append("forbidden `git checkout -B`")
+        if cls._REPO_WIDE_HOOKS_RE.search(text):
+            findings.append("forbidden non-worktree `git config core.hooksPath`")
+        return findings
+
+    def test_ac1_ac2_ac4_docs_delegate_worktree_setup_and_forbid_reset_or_repo_hooks(self) -> None:
+        """AC1, AC2, AC4: Docs delegate setup and forbid checkout -B / repo core.hooksPath."""
+        # First verify the guard regex catches synthetic violations and permits --worktree.
+        self.assertEqual(
+            self._scan_forbidden_commands(
+                "git fetch origin && git checkout -B feat/1-x origin/main"
+            ),
+            ["forbidden `git checkout -B`"],
+        )
+        self.assertEqual(
+            self._scan_forbidden_commands("git config core.hooksPath .githooks"),
+            ["forbidden non-worktree `git config core.hooksPath`"],
+        )
+        self.assertEqual(
+            self._scan_forbidden_commands("git config --local core.hooksPath .team-hooks"),
+            ["forbidden non-worktree `git config core.hooksPath`"],
+        )
+        self.assertEqual(
+            self._scan_forbidden_commands("git config --worktree core.hooksPath /tmp/coord-hooks"),
+            [],
+        )
+
+        role_path = REPO_ROOT / "skills" / "coordinator" / "references" / "role-developer.md"
+        gates_path = REPO_ROOT / "skills" / "coordinator" / "references" / "gates-1-to-4.md"
+        skill_path = REPO_ROOT / "skills" / "coordinator" / "SKILL.md"
+
+        role_text = role_path.read_text(encoding="utf-8")
+        gates_text = gates_path.read_text(encoding="utf-8")
+        skill_text = skill_path.read_text(encoding="utf-8")
+
+        for doc_path, doc_text in (
+            (role_path, role_text),
+            (gates_path, gates_text),
+            (skill_path, skill_text),
+        ):
+            findings = self._scan_forbidden_commands(doc_text)
+            self.assertEqual(findings, [], f"{doc_path.name} has {findings}")
+
+        self.assertIn("worktrees --create", role_text)
+        self.assertIn("git branch --show-current", role_text)
+        self.assertIn("git status -sb", role_text)
+        self.assertIn("git checkout -b", role_text)
+        self.assertIn("worktrees --install-hooks", role_text)
+
+        self.assertIn("coord_cli.py worktrees --create", gates_text)
+        gate1_step2 = next(
+            (ln for ln in gates_text.splitlines() if "coord_cli.py worktrees --create" in ln), ""
+        )
+        self.assertIn("worktree-scoped", gate1_step2)
+        self.assertIn("core.hooksPath", gates_text)
 
 
 if __name__ == "__main__":

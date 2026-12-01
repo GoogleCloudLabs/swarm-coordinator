@@ -21,14 +21,31 @@ Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named
 
 ## Gate A — Scope Confirmation & `AC1..ACk` Plan (`STOP` before editing code)
 
-1. Sync your isolated branch to `origin/<base_branch>` (and ensure conflict helpers are set):
+1. Verify your prepared isolated branch and worktree hooks (`coord_cli.py worktrees --create <N> <slug>` is the single owner of branch creation/resumption, merge helpers, and worktree-scoped Git hooks):
    ```bash
-   git fetch origin && git checkout -B feat/<N>-<short-slug> origin/<base_branch>
-   git config merge.conflictStyle zdiff3
-   git config rerere.enabled true
-   git config rerere.autoupdate true
+   git branch --show-current
+   git status -sb
    ```
-   If `.githooks` exists at the repository root, run `git config core.hooksPath .githooks`.
+   Confirm you are already on `feat/<N>-<short-slug>` with any prior branch commits intact. Only when your checkout did not come from `worktrees --create` (for example, a raw `workspace: "branch"` worktree) and you are not yet on `feat/<N>-<short-slug>`, resume the existing branch at its current tip or create it with `git checkout -b` (never reset an existing branch with `-B`) and install worktree-scoped hooks via `worktrees --install-hooks`:
+   ```bash
+   if [ "$(git branch --show-current)" != "feat/<N>-<short-slug>" ]; then
+     git fetch origin
+     if git show-ref --verify --quiet "refs/heads/feat/<N>-<short-slug>"; then
+       git checkout "feat/<N>-<short-slug>"
+     elif git show-ref --verify --quiet "refs/remotes/origin/feat/<N>-<short-slug>"; then
+       git checkout -b "feat/<N>-<short-slug>" "origin/feat/<N>-<short-slug>"
+     else
+       git checkout -b "feat/<N>-<short-slug>" "origin/<base_branch>"
+     fi
+     git config merge.conflictStyle zdiff3
+     git config rerere.enabled true
+     git config rerere.autoupdate true
+     if [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
+       python3 "<SKILL_DIR>/scripts/coord_cli.py" --repo-dir "<MAIN_REPO_DIR>" worktrees --install-hooks "$(pwd)"
+     fi
+   fi
+   ```
+   Never set repo-wide `core.hooksPath` without `--worktree`: doing so overwrites the main checkout's custom hook configuration and bypasses worktree-scoped `coord-hooks`.
 2. Read:
    - Ticket `#<N>` via `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json` (and when `backlog_source == "github"`, `<gh_cli> issue view <N> -R <gh_repo_arg> --json comments` for any thread discussion).
    - Repository documentation (`AGENTS.md`, `CONTRIBUTING.md`, relevant specs/ADRs) and area-scoped pitfalls via `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.

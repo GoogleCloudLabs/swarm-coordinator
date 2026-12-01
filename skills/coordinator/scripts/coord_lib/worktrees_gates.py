@@ -1855,8 +1855,15 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             gate_env = dict(os.environ)
             gate_env["COORD_HOST_CPUS"] = str(cpu_count)
             gate_env["COORD_GATE_MAX_WORKERS"] = str(pytest_workers)
-            if not gate_env.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+            cur_pytest_workers = gate_env.get("PYTEST_XDIST_AUTO_NUM_WORKERS", "").strip()
+            auto_pytest_workers = gate_env.get("COORD_PYTEST_WORKERS_AUTO", "").strip()
+            if not cur_pytest_workers or (
+                auto_pytest_workers and cur_pytest_workers == auto_pytest_workers
+            ):
                 gate_env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = str(pytest_workers)
+                gate_env["COORD_PYTEST_WORKERS_AUTO"] = str(pytest_workers)
+            else:
+                gate_env.pop("COORD_PYTEST_WORKERS_AUTO", None)
             gate_env["VITEST_MAX_THREADS"] = str(vitest_workers)
             gate_env["VITEST_MIN_THREADS"] = "1"
             if gate_cmd:

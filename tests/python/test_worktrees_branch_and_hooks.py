@@ -589,5 +589,418 @@ class WorktreesReadOnlyListingAndHookChainingTests(unittest.TestCase):
         self.assertEqual(events, ["wt-pre-commit", "wt-pre-push"])
 
 
+class WorktreesForwardAllTeamHooksTests(unittest.TestCase):
+    """Issue #105: forward all executable team hooks safely from prior hook dirs."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="coord-wt105-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.global_cfg = self.root / "gitconfig_global"
+        self.global_cfg.write_text("", encoding="utf-8")
+        self.env = _isolated_git_env(self.global_cfg)
+        self.bare = self.root / "origin.git"
+        self.repo = self.root / "widget"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(self.bare)],
+            check=True,
+            capture_output=True,
+            env=self.env,
+        )
+        subprocess.run(
+            ["git", "init", "-q", "-b", "main", str(self.repo)],
+            check=True,
+            capture_output=True,
+            env=self.env,
+        )
+        _git(self.repo, "config", "user.email", "dev@example.com", env=self.env)
+        _git(self.repo, "config", "user.name", "Dev User", env=self.env)
+        _git(self.repo, "config", "commit.gpgsign", "false", env=self.env)
+        _git(self.repo, "remote", "add", "origin", str(self.bare), env=self.env)
+        _commit(self.repo, "app.py", "X = 1\n", "initial", env=self.env)
+        _git(self.repo, "push", "-q", "-u", "origin", "main", env=self.env)
+        write_config(self.repo, gate_command="python3 -c 'pass'")
+
+    def _run(self, *args: str) -> tuple[int, str, str]:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return run_cli(self.cli, ["--repo-dir", str(self.repo), *args])
+
+    def test_ac1_forwards_post_commit_and_post_checkout_from_custom_hooks_path(self) -> None:
+        custom_hooks = self.root / "team-hooks"
+        hook_log = self.root / "team-hooks.log"
+        for hook_name in (
+            "pre-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+            "pre-push",
+        ):
+            _write_exec_hook(
+                custom_hooks,
+                hook_name,
+                f'#!/usr/bin/env bash\necho "{hook_name}" >> "{hook_log}"\n',
+            )
+        _write_exec_hook(
+            custom_hooks,
+            "post-checkout",
+            f'#!/usr/bin/env bash\necho "post-checkout:$3" >> "{hook_log}"\n',
+        )
+        _git(self.repo, "config", "core.hooksPath", str(custom_hooks), env=self.env)
+
+        code, out, err = self._run(
+            "worktrees", "--create", "105", "forward-custom", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        wt_path = Path(json.loads(out)["path"])
+        # Reset log after worktree creation so assertions prove coord-hooks runs inside wt_path.
+        hook_log.write_text("", encoding="utf-8")
+
+        # Checkout triggers post-checkout with branch-switch flag 1.
+        _git(wt_path, "checkout", "-q", "-b", "feat/105-side", env=self.env)
+        # Commit triggers pre-commit, prepare-commit-msg, commit-msg, post-commit.
+        _commit(wt_path, "feature.py", "F = 1\n", "feat: team hooks", env=self.env)
+
+        # Ungated push is blocked by push-receipt check BEFORE team pre-push runs.
+        push_blocked = _git(wt_path, "push", "origin", "feat/105-side", env=self.env, check=False)
+        self.assertNotEqual(push_blocked.returncode, 0)
+        self.assertNotIn("pre-push", hook_log.read_text(encoding="utf-8"))
+
+        code_vg, _ovg, evg = self._run("verify-gate", "--issue", "105", "--worktree", str(wt_path))
+        self.assertEqual(code_vg, 0, evg)
+        push_ok = _git(wt_path, "push", "origin", "feat/105-side", env=self.env, check=False)
+        self.assertEqual(push_ok.returncode, 0, push_ok.stderr)
+
+        events = hook_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            events,
+            [
+                "post-checkout:1",
+                "pre-commit",
+                "prepare-commit-msg",
+                "commit-msg",
+                "post-commit",
+                "pre-push",
+            ],
+        )
+
+    def test_ac1_discovers_hooks_from_githooks_and_common_hooks_dir(self) -> None:
+        hook_log = self.root / "fallback-hooks.log"
+        _write_exec_hook(
+            self.repo / ".githooks",
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "githooks-post-commit" >> "{hook_log}"\n',
+        )
+        _git(self.repo, "add", ".githooks/post-commit", env=self.env)
+        _git(self.repo, "commit", "-q", "-m", "chore: add .githooks/post-commit", env=self.env)
+        _git(self.repo, "push", "-q", "origin", "main", env=self.env)
+
+        common_hooks = self.repo / ".git" / "hooks"
+        _write_exec_hook(
+            common_hooks,
+            "post-checkout",
+            f'#!/usr/bin/env bash\necho "common-post-checkout" >> "{hook_log}"\n',
+        )
+        _write_exec_hook(
+            common_hooks,
+            "post-merge.sample",
+            f'#!/usr/bin/env bash\necho "sample-should-not-run" >> "{hook_log}"\n',
+        )
+
+        code, out, err = self._run(
+            "worktrees", "--create", "105", "githooks-common", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        wt_path = Path(json.loads(out)["path"])
+        self.assertTrue((wt_path / ".githooks" / "post-commit").is_file())
+        hook_log.write_text("", encoding="utf-8")
+
+        _git(wt_path, "checkout", "-q", "-b", "feat/105-check", env=self.env)
+        _commit(wt_path, "a.py", "A = 1\n", "feat: commit", env=self.env)
+
+        events = hook_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(events, ["common-post-checkout", "githooks-post-commit"])
+
+    def test_ac2_reinstall_no_self_recursion_and_preserves_args_stdin_exit_code(self) -> None:
+        custom_hooks = self.root / "team-hooks"
+        hook_log = self.root / "reinstall.log"
+        _write_exec_hook(
+            custom_hooks,
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "post-commit" >> "{hook_log}"\n',
+        )
+        _write_exec_hook(
+            custom_hooks,
+            "post-checkout",
+            f'#!/usr/bin/env bash\necho "post-checkout:$1:$2:$3" >> "{hook_log}"\n',
+        )
+        _write_exec_hook(
+            custom_hooks,
+            "post-rewrite",
+            (
+                "#!/usr/bin/env bash\n"
+                'stdin_data="$(cat)"\n'
+                f'echo "post-rewrite:$1:$stdin_data" >> "{hook_log}"\n'
+            ),
+        )
+        _write_exec_hook(
+            custom_hooks,
+            "pre-commit",
+            (
+                "#!/usr/bin/env bash\n"
+                'if [ "${FAIL_PRE_COMMIT:-0}" = "1" ]; then exit 42; fi\n'
+                f'echo "pre-commit" >> "{hook_log}"\n'
+            ),
+        )
+        _write_exec_hook(
+            custom_hooks,
+            "pre-rebase",
+            (
+                "#!/usr/bin/env bash\n"
+                'if [ "${FAIL_PRE_REBASE:-0}" = "1" ]; then exit 7; fi\n'
+                f'echo "pre-rebase:$1" >> "{hook_log}"\n'
+            ),
+        )
+        _git(self.repo, "config", "core.hooksPath", str(custom_hooks), env=self.env)
+
+        code, out, err = self._run(
+            "worktrees", "--create", "105", "reinstall-loop", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        wt_path = Path(json.loads(out)["path"])
+
+        # Re-install twice when core.hooksPath already points at coord-hooks.
+        for _ in range(2):
+            code_re, _o_re, err_re = self._run("worktrees", "--install-hooks", str(wt_path))
+            self.assertEqual(code_re, 0, err_re)
+        hook_log.write_text("", encoding="utf-8")
+
+        start_sha = _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip()
+        _git(wt_path, "checkout", "-q", "-b", "feat/105-re", env=self.env)
+        first_sha = _commit(wt_path, "b.py", "B = 1\n", "feat: one", env=self.env)
+        _git(wt_path, "commit", "--amend", "--no-edit", "-q", env=self.env)
+        amended_sha = _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip()
+
+        wt_gd = Path(
+            _git(
+                wt_path, "rev-parse", "--path-format=absolute", "--git-dir", env=self.env
+            ).stdout.strip()
+        )
+        rw_hook = wt_gd / "coord-hooks" / "post-rewrite"
+        self.assertTrue(rw_hook.is_file(), "missing post-rewrite wrapper in coord-hooks")
+
+        events = hook_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            events,
+            [
+                f"post-checkout:{start_sha}:{start_sha}:1",
+                "pre-commit",
+                "post-commit",
+                "pre-commit",
+                "post-commit",
+                f"post-rewrite:amend:{first_sha} {amended_sha}",
+            ],
+        )
+
+        # Non-zero exit code from a newly forwarded hook (pre-rebase -> 7) stops git rebase
+        # and propagates exit code 7 verbatim from the wrapper.
+        _git(wt_path, "checkout", "-q", "-b", "feat/105-rebase-base", start_sha, env=self.env)
+        _commit(wt_path, "base_x.py", "BX = 1\n", "feat: rebase target", env=self.env)
+        _git(wt_path, "checkout", "-q", "feat/105-re", env=self.env)
+        rebase_fail_env = {**self.env, "FAIL_PRE_REBASE": "1"}
+        rebase_fail = _git(
+            wt_path,
+            "rebase",
+            "-q",
+            "feat/105-rebase-base",
+            env=rebase_fail_env,
+            check=False,
+        )
+        self.assertNotEqual(rebase_fail.returncode, 0)
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
+            amended_sha,
+        )
+        rebase_wrapper_proc = subprocess.run(
+            [str(wt_gd / "coord-hooks" / "pre-rebase"), "feat/105-rebase-base"],
+            capture_output=True,
+            text=True,
+            cwd=wt_path,
+            env=rebase_fail_env,
+            check=False,
+        )
+        self.assertEqual(rebase_wrapper_proc.returncode, 7)
+
+        # Non-zero exit code from standard pre-commit hook is also preserved verbatim.
+        fail_env = {**self.env, "FAIL_PRE_COMMIT": "1"}
+        (wt_path / "c.py").write_text("C = 1\n", encoding="utf-8")
+        _git(wt_path, "add", "c.py", env=fail_env)
+        fail_commit = _git(wt_path, "commit", "-q", "-m", "should fail", env=fail_env, check=False)
+        self.assertNotEqual(fail_commit.returncode, 0)
+        wrapper_proc = subprocess.run(
+            [str(wt_gd / "coord-hooks" / "pre-commit")],
+            capture_output=True,
+            text=True,
+            cwd=wt_path,
+            env=fail_env,
+            check=False,
+        )
+        self.assertEqual(wrapper_proc.returncode, 42)
+
+    def test_ac3_ignores_hidden_nonexec_dirs_sample_bad_symlinks_and_hostile_names(self) -> None:
+        custom_hooks = self.root / "team-hooks"
+        hook_log = self.root / "filter.log"
+        pwn_dir = self.root / "pwn"
+        pwn_dir.mkdir(parents=True, exist_ok=True)
+        outside_target = self.root / "outside-post-merge.sh"
+        outside_target.write_text(
+            f'#!/usr/bin/env bash\necho "post-merge-symlink" >> "{hook_log}"\n',
+            encoding="utf-8",
+        )
+        outside_target.chmod(0o755)
+
+        _write_exec_hook(
+            custom_hooks,
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "post-commit" >> "{hook_log}"\n',
+        )
+        # Valid symlink to executable regular file -> forwarded.
+        (custom_hooks / "post-merge").symlink_to(outside_target)
+        # Broken symlink and symlink to directory -> ignored.
+        (custom_hooks / "broken-hook").symlink_to(self.root / "does-not-exist")
+        (custom_hooks / "dir-symlink").symlink_to(pwn_dir)
+        # Hidden executable -> ignored.
+        _write_exec_hook(custom_hooks, ".hidden-hook", "#!/usr/bin/env bash\nexit 0\n")
+        # Subdirectory -> ignored.
+        (custom_hooks / "subdir-hook").mkdir()
+        (custom_hooks / "subdir-hook").chmod(0o755)
+        # Non-executable file -> ignored.
+        nonexec = custom_hooks / "post-update"
+        nonexec.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        nonexec.chmod(0o644)
+        # Sample file -> ignored.
+        _write_exec_hook(custom_hooks, "post-checkout.sample", "#!/usr/bin/env bash\nexit 0\n")
+        # Hostile executable filenames -> ignored, never injected into generated scripts.
+        for hostile in (
+            "bad hook",
+            "bad;touch pwn1",
+            "bad$(touch pwn2)",
+        ):
+            _write_exec_hook(custom_hooks, hostile, "#!/usr/bin/env bash\nexit 0\n")
+
+        _git(self.repo, "config", "core.hooksPath", str(custom_hooks), env=self.env)
+        code, out, err = self._run(
+            "worktrees", "--create", "105", "filter-hooks", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        wt_path = Path(json.loads(out)["path"])
+        hook_log.write_text("", encoding="utf-8")
+
+        wt_gd = Path(
+            _git(
+                wt_path, "rev-parse", "--path-format=absolute", "--git-dir", env=self.env
+            ).stdout.strip()
+        )
+        coord_hooks = wt_gd / "coord-hooks"
+        installed_names = {p.name for p in coord_hooks.iterdir()}
+        self.assertTrue({"post-commit", "post-merge", "pre-commit", "pre-push"} <= installed_names)
+        for ignored in (
+            ".hidden-hook",
+            "subdir-hook",
+            "post-update",
+            "post-checkout.sample",
+            "broken-hook",
+            "dir-symlink",
+            "bad hook",
+        ):
+            self.assertNotIn(ignored, installed_names)
+        self.assertFalse(any("bad" in name for name in installed_names), installed_names)
+
+        _commit(wt_path, "ok.py", "OK = 1\n", "feat: filter check", env=self.env)
+        # Trigger post-merge via fast-forward merge from another branch.
+        _git(wt_path, "checkout", "-q", "-b", "feat/105-merge-src", env=self.env)
+        _commit(wt_path, "m.py", "M = 1\n", "feat: merge src", env=self.env)
+        _git(wt_path, "checkout", "-q", "feat/105-filter-hooks", env=self.env)
+        _git(wt_path, "merge", "-q", "feat/105-merge-src", env=self.env)
+
+        self.assertEqual(list(pwn_dir.iterdir()), [])
+        for marker in ("pwn1", "pwn2"):
+            self.assertFalse((self.repo / marker).exists())
+            self.assertFalse((wt_path / marker).exists())
+            self.assertFalse((self.root / marker).exists())
+        events = hook_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(events, ["post-commit", "post-commit", "post-merge-symlink"])
+
+    def test_ac4_multi_dir_precedence_and_dedup_is_deterministic(self) -> None:
+        hook_log = self.root / "multi.log"
+        # Global core.hooksPath + repo .githooks + .git/hooks all present.
+        global_hooks = self.root / "global-hooks"
+        _write_exec_hook(
+            global_hooks,
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "global-post-commit" >> "{hook_log}"\n',
+        )
+        self.global_cfg.write_text(f"[core]\n\thooksPath = {global_hooks}\n", encoding="utf-8")
+
+        _write_exec_hook(
+            self.repo / ".githooks",
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "githooks-post-commit" >> "{hook_log}"\n',
+        )
+        _git(self.repo, "add", ".githooks/post-commit", env=self.env)
+        _git(self.repo, "commit", "-q", "-m", "chore: add .githooks", env=self.env)
+        _git(self.repo, "push", "-q", "origin", "main", env=self.env)
+
+        common_hooks = self.repo / ".git" / "hooks"
+        _write_exec_hook(
+            common_hooks,
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "common-post-commit-shadowed" >> "{hook_log}"\n',
+        )
+        _write_exec_hook(
+            common_hooks,
+            "post-checkout",
+            f'#!/usr/bin/env bash\necho "common-post-checkout" >> "{hook_log}"\n',
+        )
+
+        # Clear log after setup commit in main repo.
+        hook_log.write_text("", encoding="utf-8")
+
+        code, out, err = self._run(
+            "worktrees", "--create", "105", "multi-dir", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        wt_path = Path(json.loads(out)["path"])
+        self.assertTrue((wt_path / ".githooks" / "post-commit").is_file())
+        hook_log.write_text("", encoding="utf-8")
+
+        _git(wt_path, "checkout", "-q", "-b", "feat/105-multi", env=self.env)
+        _commit(wt_path, "multi.py", "X = 2\n", "feat: multi", env=self.env)
+
+        events = hook_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            events,
+            ["common-post-checkout", "global-post-commit", "githooks-post-commit"],
+        )
+
+        # When local core.hooksPath == .githooks (relative), .githooks/post-commit runs once.
+        hook_log.write_text("", encoding="utf-8")
+        _git(self.repo, "config", "core.hooksPath", ".githooks", env=self.env)
+        code2, out2, err2 = self._run(
+            "worktrees", "--create", "105", "rel-githooks", "--offline", "--json"
+        )
+        self.assertEqual(code2, 0, err2)
+        wt2 = Path(json.loads(out2)["path"])
+        self.assertTrue((wt2 / ".githooks" / "post-commit").is_file())
+        hook_log.write_text("", encoding="utf-8")
+        _git(wt2, "checkout", "-q", "-b", "feat/105-rel", env=self.env)
+        _commit(wt2, "rel.py", "R = 1\n", "feat: rel", env=self.env)
+        events2 = hook_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(events2, ["common-post-checkout", "githooks-post-commit"])
+
+
 if __name__ == "__main__":
     unittest.main()

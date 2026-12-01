@@ -288,6 +288,111 @@ def _sanitize_slug(raw: str) -> str:
 
 _COORD_HOOK_MARKER = ".installed_v2"
 _PRIOR_HOOKS_FILE = "prior_hooks_path.json"
+_STANDARD_PASSTHROUGH_HOOKS = ("pre-commit", "commit-msg", "prepare-commit-msg")
+_SAFE_HOOK_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _discover_team_hooks(
+    candidate_dirs: tuple[Path | None, ...], hooks_dir_resolved: Path
+) -> list[str]:
+    """Return sorted safe hook names found across prior hook directories.
+
+    Follows symlinks to existing executable regular files while ignoring hidden
+    files, directories, broken/dir symlinks, non-executables, ``*.sample``,
+    ``pre-push`` (handled separately), and unsafe names.
+    """
+    discovered: set[str] = set(_STANDARD_PASSTHROUGH_HOOKS)
+    seen_dirs: set[Path] = {hooks_dir_resolved}
+    for raw_dir in candidate_dirs:
+        if raw_dir is None:
+            continue
+        try:
+            resolved_dir = raw_dir.resolve()
+        except OSError:
+            continue
+        if resolved_dir in seen_dirs or not resolved_dir.is_dir():
+            continue
+        seen_dirs.add(resolved_dir)
+        try:
+            entries = sorted(resolved_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if (
+                name.startswith(".")
+                or name == "pre-push"
+                or name.endswith(".sample")
+                or not _SAFE_HOOK_NAME_RE.fullmatch(name)
+            ):
+                continue
+            try:
+                if entry.is_file() and os.access(entry, os.X_OK):
+                    discovered.add(name)
+            except OSError:
+                continue
+    return sorted(discovered)
+
+
+def _build_passthrough_hook_script(
+    hook_name: str, prior_q: str, self_hooks_q: str, common_hooks_q: str
+) -> str:
+    """Build a passthrough wrapper chaining prior -> $top/.githooks with common/hooks fallback."""
+    if not _SAFE_HOOK_NAME_RE.fullmatch(hook_name) or hook_name.startswith("."):
+        raise ValueError(f"Unsafe hook name: {hook_name!r}")
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -uo pipefail\n"
+        'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
+        f"prior_dir={prior_q}\n"
+        f"self_dir={self_hooks_q}\n"
+        f"common_hooks={common_hooks_q}\n"
+        "targets=()\n"
+        'prior_real=""\n'
+        'if [ -n "$prior_dir" ]; then\n'
+        '  prior_real="$(cd -P "$prior_dir" 2>/dev/null && pwd || printf "%s" "$prior_dir")"\n'
+        '  if [ "$prior_real" != "$self_dir" ] && '
+        f'[ -f "$prior_dir/{hook_name}" ] && [ -x "$prior_dir/{hook_name}" ]; then\n'
+        f'    targets+=("$prior_dir/{hook_name}")\n'
+        "  fi\n"
+        "fi\n"
+        'top_hooks=""\n'
+        'if [ -d "$top/.githooks" ]; then\n'
+        '  top_hooks="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
+        '  if [ -n "$top_hooks" ] && [ "$top_hooks" != "$prior_real" ] && '
+        '[ "$top_hooks" != "$self_dir" ] && '
+        f'[ -f "$top/.githooks/{hook_name}" ] && [ -x "$top/.githooks/{hook_name}" ]; then\n'
+        f'    targets+=("$top/.githooks/{hook_name}")\n'
+        "  fi\n"
+        "fi\n"
+        'if [ "${#targets[@]}" -eq 0 ]; then\n'
+        '  common_real="$(cd -P "$common_hooks" 2>/dev/null && pwd || '
+        'printf "%s" "$common_hooks")"\n'
+        '  if [ "$common_real" != "$prior_real" ] && [ "$common_real" != "$top_hooks" ] && '
+        '[ "$common_real" != "$self_dir" ] && '
+        f'[ -f "$common_hooks/{hook_name}" ] && [ -x "$common_hooks/{hook_name}" ]; then\n'
+        f'    targets+=("$common_hooks/{hook_name}")\n'
+        "  fi\n"
+        "fi\n"
+        'if [ "${#targets[@]}" -eq 0 ]; then\n'
+        "  exit 0\n"
+        'elif [ "${#targets[@]}" -eq 1 ]; then\n'
+        '  exec "${targets[0]}" "$@"\n'
+        "fi\n"
+        "if [ -t 0 ]; then\n"
+        '  for t in "${targets[@]}"; do\n'
+        '    "$t" "$@" || exit $?\n'
+        "  done\n"
+        "  exit 0\n"
+        "fi\n"
+        'tmp_stdin="$(mktemp)"\n'
+        "trap 'rm -f \"$tmp_stdin\"' EXIT\n"
+        'cat > "$tmp_stdin"\n'
+        'for t in "${targets[@]}"; do\n'
+        '  "$t" "$@" < "$tmp_stdin" || exit $?\n'
+        "done\n"
+        "exit 0\n"
+    )
 
 
 def _resolve_hooks_path_value(raw: str, wt_path: Path, repo_root: Path) -> Path | None:
@@ -387,8 +492,9 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
 
     prior = _resolve_prior_hooks_path(wt_path, repo_abs, hooks_dir_resolved)
     prior_path = prior[1] if prior is not None else None
-    prior_q = shlex.quote(str(prior_path)) if prior_path is not None else ""
+    prior_q = shlex.quote(str(prior_path)) if prior_path is not None else '""'
     self_hooks_q = shlex.quote(str(hooks_dir_resolved))
+    common_hooks_q = shlex.quote(str(common_dir / "hooks"))
 
     hooks_dir.mkdir(parents=True, exist_ok=True)
     if prior is not None:
@@ -398,42 +504,21 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
         )
     elif prior_file.exists():
         prior_file.unlink(missing_ok=True)
-    prior_val_q = prior_q if prior_path is not None else '""'
+    prior_val_q = prior_q
 
-    for passthrough in ("pre-commit", "commit-msg", "prepare-commit-msg"):
-        if prior_path is not None:
-            script = (
-                "#!/usr/bin/env bash\n"
-                "set -uo pipefail\n"
-                'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
-                f"prior_dir={prior_q}\n"
-                f"self_dir={self_hooks_q}\n"
-                'if [ "$prior_dir" != "$self_dir" ] && '
-                f'[ -x "$prior_dir/{passthrough}" ]; then\n'
-                f'  "$prior_dir/{passthrough}" "$@" || exit $?\n'
-                "fi\n"
-                f'if [ -x "$top/.githooks/{passthrough}" ]; then\n'
-                '  top_hooks="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
-                '  prior_real="$(cd -P "$prior_dir" 2>/dev/null && pwd || true)"\n'
-                '  if [ -z "$prior_real" ]; then prior_real="$prior_dir"; fi\n'
-                '  if [ "$top_hooks" != "$prior_real" ] && [ "$top_hooks" != "$self_dir" ]; then\n'
-                f'    "$top/.githooks/{passthrough}" "$@" || exit $?\n'
-                "  fi\n"
-                "fi\n"
-                "exit 0\n"
-            )
-        else:
-            script = (
-                "#!/usr/bin/env bash\n"
-                "set -uo pipefail\n"
-                'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
-                f'if [ -x "$top/.githooks/{passthrough}" ]; then\n'
-                f'  exec "$top/.githooks/{passthrough}" "$@"\n'
-                f'elif [ -x "{common_dir}/hooks/{passthrough}" ]; then\n'
-                f'  exec "{common_dir}/hooks/{passthrough}" "$@"\n'
-                "fi\n"
-                "exit 0\n"
-            )
+    hook_names = _discover_team_hooks(
+        (prior_path, wt_path / ".githooks", common_dir / "hooks"),
+        hooks_dir_resolved,
+    )
+    keep_names = set(hook_names) | {"pre-push", _COORD_HOOK_MARKER, _PRIOR_HOOKS_FILE}
+    for existing in hooks_dir.iterdir():
+        if existing.name in keep_names or existing.name.startswith("."):
+            continue
+        if existing.is_file() or existing.is_symlink():
+            existing.unlink(missing_ok=True)
+
+    for passthrough in hook_names:
+        script = _build_passthrough_hook_script(passthrough, prior_q, self_hooks_q, common_hooks_q)
         hp = hooks_dir / passthrough
         hp.write_text(script, encoding="utf-8")
         hp.chmod(0o755)
@@ -445,7 +530,9 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
             f"self_dir={self_hooks_q}\n"
             'prior_real="$(cd -P "$prior_dir" 2>/dev/null && pwd || printf "%s" "$prior_dir")"\n'
             'top_githooks_real="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
-            'if [ "$prior_real" != "$self_dir" ] && [ -x "$prior_dir/pre-push" ]; then\n'
+            'if [ "$prior_real" != "$self_dir" ] && '
+            '[ -f "$prior_dir/pre-push" ] && [ -x "$prior_dir/pre-push" ]; then\n'
+            "  ran_pre_push=1\n"
             '  if [ -n "$top_githooks_real" ] && [ "$prior_real" = "$top_githooks_real" ]; then\n'
             '    if [ "$receipt_verified" != "1" ] || '
             '[ "${COORD_CHAIN_REPO_PRE_PUSH:-0}" = "1" ]; then\n'
@@ -473,17 +560,37 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
         "  receipt_verified=1\n"
         "fi\n"
         'top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"\n'
+        "ran_pre_push=0\n"
         f"{prior_pre_push_block}"
-        'if [ -x "$top/.githooks/pre-push" ]; then\n'
+        'top_hooks_check=""\n'
+        f"prior_check={prior_val_q}\n"
+        'prior_check_real=""\n'
+        'if [ -n "$prior_check" ]; then\n'
+        '  prior_check_real="$(cd -P "$prior_check" 2>/dev/null && pwd || '
+        'printf "%s" "$prior_check")"\n'
+        "fi\n"
+        'if [ -f "$top/.githooks/pre-push" ] && [ -x "$top/.githooks/pre-push" ]; then\n'
         '  top_hooks_check="$(cd -P "$top/.githooks" 2>/dev/null && pwd || true)"\n'
-        f"  prior_check={prior_val_q}\n"
-        '  prior_check_real="$(cd -P "$prior_check" 2>/dev/null && pwd || true)"\n'
-        '  if [ -z "$prior_check_real" ]; then prior_check_real="$prior_check"; fi\n'
-        '  if [ "$top_hooks_check" != "$prior_check_real" ]; then\n'
+        f"  self_check={self_hooks_q}\n"
+        '  if [ "$top_hooks_check" != "$prior_check_real" ] && '
+        '[ "$top_hooks_check" != "$self_check" ]; then\n'
+        "    ran_pre_push=1\n"
         '    if [ "$receipt_verified" != "1" ] || '
         '[ "${COORD_CHAIN_REPO_PRE_PUSH:-0}" = "1" ]; then\n'
         '      printf "%s\\n" "$payload" | "$top/.githooks/pre-push" "$@" || exit 1\n'
         "    fi\n"
+        "  fi\n"
+        "fi\n"
+        'if [ "$ran_pre_push" -eq 0 ]; then\n'
+        f"  common_hooks={common_hooks_q}\n"
+        f"  self_check={self_hooks_q}\n"
+        '  common_real="$(cd -P "$common_hooks" 2>/dev/null && pwd || '
+        'printf "%s" "$common_hooks")"\n'
+        '  if [ "$common_real" != "$prior_check_real" ] && '
+        '[ "$common_real" != "$top_hooks_check" ] && '
+        '[ "$common_real" != "$self_check" ] && '
+        '[ -f "$common_hooks/pre-push" ] && [ -x "$common_hooks/pre-push" ]; then\n'
+        '    printf "%s\\n" "$payload" | "$common_hooks/pre-push" "$@" || exit 1\n'
         "  fi\n"
         "fi\n"
         "exit 0\n"

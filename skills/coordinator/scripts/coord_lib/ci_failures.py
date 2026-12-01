@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import re
 import subprocess
@@ -35,7 +34,11 @@ from coord_lib.pr_queries import (
     _check_context_kind_and_name,
     deduplicate_check_contexts,
 )
-from coord_lib.transitions import _runtime_dir_path
+from coord_lib.transitions import (
+    _atomic_write_text,
+    _dedicated_file_lock,
+    _runtime_dir_path,
+)
 
 CI_FAILURE_CATEGORIES: tuple[str, ...] = (
     "TRANSIENT_INFRA",
@@ -248,93 +251,83 @@ def _ingest_pr_ci_failures(
     recorded: list[dict[str, Any]] = []
     newly_added = 0
 
-    with ci_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            existing: list[dict[str, Any]] = []
-            for ln in fh:
-                if ln.strip():
-                    try:
-                        existing.append(json.loads(ln))
-                    except json.JSONDecodeError:
-                        continue
-
-            for chk in failing_checks:
-                chk_name = str(chk.get("name") or chk.get("context") or "ci-check")
-                wf_name = str(chk.get("workflowName") or "ci")
-                url = str(chk.get("detailsUrl") or chk.get("targetUrl") or "")
-                chk_id_slug = re.sub(r"[^a-z0-9]+", "-", chk_name.lower()).strip("-")
-                dedup_id = f"{pr_num}:{head_short}:{chk_id_slug}"
-
-                dup = next(
-                    (
-                        row
-                        for row in existing
-                        if (not remote.repo_slug or row.get("repo_slug") == remote.repo_slug)
-                        and row.get("id") == dedup_id
-                    ),
-                    None,
-                )
-                if dup is not None:
-                    recorded.append(dup)
+    with _dedicated_file_lock(ci_path):
+        existing: list[dict[str, Any]] = []
+        raw_lines = ci_path.read_text(encoding="utf-8").splitlines() if ci_path.is_file() else []
+        for ln in raw_lines:
+            if ln.strip():
+                try:
+                    existing.append(json.loads(ln))
+                except json.JSONDecodeError:
                     continue
 
-                raw_log = logs_by_check.get(chk_name, "")
-                clean_snip = "\n".join(raw_log.strip().splitlines()[-8:])[:600]
-                sig = _normalize_ci_signature(chk_name, wf_name, raw_log)
-                prior_count = sum(
-                    1
+        for chk in failing_checks:
+            chk_name = str(chk.get("name") or chk.get("context") or "ci-check")
+            wf_name = str(chk.get("workflowName") or "ci")
+            url = str(chk.get("detailsUrl") or chk.get("targetUrl") or "")
+            chk_id_slug = re.sub(r"[^a-z0-9]+", "-", chk_name.lower()).strip("-")
+            dedup_id = f"{pr_num}:{head_short}:{chk_id_slug}"
+
+            dup = next(
+                (
+                    row
                     for row in existing
                     if (not remote.repo_slug or row.get("repo_slug") == remote.repo_slug)
-                    and row.get("signature") == sig
-                )
-                cat, rec_action = _classify_ci_failure(
-                    check_name=chk_name,
-                    log_snippet=raw_log,
-                    changed_files=changed_files,
-                    prior_occurrences=prior_count,
-                    explicit_category=explicit_cat,
-                )
-                occurrences = prior_count + 1
-                auto_resolved = bool(cat == "TRANSIENT_INFRA" and occurrences == 1)
+                    and row.get("id") == dedup_id
+                ),
+                None,
+            )
+            if dup is not None:
+                recorded.append(dup)
+                continue
 
-                entry: dict[str, Any] = {
-                    "id": dedup_id,
-                    "recorded_at": now_iso,
-                    "repo_slug": remote.repo_slug,
-                    "pr": pr_num,
-                    "issue": resolved_issue,
-                    "area": area_label,
-                    "branch": branch,
-                    "head_oid": head_short,
-                    "workflow": wf_name,
-                    "check_name": chk_name,
-                    "details_url": url,
-                    "signature": sig,
-                    "occurrences": occurrences,
-                    "category": cat,
-                    "recommended_action": rec_action,
-                    "log_snippet": clean_snip,
-                    "resolved": auto_resolved,
-                    "resolution_kind": "transient" if auto_resolved else None,
-                    "resolution_ref": (
-                        "single-occurrence transient infra" if auto_resolved else None
-                    ),
-                    "resolved_at": now_iso if auto_resolved else None,
-                }
-                existing.append(entry)
-                recorded.append(entry)
-                newly_added += 1
+            raw_log = logs_by_check.get(chk_name, "")
+            clean_snip = "\n".join(raw_log.strip().splitlines()[-8:])[:600]
+            sig = _normalize_ci_signature(chk_name, wf_name, raw_log)
+            prior_count = sum(
+                1
+                for row in existing
+                if (not remote.repo_slug or row.get("repo_slug") == remote.repo_slug)
+                and row.get("signature") == sig
+            )
+            cat, rec_action = _classify_ci_failure(
+                check_name=chk_name,
+                log_snippet=raw_log,
+                changed_files=changed_files,
+                prior_occurrences=prior_count,
+                explicit_category=explicit_cat,
+            )
+            occurrences = prior_count + 1
+            auto_resolved = bool(cat == "TRANSIENT_INFRA" and occurrences == 1)
 
-            if newly_added > 0:
-                fh.seek(0)
-                fh.truncate()
-                for row in existing:
-                    fh.write(json.dumps(row) + "\n")
-                fh.flush()
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            entry: dict[str, Any] = {
+                "id": dedup_id,
+                "recorded_at": now_iso,
+                "repo_slug": remote.repo_slug,
+                "pr": pr_num,
+                "issue": resolved_issue,
+                "area": area_label,
+                "branch": branch,
+                "head_oid": head_short,
+                "workflow": wf_name,
+                "check_name": chk_name,
+                "details_url": url,
+                "signature": sig,
+                "occurrences": occurrences,
+                "category": cat,
+                "recommended_action": rec_action,
+                "log_snippet": clean_snip,
+                "resolved": auto_resolved,
+                "resolution_kind": "transient" if auto_resolved else None,
+                "resolution_ref": ("single-occurrence transient infra" if auto_resolved else None),
+                "resolved_at": now_iso if auto_resolved else None,
+            }
+            existing.append(entry)
+            recorded.append(entry)
+            newly_added += 1
+
+        if newly_added > 0:
+            _atomic_write_text(ci_path, "".join(json.dumps(row) + "\n" for row in existing))
 
     return {
         "pr": pr_num,
@@ -388,40 +381,35 @@ def cmd_ci_failures(args: argparse.Namespace) -> int:
 
         matched: dict[str, Any] | None = None
         now_iso = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
-        with ci_path.open("r+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                rows: list[dict[str, Any]] = []
-                for ln in fh:
-                    if not ln.strip():
-                        continue
-                    try:
-                        obj = json.loads(ln)
-                    except json.JSONDecodeError:
-                        continue
-                    same_repo = (
-                        not remote.repo_slug
-                        or not obj.get("repo_slug")
-                        or obj.get("repo_slug") == remote.repo_slug
-                    )
-                    matches_id_or_pr = str(obj.get("id")) == target or (
-                        target.isdigit() and int(obj.get("pr") or 0) == int(target)
-                    )
-                    if same_repo and matches_id_or_pr:
-                        obj["resolved"] = True
-                        obj["resolution_kind"] = res_kind
-                        obj["resolution_ref"] = res_ref
-                        obj["resolved_at"] = now_iso
-                        matched = obj
-                    rows.append(obj)
-                if matched is not None:
-                    fh.seek(0)
-                    fh.truncate()
-                    for row in rows:
-                        fh.write(json.dumps(row) + "\n")
-                    fh.flush()
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        with _dedicated_file_lock(ci_path):
+            rows: list[dict[str, Any]] = []
+            raw_lines = (
+                ci_path.read_text(encoding="utf-8").splitlines() if ci_path.is_file() else []
+            )
+            for ln in raw_lines:
+                if not ln.strip():
+                    continue
+                try:
+                    obj = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                same_repo = (
+                    not remote.repo_slug
+                    or not obj.get("repo_slug")
+                    or obj.get("repo_slug") == remote.repo_slug
+                )
+                matches_id_or_pr = str(obj.get("id")) == target or (
+                    target.isdigit() and int(obj.get("pr") or 0) == int(target)
+                )
+                if same_repo and matches_id_or_pr:
+                    obj["resolved"] = True
+                    obj["resolution_kind"] = res_kind
+                    obj["resolution_ref"] = res_ref
+                    obj["resolved_at"] = now_iso
+                    matched = obj
+                rows.append(obj)
+            if matched is not None:
+                _atomic_write_text(ci_path, "".join(json.dumps(row) + "\n" for row in rows))
 
         out = {"updated": matched is not None, "id": target, "record": matched}
         if args.json:

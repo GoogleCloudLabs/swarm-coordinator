@@ -34,7 +34,11 @@ from coord_lib.escapes import _int_or_zero, classify_stored_escape
 from coord_lib.models import _classify_vendor_and_tier, _read_runtime_members
 from coord_lib.scorecard_ops import choose_area_label, infer_area_slug
 from coord_lib.transitions import _transitions_file_path
-from coord_lib.verdicts import summarize_adversarial_reviews
+from coord_lib.verdicts import (
+    configured_trusted_logins,
+    resolve_viewer_login,
+    summarize_adversarial_reviews,
+)
 from coord_lib.worktrees_gates import _read_gate_receipt_map
 
 # Fixed cross-project thresholds (never read from coordinator.json).
@@ -213,9 +217,18 @@ def _count_adv_rounds_and_bounces(
     issue_num: int | None,
     comments: list[dict[str, Any]],
     head_oid: str = "",
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
 ) -> tuple[int, int]:
     comment_rounds = _int_or_zero(
-        summarize_adversarial_reviews(comments, head_oid).get("adv_review_rounds")
+        summarize_adversarial_reviews(
+            comments,
+            head_oid,
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+            require_trusted=True,
+        ).get("adv_review_rounds")
     )
 
     explicit_rounds: set[int] = set()
@@ -492,9 +505,25 @@ def evaluate_risk_band(
     dev_model_override: str = "",
     adv_model_override: str = "",
     cfg: dict[str, Any] | None = None,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
+    remote: Any = None,
+    gh_cli: str = "gh",
 ) -> dict[str, Any]:
     """Evaluate a pull request's fixed-threshold risk band and plain-English reasons."""
-    del cfg  # Thresholds are fixed constants; coordinator.json never alters them.
+    eff_trusted = (
+        trusted_logins
+        if trusted_logins is not None
+        else (configured_trusted_logins(cfg) if cfg is not None else None)
+    )
+    eff_viewer_resolver = viewer_resolver
+    if eff_viewer_resolver is None and remote is not None:
+        viewer_cache: dict[tuple[str, str], str] = {}
+
+        def _resolve_viewer() -> str:
+            return resolve_viewer_login(remote, gh_cli, cache=viewer_cache)
+
+        eff_viewer_resolver = _resolve_viewer
     missing_core: list[str] = []
     core_reasons: list[str] = []
     if not diff_readable or source_lines is None:
@@ -540,7 +569,13 @@ def evaluate_risk_band(
         reasons.append("No adversarial approval on record (forced Ready).")
 
     adv_rounds, bounces = _count_adv_rounds_and_bounces(
-        repo_root, pr_num, issue_num, comments or [], head_oid
+        repo_root,
+        pr_num,
+        issue_num,
+        comments or [],
+        head_oid,
+        trusted_logins=eff_trusted,
+        viewer_resolver=eff_viewer_resolver,
     )
     if bounces >= BOUNCES_HIGH:
         high_triggers.append("post_ready_bounce")

@@ -2011,15 +2011,22 @@ def _is_bot_login(
     *,
     author_type: str = "",
     head_branch: str = "",
+    require_allowlist: bool = True,
 ) -> bool:
     del head_branch
     norm_type = (author_type or "").strip().lower()
     if norm_type and norm_type != "bot":
         return False
+    if not require_allowlist and norm_type == "bot":
+        return True
     if not login:
         return False
     norm_login = login.strip().lower()
     norm_bots = {str(b).strip().lower() for b in bot_logins if b and str(b).strip()}
+    if not require_allowlist:
+        return (
+            norm_login in norm_bots or norm_login.endswith("[bot]") or norm_login.startswith("app/")
+        )
     if not norm_bots:
         return False
     if norm_type == "bot":

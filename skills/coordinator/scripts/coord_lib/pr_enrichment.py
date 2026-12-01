@@ -356,7 +356,7 @@ def _enrich_open_pr_node(
             "line": th.get("line"),
             "snippet": " ".join((first.get("body") or "").split())[:180],
         }
-        if _is_bot_login(c_author, bot_logins, author_type=c_author_type):
+        if _is_bot_login(c_author, bot_logins, author_type=c_author_type, require_allowlist=False):
             unresolved_bot_threads.append(entry)
         else:
             unresolved_human_threads.append(entry)
@@ -368,9 +368,9 @@ def _enrich_open_pr_node(
         r_author_type = str(r_author_obj.get("__typename") or r_author_obj.get("type") or "")
         r_body = rev.get("body") or ""
         r_oid = (rev.get("commit") or {}).get("oid")
-        if _is_bot_login(r_author, bot_logins, author_type=r_author_type) and (
-            "Inline Comments" in r_body or "🔴" in r_body or "🟠" in r_body
-        ):
+        if _is_bot_login(
+            r_author, bot_logins, author_type=r_author_type, require_allowlist=False
+        ) and ("Inline Comments" in r_body or "🔴" in r_body or "🟠" in r_body):
             if head_oid and r_oid == head_oid:
                 bot_body_inline_reviews.append(
                     {
@@ -458,7 +458,9 @@ def _enrich_open_pr_node(
         if (
             not r_author
             or r_author == author_login
-            or _is_bot_login(r_author, bot_logins, author_type=r_author_type)
+            or _is_bot_login(
+                r_author, bot_logins, author_type=r_author_type, require_allowlist=False
+            )
         ):
             continue
         if not is_trusted_author(
@@ -511,7 +513,15 @@ def _enrich_open_pr_node(
                     "commit_oid": rev_oid[:7] if rev_oid else None,
                     "re_requested": login in requested_reviewers,
                     "fix_pushed_since": fix_pushed_since,
-                    "replied_since": _has_reply_after(pr, login, rev_dt, bot_logins),
+                    "replied_since": _has_reply_after(
+                        pr,
+                        login,
+                        rev_dt,
+                        bot_logins,
+                        pr_author_login=author_login,
+                        trusted_logins=eff_trusted_logins,
+                        viewer_resolver=_viewer_login,
+                    ),
                     "snippet": " ".join((rev.get("body") or "").split())[:200],
                 }
             )
@@ -575,10 +585,18 @@ def _enrich_open_pr_node(
         for cm in ((pr.get("comments") or {}).get("nodes") or [])
         if is_trusted_author(cm, trusted_logins=eff_trusted_logins, viewer_resolver=_viewer_login)
     ]
+    trusted_threads_for_escapes: list[dict[str, Any]] = []
+    for th in (pr.get("reviewThreads") or {}).get("nodes") or []:
+        t_comments = ((th.get("comments") or {}).get("nodes")) or []
+        if t_comments and is_trusted_author(
+            t_comments[0], trusted_logins=eff_trusted_logins, viewer_resolver=_viewer_login
+        ):
+            trusted_threads_for_escapes.append(th)
     trusted_pr_for_escapes = {
         **pr,
         "reviews": {"nodes": trusted_reviews_for_escapes},
         "comments": {"nodes": trusted_comments_for_escapes},
+        "reviewThreads": {"nodes": trusted_threads_for_escapes},
     }
     human_feedback = cli_attr("detect_post_ready_human_feedback")(
         trusted_pr_for_escapes,
@@ -592,6 +610,8 @@ def _enrich_open_pr_node(
         ),
         workers_share_owner_login=workers_share_owner_login,
         head_oid=head_oid,
+        trusted_logins=eff_trusted_logins,
+        viewer_resolver=_viewer_login,
     )
     # Only an escape marks the pull request. A follow-up (a commit after an approval) is
     # recorded with its own classification and kept out of the escape figures.
@@ -665,15 +685,32 @@ def _enrich_open_pr_node(
                         btr = bot_pr_transitions[iss_id]
                         break
             if btr is not None:
-                btr_sha = str(btr.get("head_oid") or "").strip()
-                sha_ok = (
-                    not btr_sha
-                    or not head_oid
-                    or head_oid.startswith(btr_sha[:7])
-                    or btr_sha.startswith(head_oid[:7])
-                )
+                btr_sha = str(btr.get("head_oid") or "").strip().lower()
+                head_l = str(head_oid or "").strip().lower()
+                ev_name = btr["event"]
+                if ev_name == "BOT_PR_APPROVED":
+                    sha_ok = bool(
+                        btr_sha
+                        and head_l
+                        and (
+                            head_l == btr_sha
+                            or (
+                                len(btr_sha) >= 7
+                                and len(head_l) >= 7
+                                and (
+                                    head_l.startswith(btr_sha[:7]) or btr_sha.startswith(head_l[:7])
+                                )
+                            )
+                        )
+                    )
+                else:
+                    sha_ok = (
+                        not btr_sha
+                        or not head_l
+                        or head_l.startswith(btr_sha[:7])
+                        or btr_sha.startswith(head_l[:7])
+                    )
                 if sha_ok:
-                    ev_name = btr["event"]
                     reason_txt = str(btr.get("reason") or "").strip()
                     if ev_name == "BOT_PR_CONCERNS":
                         bot_assessment_status = "concerns"

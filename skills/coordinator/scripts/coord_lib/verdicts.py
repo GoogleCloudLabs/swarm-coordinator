@@ -1223,16 +1223,15 @@ def _verdict_comments_in_order(
 
     A comment that holds several reviews yields one entry for each, in the order written.
     """
-    enforce_trust = require_trusted or trusted_logins is not None or viewer_resolver is not None
+    del require_trusted
     found: list[tuple[int, int, dict[str, Any], dict[str, Any], datetime | None]] = []
     for idx, cm in enumerate(comments):
         if not isinstance(cm, dict):
             continue
-        if enforce_trust or "authorAssociation" in cm or "author_association" in cm:
-            if not is_trusted_author(
-                cm, trusted_logins=trusted_logins, viewer_resolver=viewer_resolver
-            ):
-                continue
+        if not is_trusted_author(
+            cm, trusted_logins=trusted_logins, viewer_resolver=viewer_resolver
+        ):
+            continue
         when = _comment_time(cm)
         for part, parsed in enumerate(parse_review_sections(str(cm.get("body") or ""), kind)):
             found.append((idx, part, cm, parsed, when))
@@ -1354,19 +1353,38 @@ def _has_reply_after(
     reviewer: str,
     since: datetime | None,
     bot_logins: set[str],
+    *,
+    pr_author_login: str = "",
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Callable[[], str] | None = None,
 ) -> bool:
-    """True when someone other than the reviewer wrote on the pull request after `since`.
+    """True when the PR author or a trusted author wrote on the PR after `since`.
 
-    Review verdict comments and bot comments are not replies to the reviewer.
+    Review verdict comments, bot comments, and untrusted comments are ignored.
     """
     if since is None:
         return False
+    norm_pr_author = pr_author_login.strip().lower()
 
-    def _counts(author: str, when: datetime | None, body: str) -> bool:
-        if not author or author == reviewer or _is_bot_login(author, bot_logins):
+    def _counts(cm: dict[str, Any]) -> bool:
+        author_obj = cm.get("author") or {}
+        author = str(author_obj.get("login") or "").strip()
+        author_type = str(author_obj.get("__typename") or author_obj.get("type") or "")
+        if (
+            not author
+            or author == reviewer
+            or _is_bot_login(author, bot_logins, author_type=author_type, require_allowlist=False)
+        ):
             return False
+        is_pr_author = bool(norm_pr_author and author.lower() == norm_pr_author)
+        if not is_pr_author and not is_trusted_author(
+            cm, trusted_logins=trusted_logins, viewer_resolver=viewer_resolver
+        ):
+            return False
+        when = _comment_time(cm)
         if when is None or when <= since:
             return False
+        body = str(cm.get("body") or "")
         for kind in _VERDICT_KINDS:
             parsed = parse_review_verdict(body, kind)
             if parsed is not None and not parsed.get("loose"):
@@ -1374,18 +1392,10 @@ def _has_reply_after(
         return True
 
     for cm in (pr.get("comments") or {}).get("nodes") or []:
-        if _counts(
-            str((cm.get("author") or {}).get("login") or ""),
-            _comment_time(cm),
-            str(cm.get("body") or ""),
-        ):
+        if isinstance(cm, dict) and _counts(cm):
             return True
     for th in (pr.get("reviewThreads") or {}).get("nodes") or []:
         for cm in (th.get("comments") or {}).get("nodes") or []:
-            if _counts(
-                str((cm.get("author") or {}).get("login") or ""),
-                _comment_time(cm),
-                str(cm.get("body") or ""),
-            ):
+            if isinstance(cm, dict) and _counts(cm):
                 return True
     return False

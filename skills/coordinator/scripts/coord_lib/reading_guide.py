@@ -58,6 +58,8 @@ from coord_lib.verdicts import (
     VERDICT_LGTM,
     _verdict_comments_in_order,
     _verdict_commit_for_head,
+    configured_trusted_logins,
+    resolve_viewer_login,
     summarize_adversarial_reviews,
 )
 
@@ -411,10 +413,17 @@ def _normalize_rest_comments(raw_comments: list[dict[str, Any]]) -> list[dict[st
     out: list[dict[str, Any]] = []
     for row in raw_comments:
         user = row.get("user") or {}
+        assoc = (
+            str(row.get("author_association") or row.get("authorAssociation") or "").strip().upper()
+        )
         out.append(
             {
                 "id": row.get("id"),
-                "author": {"login": str(user.get("login") or "")},
+                "authorAssociation": assoc,
+                "author": {
+                    "__typename": str(user.get("type") or "") if isinstance(user, dict) else "",
+                    "login": str(user.get("login") or "") if isinstance(user, dict) else "",
+                },
                 "createdAt": row.get("created_at") or row.get("createdAt"),
                 "created_at": row.get("created_at") or row.get("createdAt"),
                 "body": str(row.get("body") or ""),
@@ -429,14 +438,29 @@ def _latest_adv_approval_oid(
     issue_num: int | None,
     comments: list[dict[str, Any]],
     head_oid: str,
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
 ) -> tuple[str | None, bool]:
     """Return (7-char approved_oid or None, has_any_adv_approval)."""
-    adv = summarize_adversarial_reviews(comments, head_oid)
+    adv = summarize_adversarial_reviews(
+        comments,
+        head_oid,
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+        require_trusted=True,
+    )
     comment_oid: str | None = adv.get("carry_over_oid")
     comment_dt: datetime | None = None
     last_reject_dt: datetime | None = None
 
-    for _cm, parsed, when in _verdict_comments_in_order(comments, "adversarial"):
+    for _cm, parsed, when in _verdict_comments_in_order(
+        comments,
+        "adversarial",
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+        require_trusted=True,
+    ):
         verdict = parsed.get("verdict")
         if verdict == VERDICT_LGTM and parsed.get("shas"):
             c_sha = _verdict_commit_for_head(parsed["shas"], head_oid)
@@ -544,8 +568,18 @@ def _compute_changes_after_approval(
     base_branch: str,
     changed_files: list[str],
     comments: list[dict[str, Any]],
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
 ) -> dict[str, Any]:
-    approved_oid, _ = _latest_adv_approval_oid(repo_root, pr_num, issue_num, comments, head_oid)
+    approved_oid, _ = _latest_adv_approval_oid(
+        repo_root,
+        pr_num,
+        issue_num,
+        comments,
+        head_oid,
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+    )
     if not approved_oid:
         return {"status": "no_approval", "approved_oid": None, "files": []}
     if head_oid and head_oid.lower().startswith(approved_oid.lower()):
@@ -786,9 +820,20 @@ def _clean_blocking_issue_text(raw: str) -> str:
     return cleaned.lstrip(":").strip()
 
 
-def _extract_prior_blocking_issues(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _extract_prior_blocking_issues(
+    comments: list[dict[str, Any]],
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
+) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
-    for cm, parsed, _when in _verdict_comments_in_order(comments, "adversarial"):
+    for cm, parsed, _when in _verdict_comments_in_order(
+        comments,
+        "adversarial",
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+        require_trusted=True,
+    ):
         if parsed.get("verdict") != VERDICT_CHANGES_NEEDED:
             continue
         body = str(cm.get("body") or "")
@@ -1356,12 +1401,24 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     }
 
 
-def _collect_review_notes(pr_body: str, comments: list[dict[str, Any]]) -> dict[str, Any]:
+def _collect_review_notes(
+    pr_body: str,
+    comments: list[dict[str, Any]],
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
+) -> dict[str, Any]:
     """Combine PR body and latest approving adversarial review `### Review notes` (review wins)."""
     pr_notes = _parse_review_notes_section(pr_body)
     adv_comments = [
         cm
-        for cm, parsed, _when in _verdict_comments_in_order(comments, "adversarial")
+        for cm, parsed, _when in _verdict_comments_in_order(
+            comments,
+            "adversarial",
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+            require_trusted=True,
+        )
         if parsed.get("verdict") == VERDICT_LGTM
     ]
     adv_notes = (
@@ -1613,6 +1670,13 @@ def build_reading_guide_data(
         "groups": group_stats,
     }
 
+    trusted_logins = cli_attr("configured_trusted_logins", configured_trusted_logins)(cfg)
+    viewer_cache: dict[tuple[str, str], str] = {}
+    viewer_fn = cli_attr("resolve_viewer_login", resolve_viewer_login)
+
+    def _viewer_login() -> str:
+        return viewer_fn(remote, gh_cli, cache=viewer_cache)
+
     changes_after = _compute_changes_after_approval(
         repo_root=repo_root,
         repo_dir=repo_dir,
@@ -1624,6 +1688,8 @@ def build_reading_guide_data(
         base_branch=base_branch,
         changed_files=changed_file_paths,
         comments=comments,
+        trusted_logins=trusted_logins,
+        viewer_resolver=_viewer_login,
     )
 
     ticket_body, ticket_labels = _fetch_ticket_details(repo_root, cfg, remote, gh_cli, issue_num)
@@ -1667,11 +1733,20 @@ def build_reading_guide_data(
         repo_dir=repo_dir,
     )
 
-    prior_blocking = _extract_prior_blocking_issues(comments)
+    prior_blocking = _extract_prior_blocking_issues(
+        comments,
+        trusted_logins=trusted_logins,
+        viewer_resolver=_viewer_login,
+    )
     past_escapes, escape_warnings = _load_matching_past_escapes(
         repo_root, remote, pr_num, changed_file_paths
     )
-    review_notes = _collect_review_notes(pr_body, comments)
+    review_notes = _collect_review_notes(
+        pr_body,
+        comments,
+        trusted_logins=trusted_logins,
+        viewer_resolver=_viewer_login,
+    )
     existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
     risk_band = cli_attr("evaluate_risk_band", evaluate_risk_band)(
         repo_root,
@@ -1689,6 +1764,8 @@ def build_reading_guide_data(
         pr_area_labels=ticket_labels,
         pr_title=pr_title,
         cfg=cfg,
+        trusted_logins=trusted_logins,
+        viewer_resolver=_viewer_login,
     )
 
     changes_clean = changes_after["status"] in {

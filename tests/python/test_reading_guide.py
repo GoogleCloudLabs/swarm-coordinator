@@ -1969,5 +1969,274 @@ class Issue103PointerTests(ReadingGuideBase):
         self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 2, "files": 1})
 
 
+class Issue123NonPythonLeadingIndentTests(ReadingGuideBase):
+    """Tests for Issue #123: conservative non-Python leading-whitespace classification."""
+
+    def test_123_ac1_js_ts_template_literal_and_raw_string_leading_indent_stays_in_review(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(
+            self.repo,
+            "src/banner.mjs",
+            "export const BANNER = `\n  hello\n  world\n`;\n",
+            "base mjs template",
+        )
+        commit_file(
+            self.repo,
+            "src/prompt.ts",
+            "export const PROMPT = `\n  alpha\n  beta\n`;\n",
+            "base ts template",
+        )
+        commit_file(
+            self.repo,
+            "src/query.go",
+            "package q\nconst sql = `\n  SELECT 1\n  FROM items\n`\n",
+            "base go raw string",
+        )
+        commit_file(
+            self.repo,
+            "src/ui/card.tsx",
+            "export const LABEL = `\n  Card title\n  Subtitle\n`;\n",
+            "base tsx template",
+        )
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        commit_file(
+            self.repo,
+            "src/banner.mjs",
+            "export const BANNER = `\n  hello\n   world\n`;\n",
+            "add leading space in mjs template",
+        )
+        commit_file(
+            self.repo,
+            "src/prompt.ts",
+            "export const PROMPT = `\n  alpha\n beta\n`;\n",
+            "remove leading space in ts template",
+        )
+        commit_file(
+            self.repo,
+            "src/query.go",
+            "package q\nconst sql = `\n  SELECT 1\n    FROM items\n`\n",
+            "add leading spaces in go raw string",
+        )
+        commit_file(
+            self.repo,
+            "src/ui/card.tsx",
+            "export const LABEL = `\n  Card title\n   Subtitle\n`;\n",
+            "add leading space in tsx template",
+        )
+
+        pr_files = [
+            *self._pr_files_from_git(),
+            {
+                "filename": "src/remote_tpl.js",
+                "additions": 1,
+                "deletions": 1,
+                "status": "modified",
+                "patch": "@@ -1,3 +1,3 @@\n const s = `\n-  line two\n+   line two\n `;\n",
+            },
+            {
+                "filename": "src/ui/widget.js",
+                "additions": 1,
+                "deletions": 1,
+                "status": "modified",
+                "patch": "@@ -1,3 +1,3 @@\n const s = `\n-  row\n+   row\n `;\n",
+            },
+        ]
+        _, data, _, _ = self._run_reading_guide(pr_files=pr_files)
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        for path in (
+            "src/banner.mjs",
+            "src/prompt.ts",
+            "src/query.go",
+            "src/remote_tpl.js",
+        ):
+            self.assertEqual(groups[path], "core_logic", f"{path} must stay in core_logic")
+        self.assertEqual(groups["src/ui/card.tsx"], "ui")
+        self.assertEqual(groups["src/ui/widget.js"], "ui")
+        self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 12, "files": 6})
+        md = data["markdown"]
+        self.assertIn("### Start here (core logic)", md)
+        self.assertIn("### UI changes", md)
+        self.assertNotIn("### Boilerplate, wiring, formatting and docs", md)
+        start_here = md[md.index("### Start here (core logic)") : md.index("### UI changes")]
+        for path in ("src/banner.mjs", "src/prompt.ts", "src/query.go", "src/remote_tpl.js"):
+            self.assertIn(path, start_here)
+        ui_sec = md[md.index("### UI changes") :]
+        self.assertIn("src/ui/card.tsx", ui_sec)
+        self.assertIn("src/ui/widget.js", ui_sec)
+
+    def test_123_ac1_all_other_non_python_extensions_leading_indent_stay_in_review(
+        self,
+    ) -> None:
+        head = commit_file(self.repo, "README.md", "# Base\n", "base commit")
+        core_specs = [
+            ("src/mod.cjs", "  return 1;", "   return 1;"),
+            ("src/data.json", '  "key": "val"', '    "key": "val"'),
+            ("src/App.java", "  int x = 1;", "    int x = 1;"),
+            ("src/App.kt", "  val x = 1", "    val x = 1"),
+            ("src/mod.c", "  int x = 1;", "    int x = 1;"),
+            ("src/mod.cc", "  int x = 1;", "    int x = 1;"),
+            ("src/mod.cpp", "  int x = 1;", "    int x = 1;"),
+            ("src/mod.h", "  int x;", "    int x;"),
+            ("src/mod.hpp", "  int x;", "    int x;"),
+            ("src/Mod.cs", "  var x = 1;", "    var x = 1;"),
+            ("src/mod.rs", "  let x = 1;", "    let x = 1;"),
+            ("src/run.sh", "  echo hi", "    echo hi"),
+        ]
+        ui_specs = [
+            ("src/view.jsx", "  <span>hi</span>", "    <span>hi</span>"),
+            ("src/style.css", "  color: red;", "    color: red;"),
+            ("src/style.scss", "  color: red;", "    color: red;"),
+            ("src/style.less", "  color: red;", "    color: red;"),
+        ]
+        sensitive_specs = [
+            ("src/query.sql", "  SELECT 1;", "    SELECT 1;"),
+        ]
+        all_specs = [*core_specs, *ui_specs, *sensitive_specs]
+        pr_files = [
+            {
+                "filename": path,
+                "additions": 1,
+                "deletions": 1,
+                "status": "modified",
+                "patch": f"@@ -1,1 +1,1 @@\n-{old_line}\n+{new_line}\n",
+            }
+            for path, old_line, new_line in all_specs
+        ]
+        _, data, _, _ = self._run_reading_guide(head_oid=head, pr_files=pr_files)
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        for path, _, _ in core_specs:
+            self.assertEqual(groups[path], "core_logic", f"{path} must stay in core_logic")
+        for path, _, _ in ui_specs:
+            self.assertEqual(groups[path], "ui", f"{path} must stay in ui")
+        for path, _, _ in sensitive_specs:
+            self.assertEqual(groups[path], "sensitive", f"{path} must stay in sensitive")
+        self.assertEqual(
+            data["size_breakdown"]["product_code"],
+            {"lines": len(all_specs) * 2, "files": len(all_specs)},
+        )
+        self.assertNotIn("### Boilerplate, wiring, formatting and docs", data["markdown"])
+
+    def test_123_ac2_non_python_trailing_space_and_blank_lines_stay_boilerplate_docs(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(
+            self.repo,
+            "src/clean.mjs",
+            "export function ok(x) {\n  return x + 1;\n}\n",
+            "base clean mjs",
+        )
+        commit_file(
+            self.repo,
+            "src/clean.js",
+            "function run(v) {  \n  return v;\n}\n",
+            "base clean js",
+        )
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        commit_file(
+            self.repo,
+            "src/clean.mjs",
+            "export function ok(x) {\n  return x + 1;   \n\n}\n",
+            "trailing spaces and blank line in mjs",
+        )
+        commit_file(
+            self.repo,
+            "src/clean.js",
+            "function run(v) {\n  return v;   \n}\n",
+            "trailing spaces only in js",
+        )
+        pr_files = [
+            *self._pr_files_from_git(),
+            {
+                "filename": "src/remote_clean.mjs",
+                "additions": 2,
+                "deletions": 1,
+                "status": "modified",
+                "patch": (
+                    "@@ -1,2 +1,3 @@\n export function f() {\n-  return 1;\n+  return 1;  \n+\n }\n"
+                ),
+            },
+            {
+                "filename": "src/remote_clean.ts",
+                "additions": 2,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "@@ -1,1 +1,3 @@\n export const a = 1;\n+\n+   \n",
+            },
+        ]
+        _, data, _, _ = self._run_reading_guide(pr_files=pr_files)
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        for path in (
+            "src/clean.mjs",
+            "src/clean.js",
+            "src/remote_clean.mjs",
+            "src/remote_clean.ts",
+        ):
+            self.assertEqual(groups[path], "boilerplate_docs", f"{path} must be boilerplate_docs")
+        self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 0, "files": 0})
+        md = data["markdown"]
+        self.assertIn("### Boilerplate, wiring, formatting and docs (safe to skim)", md)
+        self.assertNotIn("### Start here (core logic)", md)
+
+    def test_123_ac3_python_ast_equivalent_reformatting_remains_boilerplate_docs(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(
+            self.repo,
+            "src/format_ok.py",
+            "def compute(alpha, beta):\n    return alpha + beta\n",
+            "base py format",
+        )
+        commit_file(
+            self.repo,
+            "src/semantic.py",
+            "def guard(flag):\n    if flag:\n        return 1\n    return 0\n",
+            "base py semantic",
+        )
+        commit_file(
+            self.repo,
+            "src/template.mjs",
+            "export const MSG = `\n  hello\n`;\n",
+            "base mjs template",
+        )
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        commit_file(
+            self.repo,
+            "src/format_ok.py",
+            "def compute(\n    alpha,\n    beta,\n):\n    return (\n        alpha + beta\n    )\n",
+            "ast-equivalent reformat",
+        )
+        commit_file(
+            self.repo,
+            "src/semantic.py",
+            "def guard(flag):\n    if flag:\n        return 1\n        return 0\n",
+            "semantic indent change",
+        )
+        commit_file(
+            self.repo,
+            "src/template.mjs",
+            "export const MSG = `\n   hello\n`;\n",
+            "leading space in mjs template",
+        )
+        _, data, _, _ = self._run_reading_guide()
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["src/format_ok.py"], "boilerplate_docs")
+        self.assertEqual(groups["src/semantic.py"], "core_logic")
+        self.assertEqual(groups["src/template.mjs"], "core_logic")
+        self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 4, "files": 2})
+
+
 if __name__ == "__main__":
     unittest.main()

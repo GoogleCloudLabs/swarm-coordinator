@@ -574,6 +574,57 @@ function renderDrawer() {
   `
     : '';
 
+  const formatTokens = (n) => Math.round(Number(n || 0)).toLocaleString('en-US');
+  const formatTokenRole = (role) =>
+    role === 'developer'
+      ? 'Developer'
+      : role === 'test_reviewer'
+      ? 'Test Reviewer'
+      : role === 'code_reviewer'
+      ? 'Adversarial Reviewer'
+      : String(role || 'Worker');
+  const tu = t.tokenUsage;
+  const tokenWorkers = Array.isArray(tu?.workers) ? tu.workers : [];
+  const tokenUseSectionHtml = `
+    <div class="section-heading">Token Use</div>
+    <div class="list-box">
+      ${
+        !tu || !tu.known
+          ? `<div class="list-item" style="color:var(--muted-foreground,#94a3b8)">No token use recorded.</div>`
+          : `
+      <div class="list-item">
+        <strong>Totals:</strong>
+        <span class="mono" style="margin-left:6px;">${formatTokens(tu.uncached_tokens)} uncached (${formatTokens(tu.input_tokens)} in · ${formatTokens(tu.output_tokens)} out) · ${formatTokens(tu.cache_read_tokens)} cache read</span>
+      </div>
+      ${
+        tu.bundled
+          ? `<div class="list-item" style="color:var(--muted-foreground,#94a3b8)">Shared worker counts apply to the whole bundle run${
+              Array.isArray(tu.bundleIssues) && tu.bundleIssues.length > 1
+                ? ` (${tu.bundleIssues.map((n) => `#${esc(n)}`).join(', ')})`
+                : ''
+            }.</div>`
+          : ''
+      }
+      ${tokenWorkers
+        .map(
+          (w) => `
+        <div class="list-item" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <div class="worker-line">
+            <strong class="mono">${esc(w.name)}</strong>
+            <span style="color:var(--muted-foreground,#94a3b8)">${esc(formatTokenRole(w.role))}</span>
+            ${w.model ? `<span class="pill">${esc(w.model)}</span>` : ''}
+          </div>
+          <div class="mono" style="color:var(--muted-foreground,#94a3b8); font-size:12px;">
+            ${formatTokens(w.uncached_tokens)} uncached (${formatTokens(w.input_tokens)} in · ${formatTokens(w.output_tokens)} out) · ${formatTokens(w.cache_read_tokens)} cache read
+          </div>
+        </div>`
+        )
+        .join('')}
+      `
+      }
+    </div>
+  `;
+
   const liveEl = document.getElementById('drawer-live-body');
   const activeGates = getGatesForRepo(ui.lastData?.repo?.settleSeconds);
   liveEl.innerHTML = `
@@ -588,6 +639,8 @@ function renderDrawer() {
     ${renderStageWaterfall(t)}
 
     ${prReviewSectionHtml}
+
+    ${tokenUseSectionHtml}
 
     <div class="section-heading">Ticket Workers (${t.workers.length})</div>
     <div class="list-box">

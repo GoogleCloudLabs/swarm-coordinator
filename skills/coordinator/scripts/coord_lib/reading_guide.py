@@ -212,6 +212,31 @@ _LANG_GROUP_BY_EXT: dict[str, str] = {
     ".sh": "shell",
     ".bash": "shell",
 }
+_PYTHON_AST_EXTS = frozenset({".py", ".pyi", ".pyw"})
+_INDENT_INSENSITIVE_EXTS = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".json",
+        ".css",
+        ".scss",
+        ".less",
+        ".go",
+        ".java",
+        ".kt",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".cs",
+        ".rs",
+    }
+)
 HUMAN_GROUP_ORDER: tuple[str, ...] = (
     "sensitive",
     "core_logic",
@@ -1173,38 +1198,48 @@ def _patch_is_whitespace_only(patch: str, *, allow_leading_indent: bool = True) 
 def _is_python_ast_equivalent(
     repo_dir: Path, base_ref: str, head_oid: str, path: str
 ) -> bool | None:
-    """Compare Python ASTs across merge-base and head; None if unreadable, False on SyntaxError."""
-    mb_proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "merge-base", base_ref, head_oid],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    mb_oid = mb_proc.stdout.strip()
-    if mb_proc.returncode != 0 or not mb_oid:
+    """Compare Python ASTs across merge-base and head; None if absent, False on error/mismatch."""
+    try:
+        mb_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "merge-base", base_ref, head_oid],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        mb_oid = mb_proc.stdout.strip()
+        if mb_proc.returncode != 0 or not mb_oid:
+            return None
+        old_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{mb_oid}:{path}"],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        new_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{head_oid}:{path}"],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    old_ok = old_proc.returncode == 0
+    new_ok = new_proc.returncode == 0
+    if not old_ok and not new_ok:
         return None
-    old_proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "show", f"{mb_oid}:{path}"],
-        capture_output=True,
-        check=False,
-    )
-    new_proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "show", f"{head_oid}:{path}"],
-        capture_output=True,
-        check=False,
-    )
-    if old_proc.returncode != 0 or new_proc.returncode != 0:
-        return None
+    if not old_ok or not new_ok:
+        return False
     try:
         old_src = old_proc.stdout.decode("utf-8")
         new_src = new_proc.stdout.decode("utf-8")
         old_tree = ast.parse(old_src)
         new_tree = ast.parse(new_src)
-    except (UnicodeDecodeError, SyntaxError, ValueError):
+        return ast.dump(old_tree, include_attributes=False) == ast.dump(
+            new_tree, include_attributes=False
+        )
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
         return False
-    return ast.dump(old_tree, include_attributes=False) == ast.dump(
-        new_tree, include_attributes=False
-    )
 
 
 def _is_whitespace_only_diff(
@@ -1216,35 +1251,43 @@ def _is_whitespace_only_diff(
     base_ref: str | None,
     head_oid: str,
 ) -> bool:
-    """Detect formatting-only modified files conservatively (AST for .py, outer whitespace else)."""
-    if status.lower() in {"added", "deleted", "removed"}:
+    """Detect formatting-only modified files conservatively (AST for Python, strict else)."""
+    if status.lower() in {"added", "deleted", "removed", "renamed", "copied"}:
         return False
-    is_python = Path(path).suffix.lower() == ".py"
+    ext = Path(path).suffix.lower()
+    is_python_ast = ext in _PYTHON_AST_EXTS
+    allow_leading_indent = ext in _INDENT_INSENSITIVE_EXTS
     if base_ref and head_oid:
-        if is_python:
+        if is_python_ast:
             ast_eq = _is_python_ast_equivalent(repo_dir, base_ref, head_oid, path)
             if ast_eq is not None:
                 return ast_eq
         else:
-            proc = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repo_dir),
-                    "diff",
-                    "--unified=0",
-                    "--no-color",
-                    f"{base_ref}...{head_oid}",
-                    "--",
-                    path,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo_dir),
+                        "diff",
+                        "--unified=0",
+                        "--no-color",
+                        f"{base_ref}...{head_oid}",
+                        "--",
+                        path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                return False
             if proc.returncode == 0 and proc.stdout.strip():
-                return _patch_is_whitespace_only(proc.stdout, allow_leading_indent=True)
-    return _patch_is_whitespace_only(patch, allow_leading_indent=not is_python)
+                return _patch_is_whitespace_only(
+                    proc.stdout, allow_leading_indent=allow_leading_indent
+                )
+    return _patch_is_whitespace_only(patch, allow_leading_indent=allow_leading_indent)
 
 
 def _diff_lines_are_pure_wiring(diff_text: str) -> bool:

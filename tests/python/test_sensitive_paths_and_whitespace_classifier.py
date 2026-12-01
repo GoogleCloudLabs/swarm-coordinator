@@ -710,6 +710,127 @@ class Issue103WhitespaceClassifierTests(ReadingGuideSecurityAndWhitespaceBase):
         self.assertEqual(groups["src/remote_no_patch.py"], "core_logic")
         self.assertEqual(groups["src/remote_py_trailing.py"], "boilerplate_docs")
 
+    def test_103_round1_b1_indent_sensitive_formats_stay_core_logic(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(self.repo, "config/app.yaml", "a:\n  b: 1\nc: 2\n", "base yaml")
+        commit_file(
+            self.repo,
+            ".github/actions/x/action.yml",
+            "runs:\n  using: composite\nmain: index.js\n",
+            "base action yml",
+        )
+        commit_file(self.repo, "Makefile", "test:\n\techo ok\n", "base makefile")
+        commit_file(
+            self.repo,
+            "defs.bzl",
+            "def f(cond):\n    if cond:\n        a()\n    c()\n",
+            "base bzl",
+        )
+        commit_file(
+            self.repo,
+            "bin/tool",
+            "#!/usr/bin/env python3\nif True:\n    x = 1\ny = 2\n",
+            "base shebang script",
+        )
+        commit_file(
+            self.repo,
+            "stubs/api.pyi",
+            "def fn(alpha: int, beta: str) -> bool: ...\n",
+            "base pyi",
+        )
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+        git(self.repo, "checkout", "-q", "feat/102-103-check")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        commit_file(self.repo, "config/app.yaml", "a:\n  b: 1\n  c: 2\n", "yaml indent move")
+        commit_file(
+            self.repo,
+            ".github/actions/x/action.yml",
+            "runs:\n  using: composite\n  main: index.js\n",
+            "action yml indent move",
+        )
+        commit_file(self.repo, "Makefile", "test:\n        echo ok\n", "make tab to spaces")
+        commit_file(
+            self.repo,
+            "defs.bzl",
+            "def f(cond):\n    if cond:\n        a()\n        c()\n",
+            "bzl indent move",
+        )
+        commit_file(
+            self.repo,
+            "bin/tool",
+            "#!/usr/bin/env python3\nif True:\n    x = 1\n    y = 2\n",
+            "shebang indent move",
+        )
+        commit_file(
+            self.repo,
+            "stubs/api.pyi",
+            "def fn(\n    alpha: int,\n    beta: str,\n) -> bool: ...\n",
+            "pyi ast-equivalent rewrap",
+        )
+
+        data = self._run_reading_guide()
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        for sensitive_indent_file in (
+            "config/app.yaml",
+            ".github/actions/x/action.yml",
+            "Makefile",
+            "defs.bzl",
+            "bin/tool",
+        ):
+            self.assertEqual(
+                groups[sensitive_indent_file],
+                "core_logic",
+                f"{sensitive_indent_file} indent edit must stay in core_logic",
+            )
+        self.assertEqual(groups["stubs/api.pyi"], "boilerplate_docs")
+
+    def test_103_round1_b2_renamed_and_partial_local_files_stay_core_logic(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        commit_file(self.repo, "src/old_mod.py", "def run():\n    return 1\n", "base old_mod")
+        commit_file(self.repo, "src/old_mis.py", "def run():\n    return 2\n", "base old_mis")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+        git(self.repo, "checkout", "-q", "feat/102-103-check")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        git(self.repo, "mv", "src/old_mod.py", "src/new_mod.py")
+        (self.repo / "src" / "new_mod.py").write_text("def run():\n    return 1   \n", "utf-8")
+        git(self.repo, "mv", "src/old_mis.py", "src/new_mis.py")
+        (self.repo / "src" / "new_mis.py").write_text("def run():\n    return 2   \n", "utf-8")
+        git(self.repo, "add", "--", "src/new_mod.py", "src/new_mis.py")
+        git(self.repo, "commit", "-q", "-m", "rename py files with trailing space")
+
+        pr_files = [
+            {
+                "filename": "src/new_mod.py",
+                "additions": 1,
+                "deletions": 1,
+                "status": "renamed",
+                "patch": "@@ -1,2 +1,2 @@\n def run():\n-    return 1\n+    return 1   \n",
+            },
+            {
+                "filename": "src/new_mis.py",
+                "additions": 1,
+                "deletions": 1,
+                "status": "modified",
+                "patch": "@@ -1,2 +1,2 @@\n def run():\n-    return 2\n+    return 2   \n",
+            },
+            {
+                "filename": "src/copied_mod.py",
+                "additions": 1,
+                "deletions": 1,
+                "status": "copied",
+                "patch": "@@ -1,2 +1,2 @@\n def run():\n-    return 3\n+    return 3   \n",
+            },
+        ]
+        data = self._run_reading_guide(pr_files=pr_files)
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["src/new_mod.py"], "core_logic")
+        self.assertEqual(groups["src/new_mis.py"], "core_logic")
+        self.assertEqual(groups["src/copied_mod.py"], "core_logic")
+
 
 if __name__ == "__main__":
     unittest.main()

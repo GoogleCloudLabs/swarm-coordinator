@@ -1833,5 +1833,41 @@ class Round1BlockerRegressionTests(_BaseSecurityTest):
         self.assertEqual(row["next_action"], "UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR")
 
 
+class TestSecurityTrustModelDocs(unittest.TestCase):
+    """AC1 & AC2 (#136): SECURITY.md and docs/TDD.md document the reviewer trust model."""
+
+    def test_security_md_preserves_intake_header_and_documents_reviewer_trust_model(self) -> None:
+        sec_text = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
+        lines = sec_text.splitlines()
+        self.assertGreaterEqual(len(lines), 8)
+        self.assertEqual(lines[0], "# Security Policy")
+        self.assertIn("https://g.co/vulnz", lines[2])
+        self.assertIn("Google Security Team", lines[7])
+
+        self.assertIn("## Reviewer Trust Model", sec_text)
+        section = sec_text.split("## Reviewer Trust Model", 1)[1]
+        for token in (
+            "TRUSTED_AUTHOR_ASSOCIATIONS",
+            "OWNER",
+            "MEMBER",
+            "COLLABORATOR",
+            "owner_login",
+            "teammate_logins",
+            "default_reviewers",
+            "UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR",
+            "CODEOWNERS",
+        ):
+            self.assertIn(token, section, f"SECURITY.md Reviewer Trust Model must mention {token}")
+        self.assertRegex(section, r"authenticated viewer|viewer login")
+        self.assertRegex(section, r"(?i)organization")
+        self.assertRegex(section, r"(?i)branch protection")
+        self.assertRegex(section, r"(?i)untrusted")
+
+    def test_tdd_md_cross_references_security_reviewer_trust_model(self) -> None:
+        tdd_text = (REPO_ROOT / "docs" / "TDD.md").read_text(encoding="utf-8")
+        self.assertIn("SECURITY.md", tdd_text)
+        self.assertRegex(tdd_text, r"Reviewer Trust Model|reviewer-trust-model")
+
+
 if __name__ == "__main__":
     unittest.main()

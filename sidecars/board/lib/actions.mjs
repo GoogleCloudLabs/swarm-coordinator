@@ -1446,6 +1446,9 @@ async function executeOperatorActionInner(
     return matches ? targetCard : null;
   };
 
+  const FULL_COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+  const SHORT_HEX_PREFIX_RE = /^[0-9a-f]{4,39}$/i;
+
   const resolveBotPrHeadOid = (prNum, targetCard) => {
     const bodyHead = String(body?.head_oid || body?.headOid || '').trim();
     const cardHeadFull = String(targetCard?.pr?.head_oid || '').trim();
@@ -1458,18 +1461,19 @@ async function executeOperatorActionInner(
       : [];
     const cachedPr = prList.find((p) => Number(p?.number || 0) === prNum) || null;
     const cacheHead = String(cachedPr?.head_oid || cachedPr?.headOid || '').trim();
+    const fullCandidates = [cardHeadFull, cacheHead, cardHeadShort].filter((cand) =>
+      FULL_COMMIT_SHA_RE.test(cand)
+    );
     if (bodyHead) {
-      if (bodyHead.length >= 40) return bodyHead;
-      const bodyLower = bodyHead.toLowerCase();
-      if (cardHeadFull && cardHeadFull.toLowerCase().startsWith(bodyLower)) {
-        return cardHeadFull;
+      if (FULL_COMMIT_SHA_RE.test(bodyHead)) return bodyHead;
+      if (SHORT_HEX_PREFIX_RE.test(bodyHead)) {
+        const bodyLower = bodyHead.toLowerCase();
+        const match = fullCandidates.find((cand) => cand.toLowerCase().startsWith(bodyLower));
+        if (match) return match;
       }
-      if (cacheHead && cacheHead.toLowerCase().startsWith(bodyLower)) {
-        return cacheHead;
-      }
-      return bodyHead;
+      return '';
     }
-    return cardHeadFull || cacheHead || cardHeadShort;
+    return fullCandidates[0] || '';
   };
 
   if (action === 'assess_bot_pr') {
@@ -1480,7 +1484,12 @@ async function executeOperatorActionInner(
     const ghCli = repoInfo.ghCli || 'gh';
     const dryRun = Boolean(repoInfo.dryRun);
     const autoMerge = Boolean(repoInfo.autoMerge);
+    const bodyHead = String(body?.head_oid || body?.headOid || '').trim();
     const headOid = resolveBotPrHeadOid(prNumber, targetCard);
+    if (bodyHead && !headOid) {
+      const msg = `Invalid or unresolved PR head commit SHA "${bodyHead}" for Bot PR #${prNumber}; a full 40-character hexadecimal SHA is required.`;
+      return { ok: false, error: msg, message: msg };
+    }
     if (dryRun || !autoMerge) {
       const holdReason = dryRun
         ? 'dry_run is true (no approval or merge permitted)'
@@ -1497,7 +1506,7 @@ async function executeOperatorActionInner(
       };
     }
     if (!headOid) {
-      const msg = `Missing PR head commit SHA (head_oid) for Bot PR #${prNumber}; refusing to emit an unpinned merge command.`;
+      const msg = `Missing or short PR head commit SHA (head_oid) for Bot PR #${prNumber}; a full 40-character hexadecimal SHA is required before emitting an unpinned merge command.`;
       return { ok: false, error: msg, message: msg };
     }
     await deliverCoordinatorMessage(
@@ -1518,9 +1527,12 @@ async function executeOperatorActionInner(
       const msg = `Dry-run mode active (dry_run: true): holding Bot PR #${prNumber} without approving or merging.`;
       return { ok: false, dryRun: true, error: msg, message: msg };
     }
+    const bodyHead = String(body?.head_oid || body?.headOid || '').trim();
     const headOid = resolveBotPrHeadOid(prNumber, targetCard);
     if (!headOid) {
-      const msg = `Missing reviewed head commit SHA (head_oid) for Bot PR #${prNumber}; refusing unpinned approve & merge.`;
+      const msg = bodyHead
+        ? `Invalid or unresolved reviewed head commit SHA "${bodyHead}" for Bot PR #${prNumber}; a full 40-character hexadecimal SHA is required.`
+        : `Missing or short reviewed head commit SHA (head_oid) for Bot PR #${prNumber}; a full 40-character hexadecimal SHA is required before emitting an unpinned merge command.`;
       return { ok: false, error: msg, message: msg };
     }
     const ghCli = repoInfo.ghCli || 'gh';

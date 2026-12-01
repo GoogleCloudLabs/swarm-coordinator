@@ -1049,6 +1049,30 @@ export function reconstructTicketSubPhases({
   return out;
 }
 
+/** Picks the most recently active (or latest-stage) worker when all ticket workers are retired. */
+function pickFallbackIssueWorker(workers, events, transitions, gate) {
+  if (!workers.length) return null;
+  const roleRank = (k) =>
+    gate >= 4 ? (k === 'adv-rev' ? 3 : k === 'dev' ? 2 : k === 'test-rev' ? 1 : 0) : gate === 3 ? (k === 'dev' ? 3 : k === 'test-rev' ? 2 : k === 'adv-rev' ? 1 : 0) : k === 'test-rev' ? 3 : k === 'dev' ? 2 : k === 'adv-rev' ? 1 : 0;
+  const act = new Map();
+  const bump = (ag, ms, seq) => {
+    if (!ag) return;
+    const c = act.get(ag) || { ms: 0, seq: 0 };
+    if (ms > c.ms) c.ms = ms;
+    if (seq > c.seq) c.seq = seq;
+    act.set(ag, c);
+  };
+  for (const e of events) bump(e.agent, typeof e.timeMs === 'number' ? e.timeMs : parseBoardTimeMs(e.rawTime || e.time || ''), Number(e.seq || 0));
+  for (const tr of transitions) bump(tr.agent, parseBoardTimeMs(tr.ts || ''), Number(tr.seq || 0));
+  let best = workers[0], bestSc = null;
+  for (const w of workers) {
+    const a = act.get(w.name) || { ms: 0, seq: 0 };
+    const sc = [Math.max(a.ms, parseBoardTimeMs(w.lastPostTime || ''), Number(w.tr?.mtime || 0)), Math.max(a.seq, Number(w.lastPostSeq || 0)), roleRank(w.kind), Number(w.lastReadSeq || 0), Number(w.steps || 0)];
+    if (!bestSc || sc.some((v, i) => v > bestSc[i] && sc.slice(0, i).every((x, j) => x === bestSc[j]))) { best = w; bestSc = sc; }
+  }
+  return best;
+}
+
 export function inferTicketFromSignals({
   issue,
   events = [],
@@ -1788,7 +1812,7 @@ export function inferTicketFromSignals({
     gate = 1;
   }
 
-  let settleRemaining = settleWindowSeconds;
+  let settleRemaining = pr ? settleWindowSeconds : 0;
   let ciSettled5m = false;
   let settleActive = false;
   if (pr) {
@@ -1809,6 +1833,8 @@ export function inferTicketFromSignals({
       settleRemaining =
         typeof pr.settle_seconds_remaining === 'number'
           ? pr.settle_seconds_remaining
+          : pr.ci_settled_5m && !hasPendingOrFailing
+          ? 0
           : settleWindowSeconds;
       ciSettled5m =
         pr.ci_settled_5m !== undefined
@@ -1845,8 +1871,7 @@ export function inferTicketFromSignals({
     issueWorkers.find((w) => !w.killed && w.swarmWaitBgStalled) ||
     (gate === 5 && prMgrDaemon ? { kind: 'pr-mgr', ...prMgrDaemon } : null) ||
     issueWorkers.find((w) => !w.killed) ||
-    issueWorkers[issueWorkers.length - 1] ||
-    null;
+    pickFallbackIssueWorker(issueWorkers, nonBriefEvents, issueTransitions, gate);
 
   const typedAdvRounds = phaseTransitions.filter((tr) => {
     const ev = String(tr.event || '').toUpperCase();
@@ -1939,7 +1964,8 @@ export function inferTicketFromSignals({
           : 'BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE'
         : rawGate5Action;
     subPhase =
-      effectiveGate5Action || (ciSettled5m ? 'Settled · Awaiting review/merge' : 'Bot settle window');
+      effectiveGate5Action ||
+      (!pr ? 'PR status unavailable' : ciSettled5m ? 'Settled · Awaiting review/merge' : 'Bot settle window');
   }
 
   const rawPrCandidateTitle = (pr?.title || mergedPrTitle || '')
@@ -2122,10 +2148,12 @@ export function inferTicketFromSignals({
           prNextAction !== 'READY_TO_MERGE' &&
           prNextAction !== 'BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE')));
 
+  const isStubWait = Boolean(!pr && effectiveLinkedPrNum && (gate === 5 || issueWorkers.every((w) => Boolean(w.killed))));
+
   let stageTone = 'normal';
   if (gate === 6) {
     stageTone = 'done';
-  } else if (isWaitingHumanNow) {
+  } else if (isWaitingHumanNow || isStubWait) {
     stageTone = 'normal';
   } else if (gate >= 1 && gate <= 3) {
     stageTone = stageElapsedSec >= 2700 ? 'alert' : stageElapsedSec >= 1200 ? 'warn' : 'normal';
@@ -2192,6 +2220,9 @@ export function inferTicketFromSignals({
   } else if (gate === 5 && prMgrDaemon && !prMgrDaemon.killed && prMgrDaemon.state === 'working') {
     batonBucket = 'ci_settle';
     batonLabel = '⚙ pr-mgr draining';
+  } else if (isStubWait) {
+    batonBucket = 'human_wait';
+    batonLabel = 'PR status unavailable';
   } else {
     batonBucket = 'idle_handoff';
     batonLabel = '⚠ Idle handoff';
@@ -2380,7 +2411,7 @@ export function inferTicketFromSignals({
           branch: '',
           headOid: '',
           containsMain: true,
-          mergeFastPath: true,
+          mergeFastPath: false,
           needsTrialMergeGate: false,
           touchesSharedContract: false,
           overlappingOpenPrs: [],
@@ -2388,7 +2419,7 @@ export function inferTicketFromSignals({
           pendingCount: 0,
           failingCount: 0,
           failingChecks: [],
-          settleRemaining: settleWindowSeconds,
+          settleRemaining: 0,
           settleActive: false,
           ciSettled5m: false,
           reviewDecision: '',

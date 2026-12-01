@@ -653,7 +653,11 @@ function renderTicketCard(t) {
                   class="pill mono stage-timer stage-timer-${esc(t.stageTone || 'normal')}"
                   data-stage-clock="${t.issue}"
                   ${tipAttr(
-                    `Time in Gate ${t.gate} (${t.batonLabel || 'active'})`,
+                    `Time in Gate ${t.gate} (${
+                      pr?.isStub && t.batonBucket === 'idle_handoff'
+                        ? 'PR status unavailable'
+                        : t.batonLabel || 'active'
+                    })`,
                     `In Gate ${t.gate} for ${formatStageDuration(t.stageElapsedSec || 0)}. Active split — Dev: ${
                       Math.round(((t.subPhaseMs?.devMs || 0) / 60000) * 10) / 10
                     }m · verify-gate: ${
@@ -788,7 +792,7 @@ function renderTicketCard(t) {
                   : ''
               }
               ${
-                t.batonBucket === 'idle_handoff' && (t.batonElapsedSec || 0) >= 180
+                t.batonBucket === 'idle_handoff' && !pr?.isStub && (t.batonElapsedSec || 0) >= 180
                   ? `<span
                       class="pill mono pill-amber"
                       data-baton-clock="${t.issue}"
@@ -887,7 +891,7 @@ function renderTicketCard(t) {
       }
 
       ${
-        t.gate === 5 && pr
+        t.gate === 5 && pr && !pr.isStub
           ? `
         <div class="settle-box">
           ${
@@ -961,6 +965,8 @@ function renderTicketCard(t) {
           </div>
         </div>
       `
+          : t.gate === 5 && pr?.isStub
+          ? `<div class="settle-box" style="font-size:12px; color:var(--muted-foreground,#94a3b8)">Live PR telemetry unavailable (snapshot)</div>`
           : t.gate < 6 && !rl && ((aw?.activity && aw.activity !== 'Idle') || t.events?.length > 0)
           ? `<div class="activity-box mono" ${tipAttr(
               `Latest Step (${aw?.name || t.events?.[t.events.length - 1]?.agent || 'board'})`,

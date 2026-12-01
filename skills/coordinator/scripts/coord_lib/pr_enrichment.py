@@ -813,7 +813,7 @@ def _compute_pr_rows(
     nit_nums = _nit_tracker_numbers(cfg)
     base_branch = _configured_base_branch(cfg)
     dry_run = bool(cfg.get("dry_run", False))
-    auto_merge = bool(cfg.get("auto_merge", True))
+    auto_merge = bool(cfg.get("auto_merge", False))
     settle_target = (
         max(0, int(settle_seconds)) if settle_seconds is not None else _resolve_settle_seconds(cfg)
     )

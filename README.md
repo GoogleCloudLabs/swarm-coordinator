@@ -20,7 +20,7 @@ Each ticket goes through six gates in order:
 2. **Tests first.** This is test-driven development (TDD), done red then green. The developer first writes tests that fail (red), with a test for every acceptance criterion. A separate reviewer agent runs them and checks that no criterion was skipped. The code that turns them green comes at the next gate. Changes that touch only docs and similar non-code files skip this gate.
 3. **Build.** The developer writes the code that makes the tests pass (green). It works in its own Git worktree, a separate checkout of the same repo, so it cannot disturb other workers, and it runs your project's checks there. When they pass on the committed code, it opens a draft pull request, or commits to a branch if you do not use pull requests.
 4. **Independent review.** A reviewer agent checks the change against the ticket. When another model family is available and has quota left, the reviewer comes from that family. When a change is sent back, the reviewer records where the problem started: the spec, the plan, weak tests, the setup or the code. Small polish items are logged for later and do not block the ticket.
-5. **Ready and merge.** Once the review is clean and your checks pass, the pull request is marked ready. The pull request manager, one agent that looks after all open pull requests, waits a few minutes for review bots to comment. If you named human reviewers, it asks them and waits for their approval. Then it merges. You can turn automatic merging off and merge by hand.
+5. **Ready and merge.** Once the review is clean and your checks pass, the pull request is marked ready. The pull request manager, one agent that looks after all open pull requests, waits a few minutes for review bots to comment. If you named human reviewers, it asks them and waits for their approval. By default, clean pull requests then wait for you to merge them; set `"auto_merge": true` when you want them merged automatically.
 6. **After the merge.** The worktree of the merged ticket is cleaned up and the next tickets start. A worktree with unmerged or uncommitted work is left alone. Lessons from review go into a file that later workers read, and the results feed the Scorecard.
 
 Agents are not left to loop and burn tokens. Review rounds are limited: two rounds on the tests, three on the draft, and two after a pull request is marked ready. When a limit is reached the back-and-forth stops and the Coordinator looks at the dispute itself. It sets small points aside for later, makes the call when two reviewers disagree, or brings a real design question to you.
@@ -91,7 +91,7 @@ The plugin tries not to waste tokens:
 * Changes that touch only docs skip the test gate.
 * Waiting on GitHub uses no model tokens.
 
-If you install Swarm Coordinator, you are responsible for watching your own token use, quota, spend and the changes made to your repo. Start small. Run two tickets with `"dry_run": true` or `"auto_merge": false` and see what happens.
+If you install Swarm Coordinator, you are responsible for watching your own token use, quota, spend and the changes made to your repo. Start small. Automatic merging is off by default (`"auto_merge": false`), and you can also set `"dry_run": true` while you run two tickets and see what happens.
 
 ## Backlogs, Git, and Known Limits
 
@@ -120,7 +120,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 | Delivery Mode | What Happens on Disk (Gates 1-4) | How Work Lands (Gates 5-6) |
 | :--- | :--- | :--- |
 | `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and waiting on a local branch when building on an unmerged pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges independent changes before overlapping ones. |
-| `"local_branch"` | Separate worktrees, failing tests before the fix, file-overlap checks across worktrees, queued local checks and review on a ticket branch. | Makes no GitHub calls. Merges tested ticket branches into `base_branch` on disk, or leaves them ready to inspect when `auto_merge: false` or `dry_run: true`. |
+| `"local_branch"` | Separate worktrees, failing tests before the fix, file-overlap checks across worktrees, queued local checks and review on a ticket branch. | Makes no GitHub calls. Leaves tested ticket branches ready to inspect by default (`auto_merge: false`) or when `dry_run: true`, and merges them into `base_branch` on disk when `"auto_merge": true`. |
 
 ### Good to Know Before You Start
 
@@ -130,7 +130,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 **Linking pull requests to external tickets.** Put the ticket number, written like `#142`, in the branch name or the pull request description. That is how a pull request is matched to its ticket.
 
-**Other Git hosts.** The pull request features use the GitHub command-line tool, so they work with GitHub and GitHub Enterprise. On GitLab, Bitbucket, Gitea or Gerrit, set `"delivery_mode": "local_branch"` and `"auto_merge": false`. The agents then build, test and review on your disk, and you push the branch and open the merge request yourself.
+**Other Git hosts.** The pull request features use the GitHub command-line tool, so they work with GitHub and GitHub Enterprise. On GitLab, Bitbucket, Gitea or Gerrit, set `"delivery_mode": "local_branch"` (automatic merging is already `false` by default). The agents then build, test and review on your disk, and you push the branch and open the merge request yourself.
 
 **Several projects on one machine.** One board serves every project on the machine. A chat sees the swarm it belongs to, or else only a swarm of its own project. A project with no swarm shows an empty board, and nothing is saved in its folder. You can still pick another project's swarm from the list. It then reads and writes only its own project's files.
 
@@ -225,7 +225,7 @@ An open issue without that label is listed as `not_ready` and is never dispatche
 
 The footer of the board shows which version is running, for example `Swarm Coordinator 0.6.0 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
 
-With the default settings, a clean pull request on a repo that requires no reviews merges on its own. To stop automatic merges while you try things out, set `"dry_run": true` in `coordinator.local.json`, or set `"auto_merge": false` so clean pull requests wait for you to merge them.
+With the default settings, `"auto_merge"` is `false`, so a clean pull request waits for you to merge it even on a repo that requires no reviews. Set `"dry_run": true` in `coordinator.local.json` to also hold reviewer requests while you try things out. Once you trust your checks, set `"auto_merge": true` in `coordinator.json` (for the project) or `coordinator.local.json` (for your machine) to let clean pull requests merge on their own.
 
 ### Using It
 
@@ -260,7 +260,7 @@ You can also name them: "Take issues 12, 15 and 18 through the gates." Each tick
 
 The board has buttons for the common ones.
 
-**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. With `"auto_merge": false`, a clean pull request waits for you to merge it.
+**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. By default (`"auto_merge": false`), a clean pull request waits for you to merge it.
 
 **Keep going.** A merge can free tickets that were waiting on it. Ask again:
 
@@ -299,7 +299,7 @@ All of these go in `coordinator.json`, or in `coordinator.local.json` for one ma
 | `"delivery_mode"` | Set to `"local_branch"` to land work as tested branches on disk, with no GitHub pull requests. |
 | `"ci"` | Set to `"none"` if your repo has no CI. The local check result then stands in for it. |
 | `"default_reviewers"` | People to ask for review before a merge, for example `["teammate"]`. Empty by default. |
-| `"auto_merge"` | Set to `false` to have clean pull requests wait for you to merge them. |
+| `"auto_merge"` | `false` by default, so clean pull requests wait for you to merge them. Set to `true` to merge clean, settled pull requests automatically. |
 | `"dry_run"` | Set to `true` to hold reviewer requests and merges while you try things out. |
 | `"settle_seconds"` | How long to wait for review bots after checks finish. The default is 300. Set it to `0` if you have no review bots. |
 | `"scoped_gates"` | A shorter set of checks, used in place of the full set when a change touches only the folders you name. |
@@ -308,7 +308,7 @@ All of these go in `coordinator.json`, or in `coordinator.local.json` for one ma
 | `"cross_family_review"` | Review by a different model family. On by default. The Cross-Model button in the board toolbar switches it too. |
 | `"merged_retention_hours"` | How long a merged ticket stays on the board. The default is 24. |
 
-With the default settings, a clean pull request on a repo that requires no reviews merges on its own. Name a reviewer or turn automatic merging off if you want a person to sign off first.
+With the default settings (`"auto_merge": false`), clean pull requests wait for you to merge them, even on a repo that requires no reviews. Set `"auto_merge": true` in `coordinator.json` or `coordinator.local.json` when you want clean, settled pull requests to merge automatically (and name `"default_reviewers"` if you want a person to approve them first).
 
 The [design document](docs/TDD.md) lists every setting and file.
 

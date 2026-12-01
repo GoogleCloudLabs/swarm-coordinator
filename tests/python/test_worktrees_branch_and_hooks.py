@@ -1114,6 +1114,7 @@ class WorktreesRemoteBranchResumeTests(unittest.TestCase):
 
         # Fresh clone has only main locally; delete cached remote branch ref too so fetch brings it.
         clone = self._fresh_clone("clone-json")
+        _git(clone, "config", "branch.autoSetupMerge", "false", env=self.env)
         _git(
             clone,
             "branch",
@@ -1231,6 +1232,30 @@ class WorktreesRemoteBranchResumeTests(unittest.TestCase):
         self.assertEqual(
             _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
             self.main_sha,
+        )
+
+    def test_134_ac3b_offline_with_cached_remote_branch_resumes_from_origin(self) -> None:
+        _git(self.seed, "checkout", "-q", "-b", "feat/134-offline-cached", "main", env=self.env)
+        cached_sha = _commit(
+            self.seed, "cached.py", "C = 1\n", "feat: cached remote commit", env=self.env
+        )
+        _git(self.seed, "push", "-q", "-u", "origin", "feat/134-offline-cached", env=self.env)
+        _git(self.seed, "checkout", "-q", "main", env=self.env)
+
+        clone = self._fresh_clone("clone-offline-cached")
+        code, out, err = self._run_on(
+            clone, "worktrees", "--create", "134", "offline-cached", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertTrue(payload["resumed"], payload)
+        self.assertEqual(payload["resumed_from"], "origin/feat/134-offline-cached", payload)
+        self.assertEqual(payload["head_oid"], cached_sha, payload)
+        self.assertEqual(payload["head"], cached_sha[:7], payload)
+        wt_path = Path(payload["path"])
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
+            cached_sha,
         )
 
     def test_134_ac4_explicit_reset_overrides_origin_branch_and_starts_at_base_ref(self) -> None:

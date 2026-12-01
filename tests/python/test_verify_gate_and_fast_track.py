@@ -1011,6 +1011,25 @@ class Issue133RenameAndCopyTouchedPathsTests(unittest.TestCase):
         self.assertEqual(
             copy_entries[0][1:], ("templates/welcome.txt", "docs/examples/welcome.txt")
         )
+        code_cp, out_cp, err_cp = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "133",
+                "--base",
+                "origin/main",
+                "--skip-command",
+                "--json",
+            ],
+        )
+        self.assertEqual(code_cp, 0, err_cp or out_cp)
+        cp_payload = json.loads(out_cp)
+        self.assertFalse(cp_payload["fast_track_eligible"], cp_payload)
+        self.assertIn("templates/welcome.txt", cp_payload["touched_files"])
+        self.assertIn("docs/examples/welcome.txt", cp_payload["touched_files"])
 
     def test_133_ac2_scoped_gates_runs_full_gate_command_when_rename_source_outside_scope(
         self,
@@ -1164,8 +1183,10 @@ class Issue133RenameAndCopyTouchedPathsTests(unittest.TestCase):
         diff_entries = [
             ("R", "templates/welcome.txt", "docs/examples/welcome.txt"),
             ("C", "src/base.py", "docs/copied.md"),
-            ("D", "legacy/old.py", ""),
-            ("A", "", "src/added.py"),
+            ("D", "legacy/old.py", "legacy/old.py"),
+            ("A", "src/added.py", "src/added.py"),
+            ("D", "legacy/old_empty.py", ""),
+            ("A", "", "src/added_empty.py"),
             ("M", "src/mod.py", "src/mod.py"),
             (
                 "M",
@@ -1186,7 +1207,9 @@ class Issue133RenameAndCopyTouchedPathsTests(unittest.TestCase):
                 "docs/copied.md",
                 "docs/examples/welcome.txt",
                 "legacy/old.py",
+                "legacy/old_empty.py",
                 "src/added.py",
+                "src/added_empty.py",
                 "src/base.py",
                 "src/mod.py",
                 "templates/welcome.txt",
@@ -1263,6 +1286,14 @@ class Issue135VerifyGateHeadMovedExitTests(unittest.TestCase):
         self.assertIn(end_sha, str(mv_payload.get("receipt_warning") or ""))
 
         # Text mode also exits 1, prints FAIL, and tells operator to re-run on end_head_oid.
+        advance_txt_cmd = (
+            'python3 -c "'
+            "import pathlib, subprocess; "
+            "pathlib.Path('src/mid_txt.py').write_text('MID = 2\\n', encoding='utf-8'); "
+            "subprocess.run(['git', 'add', 'src/mid_txt.py'], check=True); "
+            "subprocess.run(['git', 'commit', '-q', '-m', 'feat: mid txt commit'], check=True)"
+            '"'
+        )
         code_txt, out_txt, _err_txt = run_cli(
             self.cli,
             [
@@ -1272,7 +1303,7 @@ class Issue135VerifyGateHeadMovedExitTests(unittest.TestCase):
                 "--issue",
                 "135",
                 "--gate-command",
-                advance_cmd,
+                advance_txt_cmd,
             ],
         )
         new_end_sha = git(self.repo, "rev-parse", "HEAD")

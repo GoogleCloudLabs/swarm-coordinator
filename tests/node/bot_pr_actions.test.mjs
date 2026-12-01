@@ -383,7 +383,7 @@ test('AC5: approve_merge_bot_pr pins --match-head-commit, matches by PR number, 
     assert.doesNotMatch(reviewedBodyDelivered[0], new RegExp(NEWER_SHA));
 
     // 5. Stale short prefix in body when BOTH card and cache moved to NEWER_SHA:
-    //    must never substitute NEWER_SHA.
+    //    must refuse unresolved short SHA (never emit --match-head-commit <short_sha> and never substitute NEWER_SHA).
     const stalePrefixDelivered = [];
     const resStalePrefix = await executeOperatorAction(
       {
@@ -395,12 +395,163 @@ test('AC5: approve_merge_bot_pr pins --match-head-commit, matches by PR number, 
       },
       { snap: movedCardSnap, sendToConversation: async (_cid, msg) => stalePrefixDelivered.push(String(msg)) }
     );
-    assert.equal(resStalePrefix.ok, true);
-    assert.match(
-      stalePrefixDelivered[0],
-      new RegExp(`--match-head-commit ${FULL_SHA_2.slice(0, 7)}\\b`)
+    assert.equal(resStalePrefix.ok, false);
+    assert.match(resStalePrefix.error || resStalePrefix.message, /40-character/i);
+    assert.equal(stalePrefixDelivered.length, 0);
+  });
+});
+
+test('AC3 & AC4 (#136): resolveBotPrHeadOid requires 40-char hex SHA, resolves matching prefixes, and rejects unresolved/mismatched/invalid/card-short SHAs', async () => {
+  await withTempRepo(async (repoRoot) => {
+    // 1. assess_bot_pr with auto_merge: true and dry_run: false
+    const snapFull = makeBotPrSnap({
+      repoRoot,
+      autoMerge: true,
+      dryRun: false,
+      prNumber: 495,
+      headOid: FULL_SHA_1,
+    });
+    for (const badHead of ['abcd123', 'ffff000', 'HEAD', 'zzzz000000000000000000000000000000000495']) {
+      const delivered = [];
+      const res = await executeOperatorAction(
+        { action: 'assess_bot_pr', issue: 495, prNumber: 495, headOid: badHead, repoDir: repoRoot },
+        { snap: snapFull, sendToConversation: async (_cid, msg) => delivered.push(String(msg)) }
+      );
+      assert.equal(res.ok, false, `assess_bot_pr must refuse bad headOid ${badHead}`);
+      assert.match(res.error || res.message, /40-character/i);
+      assert.equal(delivered.length, 0);
+    }
+
+    // Matching short prefix against card full SHA resolves to FULL_SHA_1
+    const matchedAssessDelivered = [];
+    const resMatchedAssess = await executeOperatorAction(
+      {
+        action: 'assess_bot_pr',
+        issue: 495,
+        prNumber: 495,
+        headOid: FULL_SHA_1.slice(0, 7),
+        repoDir: repoRoot,
+      },
+      { snap: snapFull, sendToConversation: async (_cid, msg) => matchedAssessDelivered.push(String(msg)) }
     );
-    assert.doesNotMatch(stalePrefixDelivered[0], new RegExp(NEWER_SHA));
+    assert.equal(resMatchedAssess.ok, true);
+    assert.match(
+      matchedAssessDelivered[0],
+      new RegExp(`--match-head-commit ${FULL_SHA_1}\\b`)
+    );
+
+    // Card/cache holding only a short SHA without body.head_oid must be refused
+    const shortCardSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: true,
+      dryRun: false,
+      prNumber: 495,
+      includeHeadOid: false,
+    });
+    shortCardSnap.tickets[0].pr.head_oid = 'aaaa00000000';
+    shortCardSnap.tickets[0].pr.headOid = 'aaaa000';
+    const shortCardDelivered = [];
+    const resShortCardAssess = await executeOperatorAction(
+      { action: 'assess_bot_pr', issue: 495, prNumber: 495, repoDir: repoRoot },
+      { snap: shortCardSnap, sendToConversation: async (_cid, msg) => shortCardDelivered.push(String(msg)) }
+    );
+    assert.equal(resShortCardAssess.ok, false);
+    assert.match(resShortCardAssess.error || resShortCardAssess.message, /40-character/i);
+    assert.equal(shortCardDelivered.length, 0);
+
+    // Even in assess-only mode (auto_merge: false), explicit invalid/unresolved headOid is rejected
+    const assessOnlySnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: false,
+      dryRun: false,
+      prNumber: 495,
+      headOid: FULL_SHA_1,
+    });
+    const assessOnlyBadDelivered = [];
+    const resAssessOnlyBad = await executeOperatorAction(
+      { action: 'assess_bot_pr', issue: 495, prNumber: 495, headOid: 'ffff000', repoDir: repoRoot },
+      { snap: assessOnlySnap, sendToConversation: async (_cid, msg) => assessOnlyBadDelivered.push(String(msg)) }
+    );
+    assert.equal(resAssessOnlyBad.ok, false);
+    assert.match(resAssessOnlyBad.error || resAssessOnlyBad.message, /40-character/i);
+    assert.equal(assessOnlyBadDelivered.length, 0);
+
+    // 2. approve_merge_bot_pr with dry_run: false
+    const approveSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: false,
+      dryRun: false,
+      prNumber: 497,
+      headOid: FULL_SHA_2,
+      botAssessmentStatus: 'concerns',
+    });
+    for (const badHead of ['abcd123', 'ffff000', 'not-a-sha', 'zzzz000000000000000000000000000000000497']) {
+      const delivered = [];
+      const res = await executeOperatorAction(
+        { action: 'approve_merge_bot_pr', issue: 497, prNumber: 497, headOid: badHead, repoDir: repoRoot },
+        { snap: approveSnap, sendToConversation: async (_cid, msg) => delivered.push(String(msg)) }
+      );
+      assert.equal(res.ok, false, `approve_merge_bot_pr must refuse bad headOid ${badHead}`);
+      assert.match(res.error || res.message, /40-character/i);
+      assert.equal(delivered.length, 0);
+    }
+
+    // Matching short prefix against card full SHA resolves to FULL_SHA_2
+    const matchedApproveDelivered = [];
+    const resMatchedApprove = await executeOperatorAction(
+      {
+        action: 'approve_merge_bot_pr',
+        issue: 497,
+        prNumber: 497,
+        headOid: FULL_SHA_2.slice(0, 8),
+        repoDir: repoRoot,
+      },
+      { snap: approveSnap, sendToConversation: async (_cid, msg) => matchedApproveDelivered.push(String(msg)) }
+    );
+    assert.equal(resMatchedApprove.ok, true);
+    assert.match(
+      matchedApproveDelivered[0],
+      new RegExp(`--match-head-commit ${FULL_SHA_2}\\b`)
+    );
+
+    // Uppercase 40-char hex SHA resolves cleanly
+    const upperSha = FULL_SHA_2.toUpperCase();
+    const upperDelivered = [];
+    const resUpper = await executeOperatorAction(
+      {
+        action: 'approve_merge_bot_pr',
+        issue: 497,
+        prNumber: 497,
+        headOid: upperSha,
+        repoDir: repoRoot,
+      },
+      { snap: approveSnap, sendToConversation: async (_cid, msg) => upperDelivered.push(String(msg)) }
+    );
+    assert.equal(resUpper.ok, true);
+    assert.match(
+      upperDelivered[0],
+      new RegExp(`--match-head-commit ${upperSha}\\b`)
+    );
+
+    // Card holding only a short SHA without body.head_oid must be refused
+    const shortApproveCardSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: false,
+      dryRun: false,
+      prNumber: 497,
+      includeHeadOid: false,
+      botAssessmentStatus: 'concerns',
+    });
+    shortApproveCardSnap.tickets[0].pr.head_oid = 'bbbb00000000';
+    shortApproveCardSnap.tickets[0].pr.headOid = 'bbbb000';
+    const shortApproveDelivered = [];
+    const resShortCardApprove = await executeOperatorAction(
+      { action: 'approve_merge_bot_pr', issue: 497, prNumber: 497, repoDir: repoRoot },
+      { snap: shortApproveCardSnap, sendToConversation: async (_cid, msg) => shortApproveDelivered.push(String(msg)) }
+    );
+    assert.equal(resShortCardApprove.ok, false);
+    assert.match(resShortCardApprove.error || resShortCardApprove.message, /40-character/i);
+    assert.equal(shortApproveDelivered.length, 0);
   });
 });
 

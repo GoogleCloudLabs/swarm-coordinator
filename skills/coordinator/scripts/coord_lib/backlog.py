@@ -743,6 +743,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             record["non_code_ticket"] = _is_non_code_ticket(
                 record,
                 overlap_split,
+                cfg=cfg,
                 text=full_text,
                 tracked_repo_files=tracked_repo_files,
                 shared_surface=shared_code_surface,
@@ -1537,12 +1538,16 @@ def _is_non_code_ticket(
     rec: dict[str, Any],
     split: dict[str, list[str]],
     *,
+    cfg: dict[str, Any] | None = None,
     text: str = "",
     tracked_repo_files: list[str] | None = None,
     shared_surface: list[str] | None = None,
 ) -> bool:
     """Spikes, research, and docs-only tickets stay out of code bundles."""
-    if split["code"]:
+    if any(
+        is_effective_sensitive_path(path, cfg)
+        for path in (*(split.get("code") or ()), *(split.get("docs") or ()))
+    ):
         return False
     for lbl in rec.get("labels") or []:
         if _NON_CODE_TICKET_LABEL_RE.search(str(lbl)):
@@ -1682,6 +1687,7 @@ def _compute_bundle_candidates(
             non_code = _is_non_code_ticket(
                 rec,
                 split,
+                cfg=cfg,
                 text=rec_text,
                 tracked_repo_files=tracked_repo_files,
                 shared_surface=shared_surface,

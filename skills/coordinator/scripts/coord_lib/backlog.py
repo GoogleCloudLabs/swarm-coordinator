@@ -41,6 +41,7 @@ from coord_lib.config import (
     _resolve_graphql_min_remaining,
     _resolve_settle_seconds,
     _runtime_context,
+    _strip_dot_slash,
     _utc_now,
     extract_text_blockers,
     fetch_board_map,
@@ -1082,6 +1083,14 @@ def _list_tracked_repo_files(repo_root: Path | None) -> list[str]:
     return files
 
 
+def _normalize_prose_path_token(raw: str) -> str:
+    """Drop `..` traversal tokens before prefix removal and strip leading `./` or `/` only."""
+    cleaned = raw.strip()
+    if ".." in cleaned.split("/") or ".." in cleaned.rstrip(",:;)").split("/"):
+        return ""
+    return _strip_dot_slash(cleaned, strip_leading_slash=True).rstrip(".,:;)")
+
+
 def _extract_mentioned_files(
     text: str, known_repo_paths: set[str] | frozenset[str] | None = None
 ) -> list[str]:
@@ -1096,7 +1105,7 @@ def _extract_mentioned_files(
     cleaned = re.sub(r"(?:https?|file)://\S+", " ", text)
     found: set[str] = set()
     for raw in re.findall(r"[A-Za-z0-9_./-]+", cleaned):
-        tok = raw.strip().lstrip("./").rstrip(".,:;)")
+        tok = _normalize_prose_path_token(raw)
         if not tok or tok.startswith("/") or ".." in tok.split("/") or "//" in tok:
             continue
         if tok in known:
@@ -1152,7 +1161,7 @@ def _find_mentioned_locked_files(
     slash_suffix_tokens: set[str] = set()
     dir_prefix_tokens: set[str] = set()
     for raw in raw_tokens:
-        tok = raw.strip().lstrip("./").rstrip(".,:;)")
+        tok = _normalize_prose_path_token(raw)
         if not tok:
             continue
         exact_tokens.add(tok)
@@ -1261,7 +1270,15 @@ MAX_INFERRED_SHARED_FILES = 8
 
 def _extract_invoked_script_files(text: str) -> list[str]:
     """Files a ticket runs as a command (`node exact.mjs test`); tools, not edit targets."""
-    return sorted({m.group(1).lstrip("./") for m in _INVOKED_SCRIPT_RE.finditer(text or "")})
+    out: set[str] = set()
+    for m in _INVOKED_SCRIPT_RE.finditer(text or ""):
+        raw = m.group(1)
+        if ".." in raw.split("/"):
+            continue
+        norm = _strip_dot_slash(raw, strip_leading_slash=True)
+        if norm:
+            out.add(norm)
+    return sorted(out)
 
 
 def _extract_dependency_refs(text: str) -> list[int]:
@@ -1279,7 +1296,7 @@ def _classify_overlap_file(
 ) -> str:
     """Return 'code', 'docs' (a documentation edit target), or 'reference' (ignored)."""
     conf = cfg or {}
-    norm = path.strip().lstrip("./")
+    norm = _strip_dot_slash(path, strip_leading_slash=True)
     base = norm.rsplit("/", 1)[-1].lower()
     if (
         base in _REFERENCE_DOC_BASENAMES
@@ -1404,7 +1421,7 @@ def edit_intent_text(text: str) -> str:
 def _path_tokens(text: str) -> set[str]:
     out: set[str] = set()
     for raw in re.findall(r"[A-Za-z0-9_./-]+", text or ""):
-        tok = raw.strip().lstrip("./").rstrip(".,:;)")
+        tok = _normalize_prose_path_token(raw)
         if tok:
             out.add(tok)
     return out
@@ -1590,7 +1607,7 @@ def _infer_shared_code_surface(
     for pat in _config_str_list(conf, "shared_contract_patterns"):
         if any(ch in pat for ch in "*?["):
             continue
-        norm = pat.strip().lstrip("./")
+        norm = _strip_dot_slash(pat, strip_leading_slash=True)
         if norm and is_core_code(norm) and (not tracked_set or norm in tracked_set):
             surface.append(norm)
     if surface:

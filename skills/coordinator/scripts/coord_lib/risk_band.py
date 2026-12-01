@@ -27,6 +27,7 @@ from coord_lib import cli_attr
 from coord_lib.config import (
     BOUNCE_ORIGIN_BUCKETS,
     DEFAULT_RUNTIME_REL,
+    _strip_dot_slash,
     _utc_now,
     _view_only,
 )
@@ -408,7 +409,9 @@ def _active_repeat_finding_files(repo_root: Path, repo_slug: str) -> set[str]:
             if str(o).upper() in BOUNCE_ORIGIN_BUCKETS
         ]
         files = {
-            str(f).strip().lstrip("./") for f in (row.get("changedFiles") or []) if str(f).strip()
+            norm
+            for f in (row.get("changedFiles") or [])
+            if (norm := _strip_dot_slash(str(f), strip_leading_slash=True))
         }
         area = _row_area(row)
         explicit_areas = {
@@ -546,7 +549,11 @@ def evaluate_risk_band(
 
     assert source_lines is not None
     sens_list = [str(p) for p in (sensitive_paths_matched or []) if str(p)]
-    file_list = [str(p).strip().lstrip("./") for p in (changed_files or []) if str(p).strip()]
+    file_list = [
+        norm
+        for p in (changed_files or [])
+        if (norm := _strip_dot_slash(str(p), strip_leading_slash=True))
+    ]
     caa = changes_after_approval or {}
     caa_status = str(caa.get("status") or "no_approval")
 

@@ -39,6 +39,7 @@ from coord_lib.config import (
     RemoteRepoInfo,
     _configured_base_branch,
     _runtime_context,
+    _strip_dot_slash,
     extract_pr_issue_refs,
     gh_rest_json,
     matches_any_pattern,
@@ -278,14 +279,6 @@ _WIRING_START_RE = re.compile(
 _CODE_CONTROL_RE = re.compile(
     r"(?:^|[=:\s,(])(?:def|async\s+def|class|function|async\s+function|if|elif|else|for|while|return|raise|throw|try|switch)\b|=>"
 )
-
-
-def _strip_dot_slash(path: str) -> str:
-    """Strip leading `./` prefixes without stripping leading dots from dotfiles."""
-    cleaned = str(path or "").strip()
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned
 
 
 _UNSAFE_GATE_CHARS_RE = re.compile(r"[\\:*?\[\];&|$`<>]")

@@ -595,13 +595,18 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertEqual(sb["total_files"], 5)
         self.assertIn("web/package-lock.json", data["sensitive_paths_matched"])
         by_path = {item["path"]: item for item in data["reading_order"]}
-        self.assertEqual(by_path["web/package-lock.json"]["group"], "safe_to_skip")
+        self.assertEqual(by_path["web/package-lock.json"]["group"], "lockfiles_generated")
         md = data["markdown"]
-        self.assertIn("17 lines", md)
-        self.assertIn("4 source in 1 file", md)
-        self.assertIn("4 tests in 1 file", md)
-        self.assertIn("7 lockfile in 2 files", md)
-        self.assertIn("2 generated in 1 file", md)
+        self.assertEqual(sb["product_code"], {"lines": 4, "files": 1})
+        self.assertEqual(sb["test_pct"], 24)
+        self.assertIn("4", md)
+        self.assertIn("24%", md)
+        self.assertNotIn("0 lockfile in 0 files", md)
+        self.assertNotIn("0 generated in 0 files", md)
+        top_section = md[md.index("## Reviewer Reading Guide") : md.index("\n### ")]
+        self.assertIn("4", top_section)
+        self.assertIn("24%", top_section)
+        self.assertIn("tests", top_section.lower())
 
     def test_ac3_deterministic_reading_order_largest_first_and_safe_to_skip(self) -> None:
         commit_file(self.repo, "src/zeta.py", "x = 1\ny = 2\n", "tie z")
@@ -616,6 +621,8 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "\n".join(f"r{i} = {i}" for i in range(6)) + "\n",
             "rbac sensitive",
         )
+        commit_file(self.repo, "src/ui/panel.tsx", "export const P = () => null;\n", "ui")
+        commit_file(self.repo, "docs/guide.md", "# Guide\nline 2\n", "docs")
         commit_file(self.repo, "tests/test_small.py", "a = 1\n", "small test")
         commit_file(
             self.repo,
@@ -638,6 +645,8 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "src/big.py",
             "src/aardvark.py",
             "src/zeta.py",
+            "src/ui/panel.tsx",
+            "docs/guide.md",
             "tests/test_big.py",
             "tests/test_small.py",
             "uv.lock",
@@ -646,16 +655,24 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertEqual([item["path"] for item in data["reading_order"]], expected_order)
         groups = {item["path"]: item["group"] for item in data["reading_order"]}
         self.assertEqual(groups["src/rbac/policy.py"], "sensitive")
-        self.assertEqual(groups["src/big.py"], "source")
+        self.assertEqual(groups["src/big.py"], "core_logic")
+        self.assertEqual(groups["src/ui/panel.tsx"], "ui")
+        self.assertEqual(groups["docs/guide.md"], "boilerplate_docs")
         self.assertEqual(groups["tests/test_big.py"], "tests")
-        self.assertEqual(groups["uv.lock"], "safe_to_skip")
-        self.assertEqual(groups["proto/msg_pb2.py"], "safe_to_skip")
+        self.assertEqual(groups["uv.lock"], "lockfiles_generated")
+        self.assertEqual(groups["proto/msg_pb2.py"], "lockfiles_generated")
         # Default uv.lock is STILL in sensitive_paths_matched for Issue #2 reuse.
         self.assertIn("uv.lock", data["sensitive_paths_matched"])
 
         md = data["markdown"]
+        self.assertIn("### Sensitive files", md)
+        self.assertIn("### Start here (core logic)", md)
+        self.assertIn("### UI changes", md)
+        self.assertIn("### Boilerplate, wiring, formatting and docs", md)
+        self.assertIn("### Tests", md)
+        self.assertIn("### Lockfiles and generated files", md)
         self.assertIn("safe to skip", md.lower())
-        order_section = md[md.index("### Reading order") :]
+        order_section = md[md.index("\n### ") :]
         positions = [order_section.index(path) for path in expected_order]
         self.assertEqual(positions, sorted(positions))
 
@@ -667,45 +684,62 @@ class AcceptanceCheckTests(ReadingGuideBase):
 
     def test_ac4_changes_after_last_adversarial_approval_all_states(self) -> None:
         sha1 = commit_file(self.repo, "src/core.py", "v = 1\n", "initial feat")
+        commit_file(self.repo, "tests/test_core.py", "assert True\n", "core test")
 
         # State 1: No adversarial approval on record -> all changed files unreviewed.
         _, d_none, _, _ = self._run_reading_guide(issue_comments=[])
         self.assertEqual(d_none["changes_after_approval"]["status"], "no_approval")
+        self.assertFalse(d_none["checks_status"]["all_clear"])
         self.assertIn("unreviewed by an agent", d_none["markdown"].lower())
 
-        # State 2: head_oid matches latest adversarial approval -> nothing changed after approval.
+        # State 2: head_oid matches latest adversarial approval -> collapses into All clear.
         lgtm1 = {
             "id": 1,
             "user": {"login": "leaddev"},
             "created_at": "2026-11-07T12:00:00Z",
             "body": LGTM_TMPL.format(k=1, sha=sha1[:7]),
         }
-        _, d_clean, _, _ = self._run_reading_guide(issue_comments=[lgtm1])
+        # Re-resolve head to include test_core.py commit for LGTM.
+        head_clean = git(self.repo, "rev-parse", "HEAD")
+        lgtm_clean = {
+            "id": 1,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": LGTM_TMPL.format(k=1, sha=head_clean[:7]),
+        }
+        _, d_clean, _, _ = self._run_reading_guide(issue_comments=[lgtm_clean])
         self.assertEqual(d_clean["changes_after_approval"]["status"], "unchanged")
-        self.assertIn("nothing changed after", d_clean["markdown"].lower())
+        self.assertTrue(d_clean["checks_status"]["all_clear"])
+        self.assertIn("all clear", d_clean["markdown"].lower())
+        self.assertNotIn("### Changes after last adversarial approval", d_clean["markdown"])
+        self.assertNotIn("### Past escapes on the same files", d_clean["markdown"])
+        self.assertNotIn("human_escapes.jsonl", d_clean["markdown"])
 
-        # State 3: Pure main merge after approval -> noted as pure main merge, files == [].
+        # State 3: Pure main merge after approval -> noted as pure main merge, collapses cleanly.
         git(self.repo, "checkout", "-q", "main")
         main_sha = commit_file(self.repo, "docs/changelog.md", "entry\n", "main update")
         set_origin_main(self.repo, main_sha)
         git(self.repo, "checkout", "-q", "feat/1-change")
         git(self.repo, "merge", "-q", "--no-ff", "origin/main", "-m", "Merge origin/main")
-        _, d_merge, _, _ = self._run_reading_guide(issue_comments=[lgtm1])
+        _, d_merge, _, _ = self._run_reading_guide(issue_comments=[lgtm_clean])
         self.assertEqual(d_merge["changes_after_approval"]["status"], "pure_main_merge")
         self.assertEqual(d_merge["changes_after_approval"]["files"], [])
-        self.assertIn("pure main", d_merge["markdown"].lower())
+        self.assertTrue(d_merge["checks_status"]["all_clear"])
+        self.assertIn("all clear", d_merge["markdown"].lower())
         self.assertNotIn("docs/changelog.md", d_merge["markdown"])
 
-        # State 4: Non-merge commits landed after approval -> exact file set + line counts.
+        # State 4: Non-merge commits landed after approval -> opens section with exact file set.
         sha2 = commit_file(self.repo, "src/core.py", "v = 1\nw = 2\nz = 3\n", "post-lgtm edit")
         commit_file(self.repo, "src/helper.py", "h = 1\n", "post-lgtm add")
-        _, d_edit, _, _ = self._run_reading_guide(issue_comments=[lgtm1])
+        _, d_edit, _, _ = self._run_reading_guide(issue_comments=[lgtm_clean])
         caa = d_edit["changes_after_approval"]
         self.assertEqual(caa["status"], "changed")
+        self.assertFalse(d_edit["checks_status"]["all_clear"])
         by_path = {f["path"]: f for f in caa["files"]}
         self.assertEqual(set(by_path), {"src/core.py", "src/helper.py"})
         self.assertEqual(by_path["src/core.py"]["additions"], 2)
         self.assertEqual(by_path["src/helper.py"]["additions"], 1)
+        self.assertIn("### Changes after last adversarial approval", d_edit["markdown"])
         self.assertIn("+2/-0", d_edit["markdown"])
         self.assertIn("+1/-0", d_edit["markdown"])
 
@@ -760,32 +794,38 @@ class AcceptanceCheckTests(ReadingGuideBase):
 
     def test_ac5_unmatched_source_filename_hint_and_zero_tests_case(self) -> None:
         commit_file(self.repo, "src/alpha.py", "a = 1\n", "alpha")
-        commit_file(self.repo, "src/beta.py", "b = 1\n", "beta")
-        commit_file(self.repo, "src/gamma.mjs", "export const g = 1;\n", "gamma")
+        commit_file(self.repo, "src/beta/calc.py", "b = 1\n", "beta")
         commit_file(self.repo, "src/delta.py", "d = 1\n", "delta")
+        commit_file(self.repo, "web/gamma.ts", "export const g = 1;\n", "gamma")
+        commit_file(self.repo, "docs/PRD.md", "# PRD\n", "docs")
 
-        # Zero test files changed -> all changed source files listed with filename-hint label.
+        # Zero test files changed -> core logic files listed; docs excluded from missing-test list.
         _, d_zero, _, _ = self._run_reading_guide()
         self.assertTrue(d_zero["unmatched_source_files"]["zero_test_files_changed"])
         self.assertEqual(
             sorted(d_zero["unmatched_source_files"]["files"]),
-            ["src/alpha.py", "src/beta.py", "src/delta.py", "src/gamma.mjs"],
+            ["src/alpha.py", "src/beta/calc.py", "src/delta.py", "web/gamma.ts"],
         )
-        self.assertIn("filename", d_zero["markdown"].lower())
+        self.assertIn("### Missing tests", d_zero["markdown"])
+        missing_sec_zero = d_zero["markdown"][d_zero["markdown"].index("### Missing tests") :]
+        self.assertNotIn("docs/PRD.md", missing_sec_zero)
 
-        # Near-miss test_alphabet.py must NOT match src/alpha.py.
-        commit_file(self.repo, "tests/test_alphabet.py", "assert True\n", "near miss")
-        commit_file(self.repo, "tests/beta_test.py", "assert True\n", "t beta")
-        commit_file(self.repo, "tests/gamma.test.mjs", "test('g', () => {});\n", "t gamma")
+        # Narrow stem-bound tests cover alpha and calc, leaving both src/delta.py (same language,
+        # no test of its own) and web/gamma.ts (different language with zero TS/JS tests) unmatched.
+        commit_file(self.repo, "tests/test_calc.py", "assert True\n", "t beta")
+        commit_file(self.repo, "tests/test_alpha.py", "assert True\n", "t alpha")
         _, d_partial, _, _ = self._run_reading_guide()
         self.assertFalse(d_partial["unmatched_source_files"]["zero_test_files_changed"])
         self.assertEqual(
-            sorted(d_partial["unmatched_source_files"]["files"]),
-            ["src/alpha.py", "src/delta.py"],
+            d_partial["unmatched_source_files"]["files"],
+            ["src/delta.py", "web/gamma.ts"],
         )
-        self.assertIn("src/alpha.py", d_partial["markdown"])
-        self.assertIn("src/delta.py", d_partial["markdown"])
-        self.assertIn("filename", d_partial["markdown"].lower())
+        self.assertIn("### Missing tests", d_partial["markdown"])
+        missing_sec_partial = d_partial["markdown"][
+            d_partial["markdown"].index("### Missing tests") :
+        ]
+        self.assertIn("src/delta.py", missing_sec_partial)
+        self.assertIn("web/gamma.ts", missing_sec_partial)
 
     def test_ac6_acceptance_check_mapping_fallback_and_prior_blocking_issues(self) -> None:
         sha1 = commit_file(self.repo, "src/billing.py", "price = 10\n", "billing")
@@ -798,7 +838,10 @@ class AcceptanceCheckTests(ReadingGuideBase):
                 k=1,
                 sha=sha1[:7],
                 origin="CODE_BUG",
-                issues="- **B1 (`src/billing.py`):** rounding drops cents on negative totals.",
+                issues=(
+                    "- **B1 (`src/billing.py`) [ORIGIN: CODE_BUG]:** "
+                    "rounding drops cents on negative totals."
+                ),
             ),
         }
         lgtm = {
@@ -808,15 +851,26 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "body": LGTM_TMPL.format(k=2, sha=sha1[:7]),
         }
 
-        # Case A1: Explicit ### Acceptance checks multi-check mapping.
+        # Case A1: Explicit ### Acceptance checks multi-check mapping pairs ticket check wording.
         pr_body_mapped = (
             "Closes #1\n\n"
             "### Acceptance checks\n"
             "- Check 1: src/billing.py, tests/test_billing.py\n"
             "- Check 2: tests/test_billing.py\n"
         )
+        ticket_for_mapped = {
+            "number": 1,
+            "title": "Billing fix",
+            "body": (
+                "## Acceptance checks\n"
+                "1. Compute totals without rounding loss.\n"
+                "2. Reject negative quantity.\n"
+            ),
+        }
         _, d_mapped, _, _ = self._run_reading_guide(
-            pr_body=pr_body_mapped, issue_comments=[prior_reject, lgtm]
+            pr_body=pr_body_mapped,
+            issue_comments=[prior_reject, lgtm],
+            ticket_issue=ticket_for_mapped,
         )
         self.assertEqual(d_mapped["acceptance_checks"]["source"], "pr_mapping")
         self.assertEqual(len(d_mapped["acceptance_checks"]["items"]), 2)
@@ -831,7 +885,11 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertEqual(len(d_mapped["prior_blocking_issues"]), 1)
         self.assertIn("src/billing.py", d_mapped["prior_blocking_issues"][0]["files"])
         self.assertIn("rounding drops cents", d_mapped["prior_blocking_issues"][0]["summary"])
+        self.assertIn("What the agent review caught and fixed", d_mapped["markdown"])
         self.assertIn("rounding drops cents", d_mapped["markdown"])
+        self.assertNotIn("**B1", d_mapped["markdown"])
+        self.assertNotIn("[ORIGIN: CODE_BUG]", d_mapped["markdown"])
+        self.assertIn("Compute totals without rounding loss", d_mapped["markdown"])
 
         # Case A2: ## Acceptance checks heading variant.
         _, d_h2, _, _ = self._run_reading_guide(
@@ -842,19 +900,10 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertEqual(d_h2["acceptance_checks"]["items"][0]["files"], ["src/billing.py"])
 
         # Case B: Absent mapping -> falls back to ticket checks + changed test files.
-        ticket = {
-            "number": 1,
-            "title": "Billing fix",
-            "body": (
-                "## Acceptance checks\n"
-                "1. Compute totals without rounding loss.\n"
-                "2. Reject negative quantity.\n"
-            ),
-        }
         _, d_fallback, _, _ = self._run_reading_guide(
             pr_body="Closes #1\n\nSummary only.",
             issue_comments=[prior_reject, lgtm],
-            ticket_issue=ticket,
+            ticket_issue=ticket_for_mapped,
         )
         self.assertEqual(d_fallback["acceptance_checks"]["source"], "ticket_fallback")
         self.assertEqual(len(d_fallback["acceptance_checks"]["items"]), 2)
@@ -1058,6 +1107,9 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertNotIn("LGTM, thanks!", data["markdown"])
         self.assertNotIn("PR #198", data["markdown"])
         self.assertIn("2 more", data["markdown"].lower())
+        self.assertNotIn("human_escapes.jsonl", data["markdown"])
+        self.assertFalse(data["checks_status"]["all_clear"])
+        self.assertFalse(data["checks_status"]["past_escapes_clean"])
         self.assertTrue(any("3 malformed line(s)" in w for w in data["warnings"]))
 
     def test_ac8_sensitive_paths_and_generated_globs_config_modes(self) -> None:
@@ -1083,11 +1135,11 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "infra/main.tf",
         }
 
-        # 1. Omitted -> all 6 built-in categories match and Sensitive paths heading renders.
+        # 1. Omitted -> all 6 built-in categories match and Sensitive files heading renders.
         _, d_omitted, _, _ = self._run_reading_guide()
         self.assertTrue(d_omitted["sensitive_paths_enabled"])
         self.assertTrue(all_six <= set(d_omitted["sensitive_paths_matched"]))
-        self.assertIn("sensitive paths", d_omitted["markdown"].lower())
+        self.assertIn("### Sensitive files", d_omitted["markdown"])
 
         # 2. Explicit null -> defaults apply identically.
         write_config(self.repo, settle_seconds=0, default_reviewers=[], sensitive_paths=None)
@@ -1109,14 +1161,14 @@ class AcceptanceCheckTests(ReadingGuideBase):
         by_path_ov = {item["path"]: item for item in d_override["reading_order"]}
         self.assertEqual(by_path_ov["web/x.min.js"]["bucket"], "source")
 
-        # 4. Empty list [] -> disables sensitive-path section cleanly; auth moves to source.
+        # 4. Empty list [] -> disables sensitive-path section cleanly; auth moves to core_logic.
         write_config(self.repo, settle_seconds=0, default_reviewers=[], sensitive_paths=[])
         _, d_empty, _, _ = self._run_reading_guide()
         self.assertFalse(d_empty["sensitive_paths_enabled"])
         self.assertEqual(d_empty["sensitive_paths_matched"], [])
-        self.assertNotIn("sensitive paths", d_empty["markdown"].lower())
+        self.assertNotIn("### Sensitive files", d_empty["markdown"])
         by_path_empty = {item["path"]: item for item in d_empty["reading_order"]}
-        self.assertEqual(by_path_empty["src/auth/jwt.py"]["group"], "source")
+        self.assertEqual(by_path_empty["src/auth/jwt.py"]["group"], "core_logic")
 
     def test_ac9_escapes_untrusted_text_against_markdown_and_html_injection(self) -> None:
         evil_name = "src/<script>alert(1)</script>[x](https://evil.example).py"
@@ -1139,7 +1191,8 @@ class AcceptanceCheckTests(ReadingGuideBase):
                     "classification": "escape",
                     "finding": (
                         "Bad <img src=x onerror=alert(1)> and @octocat "
-                        "[click](http://bad.example) https://evil.example/p _em_ ~~del~~ "
+                        "[click](http://bad.example) https://evil.example/p "
+                        "check fn(x) snake_case >500 issue #78 *ok* "
                         "<!-- break -->\n# Injected Heading"
                     ),
                     "fix_files": [evil_name],
@@ -1174,7 +1227,8 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "title": "T",
             "body": (
                 "## Acceptance checks\n"
-                "1. Check <svg onload=alert(1)> and [p](https://evil.example) by @team/sec\n"
+                "1. Check <svg onload=alert(1)> and [p](https://evil.example) "
+                "for fn(x) snake_case >500 #78 by @team/sec\n"
             ),
         }
         _, data, _, _ = self._run_reading_guide(
@@ -1199,19 +1253,32 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertEqual(md.count("-->"), 1)
         self.assertNotIn("\n# Injected Heading", md)
 
-        # Positive checks: escaped plain text and clean CommonMark code spans both render.
-        self.assertIn("&lt;script&gt;", md)
+        # Positive checks: blocks HTML/links/tables while leaving normal prose punctuation clean.
+        self.assertIn("&lt;script>", md)
         self.assertIn("&lt;img ", md)
         self.assertIn("&lt;svg ", md)
         self.assertIn("Injected Heading", md)
         self.assertIn(r"\|", md)
-        self.assertIn(r"\_em\_", md)
-        self.assertIn(r"\~\~del\~\~", md)
+        self.assertIn("fn(x) snake_case >500 issue #78 *ok*", md)
+        self.assertNotIn(r"\(", md_plain)
+        self.assertNotIn(r"\)", md_plain)
+        self.assertNotIn(r"\_", md_plain)
+        self.assertNotIn("&gt;", md_plain)
+        self.assertNotIn(r"\#", md_plain)
         self.assertIn("evil.example", md)
         self.assertIn("- `app/(marketing)/page.tsx` (+5/-1)", md)
         self.assertIn("- `pages/[id].tsx` (+5/-1)", md)
         self.assertIn("- `src/a&b.py` (+5/-1)", md)
         self.assertIn("- ``src/we`ird.py`` (+5/-1)", md)
+
+        # Leading block-starting `#`/`>`/`~` is escaped, while mid-sentence `#`/`>` stays unescaped.
+        self.assertEqual(self.cli.escape_markdown_text("# Leading heading"), r"\# Leading heading")
+        self.assertEqual(self.cli.escape_markdown_text("> Leading quote"), r"\> Leading quote")
+        self.assertEqual(self.cli.escape_markdown_text("~~~fence"), r"\~~~fence")
+        self.assertEqual(
+            self.cli.escape_markdown_text("Normal prose: fn(a_b) > 0 #12 *fine*"),
+            "Normal prose: fn(a_b) > 0 #12 *fine*",
+        )
 
         # Reading-guide marker is recognized as a worker comment by escape detection.
         self.assertTrue(self.cli._is_worker_comment(md))
@@ -1265,31 +1332,611 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "pr",
             "head_oid",
             "marker",
+            "bottom_line",
             "size_breakdown",
             "sensitive_paths_matched",
             "sensitive_paths_enabled",
             "reading_order",
+            "file_groups",
             "changes_after_approval",
             "unmatched_source_files",
             "acceptance_checks",
             "prior_blocking_issues",
             "past_escapes",
+            "checks_status",
+            "review_notes",
             "warnings",
             "markdown",
         ):
             self.assertIn(key, data)
         self.assertEqual(data["marker"], MARKER)
+        for sb_key in ("product_code", "ui", "boilerplate_docs", "test_pct"):
+            self.assertIn(sb_key, data["size_breakdown"])
 
-        role_dev = (
-            REPO_ROOT / "skills" / "coordinator" / "references" / "role-developer.md"
-        ).read_text(encoding="utf-8")
+        # Empty file list / unreadable diff still renders a `\n### ` heading below the top banner.
+        _, empty_data, _, _ = self._run_reading_guide(pr_files=[])
+        self.assertIn("\n### ", empty_data["markdown"])
+
+        role_dev_path = REPO_ROOT / "skills" / "coordinator" / "references" / "role-developer.md"
+        role_adv_path = (
+            REPO_ROOT / "skills" / "coordinator" / "references" / "role-adversarial-reviewer.md"
+        )
         role_pr_mgr = (
             REPO_ROOT / "skills" / "coordinator" / "references" / "role-pr-manager.md"
         ).read_text(encoding="utf-8")
+        role_dev = role_dev_path.read_text(encoding="utf-8")
+        role_adv = role_adv_path.read_text(encoding="utf-8")
         self.assertIn("Acceptance checks", role_dev)
         self.assertIn("- Check 1:", role_dev)
+        self.assertIn("### Review notes", role_dev)
+        self.assertIn("### Review notes", role_adv)
+        self.assertLess(role_dev_path.stat().st_size, 24_000)
+        self.assertLess(role_adv_path.stat().st_size, 24_000)
         self.assertIn("reading-guide --post", role_pr_mgr)
         self.assertIn("head_oid", role_pr_mgr)
+
+    def test_ac1_ac2_ac3_ac4_ac11_pr75_multi_file_feature_shape(self) -> None:
+        head = commit_file(
+            self.repo,
+            "skills/coordinator/scripts/coord_lib/risk_band.py",
+            "x=1\n",
+            "feat: risk band",
+        )
+        lgtm = {
+            "id": 1,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": LGTM_TMPL.format(k=1, sha=head[:7]),
+        }
+        pr_files = [
+            {
+                "filename": "skills/coordinator/scripts/coord_lib/risk_band.py",
+                "additions": 735,
+                "deletions": 0,
+                "status": "added",
+            },
+            {
+                "filename": "sidecars/board/lib/risk_band.mjs",
+                "additions": 208,
+                "deletions": 0,
+                "status": "added",
+            },
+            {
+                "filename": "skills/coordinator/scripts/coord_lib/reading_guide.py",
+                "additions": 120,
+                "deletions": 50,
+                "status": "modified",
+            },
+            {
+                "filename": "skills/coordinator/scripts/coord_lib/ready_watch.py",
+                "additions": 126,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "skills/coordinator/scripts/coord_lib/scorecard_ops.py",
+                "additions": 29,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "sidecars/board/lib/scorecard.mjs",
+                "additions": 14,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "sidecars/board/lib/state.mjs",
+                "additions": 15,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "sidecars/board/ui/scorecard.js",
+                "additions": 88,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "sidecars/board/ui/drawer.js",
+                "additions": 35,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "sidecars/board/ui/pipeline.js",
+                "additions": 20,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "sidecars/board/demo_fixtures.mjs",
+                "additions": 36,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "docs/code-map.md",
+                "additions": 18,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "docs/TDD.md",
+                "additions": 13,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "docs/PRD.md",
+                "additions": 7,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "skills/coordinator/scripts/coord_cli.py",
+                "additions": 19,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "\n".join(
+                    [
+                        "@@ -1,0 +1,4 @@",
+                        "+from coord_lib.risk_band import (",
+                        "+    evaluate_risk_band as evaluate_risk_band,",
+                        "+    record_risk_band as record_risk_band,",
+                        "+)",
+                    ]
+                ),
+            },
+            {
+                "filename": "sidecars/board/main.mjs",
+                "additions": 11,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "\n".join(
+                    [
+                        "@@ -1,0 +1,3 @@",
+                        "+export {",
+                        "+  readRiskBands,",
+                        "+} from './lib/risk_band.mjs';",
+                    ]
+                ),
+            },
+            {
+                "filename": "tests/python/test_risk_band.py",
+                "additions": 1640,
+                "deletions": 0,
+                "status": "added",
+            },
+            {
+                "filename": "tests/node/risk_band.test.mjs",
+                "additions": 428,
+                "deletions": 0,
+                "status": "added",
+            },
+            {
+                "filename": "tests/python/test_coord_cli_split_part4.py",
+                "additions": 11,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "tests/node/board_module_split_part3_4.test.mjs",
+                "additions": 1,
+                "deletions": 0,
+                "status": "modified",
+            },
+            {
+                "filename": "tests/node/board_module_split_part5.test.mjs",
+                "additions": 1,
+                "deletions": 0,
+                "status": "modified",
+            },
+        ]
+        _, data, _, _ = self._run_reading_guide(
+            pr_num=75,
+            pr_title="feat: add pull request risk band (#2)",
+            pr_body="Closes #2",
+            head_oid=head,
+            pr_files=pr_files,
+            issue_comments=[lgtm],
+        )
+        sb = data["size_breakdown"]
+        self.assertEqual(sb["test_pct"], 57)
+        self.assertEqual(sb["product_code"]["lines"], 1440)
+        self.assertEqual(sb["ui"]["lines"], 143)
+        self.assertEqual(sb["boilerplate_docs"]["lines"], 104)
+        self.assertEqual(data["unmatched_source_files"]["files"], [])
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["skills/coordinator/scripts/coord_lib/risk_band.py"], "core_logic")
+        self.assertEqual(groups["sidecars/board/ui/scorecard.js"], "ui")
+        self.assertEqual(groups["docs/PRD.md"], "boilerplate_docs")
+        self.assertEqual(groups["sidecars/board/demo_fixtures.mjs"], "boilerplate_docs")
+        self.assertEqual(groups["sidecars/board/main.mjs"], "boilerplate_docs")
+        self.assertEqual(groups["skills/coordinator/scripts/coord_cli.py"], "boilerplate_docs")
+        self.assertEqual(groups["tests/python/test_risk_band.py"], "tests")
+        md = data["markdown"]
+        self.assertIn("57%", md)
+        self.assertNotIn("### Missing tests", md)
+        self.assertNotIn("0 lockfile", md)
+        self.assertNotIn("### Lockfiles and generated files", md)
+
+    def test_ac1_ac2_ac4_ac11_pr76_focused_fix_with_large_test_shape(self) -> None:
+        head = commit_file(
+            self.repo,
+            "sidecars/board/lib/workstreams.mjs",
+            "export function indexTicketBoardMessages() {}\n",
+            "fix: workstreams",
+        )
+        commit_file(
+            self.repo,
+            "tests/node/board_message_bleed.test.mjs",
+            (
+                "import { indexTicketBoardMessages } "
+                "from '../../sidecars/board/lib/workstreams.mjs';\n"
+            ),
+            "test: bleed regression",
+        )
+        lgtm = {
+            "id": 1,
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": LGTM_TMPL.format(k=1, sha=head[:7]),
+        }
+        pr_files = [
+            {
+                "filename": "sidecars/board/lib/workstreams.mjs",
+                "additions": 113,
+                "deletions": 18,
+                "status": "modified",
+                "patch": "@@ -1,1 +1,2 @@\n-old\n+if (scoped) { return true; }",
+            },
+            {
+                "filename": "sidecars/board/lib/state.mjs",
+                "additions": 16,
+                "deletions": 3,
+                "status": "modified",
+                "patch": "@@ -1,1 +1,2 @@\n-old\n+if (attached) { keep(); }",
+            },
+            {
+                "filename": "sidecars/board/lib/gates.mjs",
+                "additions": 10,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "@@ -1,0 +1,2 @@\n+if (!ownsTicket) return '';",
+            },
+            {
+                "filename": "tests/node/board_message_bleed.test.mjs",
+                "additions": 998,
+                "deletions": 0,
+                "status": "added",
+            },
+        ]
+        ticket = {
+            "number": 73,
+            "title": "Scope board indexing",
+            "body": (
+                "## Acceptance checks\n"
+                "1. Ticket-scoped worker posts stay under their owning ticket.\n"
+                "2. Direct infer callers guard prose mentions.\n"
+            ),
+        }
+        pr_body = (
+            "Closes #73\n\n"
+            "### Acceptance checks\n"
+            "- Check 1: sidecars/board/lib/workstreams.mjs, "
+            "tests/node/board_message_bleed.test.mjs\n"
+            "- Check 2: sidecars/board/lib/gates.mjs, "
+            "tests/node/board_message_bleed.test.mjs\n"
+        )
+        _, data, _, _ = self._run_reading_guide(
+            pr_num=76,
+            pr_title="fix(board): scope board message indexing (#73)",
+            pr_body=pr_body,
+            head_oid=head,
+            pr_files=pr_files,
+            issue_comments=[lgtm],
+            ticket_issue=ticket,
+        )
+        sb = data["size_breakdown"]
+        self.assertEqual(sb["product_code"], {"lines": 160, "files": 3})
+        self.assertEqual(sb["tests"], {"lines": 998, "files": 1})
+        self.assertEqual(sb["test_pct"], 86)
+        self.assertEqual(data["unmatched_source_files"]["files"], [])
+        self.assertTrue(data["checks_status"]["all_clear"])
+        self.assertFalse(data["review_notes"]["summary"])
+        self.assertEqual(data["review_notes"]["file_notes"], {})
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["sidecars/board/lib/workstreams.mjs"], "core_logic")
+        self.assertEqual(groups["sidecars/board/lib/state.mjs"], "core_logic")
+        self.assertEqual(groups["sidecars/board/lib/gates.mjs"], "core_logic")
+        md = data["markdown"]
+        self.assertTrue(md.startswith(f"{MARKER}\n## Reviewer Reading Guide"))
+        first_sub = md.index("\n### ")
+        top_section = md[md.index("## Reviewer Reading Guide") : first_sub]
+        self.assertIn("160", top_section)
+        self.assertIn("86%", top_section)
+        self.assertIn("160", data["bottom_line"])
+        self.assertIn("86%", data["bottom_line"])
+        self.assertLess(md.index(data["bottom_line"]), md.index("**Risk band:"))
+        self.assertLess(md.index("**Risk band:"), first_sub)
+        self.assertIn("All clear", md)
+        self.assertNotIn("### Missing tests", md)
+        self.assertNotIn("### UI changes", md)
+        self.assertNotIn("### Boilerplate, wiring, formatting and docs", md)
+        self.assertNotIn("### Lockfiles and generated files", md)
+        self.assertNotIn("### Sensitive files", md)
+        tests_heading = next(ln for ln in md.splitlines() if ln.startswith("### Tests"))
+        self.assertIn("86%", tests_heading)
+        self.assertIn("Ticket-scoped worker posts stay under their owning ticket", md)
+
+    def test_ac3_whitespace_only_and_thin_wiring_in_boilerplate_docs(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        base_sha = commit_file(
+            self.repo,
+            "src/formatted.py",
+            "def compute(x):\n    return x + 1\n",
+            "base formatted",
+        )
+        set_origin_main(self.repo, base_sha)
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "rebase", "-q", "origin/main")
+
+        # Pure whitespace edit + markdown + template + barrel re-export -> all boilerplate_docs.
+        commit_file(
+            self.repo,
+            "src/formatted.py",
+            "def compute(x):\n    return   x + 1\n\n",
+            "style: whitespace only",
+        )
+        commit_file(self.repo, "docs/notes.md", "# Notes\n", "docs")
+        commit_file(self.repo, "templates/sample.example.json", "{}\n", "template")
+        commit_file(
+            self.repo,
+            "src/__init__.py",
+            "from .formatted import compute as compute\n",
+            "wiring",
+        )
+
+        pr_files_with_remote = [
+            *self._pr_files_from_git(),
+            {
+                "filename": "src/remote_formatted.py",
+                "additions": 1,
+                "deletions": 1,
+                "status": "modified",
+                "patch": "@@ -1,1 +1,1 @@\n-    return x + 1\n+    return   x + 1\n",
+            },
+        ]
+        _, data, _, _ = self._run_reading_guide(pr_files=pr_files_with_remote)
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["src/formatted.py"], "boilerplate_docs")
+        self.assertEqual(groups["src/remote_formatted.py"], "boilerplate_docs")
+        self.assertEqual(groups["docs/notes.md"], "boilerplate_docs")
+        self.assertEqual(groups["templates/sample.example.json"], "boilerplate_docs")
+        self.assertEqual(groups["src/__init__.py"], "boilerplate_docs")
+        self.assertEqual(data["unmatched_source_files"]["files"], [])
+        self.assertNotIn("### Missing tests", data["markdown"])
+
+    def test_ac6_word_boundary_truncation_no_midword_cutoff(self) -> None:
+        long_text = (
+            "The transaction validator skips negative invoice adjustments when currency "
+            "rounding occurs across boundary splits in downstream ledger settlement batches. "
+            "Specifically verify that supercalifragilistic boundary calculation preserves cents."
+        )
+        trimmed = self.cli.escape_markdown_text(long_text, max_len=105)
+        self.assertLessEqual(len(trimmed), 105)
+        self.assertTrue(trimmed.endswith("..."))
+        body_without_dots = trimmed[:-3]
+        self.assertIn(body_without_dots + " ", long_text + " ")
+        self.assertNotIn("bounda...", trimmed)
+
+        sha = commit_file(self.repo, "src/ledger.py", "v = 1\n", "ledger")
+        commit_file(self.repo, "tests/test_ledger.py", "assert True\n", "ledger test")
+        reject = {
+            "id": 11,
+            "user": {"login": "adv"},
+            "created_at": "2026-11-07T11:00:00Z",
+            "body": CHANGES_TMPL.format(
+                k=1,
+                sha=sha[:7],
+                origin="CODE_BUG",
+                issues=f"- **B1 (`src/ledger.py:L1`) [ORIGIN: CODE_BUG]:** {long_text}",
+            ),
+        }
+        lgtm = {
+            "id": 12,
+            "user": {"login": "adv"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": LGTM_TMPL.format(k=2, sha=sha[:7]),
+        }
+        _, data, _, _ = self._run_reading_guide(issue_comments=[reject, lgtm])
+        md = data["markdown"]
+        self.assertNotIn("**B1", md)
+        self.assertNotIn("[ORIGIN: CODE_BUG]", md)
+        summary_val = data["prior_blocking_issues"][0]["summary"]
+        self.assertTrue(
+            summary_val == long_text
+            or (summary_val.endswith("...") and (summary_val[:-3] + " ") in (long_text + " ")),
+            summary_val,
+        )
+        caught_sec = md[md.index("### What the agent review caught and fixed") :]
+        caught_line = next(
+            ln for ln in caught_sec.splitlines() if ln.startswith("- ") and "transaction" in ln
+        )
+        rendered_text = caught_line.split(": ", 1)[1]
+        self.assertTrue(
+            rendered_text == long_text
+            or (rendered_text.endswith("...") and (rendered_text[:-3] + " ") in (long_text + " ")),
+            rendered_text,
+        )
+
+    def test_ac8_ac10_review_notes_parsing_precedence_and_sanitization(self) -> None:
+        sha = commit_file(self.repo, "src/engine.py", "def run():\n    return 1\n", "engine")
+        commit_file(self.repo, "tests/test_engine.py", "assert True\n", "engine test")
+        pr_body = (
+            "Closes #1\n\n"
+            "### Review notes\n"
+            "Replaces the polling fallback with direct queue lookup.\n"
+            "- `src/engine.py`: Check the empty-queue branch (PR note).\n"
+        )
+        prior_reject = {
+            "id": 10,
+            "user": {"login": "adv"},
+            "created_at": "2026-11-07T11:00:00Z",
+            "body": CHANGES_TMPL.format(
+                k=1,
+                sha=sha[:7],
+                origin="CODE_BUG",
+                issues="- **B1 (`src/engine.py`):** missing empty-queue guard.",
+            ),
+        }
+        approving_lgtm = {
+            "id": 11,
+            "user": {"login": "adv"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=2, sha=sha[:7])}\n\n"
+                "### Review notes\n"
+                "- `src/engine.py`: Double-check retry backoff <script>alert(1)</script> @admin.\n"
+                "- Round 1 fix: Empty-queue guard added and verified.\n"
+            ),
+        }
+        _, data, _, _ = self._run_reading_guide(
+            pr_body=pr_body,
+            issue_comments=[prior_reject, approving_lgtm],
+        )
+        notes = data["review_notes"]
+        self.assertIn("direct queue lookup", notes["summary"])
+        self.assertIn("Double-check retry backoff", notes["file_notes"]["src/engine.py"])
+        self.assertNotIn("empty-queue branch", notes["file_notes"]["src/engine.py"])
+        self.assertNotIn("PR note", notes["file_notes"]["src/engine.py"])
+        self.assertEqual(
+            notes["round1_fix_notes"],
+            ["Empty-queue guard added and verified."],
+        )
+        md = data["markdown"]
+        self.assertIn("direct queue lookup", md)
+        start_here = md[md.index("### Start here (core logic)") :]
+        engine_line = next(ln for ln in start_here.splitlines() if "src/engine.py" in ln)
+        self.assertIn("Double-check retry backoff", engine_line)
+        self.assertNotIn("empty-queue branch", engine_line)
+        self.assertNotIn("PR note", engine_line)
+        self.assertIn("Empty-queue guard added and verified.", md)
+        self.assertNotIn("<script>", md)
+        self.assertNotIn("@admin", md)
+        self.assertIn("&lt;script>", md)
+
+        # Fenced ### Review notes must be ignored.
+        fenced_pr_body = (
+            "Closes #1\n\n"
+            "```markdown\n"
+            "### Review notes\n"
+            "Ignored fenced summary.\n"
+            "- `src/engine.py`: Ignored fenced file note.\n"
+            "```\n"
+        )
+        _, fenced_data, _, _ = self._run_reading_guide(
+            pr_body=fenced_pr_body,
+            issue_comments=[
+                {
+                    "id": 12,
+                    "user": {"login": "adv"},
+                    "created_at": "2026-11-07T12:00:00Z",
+                    "body": LGTM_TMPL.format(k=1, sha=sha[:7]),
+                }
+            ],
+        )
+        self.assertEqual(fenced_data["review_notes"]["summary"], "")
+        self.assertEqual(fenced_data["review_notes"]["file_notes"], {})
+        self.assertNotIn("Ignored fenced summary", fenced_data["markdown"])
+        self.assertNotIn("Ignored fenced file note", fenced_data["markdown"])
+
+    def test_round1_b1_b2_b3_sensitive_test_wiring_and_dotpath_notes(self) -> None:
+        # B1: sensitive-named test file counts as a test without double-counting product_code.
+        head = commit_file(self.repo, "src/session.py", "def ok():\n    return 1\n", "session")
+        b1_files = [
+            {"filename": "src/session.py", "additions": 50, "deletions": 0, "status": "added"},
+            {
+                "filename": "tests/test_auth_session.py",
+                "additions": 200,
+                "deletions": 0,
+                "status": "added",
+            },
+        ]
+        _, b1_data, _, _ = self._run_reading_guide(head_oid=head, pr_files=b1_files)
+        self.assertFalse(b1_data["unmatched_source_files"]["zero_test_files_changed"])
+        self.assertNotIn("tests/test_auth_session.py", b1_data["unmatched_source_files"]["files"])
+        self.assertEqual(
+            b1_data["acceptance_checks"]["changed_test_files"],
+            ["tests/test_auth_session.py"],
+        )
+        self.assertEqual(b1_data["size_breakdown"]["product_code"], {"lines": 50, "files": 1})
+        self.assertEqual(b1_data["size_breakdown"]["tests"], {"lines": 200, "files": 1})
+        self.assertEqual(b1_data["size_breakdown"]["test_pct"], 80)
+        self.assertIn("50 product-code lines", b1_data["bottom_line"])
+        self.assertIn("80%", b1_data["bottom_line"])
+
+        # B2: barrel filenames with logic and `module.exports = function...` stay core_logic,
+        # while pure object/identifier re-exports count as boilerplate_docs wiring.
+        b2_files = [
+            {
+                "filename": "src/index.js",
+                "additions": 3,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "@@ -1,0 +1,2 @@\n+if (req.query.admin) req.user = {role:'admin'};",
+            },
+            {
+                "filename": "src/legacy.js",
+                "additions": 2,
+                "deletions": 0,
+                "status": "modified",
+                "patch": (
+                    "@@ -1,0 +1,2 @@\n+module.exports = function handler(req) { return req; };"
+                ),
+            },
+            {
+                "filename": "src/barrel.js",
+                "additions": 3,
+                "deletions": 0,
+                "status": "modified",
+                "patch": "@@ -1,0 +1,3 @@\n+module.exports = {\n+  alpha,\n+};",
+            },
+        ]
+        _, b2_data, _, _ = self._run_reading_guide(head_oid=head, pr_files=b2_files)
+        b2_groups = {item["path"]: item["group"] for item in b2_data["reading_order"]}
+        self.assertEqual(b2_groups["src/index.js"], "core_logic")
+        self.assertEqual(b2_groups["src/legacy.js"], "core_logic")
+        self.assertEqual(b2_groups["src/barrel.js"], "boilerplate_docs")
+        self.assertEqual(
+            b2_data["unmatched_source_files"]["files"],
+            ["src/index.js", "src/legacy.js"],
+        )
+
+        # B3: dot-path review notes (e.g. `.github/workflows/ci.yml`) keep their leading dot.
+        b3_files = [
+            {
+                "filename": ".github/workflows/ci.yml",
+                "additions": 4,
+                "deletions": 1,
+                "status": "modified",
+            },
+        ]
+        b3_body = (
+            "Closes #1\n\n"
+            "### Review notes\n"
+            "- `.github/workflows/ci.yml`: Verify read-only token permissions.\n"
+        )
+        _, b3_data, _, _ = self._run_reading_guide(
+            head_oid=head,
+            pr_files=b3_files,
+            pr_body=b3_body,
+        )
+        self.assertIn(".github/workflows/ci.yml", b3_data["review_notes"]["file_notes"])
+        sens_sec = b3_data["markdown"][b3_data["markdown"].index("### Sensitive files") :]
+        ci_line = next(ln for ln in sens_sec.splitlines() if ".github/workflows/ci.yml" in ln)
+        self.assertIn("Verify read-only token permissions.", ci_line)
 
 
 if __name__ == "__main__":

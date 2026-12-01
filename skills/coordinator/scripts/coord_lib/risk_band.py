@@ -655,18 +655,31 @@ def evaluate_risk_band(
     }
 
 
+def _truncate_at_boundary(text: str, max_len: int) -> str:
+    """Trim collapsed text at a word boundary without cutting mid-word when spaces exist."""
+    if max_len <= 0 or len(text) <= max_len:
+        return text
+    if max_len <= 3:
+        return text[:max_len]
+    limit = max_len - 3
+    space_idx = text.rfind(" ", 0, limit + 1)
+    if space_idx > 0:
+        return text[:space_idx] + "..."
+    return text[:limit] + "..."
+
+
 def escape_markdown_text(text: str, *, max_len: int = 300) -> str:
-    """Escape untrusted plain text so it cannot break Markdown, inject HTML/links, or ping users."""
-    collapsed = " ".join(str(text or "").split())
-    if max_len > 0 and len(collapsed) > max_len:
-        collapsed = collapsed[: max_len - 3].rstrip() + "..."
+    """Escape untrusted text against HTML/Markdown injection while keeping prose readable."""
+    collapsed = _truncate_at_boundary(" ".join(str(text or "").split()), max_len)
     neutralized = collapsed.replace("@", "@\u200b")
     neutralized = neutralized.replace("://", ":\u200b//")
     neutralized = re.sub(r"(?i)\bwww\.", "www\u200b.", neutralized)
-    escaped = neutralized.replace("\\", "\\\\")
-    escaped = escaped.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    for ch in ("`", "[", "]", "(", ")", "*", "_", "~", "|", "#"):
+    neutralized = neutralized.replace("-->", "--\u200b>")
+    escaped = neutralized.replace("\\", "\\\\").replace("<", "&lt;")
+    for ch in ("[", "]", "`", "|"):
         escaped = escaped.replace(ch, f"\\{ch}")
+    if escaped.startswith(("#", ">", "~")):
+        escaped = f"\\{escaped}"
     return escaped
 
 

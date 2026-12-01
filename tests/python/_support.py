@@ -147,10 +147,18 @@ def run_cli(cli: Any, argv: list[str]) -> tuple[int, str, str]:
     return int(code or 0), out.getvalue(), err.getvalue()
 
 
-def review_comment(body: str, *, at: str, author: str = "leaddev", db_id: int = 0) -> dict:
+def review_comment(
+    body: str,
+    *,
+    at: str,
+    author: str = "leaddev",
+    db_id: int = 0,
+    author_association: str = "OWNER",
+) -> dict:
     return {
         "databaseId": db_id,
-        "author": {"login": author},
+        "authorAssociation": author_association,
+        "author": {"__typename": "User", "login": author},
         "createdAt": at,
         "body": body,
     }
@@ -192,6 +200,7 @@ def pr_node(
         "body": f"Closes #{number}",
         "url": f"https://github.com/acme-org/widget-api/pull/{number}",
         "isDraft": is_draft,
+        "isCrossRepository": False,
         "reviewDecision": None,
         "mergeStateStatus": merge_state,
         "baseRefName": base,

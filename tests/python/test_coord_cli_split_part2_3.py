@@ -672,7 +672,8 @@ class CoordCliSplitPart2And3Tests(unittest.TestCase):
             bot_node_a = _make_gql_pr_node(
                 303, "dependabot/npm/pkg-1.0.1", "c" * 40, is_draft=False
             )
-            bot_node_a["author"] = {"login": "dependabot[bot]"}
+            bot_node_a["author"] = {"__typename": "Bot", "login": "dependabot[bot]"}
+            bot_node_a["isCrossRepository"] = False
             bot_node_a["files"] = {
                 "pageInfo": {"hasNextPage": False},
                 "nodes": [{"path": "README.md"}],
@@ -680,7 +681,8 @@ class CoordCliSplitPart2And3Tests(unittest.TestCase):
             bot_node_b = _make_gql_pr_node(
                 304, "dependabot/npm/pkg-1.0.2", "d" * 40, is_draft=False
             )
-            bot_node_b["author"] = {"login": "dependabot[bot]"}
+            bot_node_b["author"] = {"__typename": "Bot", "login": "dependabot[bot]"}
+            bot_node_b["isCrossRepository"] = False
             bot_node_b["files"] = {
                 "pageInfo": {"hasNextPage": False},
                 "nodes": [{"path": "package.json"}],

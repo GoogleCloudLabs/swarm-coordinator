@@ -73,12 +73,122 @@ from coord_lib.pr_queries import (
 )
 from coord_lib.verdicts import (
     VERDICT_CHANGES_NEEDED,
-    VERDICT_LGTM,
     _has_reply_after,
     _verdict_comments_in_order,
     _verdict_commit_for_head,
+    configured_trusted_logins,
+    is_trusted_author,
+    resolve_viewer_login,
     summarize_adversarial_reviews,
 )
+
+
+def _select_pr_next_action(
+    *,
+    adv_loop_cap_exceeded: bool = False,
+    adv_consecutive_failures: int = 0,
+    adv_loop_cap: int = 3,
+    is_draft: bool = False,
+    failing_checks: list[str] | tuple[str, ...] = (),
+    has_conflict: bool = False,
+    base_ref_name: str = "",
+    base_branch: str = "main",
+    needs_human_changes_fix: bool = False,
+    unresolved_human_threads: list[Any] | tuple[Any, ...] = (),
+    unresolved_bot_threads: list[Any] | tuple[Any, ...] = (),
+    bot_body_inline_reviews: list[Any] | tuple[Any, ...] = (),
+    is_bot_pr: bool = False,
+    bot_assessment_status: str = "not_applicable",
+    bot_assessed_on_head: bool = False,
+    needs_adv_rereview: bool = False,
+    data_gaps: list[str] | tuple[str, ...] = (),
+    pending_checks: list[str] | tuple[str, ...] = (),
+    active_contexts_present: bool = False,
+    ci_not_required: bool = False,
+    local_gate_on_head: bool = False,
+    settle_remaining: int | None = None,
+    reviewers_needing_rerequest: list[str] | tuple[str, ...] = (),
+    review_decision: str = "",
+    configured_reviewers: list[str] | tuple[str, ...] = (),
+    requested_reviewers: list[str] | tuple[str, ...] = (),
+    effective_adv_lgtm: bool = False,
+    merge_state: str = "UNKNOWN",
+    ci_settled: bool = False,
+    dry_run: bool = False,
+    auto_merge: bool = False,
+    waiting_rerequested_reviewers: list[str] | tuple[str, ...] = (),
+) -> str:
+    """Pure decision ladder selecting the next coordinator action for an open PR."""
+    if adv_loop_cap_exceeded:
+        return f"ADV_LOOP_CAP_REACHED ({adv_consecutive_failures}/{adv_loop_cap})"
+    if is_draft:
+        return "DRAFT_FAILING_CI" if failing_checks else "DRAFT_INTERNAL_LOOP"
+    if has_conflict:
+        return "CONFLICTING_NEEDS_MAIN_MERGE"
+    if base_ref_name and base_ref_name != base_branch:
+        return "STACKED_BASE_WAIT_OR_RETARGET"
+    if needs_human_changes_fix:
+        return "CHANGES_REQUESTED_NEEDS_FIX"
+    if unresolved_human_threads:
+        return "UNRESOLVED_HUMAN_THREADS"
+    if failing_checks:
+        return "FAILING_CI"
+    if unresolved_bot_threads or bot_body_inline_reviews:
+        return "UNRESOLVED_BOT_THREADS"
+    if is_bot_pr and bot_assessment_status == "concerns":
+        return "BOT_PR_CONCERNS_NEEDS_OPERATOR"
+    if is_bot_pr and bot_assessment_status == "assessing":
+        return "BOT_PR_ASSESSING"
+    if is_bot_pr and not bot_assessed_on_head:
+        return "BOT_PR_NEEDS_ASSESSMENT"
+    if needs_adv_rereview:
+        return "BOUNCE_FIX_NEEDS_ADV_REREVIEW"
+    if data_gaps:
+        # Nothing past this point may call the pull request ready or mergeable.
+        return f"WAITING_COMPLETE_DATA ({','.join(data_gaps)})"
+    if not base_ref_name:
+        return "WAITING_COMPLETE_DATA (base_branch)"
+    if pending_checks or (not active_contexts_present and not ci_not_required):
+        return "WAITING_CI"
+    if ci_not_required and not local_gate_on_head:
+        # With no CI, the local gate is the only proof this commit was tested.
+        return "WAITING_LOCAL_GATE"
+    if settle_remaining and settle_remaining > 0:
+        return f"WAITING_5M_BOT_SETTLE ({settle_remaining}s left)"
+    if reviewers_needing_rerequest:
+        rereq_str = ",".join(reviewers_needing_rerequest)
+        return f"CHANGES_REQUESTED_NEEDS_REREQUEST ({rereq_str})"
+    if (
+        (
+            review_decision == "APPROVED"
+            or (
+                not configured_reviewers
+                and not requested_reviewers
+                and review_decision == ""
+                and effective_adv_lgtm
+                and not is_bot_pr
+            )
+        )
+        and merge_state in {"CLEAN", "HAS_HOOKS"}
+        and ci_settled
+    ):
+        if dry_run:
+            return "DRY_RUN_HOLD"
+        if not auto_merge:
+            return "READY_FOR_MANUAL_MERGE"
+        return "READY_TO_MERGE"
+    if is_bot_pr and ci_settled and merge_state in {"BLOCKED", "CLEAN", "HAS_HOOKS", "UNKNOWN"}:
+        if dry_run:
+            return "DRY_RUN_HOLD"
+        if not auto_merge:
+            return "READY_FOR_MANUAL_MERGE"
+        return "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"
+    if configured_reviewers and not requested_reviewers and review_decision != "APPROVED":
+        return "DRY_RUN_NO_REVIEWER_PING" if dry_run else "NEEDS_REVIEWER_REQUEST"
+    if waiting_rerequested_reviewers:
+        wait_str = ",".join(waiting_rerequested_reviewers)
+        return f"WAITING_REREVIEW ({wait_str})"
+    return "WAITING_HUMAN_REVIEW"
 
 
 def _enrich_open_pr_node(
@@ -107,6 +217,8 @@ def _enrich_open_pr_node(
     owner_login: str = "",
     workers_share_owner_login: bool | None = None,
     ci_required: bool = True,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_cache: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
     head_oid = str(pr.get("headRefOid") or "")
     author_obj = pr.get("author") or {}
@@ -114,12 +226,23 @@ def _enrich_open_pr_node(
     author_type = str(author_obj.get("__typename") or author_obj.get("type") or "")
     is_draft = bool(pr.get("isDraft"))
     head_branch = str(pr.get("headRefName") or "")
-    is_bot_pr = _is_bot_login(
-        author_login,
-        bot_logins,
-        author_type=author_type,
-        head_branch=head_branch,
+    is_cross_repo = pr.get("isCrossRepository")
+    is_bot_pr = (
+        author_type.strip().lower() == "bot"
+        and is_cross_repo is False
+        and _is_bot_login(author_login, bot_logins, author_type=author_type)
     )
+    if trusted_logins is None:
+        eff_trusted_logins = {
+            str(x).strip().lower() for x in (owner_login, *configured_reviewers) if str(x).strip()
+        }
+    else:
+        eff_trusted_logins = set(trusted_logins)
+    eff_viewer_cache = viewer_cache if viewer_cache is not None else {}
+
+    def _viewer_login() -> str:
+        return resolve_viewer_login(remote, gh_cli, cache=eff_viewer_cache)
+
     base_ref_name = str(pr.get("baseRefName") or "").strip()
 
     commit_nodes = (pr.get("commits") or {}).get("nodes") or []
@@ -220,7 +343,9 @@ def _enrich_open_pr_node(
             continue
         first = comments[0]
         last = comments[-1]
-        c_author = (first.get("author") or {}).get("login") or ""
+        c_author_obj = first.get("author") or {}
+        c_author = c_author_obj.get("login") or ""
+        c_author_type = str(c_author_obj.get("__typename") or c_author_obj.get("type") or "")
         entry = {
             "thread_id": th.get("id"),
             "first_comment_db_id": first.get("databaseId"),
@@ -231,17 +356,19 @@ def _enrich_open_pr_node(
             "line": th.get("line"),
             "snippet": " ".join((first.get("body") or "").split())[:180],
         }
-        if _is_bot_login(c_author, bot_logins):
+        if _is_bot_login(c_author, bot_logins, author_type=c_author_type):
             unresolved_bot_threads.append(entry)
         else:
             unresolved_human_threads.append(entry)
 
     bot_body_inline_reviews: list[dict[str, Any]] = []
     for rev in (pr.get("reviews") or {}).get("nodes") or []:
-        r_author = (rev.get("author") or {}).get("login") or ""
+        r_author_obj = rev.get("author") or {}
+        r_author = r_author_obj.get("login") or ""
+        r_author_type = str(r_author_obj.get("__typename") or r_author_obj.get("type") or "")
         r_body = rev.get("body") or ""
         r_oid = (rev.get("commit") or {}).get("oid")
-        if _is_bot_login(r_author, bot_logins) and (
+        if _is_bot_login(r_author, bot_logins, author_type=r_author_type) and (
             "Inline Comments" in r_body or "🔴" in r_body or "🟠" in r_body
         ):
             if head_oid and r_oid == head_oid:
@@ -303,7 +430,11 @@ def _enrich_open_pr_node(
     contains_main = main_rel["contains_origin_main"]
 
     adv = summarize_adversarial_reviews(
-        list((pr.get("comments") or {}).get("nodes") or []), head_oid
+        list((pr.get("comments") or {}).get("nodes") or []),
+        head_oid,
+        trusted_logins=eff_trusted_logins,
+        viewer_resolver=_viewer_login,
+        require_trusted=True,
     )
     had_prior_adv_review = bool(adv["had_prior_adv_review"])
     had_prior_adv_lgtm = bool(adv["had_prior_adv_lgtm"])
@@ -321,8 +452,18 @@ def _enrich_open_pr_node(
     latest_human_review: dict[str, dict[str, Any]] = {}
     human_escape_set: set[str] = set()
     for rev in (pr.get("reviews") or {}).get("nodes") or []:
-        r_author = (rev.get("author") or {}).get("login") or ""
-        if not r_author or r_author == author_login or _is_bot_login(r_author, bot_logins):
+        r_author_obj = rev.get("author") or {}
+        r_author = r_author_obj.get("login") or ""
+        r_author_type = str(r_author_obj.get("__typename") or r_author_obj.get("type") or "")
+        if (
+            not r_author
+            or r_author == author_login
+            or _is_bot_login(r_author, bot_logins, author_type=r_author_type)
+        ):
+            continue
+        if not is_trusted_author(
+            rev, trusted_logins=eff_trusted_logins, viewer_resolver=_viewer_login
+        ):
             continue
         r_state = (rev.get("state") or "").upper()
         if r_state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
@@ -424,8 +565,23 @@ def _enrich_open_pr_node(
     # Feedback a person left after the Ready flip that led to more work counts as a human
     # escape even without a formal "changes requested" review (see the helper for why).
     head_headline = str(commit_obj.get("messageHeadline") or commit_obj.get("message") or "")
+    trusted_reviews_for_escapes = [
+        rev
+        for rev in ((pr.get("reviews") or {}).get("nodes") or [])
+        if is_trusted_author(rev, trusted_logins=eff_trusted_logins, viewer_resolver=_viewer_login)
+    ]
+    trusted_comments_for_escapes = [
+        cm
+        for cm in ((pr.get("comments") or {}).get("nodes") or [])
+        if is_trusted_author(cm, trusted_logins=eff_trusted_logins, viewer_resolver=_viewer_login)
+    ]
+    trusted_pr_for_escapes = {
+        **pr,
+        "reviews": {"nodes": trusted_reviews_for_escapes},
+        "comments": {"nodes": trusted_comments_for_escapes},
+    }
     human_feedback = cli_attr("detect_post_ready_human_feedback")(
-        pr,
+        trusted_pr_for_escapes,
         author_login=author_login,
         owner_login=owner_login,
         bot_logins=bot_logins,
@@ -482,7 +638,13 @@ def _enrich_open_pr_node(
 
     if is_bot_pr:
         bot_comments = list((pr.get("comments") or {}).get("nodes") or [])
-        for cm, parsed, _when in _verdict_comments_in_order(bot_comments, "bot_pr"):
+        for cm, parsed, _when in _verdict_comments_in_order(
+            bot_comments,
+            "bot_pr",
+            trusted_logins=eff_trusted_logins,
+            viewer_resolver=_viewer_login,
+            require_trusted=True,
+        ):
             c_sha = _verdict_commit_for_head(parsed["shas"], head_oid)
             if c_sha and head_oid and not head_oid.startswith(c_sha):
                 continue
@@ -493,17 +655,6 @@ def _enrich_open_pr_node(
                 bot_assessed_on_head = True
                 bot_assessment_summary = summary_line
                 bot_concerns = [summary_line]
-            elif parsed["verdict"] == VERDICT_LGTM:
-                bot_assessment_status = "approved"
-                bot_assessed_on_head = True
-                bot_assessment_summary = summary_line
-                bot_concerns = []
-            else:
-                # An assessment comment with no clear verdict is not an approval.
-                bot_assessment_status = "needs_assessment"
-                bot_assessed_on_head = False
-                bot_assessment_summary = summary_line
-                bot_concerns = []
 
         if bot_pr_transitions:
             pr_num_int = int(pr["number"])
@@ -542,91 +693,40 @@ def _enrich_open_pr_node(
                         if reason_txt:
                             bot_assessment_summary = reason_txt
 
-        if bot_assessment_status == "needs_assessment" and (
-            adv_lgtm_on_head or review_decision == "APPROVED" or bool(approved_by)
-        ):
-            bot_assessment_status = "approved"
-            bot_assessed_on_head = True
-            if not bot_assessment_summary:
-                bot_assessment_summary = (
-                    f"Approved by {', '.join(approved_by)}"
-                    if approved_by
-                    else "Approved on current HEAD"
-                )
-
-    if adv_loop_cap_exceeded:
-        next_action = f"ADV_LOOP_CAP_REACHED ({adv_consecutive_failures}/{adv_loop_cap})"
-    elif is_draft:
-        next_action = "DRAFT_FAILING_CI" if failing_checks else "DRAFT_INTERNAL_LOOP"
-    elif has_conflict:
-        next_action = "CONFLICTING_NEEDS_MAIN_MERGE"
-    elif base_ref_name and base_ref_name != base_branch:
-        next_action = "STACKED_BASE_WAIT_OR_RETARGET"
-    elif needs_human_changes_fix:
-        next_action = "CHANGES_REQUESTED_NEEDS_FIX"
-    elif unresolved_human_threads:
-        next_action = "UNRESOLVED_HUMAN_THREADS"
-    elif failing_checks:
-        next_action = "FAILING_CI"
-    elif unresolved_bot_threads or bot_body_inline_reviews:
-        next_action = "UNRESOLVED_BOT_THREADS"
-    elif is_bot_pr and bot_assessment_status == "concerns":
-        next_action = "BOT_PR_CONCERNS_NEEDS_OPERATOR"
-    elif is_bot_pr and bot_assessment_status == "assessing":
-        next_action = "BOT_PR_ASSESSING"
-    elif is_bot_pr and not bot_assessed_on_head:
-        next_action = "BOT_PR_NEEDS_ASSESSMENT"
-    elif needs_adv_rereview:
-        next_action = "BOUNCE_FIX_NEEDS_ADV_REREVIEW"
-    elif data_gaps:
-        # Nothing past this point may call the pull request ready or mergeable.
-        next_action = f"WAITING_COMPLETE_DATA ({','.join(data_gaps)})"
-    elif not base_ref_name:
-        next_action = "WAITING_COMPLETE_DATA (base_branch)"
-    elif pending_checks or (not active_contexts_present and not ci_not_required):
-        next_action = "WAITING_CI"
-    elif ci_not_required and not local_gate_on_head:
-        # With no CI, the local gate is the only proof this commit was tested.
-        next_action = "WAITING_LOCAL_GATE"
-    elif settle_remaining and settle_remaining > 0:
-        next_action = f"WAITING_5M_BOT_SETTLE ({settle_remaining}s left)"
-    elif reviewers_needing_rerequest:
-        rereq_str = ",".join(reviewers_needing_rerequest)
-        next_action = f"CHANGES_REQUESTED_NEEDS_REREQUEST ({rereq_str})"
-    elif (
-        (
-            review_decision == "APPROVED"
-            or (
-                not configured_reviewers
-                and not requested_reviewers
-                and review_decision == ""
-                and effective_adv_lgtm
-                and not is_bot_pr
-            )
-        )
-        and merge_state in {"CLEAN", "HAS_HOOKS"}
-        and ci_settled
-    ):
-        if dry_run:
-            next_action = "DRY_RUN_HOLD"
-        elif not auto_merge:
-            next_action = "READY_FOR_MANUAL_MERGE"
-        else:
-            next_action = "READY_TO_MERGE"
-    elif is_bot_pr and ci_settled and merge_state in {"BLOCKED", "CLEAN", "HAS_HOOKS", "UNKNOWN"}:
-        if dry_run:
-            next_action = "DRY_RUN_HOLD"
-        elif not auto_merge:
-            next_action = "READY_FOR_MANUAL_MERGE"
-        else:
-            next_action = "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"
-    elif configured_reviewers and not requested_reviewers and review_decision != "APPROVED":
-        next_action = "DRY_RUN_NO_REVIEWER_PING" if dry_run else "NEEDS_REVIEWER_REQUEST"
-    elif waiting_rerequested_reviewers:
-        wait_str = ",".join(waiting_rerequested_reviewers)
-        next_action = f"WAITING_REREVIEW ({wait_str})"
-    else:
-        next_action = "WAITING_HUMAN_REVIEW"
+    next_action = _select_pr_next_action(
+        adv_loop_cap_exceeded=adv_loop_cap_exceeded,
+        adv_consecutive_failures=adv_consecutive_failures,
+        adv_loop_cap=adv_loop_cap,
+        is_draft=is_draft,
+        failing_checks=failing_checks,
+        has_conflict=has_conflict,
+        base_ref_name=base_ref_name,
+        base_branch=base_branch,
+        needs_human_changes_fix=needs_human_changes_fix,
+        unresolved_human_threads=unresolved_human_threads,
+        unresolved_bot_threads=unresolved_bot_threads,
+        bot_body_inline_reviews=bot_body_inline_reviews,
+        is_bot_pr=is_bot_pr,
+        bot_assessment_status=bot_assessment_status,
+        bot_assessed_on_head=bot_assessed_on_head,
+        needs_adv_rereview=needs_adv_rereview,
+        data_gaps=data_gaps,
+        pending_checks=pending_checks,
+        active_contexts_present=active_contexts_present,
+        ci_not_required=ci_not_required,
+        local_gate_on_head=local_gate_on_head,
+        settle_remaining=settle_remaining,
+        reviewers_needing_rerequest=reviewers_needing_rerequest,
+        review_decision=review_decision,
+        configured_reviewers=configured_reviewers,
+        requested_reviewers=requested_reviewers,
+        effective_adv_lgtm=effective_adv_lgtm,
+        merge_state=merge_state,
+        ci_settled=ci_settled,
+        dry_run=dry_run,
+        auto_merge=auto_merge,
+        waiting_rerequested_reviewers=waiting_rerequested_reviewers,
+    )
 
     return {
         "number": pr["number"],
@@ -845,6 +945,8 @@ def _compute_pr_rows(
     bot_pr_transitions = _read_bot_pr_transition_map(repo_root)
     existing_ci_ids = cli_attr("_read_existing_ci_failure_ids")(repo_root, remote.repo_slug)
     ready_at_map = _read_takeover_times(repo_root)
+    trusted_logins = configured_trusted_logins(cfg)
+    viewer_cache: dict[tuple[str, str], str] = {}
     results: list[dict[str, Any]] = [
         _enrich_open_pr_node(
             pr,
@@ -871,6 +973,8 @@ def _compute_pr_rows(
             owner_login=str(cfg.get("owner_login") or ""),
             workers_share_owner_login=cli_attr("workers_share_owner_login_setting")(cfg),
             ci_required=_ci_required(cfg),
+            trusted_logins=trusted_logins,
+            viewer_cache=viewer_cache,
         )
         for pr in prs
     ]

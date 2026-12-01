@@ -578,6 +578,7 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                                 "databaseId": 1,
                                                 "state": "APPROVED",
                                                 "submittedAt": "2026-11-07T12:10:00Z",
+                                                "authorAssociation": "COLLABORATOR",
                                                 "author": {"login": "alice"},
                                                 "commit": {"oid": oid_101},
                                                 "body": "LGTM",
@@ -588,6 +589,7 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                         "nodes": [
                                             {
                                                 "databaseId": 10,
+                                                "authorAssociation": "OWNER",
                                                 "author": {"login": "leaddev"},
                                                 "createdAt": "2026-11-07T12:05:00Z",
                                                 "body": (
@@ -638,6 +640,7 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                                 "databaseId": 2,
                                                 "state": "CHANGES_REQUESTED",
                                                 "submittedAt": "2026-11-07T12:20:00Z",
+                                                "authorAssociation": "COLLABORATOR",
                                                 "author": {"login": "bob"},
                                                 "commit": {"oid": oid_102},
                                                 "body": "Nullable column order breaks reader.",
@@ -648,6 +651,7 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                         "nodes": [
                                             {
                                                 "databaseId": 20,
+                                                "authorAssociation": "OWNER",
                                                 "author": {"login": "leaddev"},
                                                 "createdAt": "2026-11-07T11:50:00Z",
                                                 "body": (
@@ -659,6 +663,7 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                             },
                                             {
                                                 "databaseId": 21,
+                                                "authorAssociation": "OWNER",
                                                 "author": {"login": "leaddev"},
                                                 "createdAt": "2026-11-07T12:05:00Z",
                                                 "body": (
@@ -2127,6 +2132,7 @@ class PortabilityAndBacklogAdapterTests(unittest.TestCase):
                                     "reviews": {
                                         "nodes": [
                                             {
+                                                "authorAssociation": "COLLABORATOR",
                                                 "author": {"login": "alice"},
                                                 "state": "APPROVED",
                                                 "submittedAt": now_iso,
@@ -2139,6 +2145,7 @@ class PortabilityAndBacklogAdapterTests(unittest.TestCase):
                                     "comments": {
                                         "nodes": [
                                             {
+                                                "authorAssociation": "OWNER",
                                                 "author": {"login": "adv"},
                                                 "createdAt": now_iso,
                                                 "body": (
@@ -2488,6 +2495,7 @@ class PortabilityAndBacklogAdapterTests(unittest.TestCase):
                     [
                         {
                             "databaseId": 500 + num,
+                            "authorAssociation": "OWNER",
                             "author": {"login": "solo-owner"},
                             "createdAt": "2026-11-09T01:02:00Z",
                             "body": (
@@ -4411,6 +4419,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                 if with_adv_lgtm:
                     comments = [
                         {
+                            "authorAssociation": "OWNER",
                             "author": {"login": "leaddev"},
                             "createdAt": check_dt or "2026-11-12T10:06:00Z",
                             "body": (
@@ -5295,6 +5304,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                 "reviews": [
                     {
                         "user": {"login": "reviewer1"},
+                        "author_association": "COLLABORATOR",
                         "state": "APPROVED",
                         "body": "LGTM",
                         "submitted_at": "2026-11-14T04:35:00Z",
@@ -5304,6 +5314,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                 "comments": [
                     {
                         "user": {"login": "bot"},
+                        "author_association": "OWNER",
                         "body": (
                             f"### Gate 4 Adversarial Review\n"
                             f"- Verdict: LGTM\n- Head SHA: {head_sha[:7]}"
@@ -5477,19 +5488,30 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
             self.assertFalse(meta_after["tombstones"]["316"]["terminal"])
 
     def test_bot_pr_detection_assessment_and_state_machine(self) -> None:
-        """Bot PRs are detected generically, assessed via assess-bot-pr, and transition cleanly."""
-        # 1. Generic bot detection across author_type, branch prefix, and [bot] / app/ logins
+        """Bot PRs require verified Bot type + allowlist + same-repo and transition cleanly."""
+        # 1. Strict bot detection: requires Bot type + allowlist match; rejects branch/user spoofs
         self.assertTrue(
+            self.cli._is_bot_login(
+                "custom-enterprise-scanner",
+                ["custom-enterprise-scanner[bot]"],
+                author_type="Bot",
+            )
+        )
+        self.assertFalse(
             self.cli._is_bot_login(
                 "custom-enterprise-scanner", ["dependabot[bot]"], author_type="Bot"
             )
         )
-        self.assertTrue(
+        self.assertFalse(
             self.cli._is_bot_login(
                 "human-fork", ["dependabot[bot]"], head_branch="dependabot/pip/urllib3-2.2.3"
             )
         )
-        self.assertTrue(self.cli._is_bot_login("security-audit[bot]", ["dependabot[bot]"]))
+        self.assertTrue(
+            self.cli._is_bot_login(
+                "security-audit[bot]", ["dependabot[bot]", "security-audit[bot]"], author_type="Bot"
+            )
+        )
         self.assertFalse(
             self.cli._is_bot_login(
                 "alice-dev",
@@ -5510,6 +5532,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
             cfg_file = repo / ".agents" / "coordinator" / "coordinator.json"
             cfg_obj = json.loads(cfg_file.read_text(encoding="utf-8"))
             cfg_obj["auto_merge"] = True
+            cfg_obj["bot_logins"] = [*cfg_obj.get("bot_logins", []), "security-audit[bot]"]
             cfg_file.write_text(json.dumps(cfg_obj, indent=2) + "\n", encoding="utf-8")
 
             fake_bin = Path(tmp) / "bin"
@@ -5551,6 +5574,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                         "body": "Bumps urllib3 from 2.2.2 to 2.2.3.",
                         "url": "https://github.com/acme-org/widget-api/pull/495",
                         "isDraft": False,
+                        "isCrossRepository": False,
                         "mergeStateStatus": "CLEAN",
                         "reviewDecision": None,
                         "baseRefName": "main",
@@ -5596,6 +5620,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                         "body": "Bumps vite to 5.0.0.",
                         "url": "https://github.com/acme-org/widget-api/pull/496",
                         "isDraft": False,
+                        "isCrossRepository": False,
                         "mergeStateStatus": "CLEAN",
                         "reviewDecision": None,
                         "baseRefName": "main",
@@ -9227,6 +9252,7 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
             node["reviews"] = {
                 "nodes": [
                     {
+                        "authorAssociation": "COLLABORATOR",
                         "author": {"login": "reviewer-a"},
                         "state": "APPROVED",
                         "submittedAt": "2026-11-07T12:20:00Z",
@@ -9238,6 +9264,7 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
             node["comments"] = {
                 "nodes": [
                     {
+                        "authorAssociation": "OWNER",
                         "author": {"login": "leaddev"},
                         "body": f"### Adversarial Review (adv-rev-21)\nCommit: `{oid[:7]}`\nLGTM",
                         "createdAt": "2026-11-07T12:05:00Z",

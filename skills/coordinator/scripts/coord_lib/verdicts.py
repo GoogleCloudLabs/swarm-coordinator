@@ -17,15 +17,93 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from coord_lib import cli_attr
 from coord_lib.config import (
     BOUNCE_ORIGIN_BUCKETS,
     ORIGIN_TAG_RE,
+    RemoteRepoInfo,
     _is_bot_login,
+    gh_rest_json,
     parse_iso_timestamp,
 )
+
+TRUSTED_AUTHOR_ASSOCIATIONS: frozenset[str] = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
+def resolve_viewer_login(
+    remote: RemoteRepoInfo | None,
+    gh_cli: str = "gh",
+    *,
+    cache: dict[tuple[str, str], str] | None = None,
+) -> str:
+    """Return the authenticated viewer login (cached per key), failing closed to ''."""
+    host = remote.host if remote is not None else "github.com"
+    key = (gh_cli, host)
+    if cache is not None and key in cache:
+        return cache[key]
+    login = ""
+    try:
+        user_obj = cli_attr("gh_rest_json", gh_rest_json)(
+            gh_cli, "user", host=host, retries=1, timeout=5.0
+        )
+        if isinstance(user_obj, dict):
+            login = str(user_obj.get("login") or "").strip()
+    except Exception:
+        login = ""
+    if cache is not None:
+        cache[key] = login
+    return login
+
+
+def configured_trusted_logins(cfg: dict[str, Any]) -> set[str]:
+    """Return lower-cased logins from owner_login, teammate_logins, and default_reviewers."""
+    trusted: set[str] = set()
+    owner = str(cfg.get("owner_login") or "").strip().lower()
+    if owner:
+        trusted.add(owner)
+    for key in ("teammate_logins", "default_reviewers"):
+        raw = cfg.get(key)
+        if isinstance(raw, list):
+            for item in raw:
+                norm = str(item or "").strip().lower()
+                if norm:
+                    trusted.add(norm)
+    return trusted
+
+
+def is_trusted_author(
+    item: dict[str, Any],
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Callable[[], str] | None = None,
+) -> bool:
+    """True iff comment/review author has a trusted repo association or configured/viewer login."""
+    if not isinstance(item, dict):
+        return False
+    assoc = (
+        str(item.get("authorAssociation") or item.get("author_association") or "").strip().upper()
+    )
+    if assoc in TRUSTED_AUTHOR_ASSOCIATIONS:
+        return True
+    author_obj = item.get("author") or item.get("user") or {}
+    login = (
+        str(author_obj.get("login") or "").strip().lower() if isinstance(author_obj, dict) else ""
+    )
+    if not login:
+        return False
+    norm_trusted = {str(x).strip().lower() for x in (trusted_logins or ()) if str(x).strip()}
+    if login in norm_trusted:
+        return True
+    if viewer_resolver is not None:
+        viewer = str(viewer_resolver() or "").strip().lower()
+        if viewer and login == viewer:
+            return True
+    return False
+
 
 # ---------------------------------------------------------------------------
 # Review verdict comments
@@ -1134,16 +1212,27 @@ def _comment_time(comment: dict[str, Any]) -> datetime | None:
 
 
 def _verdict_comments_in_order(
-    comments: list[dict[str, Any]], kind: str
+    comments: list[dict[str, Any]],
+    kind: str,
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Callable[[], str] | None = None,
+    require_trusted: bool = False,
 ) -> list[tuple[dict[str, Any], dict[str, Any], datetime | None]]:
-    """Reviews of one kind, oldest first, as (comment, parsed verdict, time).
+    """Reviews of one kind from trusted authors, oldest first, as (comment, parsed verdict, time).
 
     A comment that holds several reviews yields one entry for each, in the order written.
     """
+    enforce_trust = require_trusted or trusted_logins is not None or viewer_resolver is not None
     found: list[tuple[int, int, dict[str, Any], dict[str, Any], datetime | None]] = []
     for idx, cm in enumerate(comments):
         if not isinstance(cm, dict):
             continue
+        if enforce_trust or "authorAssociation" in cm or "author_association" in cm:
+            if not is_trusted_author(
+                cm, trusted_logins=trusted_logins, viewer_resolver=viewer_resolver
+            ):
+                continue
         when = _comment_time(cm)
         for part, parsed in enumerate(parse_review_sections(str(cm.get("body") or ""), kind)):
             found.append((idx, part, cm, parsed, when))
@@ -1160,7 +1249,14 @@ def _verdict_commit_for_head(shas: list[str], head_oid: str) -> str | None:
     return shas[-1] if shas else None
 
 
-def summarize_adversarial_reviews(comments: list[dict[str, Any]], head_oid: str) -> dict[str, Any]:
+def summarize_adversarial_reviews(
+    comments: list[dict[str, Any]],
+    head_oid: str,
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Callable[[], str] | None = None,
+    require_trusted: bool = False,
+) -> dict[str, Any]:
     """Fold every adversarial review comment on a pull request into one summary.
 
     The newest review decides `adv_lgtm_on_head`. An approval counts for the head commit
@@ -1188,7 +1284,13 @@ def summarize_adversarial_reviews(comments: list[dict[str, Any]], head_oid: str)
     head = (head_oid or "").lower()
     head_line = ""
     unnamed_approval_line: str | None = None
-    for cm, parsed, when in _verdict_comments_in_order(comments, "adversarial"):
+    for cm, parsed, when in _verdict_comments_in_order(
+        comments,
+        "adversarial",
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+        require_trusted=require_trusted,
+    ):
         verdict = parsed["verdict"]
         named = bool(parsed["shas"])
         c_sha = _verdict_commit_for_head(parsed["shas"], head)

@@ -117,6 +117,8 @@ def _setup_low_risk_repo(
     comments = [
         {
             "id": 100,
+            "authorAssociation": "OWNER",
+            "author_association": "OWNER",
             "author": {"login": "adv-bot"},
             "user": {"login": "adv-bot"},
             "created_at": "2026-11-07T11:10:00Z",
@@ -325,18 +327,21 @@ class RiskBandEvaluationTests(unittest.TestCase):
         comments_3 = [
             {
                 "id": 1,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv"},
                 "created_at": "2026-11-07T11:01:00Z",
                 "body": c1_body,
             },
             {
                 "id": 2,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv"},
                 "created_at": "2026-11-07T11:02:00Z",
                 "body": c2_body,
             },
             {
                 "id": 3,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv"},
                 "created_at": "2026-11-07T11:03:00Z",
                 "body": LGTM_TMPL.format(k=3, sha=head[:7]),
@@ -447,12 +452,14 @@ class RiskBandEvaluationTests(unittest.TestCase):
         comments_2 = [
             {
                 "id": 1,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv"},
                 "created_at": "2026-11-07T11:01:00Z",
                 "body": c1_body,
             },
             {
                 "id": 2,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv"},
                 "created_at": "2026-11-07T11:02:00Z",
                 "body": LGTM_TMPL.format(k=2, sha=head[:7]),
@@ -977,6 +984,8 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
         comments2 = [
             {
                 "id": 200,
+                "authorAssociation": "OWNER",
+                "author_association": "OWNER",
                 "author": {"login": "adv-bot"},
                 "user": {"login": "adv-bot"},
                 "created_at": "2026-11-07T12:00:00Z",
@@ -1266,6 +1275,7 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
         comments = [
             {
                 "id": 1,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv-bot"},
                 "user": {"login": "adv-bot"},
                 "created_at": "2026-11-07T11:00:00Z",
@@ -1278,6 +1288,7 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
             },
             {
                 "id": 2,
+                "authorAssociation": "OWNER",
                 "author": {"login": "coord-bot"},
                 "user": {"login": "coord-bot"},
                 "created_at": "2026-11-07T11:05:00Z",
@@ -1285,6 +1296,7 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
             },
             {
                 "id": 3,
+                "authorAssociation": "OWNER",
                 "author": {"login": "adv-bot"},
                 "user": {"login": "adv-bot"},
                 "created_at": "2026-11-07T11:20:00Z",
@@ -1392,6 +1404,8 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
         comments = [
             {
                 "id": 100,
+                "authorAssociation": "OWNER",
+                "author_association": "OWNER",
                 "author": {"login": "adv-bot"},
                 "user": {"login": "adv-bot"},
                 "created_at": "2026-11-07T11:10:00Z",

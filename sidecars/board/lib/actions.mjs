@@ -16,14 +16,9 @@
 
 import { execFile, spawnSync } from 'node:child_process';
 import {
-  appendFileSync,
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  statSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -36,7 +31,6 @@ import {
   runtimeStateDir,
   saveOperatorState,
   withProjectStoreLock,
-  writeFileAtomicSync,
 } from './runtime.mjs';
 import { fileCache, oneLine, readLocalRepoMetadataSync } from './discovery.mjs';
 import {
@@ -70,6 +64,7 @@ import { buildFullState, invalidateStateSnapshotCache, workspaceOfRequest } from
 
 const FALLBACK_PY_LOCKED_APPEND = `
 import errno, fcntl, json, os, sys, tempfile, time
+from collections import Counter
 from pathlib import Path
 
 payload = json.loads(sys.stdin.read())
@@ -92,13 +87,15 @@ def safe_seq_int(val):
         return parsed if parsed > 0 else 0
     return 0
 
-def archive_matches_board(obj):
+def archive_matches_stream(obj, stream):
     kind = obj.get("archive_kind")
     if kind is not None:
-        return str(kind) == "board"
+        return str(kind) == ("board" if stream == "board" else "transition")
+    if stream == "transitions":
+        return "event" in obj
     return "text" in obj and "event" not in obj
 
-def max_seq_in_jsonl(path, is_archive=False):
+def max_seq_in_jsonl(path, stream=None):
     if not path.is_file():
         return 0
     max_seq = 0
@@ -112,7 +109,7 @@ def max_seq_in_jsonl(path, is_archive=False):
                 continue
             if not isinstance(obj, dict):
                 continue
-            if is_archive and not archive_matches_board(obj):
+            if stream is not None and not archive_matches_stream(obj, stream):
                 continue
             max_seq = max(max_seq, safe_seq_int(obj.get("seq")))
     return max_seq
@@ -147,11 +144,132 @@ def atomic_write_text(target_path, content):
             tmp_path = Path(tmp_fh.name)
             tmp_fh.write(content)
             tmp_fh.flush()
+            os.fsync(tmp_fh.fileno())
         os.replace(tmp_path, target_path)
         tmp_path = None
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
+
+def archive_row_identity(obj):
+    kind = obj.get("archive_kind")
+    if kind is not None:
+        norm_kind = str(kind)
+    elif "event" in obj:
+        norm_kind = "transition"
+    elif "text" in obj:
+        norm_kind = "board"
+    else:
+        return None
+    seq = safe_seq_int(obj.get("seq"))
+    payload = {k: v for k, v in obj.items() if k not in ("archive_kind", "archived_at")}
+    return (norm_kind, seq, json.dumps(payload, sort_keys=True, separators=(",", ":")))
+
+def file_needs_leading_newline(path):
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1) != b"\\n"
+
+def filter_expired_jsonl_lines(path, expired_issues):
+    if not path.is_file():
+        return [], False
+    kept = []
+    changed = False
+    for raw_ln in path.read_text(encoding="utf-8").splitlines():
+        if not raw_ln.strip():
+            continue
+        try:
+            obj = json.loads(raw_ln)
+        except (ValueError, json.JSONDecodeError):
+            kept.append(raw_ln)
+            continue
+        if isinstance(obj, dict) and int(obj.get("issue") or 0) in expired_issues:
+            changed = True
+        else:
+            kept.append(raw_ln)
+    return kept, changed
+
+def finish_pending_compaction_journal(rt_dir):
+    journal_path = rt_dir / "compaction_journal.json"
+    if not journal_path.is_file():
+        return
+    try:
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        sys.exit(2)
+    if not isinstance(journal, dict):
+        sys.exit(2)
+    arch_path = rt_dir / "archive.jsonl"
+    tr_path = rt_dir / "transitions.jsonl"
+    bd_path = rt_dir / "board.jsonl"
+    sq_path = rt_dir / "seq_state.json"
+    expired_issues = {int(i) for i in (journal.get("expired_issues") or []) if int(i) > 0}
+    archived_rows = [r for r in (journal.get("archived_rows") or []) if isinstance(r, dict)]
+    raw_target = journal.get("target_seq")
+    target_seq = raw_target if isinstance(raw_target, dict) else {}
+
+    existing_counts = Counter()
+    if arch_path.is_file():
+        for ln in arch_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                ex_obj = json.loads(ln)
+            except (ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(ex_obj, dict):
+                continue
+            ident = archive_row_identity(ex_obj)
+            if ident is not None:
+                existing_counts[ident] += 1
+
+    seen_journal = Counter()
+    missing_lines = []
+    for row in archived_rows:
+        ident = archive_row_identity(row)
+        if ident is not None:
+            seen_journal[ident] += 1
+            if seen_journal[ident] <= existing_counts[ident]:
+                continue
+        missing_lines.append(json.dumps(row))
+
+    if missing_lines:
+        needs_nl = file_needs_leading_newline(arch_path)
+        with arch_path.open("a", encoding="utf-8") as arch_fh:
+            if needs_nl:
+                arch_fh.write("\\n")
+            arch_fh.write("\\n".join(missing_lines) + "\\n")
+            arch_fh.flush()
+            os.fsync(arch_fh.fileno())
+
+    kept_tr, tr_changed = filter_expired_jsonl_lines(tr_path, expired_issues)
+    if tr_changed:
+        atomic_write_text(tr_path, ("\\n".join(kept_tr) + "\\n") if kept_tr else "")
+    if bd_path.is_file():
+        kept_bd, bd_changed = filter_expired_jsonl_lines(bd_path, expired_issues)
+        if bd_changed:
+            atomic_write_text(bd_path, ("\\n".join(kept_bd) + "\\n") if kept_bd else "")
+
+    prev_sq = read_seq_state(sq_path)
+    desired_sq = {
+        "board": max(
+            prev_sq["board"],
+            safe_seq_int(target_seq.get("board")),
+            max_seq_in_jsonl(bd_path),
+            max_seq_in_jsonl(arch_path, stream="board"),
+        ),
+        "transitions": max(
+            prev_sq["transitions"],
+            safe_seq_int(target_seq.get("transitions")),
+            max_seq_in_jsonl(tr_path),
+            max_seq_in_jsonl(arch_path, stream="transitions"),
+        ),
+    }
+    if not sq_path.is_file() or prev_sq != desired_sq:
+        atomic_write_text(sq_path, json.dumps(desired_sq, indent=2) + "\\n")
+    journal_path.unlink(missing_ok=True)
 
 runtime_dir.mkdir(parents=True, exist_ok=True)
 lock_path = runtime_dir / "runtime.lock"
@@ -177,11 +295,12 @@ with lock_path.open("a+", encoding="utf-8") as lock_fh:
             else:
                 raise
     try:
+        finish_pending_compaction_journal(runtime_dir)
         state = read_seq_state(seq_path)
         current_max = max(
             state["board"],
-            max_seq_in_jsonl(board_path, is_archive=False),
-            max_seq_in_jsonl(archive_path, is_archive=True),
+            max_seq_in_jsonl(board_path),
+            max_seq_in_jsonl(archive_path, stream="board"),
         )
         next_seq = current_max + 1
         next_state = {"board": next_seq, "transitions": state["transitions"]}
@@ -195,107 +314,17 @@ with lock_path.open("a+", encoding="utf-8") as lock_fh:
             "mentions": entry_tpl["mentions"],
             "text": entry_tpl["text"],
         }
+        needs_bd_nl = file_needs_leading_newline(board_path)
         with board_path.open("a", encoding="utf-8") as fh:
+            if needs_bd_nl:
+                fh.write("\\n")
             fh.write(json.dumps(entry) + "\\n")
             fh.flush()
+            os.fsync(fh.fileno())
         atomic_write_text(seq_path, json.dumps(next_state, indent=2) + "\\n")
     finally:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 `;
-
-function safeSeqInt(val) {
-  if (typeof val === 'boolean' || val === null || val === undefined) return 0;
-  if (typeof val === 'number') {
-    return Number.isInteger(val) && val > 0 ? val : 0;
-  }
-  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
-    const parsed = Number(val.trim());
-    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
-  }
-  return 0;
-}
-
-function archiveRowMatchesBoard(obj) {
-  const kind = Object.prototype.hasOwnProperty.call(obj, 'archive_kind')
-    ? obj.archive_kind
-    : undefined;
-  if (kind !== undefined && kind !== null) {
-    return String(kind) === 'board';
-  }
-  return (
-    Object.prototype.hasOwnProperty.call(obj, 'text') &&
-    !Object.prototype.hasOwnProperty.call(obj, 'event')
-  );
-}
-
-function maxSeqInJsonlSync(filePath, { archiveBoardOnly = false } = {}) {
-  if (!existsSync(filePath)) return 0;
-  let maxSeq = 0;
-  for (const ln of readFileSync(filePath, 'utf-8').split('\n')) {
-    if (!ln.trim()) continue;
-    try {
-      const obj = JSON.parse(ln);
-      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
-      if (archiveBoardOnly && !archiveRowMatchesBoard(obj)) continue;
-      const seq = safeSeqInt(Object.prototype.hasOwnProperty.call(obj, 'seq') ? obj.seq : 0);
-      if (seq > maxSeq) maxSeq = seq;
-    } catch {
-      // skip malformed JSONL line
-    }
-  }
-  return maxSeq;
-}
-
-function readSeqStateSync(seqStatePath) {
-  const fallback = { board: 0, transitions: 0 };
-  if (!existsSync(seqStatePath)) return fallback;
-  try {
-    const raw = JSON.parse(readFileSync(seqStatePath, 'utf-8'));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
-    return {
-      board: safeSeqInt(Object.prototype.hasOwnProperty.call(raw, 'board') ? raw.board : 0),
-      transitions: safeSeqInt(
-        Object.prototype.hasOwnProperty.call(raw, 'transitions') ? raw.transitions : 0
-      ),
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-function sleepSync(ms) {
-  if (ms <= 0) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function acquireNodeFallbackLockSync(lockFilePath, timeoutMs, staleLockMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (true) {
-    try {
-      const fd = openSync(lockFilePath, 'wx');
-      try {
-        writeFileSync(fd, `${process.pid}\n${Date.now()}\n`, 'utf-8');
-      } finally {
-        closeSync(fd);
-      }
-      return true;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') return false;
-      try {
-        const st = statSync(lockFilePath);
-        if (Date.now() - st.mtimeMs > staleLockMs) {
-          unlinkSync(lockFilePath);
-          continue;
-        }
-      } catch (statErr) {
-        if (statErr?.code === 'ENOENT') continue;
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return false;
-      sleepSync(Math.min(15, remaining));
-    }
-  }
-}
 
 export function appendLocalBoardDirective(
   repoRoot,
@@ -368,54 +397,15 @@ export function appendLocalBoardFallbackSync(
     const rawTimeout = Number(process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS);
     const lockTimeoutMs =
       Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, 30_000) : 5000;
-    const rawStale = Number(process.env.COORD_FALLBACK_STALE_LOCK_MS);
-    const staleLockMs =
-      Number.isFinite(rawStale) && rawStale > 0 ? Math.min(rawStale, 300_000) : 30_000;
 
     // Coordinate via Python fcntl.flock on runtime.lock across the entire critical section.
+    // Fail closed when python3 is absent or runtime.lock cannot be acquired.
     const pyRes = spawnSync('python3', ['-c', FALLBACK_PY_LOCKED_APPEND], {
       input: JSON.stringify({ runtimeDir, entry: entryTemplate, timeoutMs: lockTimeoutMs }),
       encoding: 'utf-8',
       timeout: lockTimeoutMs + 3000,
     });
-    if (!pyRes.error && pyRes.status === 0) {
-      return true;
-    }
-    if (pyRes.status === 2 || pyRes.error?.code === 'ETIMEDOUT') {
-      return false;
-    }
-    if (pyRes.error?.code !== 'ENOENT') {
-      return false;
-    }
-
-    // Pure-Node atomic O_EXCL fallback when python3 is unavailable on PATH.
-    const lockFilePath = join(runtimeDir, 'runtime.lock.excl');
-    if (!acquireNodeFallbackLockSync(lockFilePath, lockTimeoutMs, staleLockMs)) {
-      return false;
-    }
-    try {
-      const boardPath = join(runtimeDir, 'board.jsonl');
-      const archivePath = join(runtimeDir, 'archive.jsonl');
-      const seqStatePath = join(runtimeDir, 'seq_state.json');
-      const state = readSeqStateSync(seqStatePath);
-      const nextSeq =
-        Math.max(
-          state.board,
-          maxSeqInJsonlSync(boardPath),
-          maxSeqInJsonlSync(archivePath, { archiveBoardOnly: true })
-        ) + 1;
-      const nextState = { board: nextSeq, transitions: state.transitions };
-      const entry = { seq: nextSeq, ...entryTemplate };
-      appendFileSync(boardPath, `${JSON.stringify(entry)}\n`, 'utf-8');
-      writeFileAtomicSync(seqStatePath, `${JSON.stringify(nextState, null, 2)}\n`);
-      return true;
-    } finally {
-      try {
-        unlinkSync(lockFilePath);
-      } catch {
-        // lock already cleared
-      }
-    }
+    return Boolean(!pyRes.error && pyRes.status === 0);
   } catch {
     return false;
   }

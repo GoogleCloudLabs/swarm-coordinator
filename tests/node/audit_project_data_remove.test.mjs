@@ -846,7 +846,7 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.equal(fs.readFileSync(f.opPath).equals(expectedOpAfter), true);
     assert.deepEqual(
       fs.readdirSync(f.rt).sort(),
-      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', path.basename(cLedger), path.basename(cOp)].sort()
+      ['board_ledger.jsonl', 'operator_state.json', 'runtime.lock', 'transitions.jsonl', path.basename(cLedger), path.basename(cOp)].sort()
     );
   }
 
@@ -909,7 +909,7 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.equal(fs.readFileSync(f.opPath).equals(opOrig), true);
     assert.deepEqual(
       fs.readdirSync(f.rt).sort(),
-      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', ...r.copies.map((c) => path.basename(c.copy))].sort()
+      ['board_ledger.jsonl', 'operator_state.json', 'runtime.lock', 'transitions.jsonl', ...r.copies.map((c) => path.basename(c.copy))].sort()
     );
     const cLedger1 = r.copies.find((c) => c.original === f.ledgerPath).copy;
     const cOp1 = r.copies.find((c) => c.original === f.opPath).copy;
@@ -949,7 +949,7 @@ test('AC3/AC13/Condition6/Item1/Item15: mid-window changes (ledger row, state, e
     assert.match(r.errors[0].message, /operator_state\.json/);
     assert.deepEqual(
       fs.readdirSync(f.rt).sort(),
-      ['board_ledger.jsonl', 'operator_state.json', 'transitions.jsonl', ...r.copies.map((c) => path.basename(c.copy))].sort()
+      ['board_ledger.jsonl', 'operator_state.json', 'runtime.lock', 'transitions.jsonl', ...r.copies.map((c) => path.basename(c.copy))].sort()
     );
     const cLedger1 = r.copies.find((c) => c.original === f.ledgerPath).copy;
     const cOp1 = r.copies.find((c) => c.original === f.opPath).copy;

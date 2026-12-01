@@ -350,6 +350,7 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
                 [
                     "board_ledger.jsonl",
                     "operator_state.json",
+                    "runtime.lock",
                     "transitions.jsonl",
                     ledger_bak.name,
                     op_bak.name,
@@ -533,7 +534,15 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             self.assertEqual(op_path.read_bytes(), expected_op)
             self.assertEqual(
                 sorted(p.name for p in rt.iterdir()),
-                sorted(["board_ledger.jsonl", "operator_state.json", baks[0].name, baks[1].name]),
+                sorted(
+                    [
+                        "board_ledger.jsonl",
+                        "operator_state.json",
+                        "runtime.lock",
+                        baks[0].name,
+                        baks[1].name,
+                    ]
+                ),
             )
 
     def test_ac5_and_ruling2_named_marks_and_lanes_including_ambiguous_and_unlisted(self) -> None:
@@ -896,7 +905,15 @@ class AuditProjectDataRemoveTests(unittest.TestCase):
             self.assertIn(str(bak), combined)
         self.assertEqual(
             sorted(p.name for p in rt.iterdir()),
-            sorted(["board_ledger.jsonl", "operator_state.json", baks[0].name, baks[1].name]),
+            sorted(
+                [
+                    "board_ledger.jsonl",
+                    "operator_state.json",
+                    "runtime.lock",
+                    baks[0].name,
+                    baks[1].name,
+                ]
+            ),
         )
         self.assertEqual(op_path.read_bytes(), orig_op)
 

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -40,7 +39,9 @@ from coord_lib.config import (
 )
 from coord_lib.transitions import (
     _append_board_entry,
+    _atomic_write_text,
     _board_file_path,
+    _dedicated_file_lock,
     _runtime_dir_path,
 )
 
@@ -485,44 +486,35 @@ def _upsert_runtime_member(
     state: str = "working",
 ) -> dict[str, Any]:
     m_path = _members_file_path(repo_root, ensure_dir=True)
-    with m_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            raw = fh.read().strip()
-            doc: dict[str, Any] = {}
-            if raw:
-                try:
-                    doc = json.loads(raw)
-                except json.JSONDecodeError:
-                    doc = {}
-            if not isinstance(doc, dict):
+    with _dedicated_file_lock(m_path):
+        raw = m_path.read_text(encoding="utf-8").strip() if m_path.is_file() else ""
+        doc: dict[str, Any] = {}
+        if raw:
+            try:
+                doc = json.loads(raw)
+            except json.JSONDecodeError:
                 doc = {}
-            members = doc.get("members")
-            if not isinstance(members, dict):
-                members = {}
-            prev = members.get(name) if isinstance(members.get(name), dict) else {}
-            norm_state = state.strip().lower()
-            entry = {
-                **prev,
-                "conversation_id": conversation_id.strip()
-                or str(prev.get("conversation_id") or ""),
-                "role": role.strip() or str(prev.get("role") or "worker"),
-                "model": model.strip() or str(prev.get("model") or "inherit"),
-                "killed": norm_state == "killed",
-                "wake_mode": "working" if norm_state == "working" else "waiting",
-                "updated_at": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-            members[name] = entry
-            doc["title"] = doc.get("title") or title
-            doc["members"] = members
-            fh.seek(0)
-            fh.truncate()
-            fh.write(json.dumps(doc, indent=2) + "\n")
-            fh.flush()
-            return entry
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        if not isinstance(doc, dict):
+            doc = {}
+        members = doc.get("members")
+        if not isinstance(members, dict):
+            members = {}
+        prev = members.get(name) if isinstance(members.get(name), dict) else {}
+        norm_state = state.strip().lower()
+        entry = {
+            **prev,
+            "conversation_id": conversation_id.strip() or str(prev.get("conversation_id") or ""),
+            "role": role.strip() or str(prev.get("role") or "worker"),
+            "model": model.strip() or str(prev.get("model") or "inherit"),
+            "killed": norm_state == "killed",
+            "wake_mode": "working" if norm_state == "working" else "waiting",
+            "updated_at": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        members[name] = entry
+        doc["title"] = doc.get("title") or title
+        doc["members"] = members
+        _atomic_write_text(m_path, json.dumps(doc, indent=2) + "\n")
+        return entry
 
 
 def select_reviewer_model(

@@ -1437,21 +1437,71 @@ async function executeOperatorActionInner(
     };
   }
 
-  const botCardMatches = (issNum, prNum) => {
+  const findBotCard = (issNum, prNum) => {
     const targetCard = issNum > 0 ? cardByIssue.get(issNum) : cardByPr.get(prNum);
-    if (!targetCard) return false;
+    if (!targetCard) return null;
     const cardPr = Number(targetCard?.pr?.number || 0);
     const cardIssue = Number(targetCard?.issue || 0);
-    return cardPr > 0 ? cardPr === prNum : cardIssue === prNum;
+    const matches = cardPr > 0 ? cardPr === prNum : cardIssue === prNum;
+    return matches ? targetCard : null;
+  };
+
+  const resolveBotPrHeadOid = (prNum, targetCard) => {
+    const bodyHead = String(body?.head_oid || body?.headOid || '').trim();
+    const cardHeadFull = String(targetCard?.pr?.head_oid || '').trim();
+    const cardHeadShort = String(targetCard?.pr?.headOid || '').trim();
+    const cachedPrs = getRepoCache(repoRoot)?.prs;
+    const prList = Array.isArray(cachedPrs?.list)
+      ? cachedPrs.list
+      : Array.isArray(cachedPrs?.data)
+      ? cachedPrs.data
+      : [];
+    const cachedPr = prList.find((p) => Number(p?.number || 0) === prNum) || null;
+    const cacheHead = String(cachedPr?.head_oid || cachedPr?.headOid || '').trim();
+    if (bodyHead) {
+      if (bodyHead.length >= 40) return bodyHead;
+      const bodyLower = bodyHead.toLowerCase();
+      if (cardHeadFull && cardHeadFull.toLowerCase().startsWith(bodyLower)) {
+        return cardHeadFull;
+      }
+      if (cacheHead && cacheHead.toLowerCase().startsWith(bodyLower)) {
+        return cacheHead;
+      }
+      return bodyHead;
+    }
+    return cardHeadFull || cacheHead || cardHeadShort;
   };
 
   if (action === 'assess_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for assess_bot_pr' };
-    if (!botCardMatches(issue, prNumber)) return refuseMissingTicket(issue || prNumber);
+    const targetCard = findBotCard(issue, prNumber);
+    if (!targetCard) return refuseMissingTicket(issue || prNumber);
     const ghCli = repoInfo.ghCli || 'gh';
+    const dryRun = Boolean(repoInfo.dryRun);
+    const autoMerge = Boolean(repoInfo.autoMerge);
+    const headOid = resolveBotPrHeadOid(prNumber, targetCard);
+    if (dryRun || !autoMerge) {
+      const holdReason = dryRun
+        ? 'dry_run is true (no approval or merge permitted)'
+        : 'auto_merge is false (default; manual approval/merge required)';
+      const headHint = headOid ? ` (head ${headOid})` : '';
+      await deliverCoordinatorMessage(
+        `[Operator UI · PR #${prNumber} · Bot PR Assessment] Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. This is an assess-only request because ${holdReason}: report the findings and readiness${headHint} to the operator without approving or merging the PR.`
+      );
+      return {
+        ok: true,
+        message: dryRun
+          ? `Requested Coordinator to assess Bot PR #${prNumber} (assess-only; dry_run enabled).`
+          : `Requested Coordinator to assess Bot PR #${prNumber} (assess-only; auto_merge disabled).`,
+      };
+    }
+    if (!headOid) {
+      const msg = `Missing PR head commit SHA (head_oid) for Bot PR #${prNumber}; refusing to emit an unpinned merge command.`;
+      return { ok: false, error: msg, message: msg };
+    }
     await deliverCoordinatorMessage(
-      `[Operator UI · PR #${prNumber} · Bot PR Assessment] Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM), approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI & the 5m settle window are green, then record MERGED.`
+      `[Operator UI · PR #${prNumber} · Bot PR Assessment & Merge] Guardrails: auto_merge is true and dry_run is false (pinned head ${headOid}). Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM), approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`) once CI & the 5m settle window are green, then record MERGED.`
     );
     return {
       ok: true,
@@ -1462,10 +1512,20 @@ async function executeOperatorActionInner(
   if (action === 'approve_merge_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for approve_merge_bot_pr' };
-    if (!botCardMatches(issue, prNumber)) return refuseMissingTicket(issue || prNumber);
+    const targetCard = findBotCard(issue, prNumber);
+    if (!targetCard) return refuseMissingTicket(issue || prNumber);
+    if (Boolean(repoInfo.dryRun)) {
+      const msg = `Dry-run mode active (dry_run: true): holding Bot PR #${prNumber} without approving or merging.`;
+      return { ok: false, dryRun: true, error: msg, message: msg };
+    }
+    const headOid = resolveBotPrHeadOid(prNumber, targetCard);
+    if (!headOid) {
+      const msg = `Missing reviewed head commit SHA (head_oid) for Bot PR #${prNumber}; refusing unpinned approve & merge.`;
+      return { ok: false, error: msg, message: msg };
+    }
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
-      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch\`) once CI checks pass, and record \`MERGED\`.`
+      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber} at head ${headOid}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`) once CI checks pass, and record \`MERGED\`.`
     );
     return {
       ok: true,

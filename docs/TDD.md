@@ -63,6 +63,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
 | `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ entry point for all 31 subcommands: reads the plugin version, builds the argument parser, runs the chosen command, and re-exports the library modules below. |
 | `skills/coordinator/scripts/coord_lib/__init__.py` | Tracks loaded `coord_cli.py` copies and routes lookups so monkeypatches on one copy stay isolated from others. |
+| `skills/coordinator/scripts/coord_lib/path_policy.py` | Leaf POSIX path matcher, sensitive-path hard floor (`.agents/coordinator/**`, `.githooks/**`), fast-track eligibility, and legacy `fast_track_globs` warning helpers. |
 | `skills/coordinator/scripts/coord_lib/config.py` | Discovers the Git repository and remote host, reads settings layers, calls GitHub over `gh`, manages caches and cooldowns, and runs `init` and `info`. |
 | `skills/coordinator/scripts/coord_lib/backlog.py` | Reads open tickets from GitHub Issues, local Markdown files, or a custom command, checks plan file locks and main-branch merges, and runs `backlog` and `ticket`. |
 | `skills/coordinator/scripts/coord_lib/pr_queries.py` | Fetches open issues and pull requests over GraphQL or REST, deduplicates CI check runs, and reads bot pull request transitions. |

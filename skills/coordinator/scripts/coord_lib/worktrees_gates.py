@@ -55,6 +55,11 @@ from coord_lib.config import (
     resolve_config_path,
     update_gh_meta_cache,
 )
+from coord_lib.path_policy import (
+    fast_track_globs_warnings,
+    is_effective_sensitive_path,
+    is_path_fast_track_eligible,
+)
 from coord_lib.pr_enrichment import (
     _default_worktree,
 )
@@ -1387,10 +1392,26 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
     return exit_code
 
 
-def _collect_branch_diff_entries(worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:
-    """Return list of (status_code, old_or_rel_path, new_or_rel_path) from base_ref to worktree."""
+def _read_head_oid(worktree: Path) -> str:
+    """Return the committed HEAD SHA for `worktree`, or '' when unavailable."""
+    proc = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _collect_branch_diff_entries(
+    worktree: Path,
+    base_ref: str,
+    *,
+    head_ref: str = "HEAD",
+    pin_to_head: bool = False,
+) -> list[tuple[str, str, str]]:
+    """Return list of (status_code, old_or_rel_path, new_or_rel_path) from base_ref to head/wt."""
     mb_proc = subprocess.run(
-        ["git", "-C", str(worktree), "merge-base", base_ref, "HEAD"],
+        ["git", "-C", str(worktree), "merge-base", base_ref, head_ref],
         capture_output=True,
         text=True,
     )
@@ -1398,8 +1419,11 @@ def _collect_branch_diff_entries(worktree: Path, base_ref: str) -> list[tuple[st
         mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base_ref
     )
 
+    diff_cmd = ["git", "-C", str(worktree), "diff", "--name-status", "-M", anchor]
+    if pin_to_head:
+        diff_cmd.append(head_ref)
     diff_proc = subprocess.run(
-        ["git", "-C", str(worktree), "diff", "--name-status", "-M", anchor],
+        diff_cmd,
         capture_output=True,
         text=True,
         check=True,
@@ -1420,15 +1444,16 @@ def _collect_branch_diff_entries(worktree: Path, base_ref: str) -> list[tuple[st
             entries.append((code[0], rel_p, rel_p))
             seen_paths.add(rel_p)
 
-    untracked = subprocess.run(
-        ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
-        capture_output=True,
-        text=True,
-    )
-    for ln in untracked.stdout.splitlines():
-        rel_p = ln.strip()
-        if rel_p and rel_p not in seen_paths:
-            entries.append(("A", rel_p, rel_p))
+    if not pin_to_head:
+        untracked = subprocess.run(
+            ["git", "-C", str(worktree), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+        )
+        for ln in untracked.stdout.splitlines():
+            rel_p = ln.strip()
+            if rel_p and rel_p not in seen_paths:
+                entries.append(("A", rel_p, rel_p))
     return entries
 
 
@@ -1444,18 +1469,26 @@ _HEX_LITERAL_RE = re.compile(r"(?<![0-9a-fA-F])([0-9a-fA-F]{32,128})(?![0-9a-fA-
 
 
 def _scan_branch_diff_for_secret_leaks(
-    worktree: Path, base_ref: str, *, test_globs: list[str]
+    worktree: Path,
+    base_ref: str,
+    *,
+    test_globs: list[str],
+    head_ref: str = "HEAD",
+    pin_to_head: bool = False,
 ) -> list[dict[str, str]]:
     mb_proc = subprocess.run(
-        ["git", "-C", str(worktree), "merge-base", base_ref, "HEAD"],
+        ["git", "-C", str(worktree), "merge-base", base_ref, head_ref],
         capture_output=True,
         text=True,
     )
     anchor = (
         mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base_ref
     )
+    diff_cmd = ["git", "-C", str(worktree), "diff", "-U0", "--no-color", anchor]
+    if pin_to_head:
+        diff_cmd.append(head_ref)
     diff_proc = subprocess.run(
-        ["git", "-C", str(worktree), "diff", "-U0", "--no-color", anchor],
+        diff_cmd,
         capture_output=True,
         text=True,
     )
@@ -1922,13 +1955,19 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         _prune_dead_gate_queue_entries(repo_root)
     base_branch = _configured_base_branch(cfg)
     base_ref = args.base or _resolve_git_base_ref(target_wt, base_branch)
+    start_head_oid = _read_head_oid(target_wt)
+    start_clean = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
+    pin_diff = bool(start_head_oid and start_clean)
+    head_ref = start_head_oid or "HEAD"
 
     test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
     fast_track_globs = [str(x) for x in (cfg.get("fast_track_globs") or [])]
     assigned_patterns = list(args.assigned_files or [])
     locked_patterns = list(args.locked_files or [])
 
-    diff_entries = _collect_branch_diff_entries(target_wt, base_ref)
+    diff_entries = _collect_branch_diff_entries(
+        target_wt, base_ref, head_ref=head_ref, pin_to_head=pin_diff
+    )
     ignored_coord_files = {
         ".agents/coordinator/coordinator.local.json",
         ".agents/coordinator/nit-backlog.md",
@@ -1969,16 +2008,28 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             if matches_any_pattern(path_str, locked_patterns):
                 locked_file_collisions.append(path_str)
 
+    all_diff_paths = {p for _, old_p, new_p in diff_entries for p in (old_p, new_p) if p}
+    touches_sensitive = any(is_effective_sensitive_path(p, cfg) for p in all_diff_paths)
     fast_track_eligible = bool(
         changed_files
         and not deleted_test_files
-        and all(matches_any_pattern(p, fast_track_globs) for p in changed_files)
+        and not touches_sensitive
+        and all(
+            is_path_fast_track_eligible(p, cfg, fast_track_globs=fast_track_globs)
+            for p in changed_files
+        )
     )
 
     secret_leak_findings = (
         []
         if getattr(args, "allow_secret_literals", False)
-        else _scan_branch_diff_for_secret_leaks(target_wt, base_ref, test_globs=test_globs)
+        else _scan_branch_diff_for_secret_leaks(
+            target_wt,
+            base_ref,
+            test_globs=test_globs,
+            head_ref=head_ref,
+            pin_to_head=pin_diff,
+        )
     )
     is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
     workflow_hazard_findings = _scan_workflow_files_for_hazards(
@@ -2027,6 +2078,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     path_gate_results: list[dict[str, Any]] = []
     raw_path_gates = cfg.get("path_gates")
 
+    head_moved_in_queue = False
     should_execute_commands = bool(
         not args.skip_command
         and not static_preflight_failed
@@ -2046,6 +2098,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             active_running_gates = max(1, int(running_now))
             pytest_workers = max(2, min(28, usable_cpus // active_running_gates))
             vitest_workers = max(2, min(12, pytest_workers // 2))
+            slot_head_oid = _read_head_oid(target_wt)
+            head_moved_in_queue = bool(start_head_oid and slot_head_oid != start_head_oid)
             gate_env = dict(os.environ)
             gate_env["COORD_HOST_CPUS"] = str(cpu_count)
             gate_env["COORD_GATE_MAX_WORKERS"] = str(pytest_workers)
@@ -2060,7 +2114,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                 gate_env.pop("COORD_PYTEST_WORKERS_AUTO", None)
             gate_env["VITEST_MAX_THREADS"] = str(vitest_workers)
             gate_env["VITEST_MIN_THREADS"] = "1"
-            if gate_cmd:
+            if gate_cmd and not head_moved_in_queue:
                 gate_run = run_gate_command(
                     gate_cmd, cwd=target_wt, env=gate_env, timeout_seconds=gate_timeout_s
                 )
@@ -2069,7 +2123,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                 output_tail = str(gate_run["output_tail"])
                 timed_out = bool(gate_run["timed_out"])
 
-            if cmd_exit_code == 0 and isinstance(raw_path_gates, dict):
+            if cmd_exit_code == 0 and not head_moved_in_queue and isinstance(raw_path_gates, dict):
                 scoped_pat_tuple = (
                     _split_glob_patterns(scoped_gate_pattern)
                     if scoped_gate_pattern is not None
@@ -2107,34 +2161,54 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                             timed_out = bool(pg_run["timed_out"])
                             break
 
-    passed = bool(cmd_exit_code == 0 and not static_preflight_failed)
+    passed = bool(cmd_exit_code == 0 and not static_preflight_failed and not head_moved_in_queue)
     path_gates_seconds = round(
         sum(float(r.get("duration_seconds") or 0.0) for r in path_gate_results), 2
     )
     total_duration_s = round(cmd_duration_s + path_gates_seconds, 2)
 
-    head_proc = subprocess.run(
-        ["git", "-C", str(target_wt), "rev-parse", "HEAD"],
-        capture_output=True,
-        text=True,
-    )
-    head_oid = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    end_head_oid = _read_head_oid(target_wt)
+    head_moved = bool(head_moved_in_queue or (start_head_oid and end_head_oid != start_head_oid))
     clean_for_receipt = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
+    both_clean = bool(start_clean and clean_for_receipt)
     receipt_recorded = False
     receipt_warning: str | None = None
-    if passed and not args.skip_command and head_oid and clean_for_receipt:
+    if head_moved:
+        receipt_warning = (
+            f"HEAD moved during verify-gate from {start_head_oid} to "
+            f"{end_head_oid or '<unknown>'} — no push receipt recorded! "
+            "Re-run verify-gate on the new commit."
+        )
+    elif not args.skip_command and passed and not both_clean:
+        receipt_warning = (
+            "Working tree has uncommitted changes outside .agents/coordinator/ — "
+            "no push receipt recorded yet! Commit changes and re-run verify-gate before git push."
+        )
+    elif (
+        not args.skip_command
+        and start_head_oid
+        and end_head_oid == start_head_oid
+        and (
+            (passed and both_clean)
+            or (not passed and not static_preflight_failed and total_duration_s > 0)
+        )
+    ):
         receipt_path = cli_attr("_gate_receipts_file_path")(repo_root, ensure_dir=True)
-        receipt_row = {
+        receipt_row: dict[str, Any] = {
             "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
             "issue": int(args.issue),
-            "head_oid": head_oid,
-            "passed": True,
+            "head_oid": start_head_oid,
+            "passed": passed,
             "duration_seconds": total_duration_s,
             "gate_cmd_seconds": cmd_duration_s,
             "path_gates_seconds": path_gates_seconds,
             "scoped_gate_pattern": scoped_gate_pattern,
             "changed_files": changed_files,
         }
+        if not passed and timed_out:
+            receipt_row["timed_out"] = True
+            receipt_row["failure"] = "timed out"
+            receipt_row["timeout_seconds"] = gate_timeout_s
         with receipt_path.open("a", encoding="utf-8") as rfh:
             fcntl.flock(rfh.fileno(), fcntl.LOCK_EX)
             try:
@@ -2142,47 +2216,14 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                 rfh.flush()
             finally:
                 fcntl.flock(rfh.fileno(), fcntl.LOCK_UN)
-        receipt_recorded = True
-    elif passed and not args.skip_command and not clean_for_receipt:
-        receipt_warning = (
-            "Working tree has uncommitted changes outside .agents/coordinator/ — "
-            "no push receipt recorded yet! Commit changes and re-run verify-gate before git push."
-        )
-    elif (
-        not passed
-        and not args.skip_command
-        and not static_preflight_failed
-        and head_oid
-        and total_duration_s > 0
-    ):
-        receipt_path = cli_attr("_gate_receipts_file_path")(repo_root, ensure_dir=True)
-        failed_row = {
-            "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "issue": int(args.issue),
-            "head_oid": head_oid,
-            "passed": False,
-            "duration_seconds": total_duration_s,
-            "gate_cmd_seconds": cmd_duration_s,
-            "path_gates_seconds": path_gates_seconds,
-            "scoped_gate_pattern": scoped_gate_pattern,
-            "changed_files": changed_files,
-        }
-        if timed_out:
-            failed_row["timed_out"] = True
-            failed_row["failure"] = "timed out"
-            failed_row["timeout_seconds"] = gate_timeout_s
-        with receipt_path.open("a", encoding="utf-8") as rfh:
-            fcntl.flock(rfh.fileno(), fcntl.LOCK_EX)
-            try:
-                rfh.write(json.dumps(failed_row) + "\n")
-                rfh.flush()
-            finally:
-                fcntl.flock(rfh.fileno(), fcntl.LOCK_UN)
+        receipt_recorded = passed
 
     payload = {
         "issue": int(args.issue),
         "worktree": str(target_wt),
-        "head_oid": head_oid or None,
+        "head_oid": end_head_oid or None,
+        "start_head_oid": start_head_oid or None,
+        "end_head_oid": end_head_oid or None,
         "receipt_recorded": receipt_recorded,
         "receipt_warning": receipt_warning,
         "base_ref": base_ref,
@@ -2350,6 +2391,7 @@ def cmd_audit_ci_parity(args: argparse.Namespace) -> int:
             f'"ci" is "none" but {len(wf_files)} workflow file(s) exist. Checks that report on '
             "a PR are still honoured; remove the setting if these workflows run on PRs."
         )
+    config_warnings = fast_track_globs_warnings(cfg)
     out = {
         "ci": "auto" if ci_required else "none",
         "ci_hint": ci_hint,
@@ -2357,6 +2399,7 @@ def cmd_audit_ci_parity(args: argparse.Namespace) -> int:
         "covered": covered,
         "missing_gaps": missing_gaps,
         "scoped_gate_blind_spots": blind_spots,
+        "config_warnings": config_warnings,
         "passed": len(missing_gaps) == 0 and not blind_spots,
     }
     if args.json:
@@ -2374,6 +2417,8 @@ def cmd_audit_ci_parity(args: argparse.Namespace) -> int:
         )
         if ci_hint:
             print(f"  note: {ci_hint}")
+        for warning in config_warnings:
+            print(f"  warning: {warning}")
         for spot in blind_spots:
             print(
                 f'  scoped gate "{spot["pattern"]}" skips {spot["test_file"]}, which reads '

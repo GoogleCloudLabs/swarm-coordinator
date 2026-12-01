@@ -49,6 +49,7 @@ NEW_MODULES: dict[str, Path] = {
 
 ALL_COORD_LIB_MODULES: dict[str, Path] = {
     "__init__": LIB_DIR / "__init__.py",
+    "path_policy": LIB_DIR / "path_policy.py",
     "config": LIB_DIR / "config.py",
     "backlog": LIB_DIR / "backlog.py",
     "pr_queries": LIB_DIR / "pr_queries.py",
@@ -62,16 +63,24 @@ ALL_COORD_LIB_MODULES: dict[str, Path] = {
     **NEW_MODULES,
 }
 
-# Allowed coord_lib dependencies across all 14 modules (strictly acyclic DAG).
+# Allowed coord_lib dependencies across all coord_lib modules (strictly acyclic DAG).
 ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
     "__init__": set(),
-    "config": {"__init__"},
-    "backlog": {"__init__", "config"},
+    "path_policy": set(),
+    "config": {"__init__", "path_policy"},
+    "backlog": {"__init__", "config", "path_policy"},
     "pr_queries": {"__init__", "config"},
     "verdicts": {"__init__", "config"},
     "transitions": {"__init__", "config"},
     "pr_enrichment": {"__init__", "config", "backlog", "pr_queries", "verdicts"},
-    "worktrees_gates": {"__init__", "config", "pr_queries", "pr_enrichment", "transitions"},
+    "worktrees_gates": {
+        "__init__",
+        "config",
+        "path_policy",
+        "pr_queries",
+        "pr_enrichment",
+        "transitions",
+    },
     "reviews": {
         "__init__",
         "config",

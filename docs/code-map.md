@@ -2,6 +2,15 @@
 
 Where things live inside the main source files, coordinator library modules, and board library modules, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
 
+## `skills/coordinator/scripts/coord_lib/path_policy.py`
+
+### Sensitive Paths and Fast-Track Glob Policy
+
+Leaf path-pattern matching, effective `sensitive_paths` hard-floor enforcement, fast-track eligibility, and legacy `fast_track_globs` warnings.
+
+- Starts at: `strip_dot_slash`
+- Tests: `tests/python/test_verify_gate_and_fast_track.py`, `tests/python/test_coord_cli_split_part2_3.py`, `tests/python/test_coord_cli_split_part4.py`
+
 ## `skills/coordinator/scripts/coord_lib/config.py`
 
 ### Repository Discovery, Settings, and Project Setup

@@ -1861,6 +1861,7 @@ class TestSecurityTrustModelDocs(unittest.TestCase):
         self.assertRegex(section, r"authenticated viewer|viewer login")
         self.assertRegex(section, r"(?i)organization")
         self.assertRegex(section, r"(?i)branch protection")
+        self.assertRegex(section, r"(?i)untrusted")
 
     def test_tdd_md_cross_references_security_reviewer_trust_model(self) -> None:
         tdd_text = (REPO_ROOT / "docs" / "TDD.md").read_text(encoding="utf-8")

@@ -459,10 +459,8 @@ test('AC2: appendLocalBoardFallbackSync honors concurrent Python fcntl.flock, se
   assertNoLeftoverSeqTempFiles(runtimeDir);
 });
 
-test('AC2/AC3/AC4: pure-Node O_EXCL fallback works without python3, preserves transitions, and serializes concurrent writers', async (t) => {
-  const { tmp, repoDir, runtimeDir } = initLocalBoardRepo(t, 'no-python3');
-  // Pre-create runtime.lock just as Python _runtime_lock leaves it on disk (never unlinked).
-  fs.writeFileSync(path.join(runtimeDir, 'runtime.lock'), '');
+test('AC3 (#104): when python3 is absent from PATH, actions.mjs fails closed without runtime.lock.excl and reports post undelivered', async (t) => {
+  const { tmp, repoDir, runtimeDir } = initLocalBoardRepo(t, 'no-python3-fail-closed');
   fs.writeFileSync(path.join(runtimeDir, 'board.jsonl'), '');
   fs.writeFileSync(
     path.join(runtimeDir, 'archive.jsonl'),
@@ -471,7 +469,41 @@ test('AC2/AC3/AC4: pure-Node O_EXCL fallback works without python3, preserves tr
       JSON.stringify({ seq: 90, issue: 5, event: 'MERGED', archive_kind: 'transition' }),
     ].join('\n') + '\n'
   );
-  fs.writeFileSync(path.join(runtimeDir, 'seq_state.json'), JSON.stringify({ board: 20, transitions: 15 }));
+  const initialSeqState = { board: 20, transitions: 15 };
+  fs.writeFileSync(path.join(runtimeDir, 'seq_state.json'), JSON.stringify(initialSeqState));
+
+  // Hold runtime.lock in Python using real python3 before switching to a PATH without python3.
+  const holderPy = [
+    'import fcntl, pathlib, sys',
+    'rt = pathlib.Path(sys.argv[1])',
+    'with (rt / "runtime.lock").open("a+", encoding="utf-8") as fh:',
+    '    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)',
+    '    print("LOCKED", flush=True)',
+    '    sys.stdin.read()',
+  ].join('\n');
+  const holder = spawn('python3', ['-c', holderPy, runtimeDir], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => {
+    try {
+      holder.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  });
+  await new Promise((resolveReady, rejectReady) => {
+    let buf = '';
+    const timer = setTimeout(() => rejectReady(new Error('Python flock helper did not lock in time')), 5000);
+    holder.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf-8');
+      if (buf.includes('LOCKED\n')) {
+        clearTimeout(timer);
+        resolveReady();
+      }
+    });
+    holder.on('exit', (code) => {
+      clearTimeout(timer);
+      if (!buf.includes('LOCKED\n')) rejectReady(new Error(`Holder exited early (${code})`));
+    });
+  });
 
   // Build an isolated PATH with no python3 binary.
   const noPyBin = path.join(tmp, 'no-py-bin');
@@ -482,97 +514,166 @@ test('AC2/AC3/AC4: pure-Node O_EXCL fallback works without python3, preserves tr
     PATH: noPyBin,
   };
 
-  // 1. executeOperatorAction directive falls back to pure-Node fallback when python3 is absent.
-  const dirScript = [
-    `import assert from 'node:assert/strict';`,
-    `import { executeOperatorAction } from ${JSON.stringify(pathToFileURL(ACTIONS_MJS).href)};`,
-    `const res = await executeOperatorAction(`,
-    `  { action: 'directive', text: 'Pure node fallback directive' },`,
-    `  { snap: { swarm: { id: 'local-board', mode: 'local-board', isLocalBoard: true }, repo: { repoRoot: ${JSON.stringify(repoDir)} }, tickets: [], workers: [], daemons: [] } }`,
-    `);`,
-    `assert.equal(res.ok, true);`,
-  ].join('\n');
-  const dirRes = spawnSync(process.execPath, ['--input-type=module', '-e', dirScript], {
-    encoding: 'utf-8',
-    timeout: 15_000,
-    env: isolatedEnv,
-  });
-  assert.equal(dirRes.status, 0, dirRes.stderr || dirRes.stdout);
-
-  let rows = readBoardRows(runtimeDir);
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].seq, 23);
-  assert.deepEqual(readSeqState(runtimeDir), { board: 23, transitions: 15 });
-  assertNoLeftoverSeqTempFiles(runtimeDir);
-
-  // 2. Concurrent pure-Node fallback writers produce strictly monotonic seqs (24..31) without collision.
-  requireFallbackExport();
-  const workerScript = [
-    `import assert from 'node:assert/strict';`,
-    `import { appendLocalBoardFallbackSync } from ${JSON.stringify(pathToFileURL(ACTIONS_MJS).href)};`,
-    `const idx = process.argv[1];`,
-    `for (let i = 0; i < 4; i += 1) {`,
-    `  const ok = appendLocalBoardFallbackSync(${JSON.stringify(repoDir)}, { issue: 90, text: \`[#90] @coordinator worker-\${idx}-\${i}\`, kind: 'directive' });`,
-    `  assert.equal(ok, true);`,
-    `}`,
-  ].join('\n');
-
-  const runWorker = (idx) =>
-    new Promise((resolveRun, rejectRun) => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript, String(idx)], {
-        env: isolatedEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let stderr = '';
-      child.stderr.on('data', (d) => {
-        stderr += d.toString('utf-8');
-      });
-      child.on('exit', (code) => {
-        if (code === 0) resolveRun();
-        else rejectRun(new Error(`Worker ${idx} failed (${code}): ${stderr}`));
-      });
+  try {
+    // 1. appendLocalBoardFallbackSync & appendLocalBoardDirective fail closed without writing or creating runtime.lock.excl.
+    const directScript = [
+      `import assert from 'node:assert/strict';`,
+      `import { appendLocalBoardDirective, appendLocalBoardFallbackSync } from ${JSON.stringify(pathToFileURL(ACTIONS_MJS).href)};`,
+      `assert.equal(appendLocalBoardFallbackSync(${JSON.stringify(repoDir)}, { issue: 90, text: '[#90] @coordinator blocked', kind: 'directive' }), false);`,
+      `assert.equal(await appendLocalBoardDirective(${JSON.stringify(repoDir)}, { issue: 90, text: 'blocked directive', kind: 'directive' }), false);`,
+    ].join('\n');
+    const directRes = spawnSync(process.execPath, ['--input-type=module', '-e', directScript], {
+      encoding: 'utf-8',
+      timeout: 15_000,
+      env: isolatedEnv,
     });
+    assert.equal(directRes.status, 0, directRes.stderr || directRes.stdout);
 
-  await Promise.all([runWorker(1), runWorker(2)]);
+    // 2. executeOperatorAction directive & nudge_worker report the pending post as undelivered (ok: false).
+    const actionScript = [
+      `import assert from 'node:assert/strict';`,
+      `import { executeOperatorAction } from ${JSON.stringify(pathToFileURL(ACTIONS_MJS).href)};`,
+      `const snap = {`,
+      `  swarm: { id: 'local-board', mode: 'local-board', isLocalBoard: true },`,
+      `  repo: { repoRoot: ${JSON.stringify(repoDir)} },`,
+      `  tickets: [{ issue: 90, activeWorker: { name: 'dev-90' } }],`,
+      `  workers: [],`,
+      `  daemons: [],`,
+      `};`,
+      `const dirRes = await executeOperatorAction({ action: 'directive', text: 'Must fail closed' }, { snap });`,
+      `assert.equal(dirRes.ok, false);`,
+      `assert.match(dirRes.error || dirRes.message || '', /could not be written|undelivered|failed/i);`,
+      `const nudgeRes = await executeOperatorAction({ action: 'nudge_worker', issue: 90, worker: 'dev-90', postToBoard: true }, { snap });`,
+      `assert.equal(nudgeRes.ok, false);`,
+      `assert.match(nudgeRes.error || nudgeRes.message || '', /failed to post|could not/i);`,
+    ].join('\n');
+    const actionRes = spawnSync(process.execPath, ['--input-type=module', '-e', actionScript], {
+      encoding: 'utf-8',
+      timeout: 15_000,
+      env: isolatedEnv,
+    });
+    assert.equal(actionRes.status, 0, actionRes.stderr || actionRes.stdout);
 
-  rows = readBoardRows(runtimeDir);
-  assert.deepEqual(
-    rows.map((r) => r.seq),
-    [23, 24, 25, 26, 27, 28, 29, 30, 31]
+    assert.equal(fs.existsSync(path.join(runtimeDir, 'runtime.lock.excl')), false);
+    assert.deepEqual(readBoardRows(runtimeDir), []);
+    assert.deepEqual(readSeqState(runtimeDir), initialSeqState);
+
+    // 3. Source check: sidecars/board/lib/ has zero references to runtime.lock.excl or acquireNodeFallbackLockSync.
+    const libDir = path.join(REPO_ROOT, 'sidecars', 'board', 'lib');
+    for (const fname of fs.readdirSync(libDir).filter((f) => f.endsWith('.mjs'))) {
+      const src = fs.readFileSync(path.join(libDir, fname), 'utf-8');
+      assert.equal(src.includes('runtime.lock.excl'), false, `${fname} must not reference runtime.lock.excl`);
+      assert.equal(
+        src.includes('acquireNodeFallbackLockSync'),
+        false,
+        `${fname} must not retain acquireNodeFallbackLockSync`
+      );
+    }
+  } finally {
+    holder.stdin.end();
+    await new Promise((resolveExit) => holder.on('exit', resolveExit));
+  }
+});
+
+test('B3 (#104): appendLocalBoardFallbackSync finishes a pending compaction_journal.json before appending and fails closed if journal is corrupt', (t) => {
+  const appendLocalBoardFallbackSync = requireFallbackExport();
+  const { repoDir, runtimeDir } = initLocalBoardRepo(t, 'pending-journal');
+
+  // Seed active logs for expired issue 7 and active issue 8, plus a pending compaction_journal.json for issue 7.
+  fs.writeFileSync(
+    path.join(runtimeDir, 'transitions.jsonl'),
+    [
+      JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 7, event: 'PLAN_APPROVED' }),
+      JSON.stringify({ seq: 2, ts: '2026-11-01T10:05:00Z', issue: 7, event: 'MERGED', pr: 70 }),
+      JSON.stringify({ seq: 3, ts: '2026-11-02T16:00:00Z', issue: 8, event: 'PLAN_APPROVED' }),
+    ].join('\n') + '\n'
   );
-  assert.deepEqual(readSeqState(runtimeDir), { board: 31, transitions: 15 });
-  assertNoLeftoverSeqTempFiles(runtimeDir);
+  fs.writeFileSync(
+    path.join(runtimeDir, 'board.jsonl'),
+    [
+      JSON.stringify({ seq: 1, issue: 7, text: '[#7] pre-merge' }),
+      JSON.stringify({ seq: 2, issue: 8, text: '[#8] active' }),
+    ].join('\n') + '\n'
+  );
+  const journal = {
+    version: 1,
+    expired_issues: [7],
+    archived_rows: [
+      { archive_kind: 'transition', archived_at: '2026-11-03T12:00:00Z', seq: 1, ts: '2026-11-01T10:00:00Z', issue: 7, event: 'PLAN_APPROVED' },
+      { archive_kind: 'transition', archived_at: '2026-11-03T12:00:00Z', seq: 2, ts: '2026-11-01T10:05:00Z', issue: 7, event: 'MERGED', pr: 70 },
+      { archive_kind: 'board', archived_at: '2026-11-03T12:00:00Z', seq: 1, issue: 7, text: '[#7] pre-merge' },
+    ],
+    target_seq: { board: 2, transitions: 3 },
+    tombstones: {},
+  };
+  fs.writeFileSync(path.join(runtimeDir, 'compaction_journal.json'), JSON.stringify(journal) + '\n');
 
-  // 3. Stale O_EXCL lockfile is reclaimed while fresh O_EXCL lockfile times out cleanly.
-  const staleScript = [
-    `import assert from 'node:assert/strict';`,
-    `import fs from 'node:fs';`,
-    `import path from 'node:path';`,
-    `import { appendLocalBoardFallbackSync } from ${JSON.stringify(pathToFileURL(ACTIONS_MJS).href)};`,
-    `const rt = ${JSON.stringify(runtimeDir)};`,
-    `const excl = path.join(rt, 'runtime.lock.excl');`,
-    `fs.writeFileSync(excl, '999999\\n0\\n');`,
-    `const old = new Date(Date.now() - 10_000);`,
-    `fs.utimesSync(excl, old, old);`,
-    `assert.equal(appendLocalBoardFallbackSync(${JSON.stringify(repoDir)}, { issue: 90, text: '[#90] @coordinator reclaimed stale', kind: 'directive' }), true);`,
-    `fs.writeFileSync(excl, '999999\\n' + Date.now() + '\\n');`,
-    `const t0 = Date.now();`,
-    `assert.equal(appendLocalBoardFallbackSync(${JSON.stringify(repoDir)}, { issue: 90, text: '[#90] @coordinator blocked fresh', kind: 'directive' }), false);`,
-    `assert.ok(Date.now() - t0 < 2000);`,
-    `fs.unlinkSync(excl);`,
-  ].join('\n');
-  const staleRes = spawnSync(process.execPath, ['--input-type=module', '-e', staleScript], {
-    encoding: 'utf-8',
-    timeout: 15_000,
-    env: {
-      ...isolatedEnv,
-      COORD_FALLBACK_LOCK_TIMEOUT_MS: '200',
-      COORD_FALLBACK_STALE_LOCK_MS: '1000',
-    },
+  // Node fallback post mentioning issue 7 finishes the journal FIRST, then appends seq 3 so it is NOT lost.
+  const ok = appendLocalBoardFallbackSync(repoDir, {
+    issue: 7,
+    text: '[#7] @coordinator post-merge note on #7',
+    kind: 'directive',
   });
-  assert.equal(staleRes.status, 0, staleRes.stderr || staleRes.stdout);
-  rows = readBoardRows(runtimeDir);
-  assert.equal(rows.length, 10);
-  assert.equal(rows[9].seq, 32);
-  assert.deepEqual(readSeqState(runtimeDir), { board: 32, transitions: 15 });
+  assert.equal(ok, true);
+  assert.equal(fs.existsSync(path.join(runtimeDir, 'compaction_journal.json')), false);
+
+  const boardRows = readBoardRows(runtimeDir);
+  assert.deepEqual(
+    boardRows.map((r) => [r.seq, r.issue]),
+    [
+      [2, 8],
+      [3, 7],
+    ]
+  );
+  const trRows = fs
+    .readFileSync(path.join(runtimeDir, 'transitions.jsonl'), 'utf-8')
+    .trim()
+    .split('\n')
+    .map((ln) => JSON.parse(ln));
+  assert.deepEqual(
+    trRows.map((r) => [r.seq, r.issue]),
+    [[3, 8]]
+  );
+  assert.deepEqual(readSeqState(runtimeDir), { board: 3, transitions: 3 });
+
+  // Subsequent Python board --post preserves the Node post (does not delete it).
+  const cliPath = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
+  const pyPost = spawnSync(
+    'python3',
+    [
+      cliPath,
+      '--repo-dir',
+      repoDir,
+      'board',
+      '--post',
+      '--author',
+      'py',
+      '--issue',
+      '8',
+      '--message',
+      'next python post',
+      '--json',
+    ],
+    { encoding: 'utf-8', timeout: 10_000 }
+  );
+  assert.equal(pyPost.status, 0, pyPost.stderr);
+  assert.equal(JSON.parse(pyPost.stdout).seq, 4);
+  assert.deepEqual(
+    readBoardRows(runtimeDir).map((r) => [r.seq, r.issue]),
+    [
+      [2, 8],
+      [3, 7],
+      [4, 8],
+    ]
+  );
+
+  // Corrupt compaction_journal.json causes fail-closed refusal (returns false, leaves board untouched).
+  fs.writeFileSync(path.join(runtimeDir, 'compaction_journal.json'), '{not-valid-json');
+  const corruptOk = appendLocalBoardFallbackSync(repoDir, {
+    issue: 8,
+    text: '[#8] @coordinator blocked by corrupt journal',
+    kind: 'directive',
+  });
+  assert.equal(corruptOk, false);
+  assert.equal(readBoardRows(runtimeDir).length, 3);
 });

@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -40,7 +39,12 @@ from coord_lib.config import (
     parse_iso_timestamp,
 )
 from coord_lib.scorecard_ops import choose_area_label
-from coord_lib.transitions import TRANSITION_EVENTS, _runtime_dir_path
+from coord_lib.transitions import (
+    TRANSITION_EVENTS,
+    _atomic_write_text,
+    _dedicated_file_lock,
+    _runtime_dir_path,
+)
 from coord_lib.verdicts import (
     parse_review_sections,
     strip_quotes_and_code,
@@ -332,75 +336,69 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
 
     escapes_path = _escapes_file_path(repo_root, args.escapes_file, ensure_dir=True)
     now_iso = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
-    with escapes_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            # Every other line is written back as it was, readable or not.
-            kept_lines: list[str] = []
-            prev_match: dict[str, Any] | None = None
-            for ln in fh:
-                if not ln.strip():
-                    continue
-                try:
-                    obj = json.loads(ln)
-                except json.JSONDecodeError:
-                    obj = None
-                if (
-                    isinstance(obj, dict)
-                    and (not obj.get("repo_slug") or obj.get("repo_slug") == remote.repo_slug)
-                    and _int_or_zero(obj.get("pr")) == pr_num
-                ):
-                    prev_match = obj
-                else:
-                    kept_lines.append(ln.rstrip("\n"))
+    with _dedicated_file_lock(escapes_path):
+        # Every other line is written back as it was, readable or not.
+        kept_lines: list[str] = []
+        prev_match: dict[str, Any] | None = None
+        existing_lines = (
+            escapes_path.read_text(encoding="utf-8").splitlines() if escapes_path.is_file() else []
+        )
+        for ln in existing_lines:
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                obj = None
+            if (
+                isinstance(obj, dict)
+                and (not obj.get("repo_slug") or obj.get("repo_slug") == remote.repo_slug)
+                and _int_or_zero(obj.get("pr")) == pr_num
+            ):
+                prev_match = obj
+            else:
+                kept_lines.append(ln)
 
-            dev_model = str(args.dev_model or "").strip() or str(
-                (prev_match or {}).get("dev_model") or ""
-            )
-            adv_model = str(args.adv_model or "").strip() or str(
-                (prev_match or {}).get("adv_model") or ""
-            )
-            distilled = bool((prev_match or {}).get("distilled", False))
+        dev_model = str(args.dev_model or "").strip() or str(
+            (prev_match or {}).get("dev_model") or ""
+        )
+        adv_model = str(args.adv_model or "").strip() or str(
+            (prev_match or {}).get("adv_model") or ""
+        )
+        distilled = bool((prev_match or {}).get("distilled", False))
 
-            escape_record: dict[str, Any] = {
-                "ts": (prev_match or {}).get("ts") or now_iso,
-                "updated_at": now_iso,
-                "repo_slug": remote.repo_slug,
-                "pr": pr_num,
-                "issue": issue_num,
-                "title": str(pr_node.get("title") or ""),
-                "area": area_label,
-                "dev_model": dev_model,
-                "adv_model": adv_model,
-                "human_reviewers": sorted(human_reviewers_set),
-                "adv_lgtm_oid": adv_lgtm_oid,
-                "merged_head_oid": merged_head_oid,
-                "reviewer_comments": reviewer_comments,
-                "fix_files": fix_files,
-                "distilled": distilled,
-                "classification": escape_class,
-                "rule": escape_rule,
-                "classifier": ESCAPE_CLASSIFIER_VERSION,
-            }
-            if (prev_match or {}).get("distilled_at"):
-                escape_record["distilled_at"] = prev_match["distilled_at"]
+        escape_record: dict[str, Any] = {
+            "ts": (prev_match or {}).get("ts") or now_iso,
+            "updated_at": now_iso,
+            "repo_slug": remote.repo_slug,
+            "pr": pr_num,
+            "issue": issue_num,
+            "title": str(pr_node.get("title") or ""),
+            "area": area_label,
+            "dev_model": dev_model,
+            "adv_model": adv_model,
+            "human_reviewers": sorted(human_reviewers_set),
+            "adv_lgtm_oid": adv_lgtm_oid,
+            "merged_head_oid": merged_head_oid,
+            "reviewer_comments": reviewer_comments,
+            "fix_files": fix_files,
+            "distilled": distilled,
+            "classification": escape_class,
+            "rule": escape_rule,
+            "classifier": ESCAPE_CLASSIFIER_VERSION,
+        }
+        if (prev_match or {}).get("distilled_at"):
+            escape_record["distilled_at"] = prev_match["distilled_at"]
 
-            for key in ("cause", "found_by", "sweep_classifier"):
-                # What the coordinator or the sweep noted on the record stays on it.
-                if (prev_match or {}).get(key):
-                    escape_record[key] = prev_match[key]
-            # The deciding commit and the agent approval before the review, when known.
-            escape_record.update(record_extras)
+        for key in ("cause", "found_by", "sweep_classifier"):
+            # What the coordinator or the sweep noted on the record stays on it.
+            if (prev_match or {}).get(key):
+                escape_record[key] = prev_match[key]
+        # The deciding commit and the agent approval before the review, when known.
+        escape_record.update(record_extras)
 
-            kept_lines.append(json.dumps(escape_record))
-            fh.seek(0)
-            fh.truncate()
-            for kept in kept_lines:
-                fh.write(kept + "\n")
-            fh.flush()
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        kept_lines.append(json.dumps(escape_record))
+        _atomic_write_text(escapes_path, "".join(f"{kept}\n" for kept in kept_lines))
 
     out_payload = {"recorded": True, "escape": escape_record}
     if args.json:
@@ -1031,62 +1029,47 @@ def reclassify_escapes(
     # changed rows are rewritten; every other line keeps its bytes. Records the sweep found
     # go at the end, unless a record for that pull request has appeared meanwhile.
     if not dry_run and (additions or any(d["touch"] for d in decisions.values())):
-        if not escapes_path.exists():
-            escapes_path.parent.mkdir(parents=True, exist_ok=True)
-            escapes_path.touch()
         now_iso = utc_now_fn().strftime("%Y-%m-%dT%H:%M:%SZ")
-        with escapes_path.open("r+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                current = fh.read()
-                # Every save keeps the file as it was, under a name of its own.
-                stamp = utc_now_fn().strftime("%Y%m%dT%H%M%SZ")
+        with _dedicated_file_lock(escapes_path):
+            current = escapes_path.read_text(encoding="utf-8") if escapes_path.is_file() else ""
+            # Every save keeps the file as it was, under a name of its own.
+            stamp = utc_now_fn().strftime("%Y%m%dT%H%M%SZ")
+            backup = escapes_path.with_name(f"{escapes_path.name}.before-reclassify.{stamp}.bak")
+            serial = 1
+            while backup.exists():
+                serial += 1
                 backup = escapes_path.with_name(
-                    f"{escapes_path.name}.before-reclassify.{stamp}.bak"
+                    f"{escapes_path.name}.before-reclassify.{stamp}-{serial}.bak"
                 )
-                serial = 1
-                while backup.exists():
-                    serial += 1
-                    backup = escapes_path.with_name(
-                        f"{escapes_path.name}.before-reclassify.{stamp}-{serial}.bak"
-                    )
-                backup.write_text(current, encoding="utf-8")
-                report["backup"] = str(backup)
-                out_lines: list[str] = []
-                for line in current.splitlines():
-                    row = parse(line) if line.strip() else None
-                    decision = decisions.get(line) if row is not None and is_mine(row) else None
-                    if row is None or decision is None or not decision["touch"]:
-                        out_lines.append(line)
-                        continue
-                    if decision["changed"]:
-                        row["classification"] = decision["after"]
-                        row["rule"] = decision["rule"]
-                        row["classified_at"] = now_iso
-                        row["classified_from"] = decision["basis"]
-                    row["classifier"] = ESCAPE_CLASSIFIER_VERSION
-                    if decision["evidence"] is not None:
-                        row["evidence"] = decision["evidence"]
-                    if decision["extras"] is not None:
-                        # What the pull request shows now replaces what was kept before.
-                        for key in ESCAPE_RECORD_EXTRAS:
-                            row.pop(key, None)
-                        row.update(decision["extras"])
-                    out_lines.append(json.dumps(row))
-                present = {
-                    _int_or_zero(r.get("pr")) for r in map(parse, out_lines) if r and is_mine(r)
-                }
-                for record in additions:
-                    if record["pr"] not in present:
-                        out_lines.append(json.dumps(record))
-                text = "".join(f"{ln}\n" for ln in out_lines)
-                fh.seek(0)
-                fh.write(text)
-                fh.truncate()
-                fh.flush()
-                os.fsync(fh.fileno())
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            backup.write_text(current, encoding="utf-8")
+            report["backup"] = str(backup)
+            out_lines: list[str] = []
+            for line in current.splitlines():
+                row = parse(line) if line.strip() else None
+                decision = decisions.get(line) if row is not None and is_mine(row) else None
+                if row is None or decision is None or not decision["touch"]:
+                    out_lines.append(line)
+                    continue
+                if decision["changed"]:
+                    row["classification"] = decision["after"]
+                    row["rule"] = decision["rule"]
+                    row["classified_at"] = now_iso
+                    row["classified_from"] = decision["basis"]
+                row["classifier"] = ESCAPE_CLASSIFIER_VERSION
+                if decision["evidence"] is not None:
+                    row["evidence"] = decision["evidence"]
+                if decision["extras"] is not None:
+                    # What the pull request shows now replaces what was kept before.
+                    for key in ESCAPE_RECORD_EXTRAS:
+                        row.pop(key, None)
+                    row.update(decision["extras"])
+                out_lines.append(json.dumps(row))
+            present = {_int_or_zero(r.get("pr")) for r in map(parse, out_lines) if r and is_mine(r)}
+            for record in additions:
+                if record["pr"] not in present:
+                    out_lines.append(json.dumps(record))
+            text = "".join(f"{ln}\n" for ln in out_lines)
+            _atomic_write_text(escapes_path, text)
 
     merged_total = len(merged_prs) + len(merged_issues)
     report["rate"] = {
@@ -1313,45 +1296,39 @@ def cmd_escapes(args: argparse.Namespace) -> int:
 
         matched: dict[str, Any] | None = None
         now_iso = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
-        with escapes_path.open("r+", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                # Only the matching record is rewritten; every other line, readable or
-                # not, is written back as it was.
-                out_lines: list[str] = []
-                for ln in fh.read().splitlines():
-                    try:
-                        obj = json.loads(ln) if ln.strip() else None
-                    except json.JSONDecodeError:
-                        obj = None
-                    same_repo = isinstance(obj, dict) and (
-                        not remote.repo_slug
-                        or not obj.get("repo_slug")
-                        or obj.get("repo_slug") == remote.repo_slug
-                    )
-                    if (
-                        isinstance(obj, dict)
-                        and same_repo
-                        and _int_or_zero(obj.get("pr")) == target_pr
-                    ):
-                        if marking:
-                            obj["distilled"] = True
-                            obj["distilled_at"] = now_iso
-                        if args.cause:
-                            # Whether the escape was about the code or about the process
-                            # (wrong base branch, a stacked pull request, a merge conflict).
-                            obj["cause"] = args.cause
-                        matched = obj
-                        out_lines.append(json.dumps(obj))
-                    else:
-                        out_lines.append(ln)
-                if matched is not None:
-                    fh.seek(0)
-                    fh.truncate()
-                    fh.write("".join(f"{ln}\n" for ln in out_lines))
-                    fh.flush()
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        with _dedicated_file_lock(escapes_path):
+            # Only the matching record is rewritten; every other line, readable or
+            # not, is written back as it was.
+            out_lines: list[str] = []
+            existing_lines = (
+                escapes_path.read_text(encoding="utf-8").splitlines()
+                if escapes_path.is_file()
+                else []
+            )
+            for ln in existing_lines:
+                try:
+                    obj = json.loads(ln) if ln.strip() else None
+                except json.JSONDecodeError:
+                    obj = None
+                same_repo = isinstance(obj, dict) and (
+                    not remote.repo_slug
+                    or not obj.get("repo_slug")
+                    or obj.get("repo_slug") == remote.repo_slug
+                )
+                if isinstance(obj, dict) and same_repo and _int_or_zero(obj.get("pr")) == target_pr:
+                    if marking:
+                        obj["distilled"] = True
+                        obj["distilled_at"] = now_iso
+                    if args.cause:
+                        # Whether the escape was about the code or about the process
+                        # (wrong base branch, a stacked pull request, a merge conflict).
+                        obj["cause"] = args.cause
+                    matched = obj
+                    out_lines.append(json.dumps(obj))
+                else:
+                    out_lines.append(ln)
+            if matched is not None:
+                _atomic_write_text(escapes_path, "".join(f"{ln}\n" for ln in out_lines))
 
         payload = {"updated": matched is not None, "pr": target_pr, "escape": matched}
         if args.json:
@@ -1957,79 +1934,73 @@ def auto_record_human_escape(
     """
     escapes_path = _runtime_dir_path(repo_root) / "human_escapes.jsonl"
     now_iso = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
-    with escapes_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            # Every other line is written back as it was, readable or not.
-            rows: list[str] = []
-            prev: dict[str, Any] | None = None
-            for ln in fh:
-                if not ln.strip():
-                    continue
-                try:
-                    obj = json.loads(ln)
-                except json.JSONDecodeError:
-                    obj = None
-                if (
-                    isinstance(obj, dict)
-                    and (not obj.get("repo_slug") or obj.get("repo_slug") == repo_slug)
-                    and _int_or_zero(obj.get("pr")) == pr_num
-                ):
-                    prev = obj
-                else:
-                    rows.append(ln.rstrip("\n"))
-            prev_comments = list((prev or {}).get("reviewer_comments") or [])
-            known = {(str(c.get("author")), str(c.get("body"))[:200]) for c in prev_comments}
-            new_comments = [
-                c for c in comments if (str(c.get("author")), str(c.get("body"))[:200]) not in known
-            ]
-            merged_reviewers = sorted({*((prev or {}).get("human_reviewers") or []), *reviewers})
-            prev_class = str((prev or {}).get("classification") or "")
-            keep_prev = _ESCAPE_RANK.get(prev_class, 0) >= _ESCAPE_RANK.get(classification, 0)
+    with _dedicated_file_lock(escapes_path):
+        # Every other line is written back as it was, readable or not.
+        rows: list[str] = []
+        prev: dict[str, Any] | None = None
+        existing_lines = (
+            escapes_path.read_text(encoding="utf-8").splitlines() if escapes_path.is_file() else []
+        )
+        for ln in existing_lines:
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except json.JSONDecodeError:
+                obj = None
             if (
-                prev is not None
-                and not new_comments
-                and merged_reviewers == sorted(prev.get("human_reviewers") or [])
-                and keep_prev
+                isinstance(obj, dict)
+                and (not obj.get("repo_slug") or obj.get("repo_slug") == repo_slug)
+                and _int_or_zero(obj.get("pr")) == pr_num
             ):
-                return False
-            record: dict[str, Any] = {
-                **(prev or {}),
-                "ts": (prev or {}).get("ts") or now_iso,
-                "updated_at": now_iso,
-                "repo_slug": repo_slug,
-                "pr": pr_num,
-                "issue": (prev or {}).get("issue") or issue_num,
-                "title": title or str((prev or {}).get("title") or ""),
-                "area": (prev or {}).get("area") or area,
-                "dev_model": str((prev or {}).get("dev_model") or ""),
-                "adv_model": str((prev or {}).get("adv_model") or ""),
-                "human_reviewers": merged_reviewers,
-                "adv_lgtm_oid": (prev or {}).get("adv_lgtm_oid") or adv_lgtm_oid,
-                "merged_head_oid": head_oid,
-                "reviewer_comments": [*prev_comments, *new_comments],
-                "fix_files": sorted({*((prev or {}).get("fix_files") or []), *fix_files}),
-                "distilled": bool((prev or {}).get("distilled", False)),
-                "auto_detected": bool((prev or {}).get("auto_detected", prev is None)),
-                "detection": detection or str((prev or {}).get("detection") or ""),
-                "classification": prev_class if keep_prev else classification,
-                "rule": str((prev or {}).get("rule") or "") if keep_prev else rule,
-                "classifier": ESCAPE_CLASSIFIER_VERSION,
-                "evidence": (
-                    list((prev or {}).get("evidence") or []) if keep_prev else list(evidence or [])
-                ),
-            }
-            if not keep_prev:
-                for key in ESCAPE_RECORD_EXTRAS:
-                    record.pop(key, None)
-                record.update(extras or {})
-            rows.append(json.dumps(record))
-            fh.seek(0)
-            fh.truncate()
-            for row in rows:
-                fh.write(row + "\n")
-            fh.flush()
-            return True
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                prev = obj
+            else:
+                rows.append(ln)
+        prev_comments = list((prev or {}).get("reviewer_comments") or [])
+        known = {(str(c.get("author")), str(c.get("body"))[:200]) for c in prev_comments}
+        new_comments = [
+            c for c in comments if (str(c.get("author")), str(c.get("body"))[:200]) not in known
+        ]
+        merged_reviewers = sorted({*((prev or {}).get("human_reviewers") or []), *reviewers})
+        prev_class = str((prev or {}).get("classification") or "")
+        keep_prev = _ESCAPE_RANK.get(prev_class, 0) >= _ESCAPE_RANK.get(classification, 0)
+        if (
+            prev is not None
+            and not new_comments
+            and merged_reviewers == sorted(prev.get("human_reviewers") or [])
+            and keep_prev
+        ):
+            return False
+        record: dict[str, Any] = {
+            **(prev or {}),
+            "ts": (prev or {}).get("ts") or now_iso,
+            "updated_at": now_iso,
+            "repo_slug": repo_slug,
+            "pr": pr_num,
+            "issue": (prev or {}).get("issue") or issue_num,
+            "title": title or str((prev or {}).get("title") or ""),
+            "area": (prev or {}).get("area") or area,
+            "dev_model": str((prev or {}).get("dev_model") or ""),
+            "adv_model": str((prev or {}).get("adv_model") or ""),
+            "human_reviewers": merged_reviewers,
+            "adv_lgtm_oid": (prev or {}).get("adv_lgtm_oid") or adv_lgtm_oid,
+            "merged_head_oid": head_oid,
+            "reviewer_comments": [*prev_comments, *new_comments],
+            "fix_files": sorted({*((prev or {}).get("fix_files") or []), *fix_files}),
+            "distilled": bool((prev or {}).get("distilled", False)),
+            "auto_detected": bool((prev or {}).get("auto_detected", prev is None)),
+            "detection": detection or str((prev or {}).get("detection") or ""),
+            "classification": prev_class if keep_prev else classification,
+            "rule": str((prev or {}).get("rule") or "") if keep_prev else rule,
+            "classifier": ESCAPE_CLASSIFIER_VERSION,
+            "evidence": (
+                list((prev or {}).get("evidence") or []) if keep_prev else list(evidence or [])
+            ),
+        }
+        if not keep_prev:
+            for key in ESCAPE_RECORD_EXTRAS:
+                record.pop(key, None)
+            record.update(extras or {})
+        rows.append(json.dumps(record))
+        _atomic_write_text(escapes_path, "".join(f"{row}\n" for row in rows))
+        return True

@@ -21,8 +21,10 @@ import fcntl
 import json
 import os
 import re
+import stat
 import tempfile
 import unicodedata
+from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -176,6 +178,12 @@ def _read_seq_state(seq_state_path: Path) -> dict[str, int]:
 
 def _atomic_write_text(target_path: Path, content: str) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_mode: int | None = None
+    if target_path.exists():
+        try:
+            target_mode = stat.S_IMODE(target_path.stat().st_mode)
+        except OSError:
+            target_mode = None
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -190,6 +198,8 @@ def _atomic_write_text(target_path: Path, content: str) -> None:
             tmp_fh.write(content)
             tmp_fh.flush()
             os.fsync(tmp_fh.fileno())
+        if target_mode is not None:
+            os.chmod(tmp_path, target_mode)
         os.replace(tmp_path, target_path)
         tmp_path = None
     finally:
@@ -442,7 +452,7 @@ def _format_default_transition_message(tr: dict[str, Any]) -> str:
 GATE2_ORIGIN_BUCKETS = ("MOCK_DRIFT", "MISSING_AC", "WEAK_ASSERTION", "ASYMMETRY", "RACE_CLOCK")
 
 
-def _archive_row_identity(obj: dict[str, Any]) -> tuple[str, int] | None:
+def _archive_row_identity(obj: dict[str, Any]) -> tuple[str, int, str] | None:
     kind = obj.get("archive_kind")
     if kind is not None:
         norm_kind = str(kind)
@@ -453,9 +463,17 @@ def _archive_row_identity(obj: dict[str, Any]) -> tuple[str, int] | None:
     else:
         return None
     seq = _safe_seq_int(obj.get("seq"))
-    if seq <= 0:
-        return None
-    return (norm_kind, seq)
+    payload = {k: v for k, v in obj.items() if k not in ("archive_kind", "archived_at")}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return (norm_kind, seq, canonical)
+
+
+def _file_needs_leading_newline(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    with path.open("rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1) != b"\n"
 
 
 def _filter_expired_jsonl_lines(path: Path, expired_issues: set[int]) -> tuple[list[str], bool]:
@@ -497,9 +515,9 @@ def _apply_compaction_journal(
         dict(raw_tombstones) if isinstance(raw_tombstones, dict) else {}
     )
 
-    seen_archive_keys: set[tuple[str, int]] = set()
+    existing_archive_counts: Counter[tuple[str, int, str]] = Counter()
     if archive_path.is_file():
-        for ln in archive_path.read_text(encoding="utf-8").splitlines():
+        for ln in archive_path.read_text(encoding="utf-8", errors="replace").splitlines():
             if not ln.strip():
                 continue
             try:
@@ -510,19 +528,23 @@ def _apply_compaction_journal(
                 continue
             ident = _archive_row_identity(existing_obj)
             if ident is not None:
-                seen_archive_keys.add(ident)
+                existing_archive_counts[ident] += 1
 
+    seen_journal_counts: Counter[tuple[str, int, str]] = Counter()
     missing_archive_lines: list[str] = []
     for row in archived_rows:
         ident = _archive_row_identity(row)
         if ident is not None:
-            if ident in seen_archive_keys:
+            seen_journal_counts[ident] += 1
+            if seen_journal_counts[ident] <= existing_archive_counts[ident]:
                 continue
-            seen_archive_keys.add(ident)
         missing_archive_lines.append(json.dumps(row))
 
     if missing_archive_lines:
+        needs_nl = _file_needs_leading_newline(archive_path)
         with archive_path.open("a", encoding="utf-8") as arch_fh:
+            if needs_nl:
+                arch_fh.write("\n")
             arch_fh.write("\n".join(missing_archive_lines) + "\n")
             arch_fh.flush()
             os.fsync(arch_fh.fileno())
@@ -568,10 +590,16 @@ def _finish_pending_compaction_journal(runtime_dir: Path) -> dict[str, dict[str,
     journal_path = runtime_dir / COMPACTION_JOURNAL_NAME
     if not journal_path.is_file():
         return {}
-    journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    try:
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise RuntimeError(
+            f"Refusing runtime mutation: unreadable compaction journal {journal_path}: {exc}"
+        ) from exc
     if not isinstance(journal, dict):
-        journal_path.unlink(missing_ok=True)
-        return {}
+        raise RuntimeError(
+            f"Refusing runtime mutation: invalid compaction journal object in {journal_path}"
+        )
     return _apply_compaction_journal(runtime_dir, journal)
 
 

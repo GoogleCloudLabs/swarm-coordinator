@@ -413,6 +413,147 @@ class CompactionCrashSafetyTests(unittest.TestCase):
 
         self._assert_converged_state(t1)
 
+    def test_b1_b2_legacy_seq_reuse_dup_seq_batch_and_torn_archive_tail_recovery(self) -> None:
+        """B1/B2: Legacy/duplicate seqs are never dropped and torn archive tail adds newline."""
+        from coord_lib import transitions as tr_mod
+
+        # B1a + B1b: legacy archive row (no archive_kind) sharing seq 1 with a new expired issue,
+        # plus two distinct board rows for the expired issue sharing seq 5.
+        t0 = datetime(2026, 11, 1, 10, 0, 0, tzinfo=UTC)
+        t1 = t0 + timedelta(hours=30)
+        (self.runtime / "archive.jsonl").write_text(
+            json.dumps({"seq": 1, "issue": 3, "text": "[#3] old era"}) + "\n",
+            encoding="utf-8",
+        )
+        (self.runtime / "transitions.jsonl").write_text(
+            "".join(
+                json.dumps(r) + "\n"
+                for r in (
+                    {
+                        "seq": 1,
+                        "ts": "2026-11-01T10:00:00Z",
+                        "issue": 7,
+                        "event": "PLAN_APPROVED",
+                    },
+                    {
+                        "seq": 2,
+                        "ts": "2026-11-01T10:05:00Z",
+                        "issue": 7,
+                        "event": "MERGED",
+                        "pr": 70,
+                    },
+                    {
+                        "seq": 3,
+                        "ts": "2026-11-02T16:00:00Z",
+                        "issue": 8,
+                        "event": "PLAN_APPROVED",
+                    },
+                )
+            ),
+            encoding="utf-8",
+        )
+        (self.runtime / "board.jsonl").write_text(
+            "".join(
+                json.dumps(r) + "\n"
+                for r in (
+                    {"seq": 1, "issue": 7, "text": "[#7] new era"},
+                    {"seq": 5, "issue": 7, "text": "[#7] dup-seq first"},
+                    {"seq": 5, "issue": 7, "text": "[#7] dup-seq second"},
+                    {"seq": 2, "issue": 8, "text": "[#8] active"},
+                )
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.object(self.cli, "_utc_now", return_value=t1):
+            res = self.cli._compact_expired_runtime_records(
+                self.repo, {"merged_retention_hours": 24}
+            )
+        self.assertEqual(res, {"archived_issues": 1, "archived_rows": 5})
+        arch = _read_parsed_jsonl(self.runtime / "archive.jsonl")
+        arch_board_texts = [r["text"] for r in arch if "text" in r]
+        self.assertEqual(
+            arch_board_texts,
+            [
+                "[#3] old era",
+                "[#7] new era",
+                "[#7] dup-seq first",
+                "[#7] dup-seq second",
+            ],
+        )
+        self.assertEqual(
+            _read_parsed_jsonl(self.runtime / "board.jsonl"),
+            [{"seq": 2, "issue": 8, "text": "[#8] active"}],
+        )
+
+        # B2: Torn archive.jsonl tail (partial line with no trailing '\n') followed by replay.
+        with tempfile.TemporaryDirectory() as tmp_torn:
+            repo_torn = make_repo(Path(tmp_torn) / "repo-torn")
+            write_config(repo_torn, merged_retention_hours=24)
+            rt_torn = repo_torn / ".agents" / "coordinator" / "runtime"
+            rt_torn.mkdir(parents=True, exist_ok=True)
+            (rt_torn / "transitions.jsonl").write_text(
+                "".join(
+                    json.dumps(r) + "\n"
+                    for r in (
+                        {
+                            "seq": 1,
+                            "ts": "2026-11-01T10:00:00Z",
+                            "issue": 7,
+                            "event": "PLAN_APPROVED",
+                        },
+                        {
+                            "seq": 2,
+                            "ts": "2026-11-01T10:05:00Z",
+                            "issue": 7,
+                            "event": "MERGED",
+                            "pr": 70,
+                        },
+                        {
+                            "seq": 3,
+                            "ts": "2026-11-02T16:00:00Z",
+                            "issue": 8,
+                            "event": "PLAN_APPROVED",
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+            (rt_torn / "board.jsonl").write_text(
+                json.dumps({"seq": 1, "issue": 7, "text": "[#7] torn"}) + "\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(self.cli, "_utc_now", return_value=t1),
+                mock.patch.object(
+                    tr_mod,
+                    "_apply_compaction_journal",
+                    side_effect=_SimulatedCrash("crash right after journal write"),
+                ),
+            ):
+                with self.assertRaises(_SimulatedCrash):
+                    self.cli._compact_expired_runtime_records(
+                        repo_torn, {"merged_retention_hours": 24}
+                    )
+            journal = json.loads((rt_torn / "compaction_journal.json").read_text(encoding="utf-8"))
+            first_line = json.dumps(journal["archived_rows"][0])
+            (rt_torn / "archive.jsonl").write_text(
+                first_line[: len(first_line) // 2], encoding="utf-8"
+            )
+            with mock.patch.object(self.cli, "_utc_now", return_value=t1):
+                self.cli._compact_expired_runtime_records(repo_torn, {"merged_retention_hours": 24})
+            arch_torn = _read_parsed_jsonl(rt_torn / "archive.jsonl")
+            self.assertEqual(len(arch_torn), len(journal["archived_rows"]))
+            self.assertEqual(
+                sorted((r.get("archive_kind"), r.get("seq")) for r in arch_torn),
+                [("board", 1), ("transition", 1), ("transition", 2)],
+            )
+            self.assertEqual(
+                [r["issue"] for r in _read_parsed_jsonl(rt_torn / "transitions.jsonl")],
+                [8],
+            )
+            self.assertEqual(_read_parsed_jsonl(rt_torn / "board.jsonl"), [])
+            self.assertFalse((rt_torn / "compaction_journal.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

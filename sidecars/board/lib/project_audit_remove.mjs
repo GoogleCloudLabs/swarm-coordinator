@@ -69,6 +69,7 @@ import errno, fcntl, os, pathlib, signal, sys, time
 lock_path = pathlib.Path(sys.argv[1])
 status_path = pathlib.Path(sys.argv[2])
 timeout_s = max(0.05, float(sys.argv[3]) / 1000.0)
+orig_ppid = os.getppid()
 
 def _stop(_sig, _frame):
     raise SystemExit(0)
@@ -97,11 +98,8 @@ with lock_path.open("a+", encoding="utf-8") as fh:
         tmp_s = status_path.with_suffix(".tmp")
         tmp_s.write_text("LOCKED\\n", encoding="utf-8")
         os.replace(tmp_s, status_path)
-        while True:
-            if hasattr(signal, "pause"):
-                signal.pause()
-            else:
-                time.sleep(0.5)
+        while os.getppid() == orig_ppid:
+            time.sleep(0.1)
     finally:
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 `;

@@ -574,3 +574,106 @@ test('AC3 (#104): when python3 is absent from PATH, actions.mjs fails closed wit
     await new Promise((resolveExit) => holder.on('exit', resolveExit));
   }
 });
+
+test('B3 (#104): appendLocalBoardFallbackSync finishes a pending compaction_journal.json before appending and fails closed if journal is corrupt', (t) => {
+  const appendLocalBoardFallbackSync = requireFallbackExport();
+  const { repoDir, runtimeDir } = initLocalBoardRepo(t, 'pending-journal');
+
+  // Seed active logs for expired issue 7 and active issue 8, plus a pending compaction_journal.json for issue 7.
+  fs.writeFileSync(
+    path.join(runtimeDir, 'transitions.jsonl'),
+    [
+      JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 7, event: 'PLAN_APPROVED' }),
+      JSON.stringify({ seq: 2, ts: '2026-11-01T10:05:00Z', issue: 7, event: 'MERGED', pr: 70 }),
+      JSON.stringify({ seq: 3, ts: '2026-11-02T16:00:00Z', issue: 8, event: 'PLAN_APPROVED' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(runtimeDir, 'board.jsonl'),
+    [
+      JSON.stringify({ seq: 1, issue: 7, text: '[#7] pre-merge' }),
+      JSON.stringify({ seq: 2, issue: 8, text: '[#8] active' }),
+    ].join('\n') + '\n'
+  );
+  const journal = {
+    version: 1,
+    expired_issues: [7],
+    archived_rows: [
+      { archive_kind: 'transition', archived_at: '2026-11-03T12:00:00Z', seq: 1, ts: '2026-11-01T10:00:00Z', issue: 7, event: 'PLAN_APPROVED' },
+      { archive_kind: 'transition', archived_at: '2026-11-03T12:00:00Z', seq: 2, ts: '2026-11-01T10:05:00Z', issue: 7, event: 'MERGED', pr: 70 },
+      { archive_kind: 'board', archived_at: '2026-11-03T12:00:00Z', seq: 1, issue: 7, text: '[#7] pre-merge' },
+    ],
+    target_seq: { board: 2, transitions: 3 },
+    tombstones: {},
+  };
+  fs.writeFileSync(path.join(runtimeDir, 'compaction_journal.json'), JSON.stringify(journal) + '\n');
+
+  // Node fallback post mentioning issue 7 finishes the journal FIRST, then appends seq 3 so it is NOT lost.
+  const ok = appendLocalBoardFallbackSync(repoDir, {
+    issue: 7,
+    text: '[#7] @coordinator post-merge note on #7',
+    kind: 'directive',
+  });
+  assert.equal(ok, true);
+  assert.equal(fs.existsSync(path.join(runtimeDir, 'compaction_journal.json')), false);
+
+  const boardRows = readBoardRows(runtimeDir);
+  assert.deepEqual(
+    boardRows.map((r) => [r.seq, r.issue]),
+    [
+      [2, 8],
+      [3, 7],
+    ]
+  );
+  const trRows = fs
+    .readFileSync(path.join(runtimeDir, 'transitions.jsonl'), 'utf-8')
+    .trim()
+    .split('\n')
+    .map((ln) => JSON.parse(ln));
+  assert.deepEqual(
+    trRows.map((r) => [r.seq, r.issue]),
+    [[3, 8]]
+  );
+  assert.deepEqual(readSeqState(runtimeDir), { board: 3, transitions: 3 });
+
+  // Subsequent Python board --post preserves the Node post (does not delete it).
+  const cliPath = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
+  const pyPost = spawnSync(
+    'python3',
+    [
+      cliPath,
+      '--repo-dir',
+      repoDir,
+      'board',
+      '--post',
+      '--author',
+      'py',
+      '--issue',
+      '8',
+      '--message',
+      'next python post',
+      '--json',
+    ],
+    { encoding: 'utf-8', timeout: 10_000 }
+  );
+  assert.equal(pyPost.status, 0, pyPost.stderr);
+  assert.equal(JSON.parse(pyPost.stdout).seq, 4);
+  assert.deepEqual(
+    readBoardRows(runtimeDir).map((r) => [r.seq, r.issue]),
+    [
+      [2, 8],
+      [3, 7],
+      [4, 8],
+    ]
+  );
+
+  // Corrupt compaction_journal.json causes fail-closed refusal (returns false, leaves board untouched).
+  fs.writeFileSync(path.join(runtimeDir, 'compaction_journal.json'), '{not-valid-json');
+  const corruptOk = appendLocalBoardFallbackSync(repoDir, {
+    issue: 8,
+    text: '[#8] @coordinator blocked by corrupt journal',
+    kind: 'directive',
+  });
+  assert.equal(corruptOk, false);
+  assert.equal(readBoardRows(runtimeDir).length, 3);
+});

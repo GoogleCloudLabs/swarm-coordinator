@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,10 @@ from coord_lib.transitions import (
     _runtime_dir_path,
 )
 from coord_lib.verdicts import (
+    configured_trusted_logins,
+    is_trusted_author,
     parse_review_sections,
+    resolve_viewer_login,
     strip_quotes_and_code,
     summarize_adversarial_reviews,
 )
@@ -89,10 +93,17 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
               headRefOid
               author { login }
               comments(last: 50) {
-                nodes { author { login } createdAt body }
+                nodes { authorAssociation author { __typename login } createdAt body }
               }
               reviews(last: 40) {
-                nodes { author { login } state submittedAt commit { oid } body }
+                nodes {
+                  authorAssociation
+                  author { __typename login }
+                  state
+                  submittedAt
+                  commit { oid }
+                  body
+                }
               }
               reviewThreads(first: 100) {
                 nodes {
@@ -102,7 +113,13 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
                   path
                   line
                   comments(first: 20) {
-                    nodes { author { login } body createdAt pullRequestReview { state } }
+                    nodes {
+                      authorAssociation
+                      author { __typename login }
+                      body
+                      createdAt
+                      pullRequestReview { state }
+                    }
                   }
                 }
               }
@@ -131,9 +148,19 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
 
     author_login = ((pr_node.get("author") or {}).get("login") or "").strip()
     merged_head_oid = str(pr_node.get("headRefOid") or "")
+    eff_trusted = cli_attr("configured_trusted_logins", configured_trusted_logins)(cfg)
+    viewer_cache: dict[tuple[str, str], str] = {}
+    viewer_fn = cli_attr("resolve_viewer_login", resolve_viewer_login)
+
+    def _viewer_login() -> str:
+        return viewer_fn(remote, gh_cli, cache=viewer_cache)
 
     adv = cli_attr("summarize_adversarial_reviews", summarize_adversarial_reviews)(
-        list((pr_node.get("comments") or {}).get("nodes") or []), merged_head_oid
+        list((pr_node.get("comments") or {}).get("nodes") or []),
+        merged_head_oid,
+        trusted_logins=eff_trusted,
+        viewer_resolver=_viewer_login,
+        require_trusted=True,
     )
     had_prior_adv_lgtm = bool(adv["had_prior_adv_lgtm"])
     first_adv_lgtm_dt: datetime | None = adv["first_adv_lgtm_dt"]
@@ -149,8 +176,19 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
 
     if had_prior_adv_lgtm:
         for rev in (pr_node.get("reviews") or {}).get("nodes") or []:
-            r_author = ((rev.get("author") or {}).get("login") or "").strip()
-            if not r_author or r_author == author_login or _is_bot_login(r_author, bot_logins):
+            r_author_obj = rev.get("author") or {}
+            r_author = (r_author_obj.get("login") or "").strip()
+            r_author_type = str(r_author_obj.get("__typename") or r_author_obj.get("type") or "")
+            if (
+                not r_author
+                or r_author == author_login
+                or _is_bot_login(
+                    r_author, bot_logins, author_type=r_author_type, require_allowlist=False
+                )
+                or not is_trusted_author(
+                    rev, trusted_logins=eff_trusted, viewer_resolver=_viewer_login
+                )
+            ):
                 continue
             r_state = (rev.get("state") or "").upper()
             if r_state == "APPROVED":
@@ -202,6 +240,8 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
                 head_is_merge_sync=False,
                 commits=pr_commit_facts(commit_nodes, merged_head_oid),
                 merged_at=parse_iso_timestamp(pr_node.get("mergedAt")),
+                trusted_logins=eff_trusted,
+                viewer_resolver=_viewer_login,
             )
             record_extras = cli_attr("escape_record_extras", escape_record_extras)(
                 feedback,
@@ -215,8 +255,19 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
             if not t_comments:
                 continue
             first = t_comments[0]
-            c_author = ((first.get("author") or {}).get("login") or "").strip()
-            if not c_author or c_author == author_login or _is_bot_login(c_author, bot_logins):
+            c_author_obj = first.get("author") or {}
+            c_author = (c_author_obj.get("login") or "").strip()
+            c_author_type = str(c_author_obj.get("__typename") or c_author_obj.get("type") or "")
+            if (
+                not c_author
+                or c_author == author_login
+                or _is_bot_login(
+                    c_author, bot_logins, author_type=c_author_type, require_allowlist=False
+                )
+                or not is_trusted_author(
+                    first, trusted_logins=eff_trusted, viewer_resolver=_viewer_login
+                )
+            ):
                 continue
             c_dt = parse_iso_timestamp(first.get("createdAt"))
             if first_adv_lgtm_dt is not None and c_dt is not None and c_dt < first_adv_lgtm_dt:
@@ -477,16 +528,31 @@ def _fetch_pr_escape_facts_once(
                   createdAt
                   mergedAt
                   author { login }
-                  comments(last: 100) { nodes { author { login } createdAt body } }
+                  comments(last: 100) {
+                    nodes { authorAssociation author { __typename login } createdAt body }
+                  }
                   reviews(last: 100) {
-                    nodes { author { login } state submittedAt commit { oid } body }
+                    nodes {
+                      authorAssociation
+                      author { __typename login }
+                      state
+                      submittedAt
+                      commit { oid }
+                      body
+                    }
                   }
                   reviewThreads(first: 100) {
                     nodes {
                       path
                       line
                       comments(first: 20) {
-                        nodes { author { login } body createdAt pullRequestReview { state } }
+                        nodes {
+                          authorAssociation
+                          author { __typename login }
+                          body
+                          createdAt
+                          pullRequestReview { state }
+                        }
                       }
                     }
                   }
@@ -836,6 +902,12 @@ def reclassify_escapes(
     fetch_fn = cli_attr("fetch_pr_escape_facts", fetch_pr_escape_facts)
     give_up_after = int(cli_attr("ESCAPE_GIVE_UP_AFTER", ESCAPE_GIVE_UP_AFTER))
     utc_now_fn = cli_attr("_utc_now", _utc_now)
+    eff_trusted = cli_attr("configured_trusted_logins", configured_trusted_logins)(cfg)
+    viewer_cache: dict[tuple[str, str], str] = {}
+    viewer_fn = cli_attr("resolve_viewer_login", resolve_viewer_login)
+
+    def _viewer_login() -> str:
+        return viewer_fn(remote, gh_cli, cache=viewer_cache)
 
     def classify_from_facts(pr_num: int, facts: dict[str, Any]) -> dict[str, Any]:
         return detect_fn(
@@ -851,6 +923,8 @@ def reclassify_escapes(
             commits=facts["commits"],
             merged_at=facts["merged_at"],
             workers_share_owner_login=shared_setting,
+            trusted_logins=eff_trusted,
+            viewer_resolver=_viewer_login,
         )
 
     report: dict[str, Any] = {
@@ -1630,6 +1704,9 @@ def detect_post_ready_human_feedback(
     merged_at: datetime | None = None,
     workers_share_owner_login: bool | None = None,
     head_oid: str = "",
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Callable[[], str] | None = None,
+    require_trusted: bool = True,
 ) -> dict[str, Any]:
     """Classify what people said on a pull request after it was marked ready.
 
@@ -1701,12 +1778,25 @@ def detect_post_ready_human_feedback(
         key=lambda c: c["at"],
     )
 
-    candidates: list[tuple[str, str, str, str, datetime | None, str | None, int | None]] = []
+    eff_trusted = (
+        {str(x).strip().lower() for x in trusted_logins if str(x).strip()}
+        if trusted_logins is not None
+        else set()
+    )
+    if owner:
+        eff_trusted.add(owner.lower())
+
+    candidates: list[
+        tuple[str, str, str, dict[str, Any], str, str, datetime | None, str | None, int | None]
+    ] = []
     for rev in (pr.get("reviews") or {}).get("nodes") or []:
+        r_author_obj = rev.get("author") or {}
         candidates.append(
             (
                 "review",
-                str((rev.get("author") or {}).get("login") or ""),
+                str(r_author_obj.get("login") or ""),
+                str(r_author_obj.get("__typename") or r_author_obj.get("type") or ""),
+                rev,
                 str(rev.get("state") or "").upper(),
                 str(rev.get("body") or ""),
                 parse_iso_timestamp(rev.get("submittedAt")),
@@ -1715,10 +1805,13 @@ def detect_post_ready_human_feedback(
             )
         )
     for cm in (pr.get("comments") or {}).get("nodes") or []:
+        c_author_obj = cm.get("author") or {}
         candidates.append(
             (
                 "comment",
-                str((cm.get("author") or {}).get("login") or ""),
+                str(c_author_obj.get("login") or ""),
+                str(c_author_obj.get("__typename") or c_author_obj.get("type") or ""),
+                cm,
                 "",
                 str(cm.get("body") or ""),
                 parse_iso_timestamp(cm.get("createdAt")),
@@ -1731,10 +1824,13 @@ def detect_post_ready_human_feedback(
         # of it: a reply under the owner's login in a thread a review bot opened is triage
         # of the bot's finding, not a person's review.
         for cm in (((th.get("comments") or {}).get("nodes")) or [])[:1]:
+            t_author_obj = cm.get("author") or {}
             candidates.append(
                 (
                     "inline",
-                    str((cm.get("author") or {}).get("login") or ""),
+                    str(t_author_obj.get("login") or ""),
+                    str(t_author_obj.get("__typename") or t_author_obj.get("type") or ""),
+                    cm,
                     # The state of the review this note was sent with, when the code host
                     # told us. An inline note has no verdict of its own.
                     "WITH_" + str((cm.get("pullRequestReview") or {}).get("state") or "").upper(),
@@ -1746,7 +1842,7 @@ def detect_post_ready_human_feedback(
             )
 
     items: list[dict[str, Any]] = []
-    for kind, login, state, body, when, path, line in candidates:
+    for kind, login, author_type, raw_item, state, body, when, path, line in candidates:
         text = " ".join(body.split())
         sent_with_approval = state == "WITH_APPROVED"
         if state.startswith("WITH_"):
@@ -1758,7 +1854,13 @@ def detect_post_ready_human_feedback(
             continue
         if shared_login and login == owner and kind == "comment":
             continue
-        if _is_bot_login(login, bot_logins) or _is_worker_comment(body):
+        if _is_bot_login(
+            login, bot_logins, author_type=author_type, require_allowlist=False
+        ) or _is_worker_comment(body):
+            continue
+        if require_trusted and not is_trusted_author(
+            raw_item, trusted_logins=eff_trusted, viewer_resolver=viewer_resolver
+        ):
             continue
         # The PR author only counts when they are the configured repo owner (solo-owner mode).
         if login == author_login and login != owner:

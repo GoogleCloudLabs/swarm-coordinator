@@ -221,14 +221,28 @@ def _fetch_open_issues_via_rest(
     return nodes
 
 
-def _derive_rest_review_decision(reviews: list[dict[str, Any]]) -> str:
+_TRUSTED_REST_ASSOCS: frozenset[str] = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
+def _derive_rest_review_decision(
+    reviews: list[dict[str, Any]],
+    *,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+) -> str:
+    norm_trusted = {str(x).strip().lower() for x in (trusted_logins or ()) if str(x).strip()}
     latest_by_author: dict[str, str] = {}
     for rev in reviews:
         if not isinstance(rev, dict):
             continue
-        author = str((rev.get("user") or {}).get("login") or "")
+        user_obj = rev.get("user") or {}
+        author = str(user_obj.get("login") or "") if isinstance(user_obj, dict) else ""
         state = str(rev.get("state") or "").upper()
         if not author or author.endswith("[bot]"):
+            continue
+        assoc = (
+            str(rev.get("author_association") or rev.get("authorAssociation") or "").strip().upper()
+        )
+        if assoc not in _TRUSTED_REST_ASSOCS and author.strip().lower() not in norm_trusted:
             continue
         if state in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
             latest_by_author[author] = state
@@ -286,21 +300,35 @@ def _rest_list_all_pages(
 
 
 def _rest_comment_to_node(c: dict[str, Any]) -> dict[str, Any]:
+    user_obj = c.get("user") or {}
     return {
         "databaseId": c.get("id"),
-        "author": {"login": str((c.get("user") or {}).get("login") or "")},
+        "authorAssociation": str(c.get("author_association") or c.get("authorAssociation") or "")
+        .strip()
+        .upper(),
+        "author": {
+            "__typename": str(user_obj.get("type") or "") if isinstance(user_obj, dict) else "",
+            "login": str(user_obj.get("login") or "") if isinstance(user_obj, dict) else "",
+        },
         "createdAt": c.get("created_at"),
         "body": str(c.get("body") or ""),
     }
 
 
 def _rest_review_to_node(r: dict[str, Any]) -> dict[str, Any]:
+    user_obj = r.get("user") or {}
     return {
         "id": str(r.get("node_id") or r.get("id") or ""),
         "databaseId": r.get("id"),
         "state": str(r.get("state") or "").upper(),
         "submittedAt": r.get("submitted_at"),
-        "author": {"login": str((r.get("user") or {}).get("login") or "")},
+        "authorAssociation": str(r.get("author_association") or r.get("authorAssociation") or "")
+        .strip()
+        .upper(),
+        "author": {
+            "__typename": str(user_obj.get("type") or "") if isinstance(user_obj, dict) else "",
+            "login": str(user_obj.get("login") or "") if isinstance(user_obj, dict) else "",
+        },
         "commit": {"oid": str(r.get("commit_id") or "")},
         "body": str(r.get("body") or ""),
     }
@@ -612,7 +640,7 @@ query($o:String!, $r:String!, $pr:Int!, $after:String) {
           path
           line
           comments(first: 10) {
-            nodes { databaseId author { login } body createdAt }
+            nodes { databaseId authorAssociation author { __typename login } body createdAt }
           }
         }
       }
@@ -767,6 +795,23 @@ def _build_single_open_pr_node_via_rest(
     head_sha = str(head_obj.get("sha") or "")
     head_ref = str(head_obj.get("ref") or "")
     base_ref = str(base_obj.get("ref") or "")
+    head_repo = head_obj.get("repo")
+    base_repo = base_obj.get("repo")
+    is_cross_repo: bool | None
+    if "repo" in head_obj and head_repo is None:
+        is_cross_repo = True
+    elif isinstance(head_repo, dict):
+        head_full = str(head_repo.get("full_name") or "").strip().lower()
+        base_full = (
+            str(base_repo.get("full_name") or "").strip().lower()
+            if isinstance(base_repo, dict)
+            else ""
+        )
+        if not base_full:
+            base_full = f"{remote.owner}/{remote.name}".lower()
+        is_cross_repo = bool(head_repo.get("fork")) or (bool(head_full) and head_full != base_full)
+    else:
+        is_cross_repo = None
 
     def _try_rest(ep: str) -> tuple[Any, bool]:
         """(value, ok). ok is False when the call failed, so empty is never assumed."""
@@ -844,6 +889,7 @@ def _build_single_open_pr_node_via_rest(
             or f"{remote.web_base_url}/pull/{num}"
         ),
         "isDraft": bool(detail.get("draft", pr_summary.get("draft", False))),
+        "isCrossRepository": is_cross_repo,
         "reviewDecision": _derive_rest_review_decision(reviews_list),
         "mergeStateStatus": merge_state_status,
         "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(
@@ -1060,6 +1106,7 @@ query($o:String!, $r:String!, $after:String) {
         body
         url
         isDraft
+        isCrossRepository
         reviewDecision
         mergeStateStatus
         mergeable
@@ -1107,7 +1154,14 @@ query($o:String!, $r:String!, $after:String) {
             path
             line
             comments(first: 10) {
-              nodes { databaseId author { login } body createdAt pullRequestReview { state } }
+              nodes {
+                databaseId
+                authorAssociation
+                author { __typename login }
+                body
+                createdAt
+                pullRequestReview { state }
+              }
             }
           }
         }
@@ -1118,7 +1172,8 @@ query($o:String!, $r:String!, $after:String) {
             databaseId
             state
             submittedAt
-            author { login }
+            authorAssociation
+            author { __typename login }
             commit { oid }
             body
           }
@@ -1127,7 +1182,8 @@ query($o:String!, $r:String!, $after:String) {
           totalCount
           nodes {
             databaseId
-            author { login }
+            authorAssociation
+            author { __typename login }
             createdAt
             body
           }

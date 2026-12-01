@@ -65,6 +65,9 @@ from coord_lib.verdicts import (
     VERDICT_UNCLEAR as VERDICT_UNCLEAR,
 )
 from coord_lib.verdicts import (
+    configured_trusted_logins,
+)
+from coord_lib.verdicts import (
     parse_adversarial_verdict as parse_adversarial_verdict,
 )
 from coord_lib.verdicts import (
@@ -96,12 +99,17 @@ _LOCKFILE_NAMES: frozenset[str] = frozenset(
         "composer.lock",
     }
 )
+_EXECUTABLE_SPECIAL_NAMES: frozenset[str] = frozenset(
+    {
+        "conftest.py",
+        "setup.py",
+        "setup.cfg",
+    }
+)
 _MANIFEST_NAMES: frozenset[str] = frozenset(
     {
         "package.json",
         "pyproject.toml",
-        "setup.py",
-        "setup.cfg",
         "pipfile",
         "cargo.toml",
         "go.mod",
@@ -144,8 +152,12 @@ def _classify_bot_pr_file(
     test_globs: list[str],
     fast_track_globs: list[str],
 ) -> str:
-    norm = rel_path.strip().lstrip("./")
+    norm = rel_path.strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
     bname = Path(norm).name.lower()
+    if bname in _EXECUTABLE_SPECIAL_NAMES:
+        return "executable_code"
     if bname in _LOCKFILE_NAMES:
         return "dependency_lockfile"
     if (
@@ -266,7 +278,11 @@ def _scan_bot_pr_diff_concerns(
                     }
                 )
 
-        if bname in _MANIFEST_NAMES or fnmatchcase(bname, "requirements*.txt"):
+        if (
+            bname in _MANIFEST_NAMES
+            or bname in {"setup.py", "setup.cfg"}
+            or fnmatchcase(bname, "requirements*.txt")
+        ):
             if (
                 re.search(r"(?:git\+https?://|git\+ssh://|github:)", added, re.IGNORECASE)
                 or _UNPINNED_DEP_URL_RE.search(added)
@@ -575,6 +591,8 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     gate_receipt_map = cli_attr("_read_gate_receipt_map")(repo_root)
     verified_gate_shas = set(gate_receipt_map.keys())
     bot_pr_transitions = _read_bot_pr_transition_map(repo_root)
+    trusted_logins = configured_trusted_logins(cfg)
+    viewer_cache: dict[tuple[str, str], str] = {}
 
     enriched_all = [
         _enrich_open_pr_node(
@@ -598,7 +616,10 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
             existing_ci_ids=set(),
             allow_ci_ingest=False,
             bot_pr_transitions=bot_pr_transitions,
+            owner_login=str(cfg.get("owner_login") or ""),
             ci_required=_ci_required(cfg),
+            trusted_logins=trusted_logins,
+            viewer_cache=viewer_cache,
         )
         for p in (
             open_prs
@@ -705,6 +726,32 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
 
     concerns.extend(bot_pr_state_concerns(pr_info, pr_num))
 
+    is_cross_repo = target_raw.get("isCrossRepository")
+    if is_cross_repo is True:
+        concerns.append(
+            {
+                "code": "FORK_PULL_REQUEST",
+                "severity": "high",
+                "path": "",
+                "detail": (
+                    f"PR #{pr_num} originates from an external fork (isCrossRepository=true); "
+                    "automated bot approval and local gate execution are refused."
+                ),
+            }
+        )
+    elif not pr_info.get("is_bot_pr"):
+        concerns.append(
+            {
+                "code": "UNVERIFIED_BOT_AUTHOR",
+                "severity": "high",
+                "path": "",
+                "detail": (
+                    f"PR #{pr_num} author @{pr_info['author'] or 'unknown'} is not a verified "
+                    "same-repository allowlisted Bot account."
+                ),
+            }
+        )
+
     if (
         pr_info.get("unresolved_human_threads")
         or pr_info.get("unresolved_bot_threads")
@@ -720,26 +767,56 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         )
 
     gate_result: dict[str, Any] | None = None
+    gate_skipped_reason: str | None = None
     if getattr(args, "run_gate", False):
-        gate_result = _run_bot_pr_trial_gate(
-            repo_root,
-            cfg,
-            pr_num,
-            head_oid,
-            changed_files,
-            base_branch=base_branch,
-            timeout_seconds=int(getattr(args, "timeout_seconds", 600) or 600),
-        )
-        if not gate_result.get("passed", False):
-            tail_snip = " ".join(str(gate_result.get("output_tail") or "").split())[:220]
-            concerns.append(
-                {
-                    "code": "LOCAL_GATE_FAILED",
-                    "severity": "high",
-                    "path": "",
-                    "detail": f"Local gate verification failed: {tail_snip or 'non-zero exit'}",
-                }
+        if is_cross_repo is True:
+            gate_skipped_reason = (
+                "Skipped local trial gate: pull request originates from a fork "
+                "(isCrossRepository=true)."
             )
+        elif not pr_info.get("is_bot_pr"):
+            gate_skipped_reason = (
+                "Skipped local trial gate: PR author failed verified same-repository bot check."
+            )
+        elif any(c.get("severity") == "high" for c in concerns):
+            high_codes = ", ".join(
+                sorted({str(c.get("code") or "") for c in concerns if c.get("severity") == "high"})
+            )
+            gate_skipped_reason = (
+                f"Skipped local trial gate due to high-severity concern(s): {high_codes}."
+            )
+        if gate_skipped_reason is not None:
+            gate_result = {
+                "ran": False,
+                "skipped": True,
+                "skipped_reason": gate_skipped_reason,
+                "already_verified": False,
+                "passed": False,
+                "duration_seconds": 0.0,
+                "output_tail": gate_skipped_reason,
+            }
+        else:
+            gate_result = _run_bot_pr_trial_gate(
+                repo_root,
+                cfg,
+                pr_num,
+                head_oid,
+                changed_files,
+                base_branch=base_branch,
+                timeout_seconds=int(getattr(args, "timeout_seconds", 600) or 600),
+            )
+            if not gate_result.get("passed", False):
+                tail_snip = " ".join(str(gate_result.get("output_tail") or "").split())[:220]
+                concerns.append(
+                    {
+                        "code": "LOCAL_GATE_FAILED",
+                        "severity": "high",
+                        "path": "",
+                        "detail": (
+                            f"Local gate verification failed: {tail_snip or 'non-zero exit'}"
+                        ),
+                    }
+                )
 
     severities = {c.get("severity") for c in concerns}
     if "high" in severities:
@@ -766,7 +843,9 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         f"- **Version updates:** {bump_summary}",
         f"- **Risk level:** `{risk_level}` · **Recommended action:** `{recommended_verdict}`",
     ]
-    if gate_result is not None:
+    if gate_skipped_reason is not None:
+        md_lines.append(f"- **Local gate verification:** `SKIPPED` ({gate_skipped_reason})")
+    elif gate_result is not None:
         g_status = "PASS" if gate_result.get("passed") else "FAIL"
         g_dur = gate_result.get("duration_seconds", 0.0)
         md_lines.append(f"- **Local gate verification:** `{g_status}` ({g_dur}s)")
@@ -828,6 +907,8 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         "file_categories": file_categories,
         "version_bumps": version_bumps,
         "overlapping_open_prs": pr_info["overlapping_open_prs"],
+        "is_cross_repository": is_cross_repo,
+        "gate_skipped_reason": gate_skipped_reason,
         "gate_result": gate_result,
         "concerns": concerns,
         "risk_level": risk_level,

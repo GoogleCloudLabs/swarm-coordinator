@@ -570,6 +570,7 @@ class CoordCliSplitPart4Tests(unittest.TestCase):
                         "reviews": {
                             "nodes": [
                                 {
+                                    "authorAssociation": "COLLABORATOR",
                                     "author": {"login": "alice"},
                                     "state": "CHANGES_REQUESTED",
                                     "submittedAt": "2026-10-01T02:00:00Z",

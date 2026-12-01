@@ -107,6 +107,7 @@ class NamedBlockerTests(ReadyCheckBase):
             "databaseId": 55,
             "state": "CHANGES_REQUESTED",
             "submittedAt": at,
+            "authorAssociation": "COLLABORATOR",
             "author": {"login": "maintainer"},
             "commit": {"oid": oid or self.head},
             "body": "Please handle the empty list.",
@@ -262,6 +263,7 @@ class IncompleteDataTests(ReadyCheckBase):
                     {
                         "id": 1,
                         "user": {"login": "leaddev"},
+                        "author_association": "OWNER",
                         "created_at": "2026-11-07T12:00:00Z",
                         "body": lgtm,
                     }
@@ -387,6 +389,7 @@ class IncompleteDataTests(ReadyCheckBase):
                 "nodes": [
                     {
                         "databaseId": n,
+                        "authorAssociation": "COLLABORATOR",
                         "author": {"login": "maintainer"},
                         "body": f"thread {n}",
                         "createdAt": "2026-11-07T12:10:00Z",

@@ -43,12 +43,27 @@ def dt(minute: int) -> datetime:
     return datetime(2026, 11, 7, 12, minute, tzinfo=timezone.utc)
 
 
-def comment(login: str, minute: int, body: str) -> dict[str, Any]:
-    return {"author": {"login": login}, "createdAt": at(minute), "body": body}
+def comment(
+    login: str, minute: int, body: str, *, author_association: str = "COLLABORATOR"
+) -> dict[str, Any]:
+    return {
+        "authorAssociation": author_association,
+        "author": {"login": login},
+        "createdAt": at(minute),
+        "body": body,
+    }
 
 
-def review(login: str, minute: int, state: str, body: str = "") -> dict[str, Any]:
-    return {"author": {"login": login}, "state": state, "submittedAt": at(minute), "body": body}
+def review(
+    login: str, minute: int, state: str, body: str = "", *, author_association: str = "COLLABORATOR"
+) -> dict[str, Any]:
+    return {
+        "authorAssociation": author_association,
+        "author": {"login": login},
+        "state": state,
+        "submittedAt": at(minute),
+        "body": body,
+    }
 
 
 def thread(login: str, minute: int, body: str, path: str = "src/app.py") -> dict[str, Any]:

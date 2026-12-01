@@ -214,30 +214,6 @@ _LANG_GROUP_BY_EXT: dict[str, str] = {
     ".bash": "shell",
 }
 _PYTHON_AST_EXTS = frozenset({".py", ".pyi", ".pyw"})
-_INDENT_INSENSITIVE_EXTS = frozenset(
-    {
-        ".js",
-        ".mjs",
-        ".cjs",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".json",
-        ".css",
-        ".scss",
-        ".less",
-        ".go",
-        ".java",
-        ".kt",
-        ".c",
-        ".cc",
-        ".cpp",
-        ".h",
-        ".hpp",
-        ".cs",
-        ".rs",
-    }
-)
 HUMAN_GROUP_ORDER: tuple[str, ...] = (
     "sensitive",
     "core_logic",
@@ -1131,7 +1107,7 @@ def _resolve_local_diff_base(repo_dir: Path, base_branch: str, head_oid: str) ->
 
 
 def _change_block_is_whitespace_only(
-    removed: list[str], added: list[str], *, allow_leading_indent: bool
+    removed: list[str], added: list[str], *, allow_leading_indent: bool = False
 ) -> bool:
     """Return True iff non-blank lines pair 1:1 with only outer/trailing whitespace diffs."""
     rem_nonblank = [s for s in removed if s.strip()]
@@ -1149,7 +1125,7 @@ def _change_block_is_whitespace_only(
     return True
 
 
-def _patch_is_whitespace_only(patch: str, *, allow_leading_indent: bool = True) -> bool:
+def _patch_is_whitespace_only(patch: str, *, allow_leading_indent: bool = False) -> bool:
     """Return True when every diff hunk changes only blank lines or outer whitespace."""
     if not patch:
         return False
@@ -1249,7 +1225,8 @@ def _is_whitespace_only_diff(
         return False
     ext = Path(path).suffix.lower()
     is_python_ast = ext in _PYTHON_AST_EXTS
-    allow_leading_indent = ext in _INDENT_INSENSITIVE_EXTS
+    # Leading indentation can change string values inside multiline templates, heredocs,
+    # YAML blocks, and raw strings, so non-Python files only skip trailing/blank-line diffs.
     if base_ref and head_oid:
         if is_python_ast:
             ast_eq = _is_python_ast_equivalent(repo_dir, base_ref, head_oid, path)
@@ -1277,10 +1254,8 @@ def _is_whitespace_only_diff(
             except (subprocess.TimeoutExpired, OSError):
                 return False
             if proc.returncode == 0 and proc.stdout.strip():
-                return _patch_is_whitespace_only(
-                    proc.stdout, allow_leading_indent=allow_leading_indent
-                )
-    return _patch_is_whitespace_only(patch, allow_leading_indent=allow_leading_indent)
+                return _patch_is_whitespace_only(proc.stdout, allow_leading_indent=False)
+    return _patch_is_whitespace_only(patch, allow_leading_indent=False)
 
 
 def _diff_lines_are_pure_wiring(diff_text: str) -> bool:

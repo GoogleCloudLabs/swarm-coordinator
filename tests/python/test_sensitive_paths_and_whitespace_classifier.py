@@ -602,12 +602,12 @@ class Issue103WhitespaceClassifierTests(ReadingGuideSecurityAndWhitespaceBase):
         git(self.repo, "checkout", "-q", "feat/102-103-check")
         git(self.repo, "rebase", "-q", "origin/main")
 
-        # Pure blank lines + leading indent + trailing spaces -> boilerplate_docs.
+        # Pure blank lines + trailing spaces (same leading indent) -> boilerplate_docs.
         commit_file(
             self.repo,
             "src/format_only.mjs",
-            "export function ok(x) {\n    return x + 1;   \n\n}\n",
-            "indent and trailing spaces only",
+            "export function ok(x) {\n  return x + 1;   \n\n}\n",
+            "blank lines and trailing spaces only",
         )
         # Interior whitespace edit in template literal -> core_logic.
         commit_file(
@@ -619,6 +619,15 @@ class Issue103WhitespaceClassifierTests(ReadingGuideSecurityAndWhitespaceBase):
 
         pr_files = [
             *self._pr_files_from_git(),
+            {
+                "filename": "src/remote_js_trailing.js",
+                "additions": 2,
+                "deletions": 1,
+                "status": "modified",
+                "patch": (
+                    "@@ -1,2 +1,3 @@\n function f() {\n-  return 1;\n+  return 1;  \n+\n }\n"
+                ),
+            },
             {
                 "filename": "src/remote_js_indent.js",
                 "additions": 2,
@@ -653,10 +662,12 @@ class Issue103WhitespaceClassifierTests(ReadingGuideSecurityAndWhitespaceBase):
         data = self._run_reading_guide(pr_files=pr_files)
         groups = {item["path"]: item["group"] for item in data["reading_order"]}
         self.assertEqual(groups["src/format_only.mjs"], "boilerplate_docs")
-        self.assertEqual(groups["src/remote_js_indent.js"], "boilerplate_docs")
+        self.assertEqual(groups["src/remote_js_trailing.js"], "boilerplate_docs")
+        self.assertEqual(groups["src/remote_js_indent.js"], "core_logic")
         self.assertEqual(groups["src/template_edit.js"], "core_logic")
         self.assertEqual(groups["src/remote_js_mixed.mjs"], "core_logic")
         self.assertEqual(groups["src/remote_js_asi.js"], "core_logic")
+        self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 12, "files": 4})
 
     def test_103_ac4_syntax_error_python_patch_indent_and_unprovable_fail_safe(self) -> None:
         git(self.repo, "checkout", "-q", "main")

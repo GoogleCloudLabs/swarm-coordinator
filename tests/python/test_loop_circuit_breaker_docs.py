@@ -32,6 +32,9 @@ GATES_1_TO_4_MD = REFS_DIR / "gates-1-to-4.md"
 ROLE_TEST_REV_MD = REFS_DIR / "role-test-reviewer.md"
 ROLE_ADV_REV_MD = REFS_DIR / "role-adversarial-reviewer.md"
 PRD_MD = REPO_ROOT / "docs" / "PRD.md"
+README_MD = REPO_ROOT / "README.md"
+ARCH_HTML = REPO_ROOT / "docs" / "architecture.html"
+WORD_TO_INT = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 
 
 def _resolve_gates_cap(gates_src: str) -> int:
@@ -142,6 +145,43 @@ class LoopCircuitBreakerDocsTests(unittest.TestCase):
             "pipeline.js tooltip",
         )
         self.assertEqual(pipeline_cap, code_cap, "pipeline.js Gate-2 cap disagrees")
+
+        # README.md and docs/architecture.html (Round 1 B3)
+        readme_txt = README_MD.read_text(encoding="utf-8")
+        m_readme = re.search(
+            r"Review rounds are limited:\s*(one|two|three|four|five|\d+)\s+rounds on the tests",
+            readme_txt,
+            re.I,
+        )
+        self.assertIsNotNone(m_readme, "Expected Gate-2 round limit in README.md")
+        raw_readme = m_readme.group(1).lower()
+        readme_cap = int(raw_readme) if raw_readme.isdigit() else WORD_TO_INT[raw_readme]
+        self.assertEqual(readme_cap, code_cap, "README.md Gate-2 cap disagrees")
+
+        arch_txt = ARCH_HTML.read_text(encoding="utf-8")
+        m_arch_svg = re.search(
+            r"GATE 2[\s\S]{0,400}?Max\s+(\d+)\s+rounds",
+            arch_txt,
+        )
+        self.assertIsNotNone(
+            m_arch_svg,
+            "Expected Gate-2 SVG Max N rounds in docs/architecture.html",
+        )
+        self.assertEqual(int(m_arch_svg.group(1)), code_cap, "architecture.html SVG disagrees")
+
+        m_arch_detail = re.search(
+            r"Cross-Family Test Reviewer\s*·\s*Max\s+(\d+)\s+Rounds",
+            arch_txt,
+        )
+        self.assertIsNotNone(
+            m_arch_detail,
+            "Expected Cross-Family Test Reviewer · Max N Rounds in docs/architecture.html",
+        )
+        self.assertEqual(
+            int(m_arch_detail.group(1)),
+            code_cap,
+            "architecture.html gate-2 detail disagrees",
+        )
 
     def test_review_loops_doc_covers_auto_extension_triggers_and_four_part_escalation(self) -> None:
         loops_txt = REVIEW_LOOPS_MD.read_text(encoding="utf-8")

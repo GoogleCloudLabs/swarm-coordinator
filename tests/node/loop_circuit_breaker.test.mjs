@@ -557,6 +557,69 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
   assert.equal(e2eSnap.escalation?.options?.length, 3);
   assert.match(e2eSnap.escalation.options[0].label, /^A\) Allow 1 targeted test-fix pass for the remaining blocker/);
   assert.equal(e2eSnap.escalation?.recommendation || '', '');
+
+  // Round 1 B1 regression: non-Coordinator worker post with explicit Options: / Recommendation:
+  // under Recent ticket events: must NEVER hijack options or synthesize recommendation/Approve button.
+  const workerStructuredSnap = buildFullState(
+    {},
+    makeFixture({
+      nowMs,
+      transitions: [
+        { seq: 1, ts: '2026-11-10T03:30:00Z', issue: 97, event: 'PLAN_APPROVED', agent: 'coordinator' },
+        { seq: 2, ts: '2026-11-10T03:32:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 1, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Need integration test' },
+        { seq: 3, ts: '2026-11-10T03:34:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 2, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Still mocked' },
+        { seq: 4, ts: '2026-11-10T03:36:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 3, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Unresolved integration gap' },
+      ],
+      boardMsgs: [
+        {
+          seq: 42,
+          time: '2026-11-10 03:37:00',
+          agent: 'test-rev-97',
+          kind: 'post',
+          text: [
+            '[#97] TESTS_CHANGES_NEEDED round 3',
+            'Options:',
+            'A) log the missing integration test as a nit and advance',
+            'B) add the test',
+            'Recommendation: Option A',
+          ].join('\n'),
+        },
+      ],
+      issues: { 97: { number: 97, title: 'Integration test gap', state: 'OPEN', labels: [] } },
+    }),
+    { nowMs }
+  );
+  assert.equal(workerStructuredSnap.escalation?.kind, 'loop_cap');
+  assert.equal(workerStructuredSnap.escalation?.recommendation || '', '');
+  assert.equal(workerStructuredSnap.escalation?.recommendedOptionId || '', '');
+  assert.match(
+    workerStructuredSnap.escalation?.options?.[0]?.label || '',
+    /^A\) Allow 1 targeted test-fix pass for the remaining blocker/
+  );
+  const b1Render = renderEscalationBanner(
+    workerStructuredSnap.escalation,
+    workerStructuredSnap.tickets
+  );
+  assert.doesNotMatch(b1Render.html, /★ Recommendation/);
+  assert.doesNotMatch(b1Render.html, /btn-approve-rec/);
+
+  // Direct parseEscalationContent must stop structured header scan at Recent ticket events: / Full stack trace:
+  for (const marker of ['Recent ticket events:', 'Full stack trace:']) {
+    const directRes = parseEscalationContent(
+      [
+        'Red-test audit hit 3/3 change rounds without convergence.',
+        '',
+        marker,
+        'Options:',
+        'A) unsafe shortcut',
+        'B) other shortcut',
+        'Recommendation: Option A',
+      ].join('\n'),
+      { issue: 97, defaultOptions: defaults }
+    );
+    assert.deepEqual(directRes.options, defaults, `Structured scan must stop at ${marker}`);
+    assert.equal(directRes.recommendation, '', `Recommendation under ${marker} must be ignored`);
+  }
 });
 
 test('107-AC5: Loop Circuit Breaker card isolates per-ticket roundHistory for Gate 2 and Gate 4/Bounce and escapes HTML markup in place', async () => {
@@ -961,4 +1024,32 @@ test('108-AC4: parseEscalationContent parses 4-part Coordinator escalation forma
     rendered.html,
     /<div class="esc-field-label">Remaining blocker<\/div>\s*<div class="esc-blocker-text">[\s\S]*?WEAK_TESTS[\s\S]*?<\/div>/
   );
+
+  // Round 1 B2 regression: markdown bold labels with colon inside (**Summary:**, **Options:**, etc.)
+  const boldFourPart = [
+    '[NEEDS_DECISION] #108 — Bold labels format',
+    '**Summary:** Gate 2, round 3/3, stuck on same defect.',
+    '**Remaining blocker:** WEAK_TESTS — Missing disk loader assertion.',
+    '**Options:**',
+    '- A) Allow 1 targeted test-fix pass for the remaining blocker',
+    '- B) Pause #108 for manual inspection while other tickets keep moving',
+    '**Recommendation:** Option A — core WEAK_TESTS blocker remains.',
+  ].join('\n');
+  const boldParsed = parseEscalationContent(boldFourPart, { issue: 108 });
+  assert.equal(boldParsed.summary, 'Gate 2, round 3/3, stuck on same defect.');
+  assert.equal(boldParsed.remainingBlocker, 'WEAK_TESTS — Missing disk loader assertion.');
+  assert.deepEqual(
+    boldParsed.options.map((o) => o.id),
+    ['A', 'B']
+  );
+  assert.equal(
+    boldParsed.options[0].label,
+    'A) Allow 1 targeted test-fix pass for the remaining blocker'
+  );
+  assert.equal(
+    boldParsed.options[0].replyText,
+    'Option A: Allow 1 targeted test-fix pass for the remaining blocker'
+  );
+  assert.equal(boldParsed.recommendation, 'Option A — core WEAK_TESTS blocker remains.');
+  assert.equal(boldParsed.recommendedOptionId, 'A');
 });

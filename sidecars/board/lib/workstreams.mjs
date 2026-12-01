@@ -382,6 +382,11 @@ export function parseEscalationContent(rawText, meta = {}) {
   const recLines = [];
   let section = '';
   let sawStructuredHeader = false;
+  const pushOption = (opt) => {
+    const idx = options.findIndex((o) => o.id === opt.id);
+    if (idx >= 0) options[idx] = opt;
+    else options.push(opt);
+  };
 
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = lines[idx];
@@ -389,6 +394,14 @@ export function parseEscalationContent(rawText, meta = {}) {
     if (!trimmed) {
       if (section === 'summary' && summaryLines.length > 0) section = 'after_summary';
       continue;
+    }
+
+    if (
+      /^(?:#+\s*)?(?:\*\*|__)?(?:Full\s+Trace|Full\s+stack\s+trace|Recent\s+ticket\s+events)(?:\*\*|__)?\s*:(?:\*\*|__)?/i.test(
+        trimmed
+      )
+    ) {
+      break;
     }
 
     if (idx === 0 && /\[NEEDS_DECISION\]|\bNEEDS_DECISION\b/i.test(trimmed)) {
@@ -402,7 +415,8 @@ export function parseEscalationContent(rawText, meta = {}) {
       continue;
     }
 
-    const sumHdr = /^(?:#+\s*)?(?:\*\*)?Summary(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    const sumHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Summary(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
     if (sumHdr) {
       sawStructuredHeader = true;
       section = 'summary';
@@ -411,7 +425,9 @@ export function parseEscalationContent(rawText, meta = {}) {
     }
 
     const blockerHdr =
-      /^(?:#+\s*)?(?:\*\*)?Remaining\s+blockers?(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+      /^(?:#+\s*)?(?:\*\*|__)?Remaining\s+blockers?(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(
+        trimmed
+      );
     if (blockerHdr) {
       sawStructuredHeader = true;
       section = 'blocker';
@@ -419,14 +435,15 @@ export function parseEscalationContent(rawText, meta = {}) {
       continue;
     }
 
-    const optHdr = /^(?:#+\s*)?(?:\*\*)?Options?(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    const optHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Options?(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
     if (optHdr) {
       sawStructuredHeader = true;
       section = 'options';
       if (optHdr[1].trim()) {
         const body = stripSimpleMd(optHdr[1]).trim();
         if (body) {
-          options.push({
+          pushOption({
             id: 'A',
             label: `A) ${body}`,
             replyText: `Option A: ${body}`,
@@ -436,7 +453,8 @@ export function parseEscalationContent(rawText, meta = {}) {
       continue;
     }
 
-    const recHdr = /^(?:#+\s*)?(?:\*\*)?Recommendation(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    const recHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Recommendation(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
     if (recHdr) {
       sawStructuredHeader = true;
       section = 'recommendation';
@@ -445,7 +463,7 @@ export function parseEscalationContent(rawText, meta = {}) {
     }
 
     if (
-      /^(?:#+\s*)?(?:\*\*)?(?:Context|Details?|Background|Notes?|Full\s+Trace|Full\s+stack\s+trace|Recent\s+ticket\s+events)(?:\*\*)?\s*:/i.test(
+      /^(?:#+\s*)?(?:\*\*|__)?(?:Context|Details?|Background|Notes?)(?:\*\*|__)?\s*:(?:\*\*|__)?/i.test(
         trimmed
       )
     ) {
@@ -466,7 +484,7 @@ export function parseEscalationContent(rawText, meta = {}) {
         const id = optMatch[1].toUpperCase();
         const body = stripSimpleMd(optMatch[2]).trim();
         if (body) {
-          options.push({
+          pushOption({
             id,
             label: `${id}) ${body}`,
             replyText: `Option ${id}: ${body}`,
@@ -476,7 +494,7 @@ export function parseEscalationContent(rawText, meta = {}) {
         const id = String.fromCharCode(65 + options.length);
         const body = stripSimpleMd(trimmed).trim();
         if (body) {
-          options.push({
+          pushOption({
             id,
             label: `${id}) ${body}`,
             replyText: `Option ${id}: ${body}`,

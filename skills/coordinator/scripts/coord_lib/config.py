@@ -103,11 +103,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sensitive_paths": None,
     "generated_file_globs": None,
     "fast_track_globs": [
-        "**/*.md",
+        "[!.]*.md",
         "docs/**",
         "LICENSE",
         ".gitignore",
-        ".agents/**",
     ],
     "nit_collector_issues": {"default": None},
     "ready_labels": [],
@@ -161,8 +160,8 @@ def parse_iso_timestamp(ts: str | None) -> datetime | None:
 
 def matches_path_pattern(rel_path: str, pattern: str) -> bool:
     """Match a POSIX relative path against exact, `dir/**`, `**/glob`, or fnmatch patterns."""
-    norm_path = rel_path.strip().lstrip("./")
-    norm_pat = pattern.strip().lstrip("./")
+    norm_path = re.sub(r"^(?:\./|/)+", "", rel_path.strip())
+    norm_pat = re.sub(r"^(?:\./|/)+", "", pattern.strip())
     if not norm_path or not norm_pat:
         return False
     if norm_path == norm_pat:

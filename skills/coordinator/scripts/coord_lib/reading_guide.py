@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
+import shlex
 import subprocess
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from coord_lib import cli_attr
@@ -122,6 +124,10 @@ DEFAULT_SENSITIVE_PATHS: tuple[str, ...] = (
     "**/helm/**",
     "Dockerfile*",
     "docker-compose*.yml",
+    # Coordinator settings, Git hooks, and check scripts
+    ".agents/coordinator/**",
+    ".githooks/**",
+    "scripts/check.sh",
 )
 
 DEFAULT_UI_FILE_GLOBS: tuple[str, ...] = (
@@ -206,6 +212,31 @@ _LANG_GROUP_BY_EXT: dict[str, str] = {
     ".sh": "shell",
     ".bash": "shell",
 }
+_PYTHON_AST_EXTS = frozenset({".py", ".pyi", ".pyw"})
+_INDENT_INSENSITIVE_EXTS = frozenset(
+    {
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".json",
+        ".css",
+        ".scss",
+        ".less",
+        ".go",
+        ".java",
+        ".kt",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".cs",
+        ".rs",
+    }
+)
 HUMAN_GROUP_ORDER: tuple[str, ...] = (
     "sensitive",
     "core_logic",
@@ -257,19 +288,54 @@ def _strip_dot_slash(path: str) -> str:
     return cleaned
 
 
+_UNSAFE_GATE_CHARS_RE = re.compile(r"[\\:*?\[\];&|$`<>]")
+
+
+def _extract_gate_command_script_path(gate_command: Any) -> str | None:
+    """Return a repo-relative script path from `gate_command`, or None when not applicable."""
+    if not isinstance(gate_command, str) or not gate_command.strip():
+        return None
+    try:
+        tokens = shlex.split(gate_command)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    raw_tok = tokens[0].strip()
+    if (
+        not raw_tok
+        or raw_tok.startswith(("/", "~"))
+        or "/" not in raw_tok
+        or _UNSAFE_GATE_CHARS_RE.search(raw_tok)
+    ):
+        return None
+    cleaned = _strip_dot_slash(raw_tok)
+    if (
+        not cleaned
+        or cleaned.startswith("/")
+        or cleaned.endswith("/")
+        or cleaned in {".", ".."}
+        or ".." in PurePosixPath(cleaned).parts
+    ):
+        return None
+    return cleaned
+
+
 def resolve_sensitive_paths_config(cfg: dict[str, Any]) -> tuple[list[str], bool, bool]:
     """Resolve `sensitive_paths` into (globs, enabled, is_custom_override)."""
     raw = cfg.get("sensitive_paths")
-    if raw is None:
-        return list(DEFAULT_SENSITIVE_PATHS), True, False
     if isinstance(raw, (list, tuple)):
         if len(raw) == 0:
             return [], False, True
         cleaned = [str(p).strip() for p in raw if isinstance(p, str) and str(p).strip()]
-        if not cleaned:
-            return list(DEFAULT_SENSITIVE_PATHS), True, False
-        return cleaned, True, True
-    return list(DEFAULT_SENSITIVE_PATHS), True, False
+        if cleaned:
+            return cleaned, True, True
+
+    defaults = list(DEFAULT_SENSITIVE_PATHS)
+    gate_script = _extract_gate_command_script_path(cfg.get("gate_command"))
+    if gate_script and gate_script not in defaults:
+        defaults.append(gate_script)
+    return defaults, True, False
 
 
 def resolve_generated_file_globs(cfg: dict[str, Any]) -> list[str]:
@@ -1071,24 +1137,109 @@ def _resolve_local_diff_base(repo_dir: Path, base_branch: str, head_oid: str) ->
     return None
 
 
-def _patch_is_whitespace_only(patch: str) -> bool:
-    """Return True when a unified diff patch changes only whitespace or blank lines."""
+def _change_block_is_whitespace_only(
+    removed: list[str], added: list[str], *, allow_leading_indent: bool
+) -> bool:
+    """Return True iff non-blank lines pair 1:1 with only outer/trailing whitespace diffs."""
+    rem_nonblank = [s for s in removed if s.strip()]
+    add_nonblank = [s for s in added if s.strip()]
+    if not rem_nonblank and not add_nonblank:
+        return True
+    if len(rem_nonblank) != len(add_nonblank):
+        return False
+    for old_ln, new_ln in zip(rem_nonblank, add_nonblank, strict=True):
+        if allow_leading_indent:
+            if old_ln.strip() != new_ln.strip():
+                return False
+        elif old_ln.rstrip() != new_ln.rstrip():
+            return False
+    return True
+
+
+def _patch_is_whitespace_only(patch: str, *, allow_leading_indent: bool = True) -> bool:
+    """Return True when every diff hunk changes only blank lines or outer whitespace."""
     if not patch:
         return False
     removed: list[str] = []
     added: list[str] = []
+    saw_change = False
+
+    def _flush() -> bool:
+        nonlocal removed, added
+        if not removed and not added:
+            return True
+        ok = _change_block_is_whitespace_only(
+            removed, added, allow_leading_indent=allow_leading_indent
+        )
+        removed = []
+        added = []
+        return ok
+
     for ln in patch.splitlines():
-        if ln.startswith(("+++", "---", "@@")):
+        if ln.startswith(("+++", "---", "@@", "diff --git", "index ", " ")):
+            if not _flush():
+                return False
+            continue
+        if ln.startswith("\\"):
             continue
         if ln.startswith("-"):
-            norm = re.sub(r"\s+", "", ln[1:])
-            if norm:
-                removed.append(norm)
+            saw_change = True
+            removed.append(ln[1:])
         elif ln.startswith("+"):
-            norm = re.sub(r"\s+", "", ln[1:])
-            if norm:
-                added.append(norm)
-    return bool(removed or added or patch.strip()) and removed == added
+            saw_change = True
+            added.append(ln[1:])
+        elif ln:
+            return False
+    if not _flush():
+        return False
+    return saw_change
+
+
+def _is_python_ast_equivalent(
+    repo_dir: Path, base_ref: str, head_oid: str, path: str
+) -> bool | None:
+    """Compare Python ASTs across merge-base and head; None if absent, False on error/mismatch."""
+    try:
+        mb_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "merge-base", base_ref, head_oid],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        mb_oid = mb_proc.stdout.strip()
+        if mb_proc.returncode != 0 or not mb_oid:
+            return None
+        old_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{mb_oid}:{path}"],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        new_proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "show", f"{head_oid}:{path}"],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    old_ok = old_proc.returncode == 0
+    new_ok = new_proc.returncode == 0
+    if not old_ok and not new_ok:
+        return None
+    if not old_ok or not new_ok:
+        return False
+    try:
+        old_src = old_proc.stdout.decode("utf-8")
+        new_src = new_proc.stdout.decode("utf-8")
+        old_tree = ast.parse(old_src)
+        new_tree = ast.parse(new_src)
+        return ast.dump(old_tree, include_attributes=False) == ast.dump(
+            new_tree, include_attributes=False
+        )
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+        return False
 
 
 def _is_whitespace_only_diff(
@@ -1100,46 +1251,43 @@ def _is_whitespace_only_diff(
     base_ref: str | None,
     head_oid: str,
 ) -> bool:
-    """Detect formatting/whitespace-only modified files locally or via patch fallback."""
-    if status.lower() in {"added", "deleted", "removed"}:
+    """Detect formatting-only modified files conservatively (AST for Python, strict else)."""
+    if status.lower() in {"added", "deleted", "removed", "renamed", "copied"}:
         return False
+    ext = Path(path).suffix.lower()
+    is_python_ast = ext in _PYTHON_AST_EXTS
+    allow_leading_indent = ext in _INDENT_INSENSITIVE_EXTS
     if base_ref and head_oid:
-        raw_proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(repo_dir),
-                "diff",
-                "--numstat",
-                f"{base_ref}...{head_oid}",
-                "--",
-                path,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if raw_proc.returncode == 0 and raw_proc.stdout.strip():
-            ws_proc = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repo_dir),
-                    "diff",
-                    "-w",
-                    "--ignore-blank-lines",
-                    "--numstat",
-                    f"{base_ref}...{head_oid}",
-                    "--",
-                    path,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if ws_proc.returncode == 0:
-                return not ws_proc.stdout.strip()
-    return _patch_is_whitespace_only(patch)
+        if is_python_ast:
+            ast_eq = _is_python_ast_equivalent(repo_dir, base_ref, head_oid, path)
+            if ast_eq is not None:
+                return ast_eq
+        else:
+            try:
+                proc = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo_dir),
+                        "diff",
+                        "--unified=0",
+                        "--no-color",
+                        f"{base_ref}...{head_oid}",
+                        "--",
+                        path,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                return False
+            if proc.returncode == 0 and proc.stdout.strip():
+                return _patch_is_whitespace_only(
+                    proc.stdout, allow_leading_indent=allow_leading_indent
+                )
+    return _patch_is_whitespace_only(patch, allow_leading_indent=allow_leading_indent)
 
 
 def _diff_lines_are_pure_wiring(diff_text: str) -> bool:

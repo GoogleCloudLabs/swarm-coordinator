@@ -50,11 +50,10 @@
   "sensitive_paths": null,
   "generated_file_globs": null,
   "fast_track_globs": [
-    "**/*.md",
+    "[!.]*.md",
     "docs/**",
     "LICENSE",
-    ".gitignore",
-    ".agents/**"
+    ".gitignore"
   ],
   "nit_collector_issues": {
     "default": null

@@ -356,14 +356,13 @@ export function buildFullState(...args) {
 }
 
 /**
- * Filters open PRs on an archived swarm to those evidenced by this swarm's own
- * board messages and members, excluding PRs already merged in its transitions.
+ * Filters open PRs on an archived swarm to those whose PR number appears in
+ * this swarm's own board messages and was not already merged in its transitions.
  */
 function filterArchivedSwarmOpenPrs(
   rawPrsList,
-  { boardIndex, enrichedMembers, transitions, skipTrackerIssues }
+  { boardIndex, enrichedMembers, transitions }
 ) {
-  if (!Array.isArray(rawPrsList) || rawPrsList.length === 0) return [];
   const swarmPrNums = new Set(boardIndex.explicitPrRefs);
   for (const pNum of boardIndex.byPrCandidate.keys()) swarmPrNums.add(pNum);
 
@@ -375,15 +374,15 @@ function filterArchivedSwarmOpenPrs(
     }
     for (const n of entry.tagIssues) swarmIssueNums.add(n);
   }
-  const swarmWorkstreamSlugs = [];
   for (const mem of Object.values(enrichedMembers || {})) {
     const parsed = parseWorkerNameIssues(mem.name, (n) => swarmIssueNums.has(n));
     if (parsed) {
       for (const n of parsed.issues) swarmIssueNums.add(n);
-    } else {
-      const ws = parseWorkerNameWorkstream(mem.name);
-      if (ws?.slug) swarmWorkstreamSlugs.push(ws.slug);
     }
+  }
+
+  if (!Array.isArray(rawPrsList) || rawPrsList.length === 0) {
+    return { prsList: [], swarmIssueNums };
   }
 
   const swarmMergedPrNums = new Set();
@@ -396,24 +395,11 @@ function filterArchivedSwarmOpenPrs(
     }
   }
 
-  return rawPrsList.filter((pr) => {
+  const prsList = rawPrsList.filter((pr) => {
     const prNum = Number(pr?.number || 0);
-    if (!(prNum > 0) || swarmMergedPrNums.has(prNum)) return false;
-    if (swarmPrNums.has(prNum)) return true;
-    const directIssues = [
-      ...(Array.isArray(pr?.closing_issues) ? pr.closing_issues : []),
-      ...(Array.isArray(pr?.related_issues) ? pr.related_issues : []),
-      ...extractIssuesFromPr(pr, (n) => swarmIssueNums.has(n)),
-    ]
-      .map((n) => Number(n))
-      .filter((n) => Number.isInteger(n) && n > 0 && !skipTrackerIssues.has(n));
-    if (directIssues.some((n) => swarmIssueNums.has(n))) return true;
-    if (directIssues.length === 0 && swarmWorkstreamSlugs.length > 0 && pr?.head_branch) {
-      const br = String(pr.head_branch).trim().replace(/^refs\/heads\//i, '');
-      return swarmWorkstreamSlugs.some((slug) => workstreamSlugTokenRe(slug).test(br));
-    }
-    return false;
+    return prNum > 0 && swarmPrNums.has(prNum) && !swarmMergedPrNums.has(prNum);
   });
+  return { prsList, swarmIssueNums };
 }
 
 function buildFullStateWithoutVersion(
@@ -749,15 +735,6 @@ function buildFullStateWithoutVersion(
     : parseArchiveRecords(repoRoot);
   const liveTransitions = fixture ? fixture.transitions || [] : parseTransitionRecords(repoRoot);
   const archivedTransitions = Array.isArray(archiveData?.transitions) ? archiveData.transitions : [];
-  const seenTransitionKeys = new Set();
-  const transitions = [];
-  for (const tr of [...archivedTransitions, ...liveTransitions]) {
-    if (!tr || !(Number(tr.issue) > 0) || typeof tr.event !== 'string') continue;
-    const trKey = `${tr.issue}:${tr.seq ?? ''}:${tr.event}:${tr.ts || ''}:${tr.pr || ''}`;
-    if (seenTransitionKeys.has(trKey)) continue;
-    seenTransitionKeys.add(trKey);
-    transitions.push(tr);
-  }
   const archivedBoardMsgs = isArchivedSwarm
     ? []
     : Array.isArray(archiveData?.boardMsgs)
@@ -768,18 +745,38 @@ function buildFullStateWithoutVersion(
     archivedBoardMsgs,
     boardMsgs
   );
+  let archivedCutoffMs = Number(activeSwarm.updatedAt || 0);
+  if (isArchivedSwarm) {
+    for (const entry of boardIndex.entries) {
+      if (entry.timeMs > archivedCutoffMs) archivedCutoffMs = entry.timeMs;
+    }
+  }
+  const seenTransitionKeys = new Set();
+  const transitions = [];
+  for (const tr of [...archivedTransitions, ...liveTransitions]) {
+    if (!tr || !(Number(tr.issue) > 0) || typeof tr.event !== 'string') continue;
+    if (isArchivedSwarm && archivedCutoffMs > 0) {
+      const trMs = parseBoardTimeMs(tr.ts || '');
+      if (trMs > archivedCutoffMs) continue;
+    }
+    const trKey = `${tr.issue}:${tr.seq ?? ''}:${tr.event}:${tr.ts || ''}:${tr.pr || ''}`;
+    if (seenTransitionKeys.has(trKey)) continue;
+    seenTransitionKeys.add(trKey);
+    transitions.push(tr);
+  }
   const rawPrsList = fixture
     ? fixture.prs || (Array.isArray(fixture.ghMetaCache?.open_prs) ? fixture.ghMetaCache.open_prs : [])
     : rc.prs.list;
-  // On archived swarms, only retain open PRs evidenced by this swarm's own boardMsgs/members.
-  const prsList = isArchivedSwarm
+  // On archived swarms, only retain open PRs whose PR number appears in this swarm's boardMsgs.
+  const archivedPrFilter = isArchivedSwarm
     ? filterArchivedSwarmOpenPrs(rawPrsList, {
         boardIndex,
         enrichedMembers,
         transitions,
-        skipTrackerIssues,
       })
-    : rawPrsList;
+    : null;
+  const prsList = isArchivedSwarm ? archivedPrFilter.prsList : rawPrsList;
+  const archivedSwarmIssueNums = isArchivedSwarm ? archivedPrFilter.swarmIssueNums : null;
   const suppressedOpenPrCount = isArchivedSwarm ? rawPrsList.length - prsList.length : 0;
   const prsUpdatedAt =
     isArchivedSwarm && prsList.length === 0
@@ -849,11 +846,16 @@ function buildFullStateWithoutVersion(
   // A transition record exists for it.
   for (const tr of transitions) addIssueEvidence(tr.issue);
   // A pull request closes it, relates to it, or names it in its title.
+  // On archived swarms, ignore extra PR issue refs that were not already in this swarm.
   for (const pr of prsList) {
-    for (const n of Array.isArray(pr?.closing_issues) ? pr.closing_issues : []) addIssueEvidence(n);
-    for (const n of Array.isArray(pr?.related_issues) ? pr.related_issues : []) addIssueEvidence(n);
+    for (const n of Array.isArray(pr?.closing_issues) ? pr.closing_issues : []) {
+      if (!isArchivedSwarm || archivedSwarmIssueNums.has(Number(n))) addIssueEvidence(n);
+    }
+    for (const n of Array.isArray(pr?.related_issues) ? pr.related_issues : []) {
+      if (!isArchivedSwarm || archivedSwarmIssueNums.has(Number(n))) addIssueEvidence(n);
+    }
     for (const n of extractIssuesFromPr({ number: pr?.number, title: pr?.title || '' })) {
-      addIssueEvidence(n);
+      if (!isArchivedSwarm || archivedSwarmIssueNums.has(Number(n))) addIssueEvidence(n);
     }
   }
   for (const mp of Object.values(mergedPrsMap || {})) {
@@ -953,10 +955,10 @@ function buildFullStateWithoutVersion(
     const relatedNonTracker = Array.isArray(pr.related_issues)
       ? pr.related_issues.map((n) => Number(n)).filter((n) => n > 0 && !skipTrackerIssues.has(n))
       : [];
-    const childIssues = registerPrIssues(pr.number, [
-      ...rawPrIssues.filter((n) => !skipTrackerIssues.has(n)),
-      ...relatedNonTracker,
-    ]);
+    const scopedChildIssues = [...rawPrIssues.filter((n) => !skipTrackerIssues.has(n)), ...relatedNonTracker].filter(
+      (n) => !isArchivedSwarm || archivedSwarmIssueNums.has(n)
+    );
+    const childIssues = registerPrIssues(pr.number, scopedChildIssues);
     if (childIssues.length > 0) {
       let owners = prOwnersByNumber.get(pr.number);
       if (!owners) {
@@ -2179,9 +2181,24 @@ function buildFullStateWithoutVersion(
           swarmMatchesRepo(s, repoRoot, activeRepoSlug)
       ) || null
     : null;
+  const repoSwarms = isArchivedSwarm
+    ? swarms.filter((s) => !s.isLocalBoard && swarmMatchesRepo(s, repoRoot, activeRepoSlug))
+    : [];
+  const hasUpdatedAtMeta = repoSwarms.some((s) => Number(s.updatedAt || 0) > 0);
+  const activeUpdatedAt = Number(activeSwarm.updatedAt || 0);
+  const activeRepoIdx = repoSwarms.findIndex((s) => s.id === swarmId);
+  const isLatestRepoSwarm =
+    !isArchivedSwarm ||
+    (!liveReplacement &&
+      !repoSwarms.some((s, idx) => {
+        if (s.id === swarmId) return false;
+        if (s.isLive !== false && !s.isArchived) return true;
+        if (hasUpdatedAtMeta) return Number(s.updatedAt || 0) > activeUpdatedAt;
+        return activeRepoIdx >= 0 && idx < activeRepoIdx;
+      }));
 
   const reviewQueue =
-    isArchivedSwarm && (Boolean(liveReplacement) || prsList.length === 0)
+    isArchivedSwarm && (!isLatestRepoSwarm || prsList.length === 0)
       ? []
       : sortHumanReviewQueue(visibleTickets);
   const reviewDigestMarkdown = formatReviewDigestMarkdown(reviewQueue, repoInfo);

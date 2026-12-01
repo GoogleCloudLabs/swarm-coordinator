@@ -614,3 +614,241 @@ test('AC4: retired-ticket worker fallback selects most recently active or latest
   assert.equal(stageFallbackGate3.gate, 3);
   assert.equal(stageFallbackGate3.activeWorker?.name, 'dev-93');
 });
+
+test('AC2 regression (B1): re-dispatched issue PR in later swarm and extra closing_issues stay hidden on archived swarm', () => {
+  const nowMs = Date.parse('2026-11-14T12:00:00Z');
+  const oldArchivedId = 'eeee1111-2222-4333-8444-555566667777';
+  const liveWaveId = 'ffff1111-2222-4333-8444-555566667777';
+  const oldSwarm = {
+    id: oldArchivedId,
+    shortId: 'eeee1111',
+    title: 'Wave C Archived (No PR)',
+    isLocalBoard: false,
+    isLive: false,
+    isArchived: true,
+    liveWorkerCount: 0,
+    killedWorkerCount: 2,
+    updatedAt: Date.parse('2026-11-14T10:00:00Z'),
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    members: {
+      coordinator: { conversation_id: oldArchivedId, role: 'coordinator', killed: true },
+      'dev-93': { conversation_id: '22222222-2222-4222-8222-222222222222', killed: true },
+    },
+  };
+  const liveSwarm = {
+    id: liveWaveId,
+    shortId: 'ffff1111',
+    title: 'Wave D Live',
+    isLocalBoard: false,
+    isLive: true,
+    isArchived: false,
+    liveWorkerCount: 1,
+    killedWorkerCount: 0,
+    updatedAt: Date.parse('2026-11-14T11:30:00Z'),
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    members: {
+      coordinator: { conversation_id: liveWaveId, role: 'coordinator', killed: false },
+      'dev-93': { conversation_id: '55555555-5555-4555-8555-555555555555', killed: false },
+    },
+  };
+
+  const baseFixture = (swarms) => ({
+    nowMs,
+    swarms,
+    swarm: oldSwarm,
+    repo: {
+      repoRoot: '/workspace/widget-api',
+      repoSlug: 'acme-org/widget-api',
+      webBaseUrl: 'https://github.com/acme-org/widget-api',
+      mergedRetentionHours: 24,
+      settleSeconds: 300,
+    },
+    boardMsgs: [
+      { seq: 1, ts: '2026-11-14T09:50:00Z', agent: 'coordinator', kind: 'brief', issue: 93, text: '@dev-93 [#93] Initial attempt' },
+    ],
+    transitions: [
+      { seq: 1, ts: '2026-11-14T11:20:00Z', issue: 93, pr: 200, event: 'DRAFT_PR_OPEN', agent: 'dev-93' },
+      { seq: 2, ts: '2026-11-14T11:20:00Z', issue: 94, pr: 200, event: 'DRAFT_PR_OPEN', agent: 'dev-93' },
+    ],
+    prs: [
+      {
+        number: 200,
+        title: 'feat: re-dispatched #93 and #94 (#93, #94)',
+        is_draft: true,
+        head_branch: 'feat/93-94-redispatch',
+        head_oid: '0000000000000000000000000000000000000003',
+        closing_issues: [93, 94],
+        related_issues: [93, 94],
+        pending_checks: ['ci'],
+        failing_checks: [],
+        next_action: 'DRAFT_INTERNAL_LOOP',
+      },
+    ],
+    prsUpdatedAt: nowMs,
+    issues: {
+      93: { number: 93, title: 'Re-dispatched issue', state: 'OPEN', labels: ['area:board'] },
+      94: { number: 94, title: 'Extra Wave D issue', state: 'OPEN', labels: ['area:board'] },
+    },
+  });
+
+  // Both when superseded by live Wave D and when no live replacement exists, Wave C must hide #200 and #94
+  for (const swarmList of [[oldSwarm, liveSwarm], [oldSwarm]]) {
+    const snap = buildFullState({ swarmId: oldArchivedId }, baseFixture(swarmList), { nowMs });
+    assert.equal(snap.swarm.suppressedOpenPrCount, 1);
+    assert.deepEqual(snap.tickets.map((t) => t.issue), [93]);
+    assert.equal(snap.tickets[0].pr, null, 'Wave C must not bind Wave D open PR #200 onto #93');
+    assert.deepEqual(snap.reviewQueue, []);
+  }
+
+  // Also when archived Wave C did post PR #120 whose closing_issues include untouched #94, #94 must not appear
+  const keptWithExtraSnap = buildFullState(
+    { swarmId: oldArchivedId },
+    {
+      ...baseFixture([oldSwarm]),
+      boardMsgs: [
+        { seq: 1, ts: '2026-11-14T09:50:00Z', agent: 'dev-93', issue: 93, text: '[#93] DRAFT_PR_OPEN #120' },
+      ],
+      prs: [
+        {
+          number: 120,
+          title: 'fix: matched #93 with extra closing ref (#93, #94)',
+          is_draft: false,
+          head_branch: 'fix/93-only',
+          head_oid: '0000000000000000000000000000000000000004',
+          closing_issues: [93, 94],
+          related_issues: [93, 94],
+          pending_checks: [],
+          failing_checks: [],
+          ci_settled_5m: true,
+          next_action: 'WAITING_HUMAN_REVIEW',
+        },
+      ],
+    },
+    { nowMs }
+  );
+  assert.deepEqual(keptWithExtraSnap.tickets.map((t) => t.issue), [93]);
+  assert.equal(keptWithExtraSnap.tickets[0].pr?.number, 120);
+});
+
+test('AC1 & AC2 regression (B2): older archived swarm keeps reviewQueue empty when a newer archived swarm exists (no live swarm)', () => {
+  const nowMs = Date.parse('2026-11-14T12:00:00Z');
+  const olderId = '1111aaaa-2222-4333-8444-555566667777';
+  const newerId = '2222bbbb-2222-4333-8444-555566667777';
+  const olderArchived = {
+    id: olderId,
+    shortId: '1111aaaa',
+    title: 'Wave C Older Archived',
+    isLocalBoard: false,
+    isLive: false,
+    isArchived: true,
+    liveWorkerCount: 0,
+    killedWorkerCount: 2,
+    updatedAt: Date.parse('2026-11-14T09:00:00Z'),
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    members: {
+      coordinator: { conversation_id: olderId, role: 'coordinator', killed: true },
+      'dev-93': { conversation_id: '22222222-2222-4222-8222-222222222222', killed: true },
+    },
+  };
+  const newerArchived = {
+    id: newerId,
+    shortId: '2222bbbb',
+    title: 'Wave E Newer Archived',
+    isLocalBoard: false,
+    isLive: false,
+    isArchived: true,
+    liveWorkerCount: 0,
+    killedWorkerCount: 2,
+    updatedAt: Date.parse('2026-11-14T11:00:00Z'),
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    members: {
+      coordinator: { conversation_id: newerId, role: 'coordinator', killed: true },
+      'dev-95': { conversation_id: '66666666-6666-4666-8666-666666666666', killed: true },
+    },
+  };
+
+  const sharedRepo = {
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    webBaseUrl: 'https://github.com/acme-org/widget-api',
+    mergedRetentionHours: 24,
+    settleSeconds: 300,
+  };
+  const prs = [
+    {
+      number: 120,
+      title: 'fix: older wave Ready PR (#93)',
+      is_draft: false,
+      head_branch: 'fix/93-old',
+      head_oid: '0000000000000000000000000000000000000005',
+      closing_issues: [93],
+      pending_checks: [],
+      failing_checks: [],
+      ci_settled_5m: true,
+      next_action: 'WAITING_HUMAN_REVIEW',
+    },
+    {
+      number: 210,
+      title: 'fix: newer wave Ready PR (#95)',
+      is_draft: false,
+      head_branch: 'fix/95-new',
+      head_oid: '0000000000000000000000000000000000000006',
+      closing_issues: [95],
+      pending_checks: [],
+      failing_checks: [],
+      ci_settled_5m: true,
+      next_action: 'WAITING_HUMAN_REVIEW',
+    },
+  ];
+  const issues = {
+    93: { number: 93, title: 'Older wave ticket', state: 'OPEN', labels: ['area:board'] },
+    95: { number: 95, title: 'Newer wave ticket', state: 'OPEN', labels: ['area:board'] },
+  };
+
+  const olderSnap = buildFullState(
+    { swarmId: olderId },
+    {
+      nowMs,
+      swarms: [newerArchived, olderArchived],
+      swarm: olderArchived,
+      repo: sharedRepo,
+      boardMsgs: [
+        { seq: 1, ts: '2026-11-14T08:50:00Z', agent: 'coordinator', issue: 93, text: '[#93] TAKEOVER PR #120' },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-11-14T08:50:00Z', issue: 93, pr: 120, event: 'TAKEOVER', agent: 'coordinator' },
+      ],
+      prs,
+      prsUpdatedAt: nowMs,
+      issues,
+    },
+    { nowMs }
+  );
+  assert.equal(olderSnap.swarm.liveReplacementSwarmId, '');
+  assert.deepEqual(olderSnap.reviewQueue, [], 'Older archived swarm must not populate reviewQueue when a newer archived swarm exists');
+
+  const newerSnap = buildFullState(
+    { swarmId: newerId },
+    {
+      nowMs,
+      swarms: [newerArchived, olderArchived],
+      swarm: newerArchived,
+      repo: sharedRepo,
+      boardMsgs: [
+        { seq: 1, ts: '2026-11-14T10:50:00Z', agent: 'coordinator', issue: 95, text: '[#95] TAKEOVER PR #210' },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-11-14T10:50:00Z', issue: 95, pr: 210, event: 'TAKEOVER', agent: 'coordinator' },
+      ],
+      prs,
+      prsUpdatedAt: nowMs,
+      issues,
+    },
+    { nowMs }
+  );
+  assert.deepEqual(newerSnap.reviewQueue.map((q) => q.issue), [95]);
+});

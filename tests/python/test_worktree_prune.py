@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -214,6 +215,186 @@ class WorktreePruneSafetyTests(unittest.TestCase):
             )
         self.assertEqual(code, 0)
         self.assertTrue(json.loads(out))
+
+    def test_broken_git_pointer_gets_hold_git_error_and_is_kept(self) -> None:
+        wt = self._merged_worktree()
+        (wt / "uncommitted.txt").write_text("keep me\n", encoding="utf-8")
+        (wt / ".git").write_text(
+            f"gitdir: {self.tmp / 'moved-away' / '.git' / 'worktrees' / 'broken'}\n",
+            encoding="utf-8",
+        )
+        old_stamp = time.time() - 600 * 60
+        os.utime(wt / ".git", (old_stamp, old_stamp))
+
+        broken_status = subprocess.run(
+            ["git", "-C", str(wt), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(broken_status.returncode, 0)
+        stderr_first_line = broken_status.stderr.strip().splitlines()[0]
+
+        code, rows, _err = self._prune("--min-age-minutes", "0")
+        self.assertEqual(code, 0)
+        row = rows["feat/42-auth-guard"]
+        self.assertEqual(row["verdict"], "HOLD_GIT_ERROR")
+        self.assertEqual(row["classification"], "HOLD_GIT_ERROR")
+        self.assertIn(stderr_first_line, row["reason"])
+        self.assertTrue(wt.is_dir())
+        self.assertEqual((wt / "uncommitted.txt").read_text(encoding="utf-8"), "keep me\n")
+        self.assertIn("feat/42-auth-guard", git(self.work, "branch", "--list"))
+
+        list_code, list_out, _list_err = run_cli(
+            self.cli,
+            ["--repo-dir", str(self.work), "worktrees", "--skip-sizes", "--offline"],
+        )
+        self.assertEqual(list_code, 0)
+        self.assertIn("HOLD_GIT_ERROR", list_out)
+
+    def test_git_status_oserror_fails_closed_as_hold_git_error(self) -> None:
+        wt = self._merged_worktree()
+        self._age(wt, 600)
+        real_run = subprocess.run
+
+        def fail_status_oserror(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(cmd, (list, tuple)) and "status" in cmd and "--porcelain" in cmd:
+                raise OSError("simulated permission denied")
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch("subprocess.run", side_effect=fail_status_oserror):
+            code, rows, _err = self._prune("--min-age-minutes", "0")
+        self.assertEqual(code, 0)
+        row = rows["feat/42-auth-guard"]
+        self.assertEqual(row["verdict"], "HOLD_GIT_ERROR")
+        self.assertIn("simulated permission denied", row["reason"])
+        self.assertTrue(wt.is_dir())
+        self.assertIn("feat/42-auth-guard", git(self.work, "branch", "--list"))
+
+    def test_locked_worktree_without_reason_is_held_as_hold_locked(self) -> None:
+        wt = self._merged_worktree()
+        self._age(wt, 600)
+        git(self.work, "worktree", "lock", str(wt))
+
+        code, rows, _err = self._prune("--min-age-minutes", "0")
+        self.assertEqual(code, 0)
+        row = rows["feat/42-auth-guard"]
+        self.assertEqual(row["verdict"], "HOLD_LOCKED")
+        self.assertEqual(row["classification"], "HOLD_LOCKED")
+        self.assertTrue(wt.is_dir())
+        self.assertIn("feat/42-auth-guard", git(self.work, "branch", "--list"))
+
+        gc_code, gc_out, gc_err = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.work),
+                "worktrees",
+                "--skip-sizes",
+                "--offline",
+                "--gc-apply",
+                "--min-age-minutes",
+                "0",
+            ],
+        )
+        self.assertEqual(gc_code, 0, gc_err)
+        self.assertIn("HOLD_LOCKED", gc_out)
+        self.assertTrue(wt.is_dir())
+
+    def test_locked_worktree_with_reason_preserves_reason_and_missing_dir(self) -> None:
+        wt1 = self._merged_worktree(42)
+        self._age(wt1, 600)
+        git(self.work, "worktree", "lock", "--reason", "pinned on external disk", str(wt1))
+
+        wt2 = self._create(43, "unmounted")
+        commit_file(wt2, "u.py", "U = 1\n", "feat: unmounted")
+        self._squash_merge_into_main(wt2)
+        self._age(wt2, 600)
+        git(self.work, "worktree", "lock", "--reason", "unmounted volume", str(wt2))
+        shutil.rmtree(wt2)
+
+        code, rows, _err = self._prune("--min-age-minutes", "0")
+        self.assertEqual(code, 0)
+        self.assertEqual(rows["feat/42-auth-guard"]["verdict"], "HOLD_LOCKED")
+        self.assertIn("pinned on external disk", rows["feat/42-auth-guard"]["reason"])
+        self.assertEqual(rows["feat/43-unmounted"]["verdict"], "HOLD_LOCKED")
+        self.assertIn("unmounted volume", rows["feat/43-unmounted"]["reason"])
+        self.assertTrue(wt1.is_dir())
+        wt_list = git(self.work, "worktree", "list", "--porcelain")
+        self.assertIn(str(wt1.resolve()), wt_list)
+        self.assertIn(str(wt2.resolve()), wt_list)
+        branches = git(self.work, "branch", "--list")
+        self.assertIn("feat/42-auth-guard", branches)
+        self.assertIn("feat/43-unmounted", branches)
+
+    def test_prune_merged_removes_healthy_worktree_via_git_worktree_remove_not_rmtree(self) -> None:
+        wt = self._merged_worktree()
+        self._age(wt, 600)
+        real_run = subprocess.run
+        recorded_cmds: list[list[str]] = []
+
+        def spy_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(cmd, (list, tuple)):
+                recorded_cmds.append([str(c) for c in cmd])
+            return real_run(cmd, *args, **kwargs)
+
+        with (
+            mock.patch(
+                "shutil.rmtree", side_effect=AssertionError("shutil.rmtree must not be used")
+            ),
+            mock.patch("subprocess.run", side_effect=spy_run),
+        ):
+            code, rows, err = self._prune("--min-age-minutes", "0")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rows["feat/42-auth-guard"]["verdict"], "SAFE_TO_REMOVE")
+        self.assertFalse(wt.exists())
+        self.assertNotIn("feat/42-auth-guard", git(self.work, "branch", "--list"))
+        self.assertNotIn(str(wt.resolve()), git(self.work, "worktree", "list", "--porcelain"))
+        remove_cmds = [c for c in recorded_cmds if "worktree" in c and "remove" in c]
+        self.assertTrue(remove_cmds, f"Expected git worktree remove call, got: {recorded_cmds}")
+        self.assertNotIn("--force", remove_cmds[0])
+        self.assertNotIn("-f", remove_cmds[0])
+        self.assertEqual(Path(remove_cmds[0][-1]).resolve(), wt.resolve())
+
+    def test_prune_merged_aborts_without_rmtree_fallback_when_worktree_remove_fails(self) -> None:
+        wt = self._merged_worktree()
+        self._age(wt, 600)
+        real_run = subprocess.run
+
+        def race_dirty_before_remove(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(cmd, (list, tuple)) and "worktree" in cmd and "remove" in cmd:
+                (wt / "raced_dirty.txt").write_text("unsaved\n", encoding="utf-8")
+            return real_run(cmd, *args, **kwargs)
+
+        with (
+            mock.patch(
+                "shutil.rmtree",
+                side_effect=AssertionError("must not fall back to shutil.rmtree"),
+            ),
+            mock.patch("subprocess.run", side_effect=race_dirty_before_remove),
+        ):
+            code, _rows, err = self._prune("--min-age-minutes", "0")
+
+        self.assertNotEqual(code, 0)
+        self.assertTrue(err.strip())
+        self.assertTrue(wt.is_dir())
+        self.assertEqual((wt / "raced_dirty.txt").read_text(encoding="utf-8"), "unsaved\n")
+        self.assertIn("feat/42-auth-guard", git(self.work, "branch", "--list"))
+
+    def test_prune_merged_prunes_metadata_when_unlocked_worktree_missing_on_disk(self) -> None:
+        wt = self._merged_worktree()
+        self._age(wt, 600)
+        shutil.rmtree(wt)
+
+        with mock.patch(
+            "shutil.rmtree", side_effect=AssertionError("shutil.rmtree must not be used")
+        ):
+            code, rows, err = self._prune("--min-age-minutes", "0")
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rows["feat/42-auth-guard"]["verdict"], "SAFE_TO_REMOVE")
+        self.assertNotIn(str(wt.resolve()), git(self.work, "worktree", "list", "--porcelain"))
+        self.assertNotIn("feat/42-auth-guard", git(self.work, "branch", "--list"))
 
 
 class OpenPullRequestListingTests(unittest.TestCase):

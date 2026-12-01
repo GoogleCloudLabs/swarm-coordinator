@@ -276,6 +276,33 @@ class ProseAndUnnamedVerdictTests(OnHeadBase):
         )
         self.assertEqual(only_approval["carry_over_oid"], "aaaaaaa")
 
+    def test_require_trusted_parameter_removed_from_verdict_summary_helpers(self) -> None:
+        import inspect
+
+        comments = [review_comment(LGTM.format(k=1, sha=self.short), at="2026-11-07T12:00:00Z")]
+        for flag in (True, False):
+            with self.subTest(fn="summarize_adversarial_reviews", require_trusted=flag):
+                with self.assertRaises(TypeError):
+                    self.cli.summarize_adversarial_reviews(
+                        comments,
+                        self.head,
+                        require_trusted=flag,
+                    )
+            with self.subTest(fn="_verdict_comments_in_order", require_trusted=flag):
+                with self.assertRaises(TypeError):
+                    self.cli._verdict_comments_in_order(
+                        comments,
+                        "adversarial",
+                        require_trusted=flag,
+                    )
+
+        summary = self.cli.summarize_adversarial_reviews(comments, self.head)
+        self.assertTrue(summary["adv_lgtm_on_head"])
+        self.assertIn(
+            "require_trusted",
+            inspect.signature(self.cli.detect_post_ready_human_feedback).parameters,
+        )
+
 
 class VerdictParserTests(unittest.TestCase):
     @classmethod

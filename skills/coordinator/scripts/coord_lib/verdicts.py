@@ -1217,13 +1217,11 @@ def _verdict_comments_in_order(
     *,
     trusted_logins: set[str] | frozenset[str] | None = None,
     viewer_resolver: Callable[[], str] | None = None,
-    require_trusted: bool = False,
 ) -> list[tuple[dict[str, Any], dict[str, Any], datetime | None]]:
     """Reviews of one kind from trusted authors, oldest first, as (comment, parsed verdict, time).
 
     A comment that holds several reviews yields one entry for each, in the order written.
     """
-    del require_trusted
     found: list[tuple[int, int, dict[str, Any], dict[str, Any], datetime | None]] = []
     for idx, cm in enumerate(comments):
         if not isinstance(cm, dict):
@@ -1254,7 +1252,6 @@ def summarize_adversarial_reviews(
     *,
     trusted_logins: set[str] | frozenset[str] | None = None,
     viewer_resolver: Callable[[], str] | None = None,
-    require_trusted: bool = False,
 ) -> dict[str, Any]:
     """Fold every adversarial review comment on a pull request into one summary.
 
@@ -1288,7 +1285,6 @@ def summarize_adversarial_reviews(
         "adversarial",
         trusted_logins=trusted_logins,
         viewer_resolver=viewer_resolver,
-        require_trusted=require_trusted,
     ):
         verdict = parsed["verdict"]
         named = bool(parsed["shas"])

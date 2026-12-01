@@ -483,7 +483,6 @@ def _latest_adv_approval_oid(
         head_oid,
         trusted_logins=trusted_logins,
         viewer_resolver=viewer_resolver,
-        require_trusted=True,
     )
     comment_oid: str | None = adv.get("carry_over_oid")
     comment_dt: datetime | None = None
@@ -494,7 +493,6 @@ def _latest_adv_approval_oid(
         "adversarial",
         trusted_logins=trusted_logins,
         viewer_resolver=viewer_resolver,
-        require_trusted=True,
     ):
         verdict = parsed.get("verdict")
         if verdict == VERDICT_LGTM and parsed.get("shas"):
@@ -867,7 +865,6 @@ def _extract_prior_blocking_issues(
         "adversarial",
         trusted_logins=trusted_logins,
         viewer_resolver=viewer_resolver,
-        require_trusted=True,
     ):
         if parsed.get("verdict") != VERDICT_CHANGES_NEEDED:
             continue
@@ -1533,7 +1530,6 @@ def _collect_review_notes(
             "adversarial",
             trusted_logins=trusted_logins,
             viewer_resolver=viewer_resolver,
-            require_trusted=True,
         )
         if parsed.get("verdict") == VERDICT_LGTM
     ]

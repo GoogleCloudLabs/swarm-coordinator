@@ -32,6 +32,8 @@ GATES_1_TO_4_MD = REFS_DIR / "gates-1-to-4.md"
 ROLE_TEST_REV_MD = REFS_DIR / "role-test-reviewer.md"
 ROLE_ADV_REV_MD = REFS_DIR / "role-adversarial-reviewer.md"
 PRD_MD = REPO_ROOT / "docs" / "PRD.md"
+TDD_MD = REPO_ROOT / "docs" / "TDD.md"
+GATE_6_MD = REFS_DIR / "gate-6-after-merge.md"
 README_MD = REPO_ROOT / "README.md"
 ARCH_HTML = REPO_ROOT / "docs" / "architecture.html"
 WORD_TO_INT = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
@@ -244,3 +246,114 @@ class LoopCircuitBreakerDocsTests(unittest.TestCase):
         self.assertIn("SPEC", adv_sec)
         self.assertIn("PLAN", adv_sec)
         self.assertRegex(adv_sec, r"(?i)repeat[^\n]*(?:2|two)|bounded[^\n]*extension")
+
+    def test_docs_agree_on_loop_caps_bounded_extension_and_worktree_cleanup(self) -> None:
+        loops_txt = REVIEW_LOOPS_MD.read_text(encoding="utf-8")
+        readme_txt = README_MD.read_text(encoding="utf-8")
+        prd_txt = PRD_MD.read_text(encoding="utf-8")
+        tdd_txt = TDD_MD.read_text(encoding="utf-8")
+        gate6_txt = GATE_6_MD.read_text(encoding="utf-8")
+
+        # Parse canonical 3/3/2 caps and 1-pass extension from review-loops-and-red-flags.md.
+        m_caps = re.search(
+            r"Hard caps:\s*\*\*(\d+)\*\*\s*Gate-2 test rounds(?:\s*\([^)\n]*\))?,\s*"
+            r"\*\*(\d+)\*\*\s*Draft Gate-4 rounds,\s*\*\*(\d+)\*\*\s*post-Ready bounces",
+            loops_txt,
+        )
+        self.assertIsNotNone(m_caps, "Expected 3/3/2 hard caps in review-loops-and-red-flags.md")
+        g2_cap, g4_cap, bounce_cap = (int(m_caps.group(i)) for i in (1, 2, 3))
+        self.assertEqual((g2_cap, g4_cap, bounce_cap), (3, 3, 2))
+        self.assertRegex(loops_txt, r"(?i)\*\*1\s+bounded\s+extension\s+pass\*\*")
+
+        def _num(tok: str) -> int:
+            low = tok.lower()
+            return int(low) if low.isdigit() else WORD_TO_INT[low]
+
+        # README.md: same paragraph states 3/3/2 caps + converging 1-pass extension.
+        with self.subTest(doc="README.md"):
+            m_para = re.search(r"(?m)^Agents are not left to loop.*$", readme_txt)
+            self.assertIsNotNone(m_para, "Expected review-round limit paragraph in README.md")
+            para = m_para.group(0)
+            self.assertNotIn(
+                "three on the draft, and two after",
+                para,
+                "README.md still has stale draft cap wording without bounded extension",
+            )
+            m_r = re.search(
+                r"(one|two|three|\d+)\s+rounds on the tests[^.\n]*"
+                r"(one|two|three|\d+)\s+on the draft[^.\n]*"
+                r"(one|two|three|\d+)\s+after a pull request is marked ready",
+                para,
+                re.I,
+            )
+            self.assertIsNotNone(
+                m_r, f"README.md cap summary missing expected 3/3/2 clauses: {para}"
+            )
+            self.assertEqual(
+                (_num(m_r.group(1)), _num(m_r.group(2)), _num(m_r.group(3))),
+                (g2_cap, g4_cap, bounce_cap),
+            )
+            self.assertRegex(para, r"(?i)(?:one|1)\s+(?:extra|bounded)\s+(?:pass|extension)")
+            self.assertRegex(para, r"(?i)converg")
+
+        # docs/PRD.md: FR-10 table row states 3/3/2 caps + bounded 1-pass converging extension.
+        with self.subTest(doc="docs/PRD.md"):
+            m_fr10 = re.search(r"(?m)^\|\s*FR-10\s*\|.*$", prd_txt)
+            self.assertIsNotNone(m_fr10, "Expected FR-10 row in docs/PRD.md")
+            fr10 = m_fr10.group(0)
+            m_p = re.search(
+                r"Stop after\s+(\d+)\s+rounds of test review[^|\n]*"
+                r"(\d+)\s+rounds of code review on a draft[^|\n]*"
+                r"(\d+)\s+bounces after ready",
+                fr10,
+                re.I,
+            )
+            self.assertIsNotNone(m_p, f"FR-10 row missing expected 3/3/2 caps: {fr10}")
+            self.assertEqual(
+                (int(m_p.group(1)), int(m_p.group(2)), int(m_p.group(3))),
+                (g2_cap, g4_cap, bounce_cap),
+            )
+            self.assertRegex(fr10, r"(?i)(?:1|one)\s+bounded\s+(?:extension|pass)")
+            self.assertRegex(fr10, r"(?i)converg")
+
+        # docs/TDD.md: section 4.1 paragraph states 3/3/2 caps + bounded 1-pass extension.
+        with self.subTest(doc="docs/TDD.md#caps"):
+            m_tdd_caps = re.search(r"(?m)^.*test-review rounds.*$", tdd_txt)
+            self.assertIsNotNone(m_tdd_caps, "Expected review loop cap summary in docs/TDD.md")
+            tdd_caps_para = m_tdd_caps.group(0)
+            m_t = re.search(
+                r"(\d+)\s+test-review rounds[^.\n]*"
+                r"(\d+)\s+(?:Draft\s+Gate-4|adversarial-review)\s+rounds[^.\n]*"
+                r"(\d+)\s+post-Ready bounces",
+                tdd_caps_para,
+                re.I,
+            )
+            self.assertIsNotNone(
+                m_t, f"docs/TDD.md cap summary missing 3/3/2 clauses: {tdd_caps_para}"
+            )
+            self.assertEqual(
+                (int(m_t.group(1)), int(m_t.group(2)), int(m_t.group(3))),
+                (g2_cap, g4_cap, bounce_cap),
+            )
+            self.assertRegex(tdd_caps_para, r"(?i)(?:1|one)\s+bounded\s+(?:extension|pass)")
+            self.assertRegex(tdd_caps_para, r"(?i)converg")
+
+        # Worktree cleanup docs: anchored to the --prune-merged paragraph in both docs.
+        delete_ignored_re = r"(?i)(?<!worktree )\b(?:deletes?|removes?)\b[^.\n]*\.gitignore`?d"
+        with self.subTest(worktree_doc="docs/TDD.md"):
+            m_wt = re.search(r"(?m)^`--prune-merged`.*$", tdd_txt)
+            self.assertIsNotNone(m_wt, "Expected `--prune-merged` paragraph in docs/TDD.md")
+            wt_para = m_wt.group(0)
+            self.assertIn("git worktree remove", wt_para)
+            self.assertRegex(wt_para, delete_ignored_re)
+            self.assertRegex(wt_para, r"(?<!\w)`?\.env`?(?!\w)")
+
+        with self.subTest(worktree_doc="gate-6-after-merge.md"):
+            m_g6 = re.search(r"(?m)^1\.\s+.*--prune-merged.*$", gate6_txt)
+            self.assertIsNotNone(
+                m_g6, "Expected step 1 with `--prune-merged` in gate-6-after-merge.md"
+            )
+            g6_para = m_g6.group(0)
+            self.assertIn("git worktree remove", g6_para)
+            self.assertRegex(g6_para, delete_ignored_re)
+            self.assertRegex(g6_para, r"(?<!\w)`?\.env`?(?!\w)")

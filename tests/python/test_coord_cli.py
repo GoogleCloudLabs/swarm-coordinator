@@ -4119,6 +4119,16 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                     f"{sys.executable} {str(helper_py)} "
                     f"{issue_num} {str(release_flag)} {str(events_log)}"
                 )
+                child_env = dict(os.environ)
+                for key in (
+                    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+                    "COORD_PYTEST_WORKERS_AUTO",
+                    "COORD_GATE_MAX_WORKERS",
+                    "VITEST_MAX_THREADS",
+                    "VITEST_MIN_THREADS",
+                    "COORD_HOST_CPUS",
+                ):
+                    child_env.pop(key, None)
                 return subprocess.Popen(
                     [
                         sys.executable,
@@ -4139,6 +4149,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    env=child_env,
                 )
 
             import time as _time
@@ -4856,6 +4867,7 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
             base_env["COORD_HOST_RAM_GB"] = "64"
             base_env.pop("COORD_MAX_PARALLEL_GATES", None)
             base_env.pop("PYTEST_XDIST_AUTO_NUM_WORKERS", None)
+            base_env.pop("COORD_PYTEST_WORKERS_AUTO", None)
 
             def spawn_vg(
                 issue_num: int, extra_env: dict[str, str] | None = None
@@ -4967,6 +4979,258 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
             self.assertEqual(len(path_gate_rows), 2)
             self.assertTrue(all(r["vitest_min"] == "1" for r in path_gate_rows))
             self.assertEqual({r["max_workers"] for r in path_gate_rows}, {"28", "14"})
+
+    def test_verify_gate_nested_recomputes_auto_workers_but_preserves_caller_override(
+        self,
+    ) -> None:
+        """Nested verify-gate refreshes auto pytest workers while keeping caller overrides."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            def make_vg_repo(name: str, with_path_gate_cmd: str | None = None) -> Path:
+                repo = tmp_path / name
+                init_git_repo(repo)
+                (repo / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+                subprocess.run(
+                    ["git", "-C", str(repo), "add", "."], check=True, capture_output=True
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "commit", "-m", "init"],
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "checkout", "-b", f"feat/89-{name}"],
+                    check=True,
+                    capture_output=True,
+                )
+                (repo / "mod.py").write_text("VAL = 1\n", encoding="utf-8")
+                if with_path_gate_cmd is not None:
+                    coord_dir = repo / ".agents" / "coordinator"
+                    coord_dir.mkdir(parents=True, exist_ok=True)
+                    (coord_dir / "coordinator.json").write_text(
+                        json.dumps({"path_gates": {"*.py": with_path_gate_cmd}}),
+                        encoding="utf-8",
+                    )
+                subprocess.run(
+                    ["git", "-C", str(repo), "add", "."], check=True, capture_output=True
+                )
+                subprocess.run(
+                    ["git", "-C", str(repo), "commit", "-m", "feat: change"],
+                    check=True,
+                    capture_output=True,
+                )
+                return repo
+
+            events_jsonl = tmp_path / "nested_events.jsonl"
+            probe_py = tmp_path / "nested_probe.py"
+            probe_py.write_text(
+                "import json, os, pathlib, sys\n"
+                "label = sys.argv[1]\n"
+                "out = pathlib.Path(sys.argv[2])\n"
+                "row = {\n"
+                "    'label': label,\n"
+                "    'max_workers': os.environ.get('COORD_GATE_MAX_WORKERS'),\n"
+                "    'pytest_workers': os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS'),\n"
+                "    'auto_marker': os.environ.get('COORD_PYTEST_WORKERS_AUTO'),\n"
+                "    'vitest_max': os.environ.get('VITEST_MAX_THREADS'),\n"
+                "}\n"
+                "with out.open('a', encoding='utf-8') as fh:\n"
+                "    fh.write(json.dumps(row) + '\\n')\n",
+                encoding="utf-8",
+            )
+
+            inner_path_cmd = f"{sys.executable} {probe_py} inner_path_gate {events_jsonl}"
+            outer_repo = make_vg_repo("outer")
+            inner_repo = make_vg_repo("inner", with_path_gate_cmd=inner_path_cmd)
+
+            outer_runner_py = tmp_path / "outer_runner.py"
+            outer_runner_py.write_text(
+                "import os, subprocess, sys\n"
+                "probe_py, out_path, cli_path, inner_repo = sys.argv[1:5]\n"
+                "override_val = sys.argv[5] if len(sys.argv) > 5 else ''\n"
+                "label_prefix = sys.argv[6] if len(sys.argv) > 6 else 'nested'\n"
+                "subprocess.run(\n"
+                "    [sys.executable, probe_py, f'{label_prefix}_outer', out_path], check=True\n"
+                ")\n"
+                "inner_env = dict(os.environ)\n"
+                "inner_env['COORD_HOST_CPUS'] = '32'\n"
+                "inner_env['COORD_HOST_RAM_GB'] = '64'\n"
+                "if override_val:\n"
+                "    inner_env['PYTEST_XDIST_AUTO_NUM_WORKERS'] = override_val\n"
+                "inner_cmd = f'{sys.executable} {probe_py} {label_prefix}_inner_main {out_path}'\n"
+                "subprocess.run(\n"
+                "    [\n"
+                "        sys.executable,\n"
+                "        cli_path,\n"
+                "        '--repo-dir',\n"
+                "        inner_repo,\n"
+                "        'verify-gate',\n"
+                "        '--issue',\n"
+                "        '702',\n"
+                "        '--base',\n"
+                "        'main',\n"
+                "        '--max-parallel-gates',\n"
+                "        '1',\n"
+                "        '--gate-command',\n"
+                "        inner_cmd,\n"
+                "        '--json',\n"
+                "    ],\n"
+                "    env=inner_env,\n"
+                "    check=True,\n"
+                ")\n",
+                encoding="utf-8",
+            )
+
+            clean_env = dict(os.environ)
+            for key in (
+                "PYTEST_XDIST_AUTO_NUM_WORKERS",
+                "COORD_PYTEST_WORKERS_AUTO",
+                "COORD_GATE_MAX_WORKERS",
+                "VITEST_MAX_THREADS",
+                "VITEST_MIN_THREADS",
+                "COORD_HOST_CPUS",
+                "COORD_HOST_RAM_GB",
+                "COORD_MAX_PARALLEL_GATES",
+            ):
+                clean_env.pop(key, None)
+
+            # 1. Real outer verify-gate (16 CPUs -> 14 workers) invokes inner verify-gate
+            #    (32 CPUs -> 28 workers) without clearing env: inner must update both
+            #    COORD_GATE_MAX_WORKERS and PYTEST_XDIST_AUTO_NUM_WORKERS to 28.
+            outer_env = {**clean_env, "COORD_HOST_CPUS": "16", "COORD_HOST_RAM_GB": "64"}
+            outer_cmd = (
+                f"{sys.executable} {outer_runner_py} "
+                f"{probe_py} {events_jsonl} {COORD_CLI_PATH} {inner_repo} '' auto"
+            )
+            res_auto = subprocess.run(
+                [
+                    sys.executable,
+                    str(COORD_CLI_PATH),
+                    "--repo-dir",
+                    str(outer_repo),
+                    "verify-gate",
+                    "--issue",
+                    "701",
+                    "--base",
+                    "main",
+                    "--max-parallel-gates",
+                    "1",
+                    "--gate-command",
+                    outer_cmd,
+                    "--json",
+                ],
+                env=outer_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_auto.returncode, 0, res_auto.stderr or res_auto.stdout)
+
+            # 2. Outer verify-gate (14 workers) invokes inner verify-gate with explicit
+            #    caller override PYTEST_XDIST_AUTO_NUM_WORKERS="9": override must be preserved
+            #    and auto marker cleared while COORD_GATE_MAX_WORKERS updates to "28".
+            override_cmd = (
+                f"{sys.executable} {outer_runner_py} "
+                f"{probe_py} {events_jsonl} {COORD_CLI_PATH} {inner_repo} 9 override"
+            )
+            res_override = subprocess.run(
+                [
+                    sys.executable,
+                    str(COORD_CLI_PATH),
+                    "--repo-dir",
+                    str(outer_repo),
+                    "verify-gate",
+                    "--issue",
+                    "703",
+                    "--base",
+                    "main",
+                    "--max-parallel-gates",
+                    "1",
+                    "--gate-command",
+                    override_cmd,
+                    "--json",
+                ],
+                env=outer_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_override.returncode, 0, res_override.stderr or res_override.stdout)
+
+            # 3. Direct conflicting outer auto values (27 != 28) passed to verify-gate must align
+            #    both COORD_GATE_MAX_WORKERS and PYTEST_XDIST_AUTO_NUM_WORKERS to 28.
+            conflict_env = {
+                **clean_env,
+                "COORD_HOST_CPUS": "32",
+                "COORD_HOST_RAM_GB": "64",
+                "COORD_GATE_MAX_WORKERS": "27",
+                "PYTEST_XDIST_AUTO_NUM_WORKERS": "27",
+                "COORD_PYTEST_WORKERS_AUTO": "27",
+            }
+            res_conflict = subprocess.run(
+                [
+                    sys.executable,
+                    str(COORD_CLI_PATH),
+                    "--repo-dir",
+                    str(inner_repo),
+                    "verify-gate",
+                    "--issue",
+                    "704",
+                    "--base",
+                    "main",
+                    "--max-parallel-gates",
+                    "1",
+                    "--gate-command",
+                    f"{sys.executable} {probe_py} direct_conflict {events_jsonl}",
+                    "--json",
+                ],
+                env=conflict_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_conflict.returncode, 0, res_conflict.stderr or res_conflict.stdout)
+
+            rows = [
+                json.loads(line)
+                for line in events_jsonl.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            by_label: dict[str, list[dict[str, object]]] = {}
+            for row in rows:
+                by_label.setdefault(str(row["label"]), []).append(row)
+
+            auto_outer = by_label["auto_outer"][0]
+            self.assertEqual(auto_outer["max_workers"], "14")
+            self.assertEqual(auto_outer["pytest_workers"], "14")
+
+            auto_inner = by_label["auto_inner_main"][0]
+            self.assertEqual(auto_inner["max_workers"], "28")
+            self.assertEqual(auto_inner["pytest_workers"], "28")
+            self.assertEqual(auto_inner["vitest_max"], "12")
+            self.assertEqual(auto_outer["auto_marker"], "14")
+            self.assertEqual(auto_inner["auto_marker"], "28")
+
+            override_inner = by_label["override_inner_main"][0]
+            self.assertEqual(override_inner["max_workers"], "28")
+            self.assertEqual(override_inner["pytest_workers"], "9")
+            self.assertIsNone(override_inner["auto_marker"])
+
+            direct_conflict = by_label["direct_conflict"][0]
+            self.assertEqual(direct_conflict["max_workers"], "28")
+            self.assertEqual(direct_conflict["pytest_workers"], "28")
+            self.assertEqual(direct_conflict["auto_marker"], "28")
+
+            path_rows = by_label["inner_path_gate"]
+            self.assertEqual(len(path_rows), 3)
+            self.assertEqual([r["max_workers"] for r in path_rows], ["28", "28", "28"])
+            self.assertEqual(path_rows[0]["pytest_workers"], "28")
+            self.assertEqual(path_rows[0]["auto_marker"], "28")
+            self.assertEqual(path_rows[1]["pytest_workers"], "9")
+            self.assertIsNone(path_rows[1]["auto_marker"])
+            self.assertEqual(path_rows[2]["pytest_workers"], "28")
+            self.assertEqual(path_rows[2]["auto_marker"], "28")
 
     def test_graphql_rate_limit_fallback_to_rest_and_gh_meta_cache_tombstones(self) -> None:
         """GraphQL rate limits fall back to REST in prs & backlog and persist gh_meta_cache.json."""

@@ -1297,6 +1297,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
             "state": "CHANGES_REQUESTED",
             "submittedAt": "2026-11-07T12:20:00Z",
             "author": {"login": "reviewer1"},
+            "authorAssociation": "COLLABORATOR",
             "commit": {"oid": head},
             "body": "Body-only finding: handle empty input in parse().",
         }

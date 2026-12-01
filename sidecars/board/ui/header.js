@@ -857,25 +857,63 @@ function renderHeader(data) {
     const isRuntimeErr = escData.kind === 'runtime_error';
     const isLoopCap = escData.kind === 'loop_cap';
     const escConvId = String(escData.conversationId || '').trim();
+    const loopSource = String(escData.source || '')
+      .replace(/^Loop\s+Circuit\s+Breaker(?:\s*[·:—–-]\s*|\s+)?/i, '')
+      .trim();
     const escTitle = isRuntimeErr
       ? `🚨 AGENT HALTED ON ERROR · ${esc(escData.source)}`
       : isLoopCap
-      ? `🛑 LOOP CIRCUIT BREAKER · ${esc(escData.source)}`
+      ? loopSource
+        ? `🛑 LOOP CIRCUIT BREAKER · ${esc(loopSource)}`
+        : '🛑 LOOP CIRCUIT BREAKER'
       : `⚠ NEEDS DECISION · ${esc(escData.source)}`;
     const escHint = isRuntimeErr
       ? 'An orchestrator or worker turn aborted on a runtime or 429/503 model capacity error instead of parking cleanly. Automatic API retries still in flight are not reported here.'
       : 'Surfaced when a ticket hits a real product/architecture fork, protected-resource guardrail, or review loop cap.';
 
     const summaryText = escData.summary || escData.text || '';
+    const remainingBlocker = String(escData.remainingBlocker || '').trim();
+    const roundHistory = Array.isArray(escData.roundHistory) ? escData.roundHistory : [];
     const fullText = escData.fullText || summaryText;
     const options = Array.isArray(escData.options) ? escData.options : [];
     const recommendation = escData.recommendation || '';
     const recOptId = escData.recommendedOptionId || '';
-    const recOpt = options.find((o) => o.id === recOptId) || null;
+    const recOpt = recOptId ? options.find((o) => o.id === recOptId) || null : null;
     const isExpanded = ui.expandedEscalationKey === escKey;
     const headlineHtml = escData.headline
       ? `<span class="esc-headline-pill">${linkifyRepoRefs(escData.headline)}</span>`
       : '';
+
+    const blockerHtml = remainingBlocker
+      ? `
+          <div class="esc-section">
+            <div class="esc-field-label">Remaining blocker</div>
+            <div class="esc-blocker-text">${linkifyRepoRefs(remainingBlocker)}</div>
+          </div>
+        `
+      : '';
+
+    const roundHistoryHtml =
+      roundHistory.length > 0
+        ? `
+          <div class="esc-section">
+            <div class="esc-field-label">Round History</div>
+            <div class="esc-round-history">
+              ${roundHistory
+                .map((r) => {
+                  const rNum = Number(r?.round || 0);
+                  const ev = String(r?.event || '').toUpperCase();
+                  const prefix = rNum > 0 ? `Round ${rNum}` : ev === 'BOUNCE' ? 'Bounce' : 'Round';
+                  const origTag = r?.origin ? ` [${r.origin}]` : '';
+                  const reasonTxt = String(r?.reason || '').trim();
+                  const line = `${prefix}${origTag}${reasonTxt ? `: ${reasonTxt}` : ''}`;
+                  return `<div class="esc-round-item">${linkifyRepoRefs(line)}</div>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
 
     const optionsHtml =
       options.length > 0
@@ -902,30 +940,23 @@ function renderHeader(data) {
         `
         : '';
 
-    const recApproveReply = recOpt
-      ? recOpt.replyText
-      : recommendation
-      ? `Proceed with recommended option: ${recommendation}`
-      : '';
+    const recApproveReply = recOpt ? recOpt.replyText || recOpt.label || '' : '';
 
-    const recommendationHtml = recommendation
-      ? `
+    const recommendationHtml =
+      recommendation && recOpt
+        ? `
           <div class="esc-rec-box">
             <div class="esc-rec-copy">
               <span class="esc-field-label">★ Recommendation</span>
               <span class="esc-rec-text">${linkifyRepoRefs(recommendation)}</span>
             </div>
-            ${
-              recApproveReply
-                ? `<button type="button" id="btn-approve-rec" class="btn btn-xs btn-primary" ${tipAttr(
-                    'Approve Recommendation in 1 Click',
-                    `Immediately send: "${recApproveReply}"`
-                  )}>✓ Approve Recommended</button>`
-                : ''
-            }
+            <button type="button" id="btn-approve-rec" class="btn btn-xs btn-primary" ${tipAttr(
+              'Approve Recommendation in 1 Click',
+              `Immediately send: "${recApproveReply}"`
+            )}>✓ Approve Recommended</button>
           </div>
         `
-      : '';
+        : '';
 
     escBox.innerHTML = `
       <div class="escalation-card${isRuntimeErr ? ' runtime-error is-runtime-error' : ''}">
@@ -965,6 +996,8 @@ function renderHeader(data) {
             <div class="esc-field-label">Summary</div>
             <div class="esc-summary-text">${linkifyRepoRefs(summaryText)}</div>
           </div>
+          ${blockerHtml}
+          ${roundHistoryHtml}
           ${optionsHtml}
           ${recommendationHtml}
           <div id="esc-fulltext-panel" class="esc-fulltext-panel${isExpanded ? '' : ' hidden'}">

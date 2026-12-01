@@ -95,7 +95,7 @@ Each gate below gives who owns it, when a ticket enters, what must be done, and 
 ### Gate 2 — Failing Behavioral Tests & `AC1..ACk` Audit (`test-rev-<N>`)
 - **Enter:** `PLAN_APPROVED`. Skipped only when `FAST_TRACK_APPROVED` was granted at Gate 1.
 - **Do:** `dev-<N>` writes failing behavioral tests at public entrypoints and posts `RED_TESTS_READY` with `WORKSPACE_PATH`, `TEST_FILES`, `TEST_CMD` and the `AC1..ACk` list. Spawn `test-rev-<N>` (`workspace: "inherit"`) with `<SKILL_DIR>/references/role-test-reviewer.md` and those facts, without the author's prose rationale.
-- **Exit:** `test-rev-<N>` ran `TEST_CMD` itself, found a 1-for-1 behavioral assertion for every `AC1..ACk` item, and posted `TESTS_APPROVED`. Limit: 2 change rounds, then `LOOP_CAP_REACHED`. Terminate `test-rev-<N>` once approved.
+- **Exit:** `test-rev-<N>` ran `TEST_CMD` itself, found a 1-for-1 behavioral assertion for every `AC1..ACk` item, and posted `TESTS_APPROVED`. Limit: 3 change rounds (warn at 2/3), then `LOOP_CAP_REACHED`. Terminate `test-rev-<N>` once approved.
 
 ### Gate 3 — Green Implementation, `verify-gate` & Draft PR (`dev-<N>`)
 - **Enter:** `TESTS_APPROVED`, or `FAST_TRACK_APPROVED`.
@@ -144,7 +144,7 @@ Read `<SKILL_DIR>/references/bot-pull-requests.md` when a bot PR appears: it hol
 
 ## 5. Review Loop Circuit Breakers & Red Flags
 
-Hard caps: **2** Gate-2 test rounds, **3** Draft Gate-4 rounds, **2** post-Ready bounces. When any worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, stop back-and-forth review rounds immediately and inspect the dispute once yourself: defer subjective nits via `coord_cli.py append-nits`, record `coord_cli.py transition --issue <N> [--pr <PR>] --event LOOP_RESOLVED --agent coordinator`, and post the loop ruling comment shown below; issue one binding ruling if two reviewers contradicted each other; or escalate genuine spec trade-offs to the user in 3 lines.
+Hard caps: **3** Gate-2 test rounds, **3** Draft Gate-4 rounds, **2** post-Ready bounces (1 converging auto-extension; see reference). When any worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, stop back-and-forth review rounds immediately and inspect the dispute once yourself: defer subjective nits via `coord_cli.py append-nits`, record `coord_cli.py transition --issue <N> [--pr <PR>] --event LOOP_RESOLVED --agent coordinator`, and post the loop ruling comment shown below; issue one binding ruling if two reviewers contradicted each other; or escalate genuine spec trade-offs using the 4-part brief (`Summary:`, `Remaining blocker:`, `Options:`, `Recommendation:`).
 
 Post the loop ruling on PR `#<PR>` (or on the local board in `local_branch` mode) in exactly this format, naming the head commit you inspected:
 

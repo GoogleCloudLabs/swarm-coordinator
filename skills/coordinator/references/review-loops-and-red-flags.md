@@ -2,7 +2,38 @@
 
 Part of the Coordinator skill (`../SKILL.md`). `<SKILL_DIR>` is the folder that holds `SKILL.md`. Read this when a worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, and whenever you are tempted to cut a corner under pressure: the table at the end lists the shortcuts that are forbidden.
 
-Hard caps: **2** Gate-2 test rounds, **3** Draft Gate-4 rounds, **2** post-Ready bounces. When any worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, stop back-and-forth review rounds immediately and inspect the dispute once yourself: defer subjective nits via `coord_cli.py append-nits`, record `coord_cli.py transition --issue <N> [--pr <PR>] --event LOOP_RESOLVED --agent coordinator`, and post the loop ruling comment shown below; issue one binding ruling if two reviewers contradicted each other; or escalate genuine spec trade-offs to the user in 3 lines.
+Hard caps: **3** Gate-2 test rounds (warn at 2/3, trip at 3/3), **3** Draft Gate-4 rounds, **2** post-Ready bounces. When any worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, stop back-and-forth review rounds immediately and inspect the dispute once yourself: defer subjective nits via `coord_cli.py append-nits`, record `coord_cli.py transition --issue <N> [--pr <PR>] --event LOOP_RESOLVED --agent coordinator`, and post the loop ruling comment shown below; issue one binding ruling if two reviewers contradicted each other; or escalate genuine spec trade-offs using the structured four-part brief below.
+
+## Bounded Extension & Immediate Escalation Triggers
+
+Do not page a human on routine two-round convergence when the developer and reviewer agree and are making steady progress:
+
+- **Single bounded auto-extension:** In Gate 2 (after Round 2, warning `2/3`) or Draft Gate 4 (after Round 3), the Coordinator may automatically grant **1 bounded extension pass** without human escalation when all three hold: (1) the blocking item count shrank compared with the prior round, (2) the developer agrees with the reviewer on the remaining fix, and (3) no `SPEC` or `PLAN` dispute exists.
+- **Hard ceiling after the extension:** Never allow unbounded loops. After the single bounded extension is used (Round 3 in Gate 2; Round 4 in Draft Gate 4; 2 bounces after Ready), any remaining blocker must escalate to the human.
+- **Immediate escalation triggers (skip the extension and escalate at once):**
+  - Any `SPEC` or `PLAN` ambiguity or dispute.
+  - Any disagreement between developer and reviewer (`REVIEW_CONFLICT`).
+  - The same defect repeating across 2 or more rounds without convergence.
+  - The bounded extension has been used up or exhausted.
+
+## Structured Escalation Brief (`[NEEDS_DECISION]`)
+
+Whenever posting a `[NEEDS_DECISION]` / `LOOP_CAP_REACHED` escalation for the board or human operator, include these exact four short sections so `parseEscalationContent` parses each field cleanly:
+
+```markdown
+[NEEDS_DECISION] #<issue> — <short title>
+Summary: <Gate, round count, and whether the agents disagree or are stuck.>
+Remaining blocker: <ORIGIN> — <1-2 plain sentences on what is still wrong.>
+- Round 1 [<ORIGIN>]: <1-line summary of round 1 finding>
+- Round 2 [<ORIGIN>]: <1-line summary of progress or repetition>
+Options:
+- A) <Concrete gate-appropriate choice A>
+- B) <Concrete gate-appropriate choice B>
+- C) <Concrete gate-appropriate choice C>
+Recommendation: Option <A|B|C> — <1-sentence case-specific reason grounded in the actual blocker.>
+```
+
+- **Never** recommend advancing or logging an unresolved item as a nit (`"advance as nit"` / `"log as nit and advance"`) when an unresolved `CODE_BUG`, core or security `WEAK_TESTS`, or `SPEC` blocker remains.
 
 Post the loop ruling on PR `#<PR>` (or on the local board in `local_branch` mode) in exactly this format, naming the head commit you inspected:
 

@@ -23,7 +23,7 @@ Each ticket goes through six gates in order:
 5. **Ready and merge.** Once the review is clean and your checks pass, the pull request is marked ready. The pull request manager, one agent that looks after all open pull requests, waits a few minutes for review bots to comment. If you named human reviewers, it asks them and waits for their approval. By default, clean pull requests then wait for you to merge them; set `"auto_merge": true` when you want them merged automatically.
 6. **After the merge.** The worktree of the merged ticket is cleaned up and the next tickets start. A worktree with unmerged or uncommitted work is left alone. Lessons from review go into a file that later workers read, and the results feed the Scorecard.
 
-Agents are not left to loop and burn tokens. Review rounds are limited: two rounds on the tests, three on the draft, and two after a pull request is marked ready. When a limit is reached the back-and-forth stops and the Coordinator looks at the dispute itself. It sets small points aside for later, makes the call when two reviewers disagree, or brings a real design question to you.
+Agents are not left to loop and burn tokens. Review rounds are limited: three rounds on the tests, three on the draft, and two after a pull request is marked ready. When a limit is reached the back-and-forth stops and the Coordinator looks at the dispute itself. It sets small points aside for later, makes the call when two reviewers disagree, or brings a real design question to you.
 
 The [design document](docs/TDD.md) has the commands, settings and file names behind each gate.
 

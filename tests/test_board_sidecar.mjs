@@ -330,7 +330,8 @@ test('parseEscalationContent and buildFullState parse structured [NEEDS_DECISION
   assert.equal(loopSnap.escalation?.kind, 'loop_cap');
   assert.equal(loopSnap.escalation?.conversationId, '22222222-3333-4444-5555-666666666666');
   assert.equal(loopSnap.escalation?.options?.length, 3);
-  assert.equal(loopSnap.escalation?.recommendedOptionId, 'A');
+  assert.equal(loopSnap.escalation?.recommendedOptionId, '');
+  assert.equal(loopSnap.escalation?.recommendation, '');
   assert.match(loopSnap.escalation?.fullText || '', /Recent ticket events:/);
 
   // 503 / model error escalation provides recovery options A/B + recommendation + conversationId

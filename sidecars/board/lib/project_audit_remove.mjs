@@ -15,7 +15,7 @@
 // Safe audited project data removal: backup creation, SHA-256 verification,
 // live board/process/swarm checks, and byte-preserving row/key removal.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -23,16 +23,19 @@ import {
   existsSync,
   fsyncSync,
   lstatSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -59,6 +62,149 @@ const __dirname = dirname(__filename);
 // project_audit_remove.mjs lives under sidecars/board/lib/, one level below sidecars/board/.
 const BOARD_DIR_REAL = safeRealpath(resolve(__dirname, '..'));
 const BOARD_MAIN_REAL = safeRealpath(join(BOARD_DIR_REAL, 'main.mjs'));
+
+const AUDIT_PY_LOCK_HOLDER = `
+import errno, fcntl, os, pathlib, signal, sys, time
+
+lock_path = pathlib.Path(sys.argv[1])
+status_path = pathlib.Path(sys.argv[2])
+timeout_s = max(0.05, float(sys.argv[3]) / 1000.0)
+
+def _stop(_sig, _frame):
+    raise SystemExit(0)
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+
+lock_path.parent.mkdir(parents=True, exist_ok=True)
+deadline = time.monotonic() + timeout_s
+with lock_path.open("a+", encoding="utf-8") as fh:
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                if time.monotonic() >= deadline:
+                    tmp_s = status_path.with_suffix(".tmp")
+                    tmp_s.write_text("BUSY\\n", encoding="utf-8")
+                    os.replace(tmp_s, status_path)
+                    sys.exit(2)
+                time.sleep(0.015)
+            else:
+                raise
+    try:
+        tmp_s = status_path.with_suffix(".tmp")
+        tmp_s.write_text("LOCKED\\n", encoding="utf-8")
+        os.replace(tmp_s, status_path)
+        while True:
+            if hasattr(signal, "pause"):
+                signal.pause()
+            else:
+                time.sleep(0.5)
+    finally:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+`;
+
+function sleepSyncMs(ms) {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function acquireRuntimeFlockSync(runtimeDir) {
+  const rawTimeout = Number(process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS);
+  const lockTimeoutMs =
+    Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, 30_000) : 5000;
+  const lockPath = join(runtimeDir, 'runtime.lock');
+  const tempDir = mkdtempSync(join(tmpdir(), 'coord-audit-lock-'));
+  const statusPath = join(tempDir, 'status');
+  const child = spawn('python3', ['-c', AUDIT_PY_LOCK_HOLDER, lockPath, statusPath, String(lockTimeoutMs)], {
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  let spawnErr = null;
+  child.on('error', (err) => {
+    spawnErr = err;
+  });
+
+  const cleanupTempDir = () => {
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  };
+
+  const stopChildAndWait = () => {
+    const pid = child.pid;
+    if (pid) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // already exited
+      }
+      const stopDeadline = Date.now() + 1000;
+      while (isProcessAlive(pid) && Date.now() < stopDeadline) {
+        sleepSyncMs(2);
+      }
+      if (isProcessAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+        const killDeadline = Date.now() + 500;
+        while (isProcessAlive(pid) && Date.now() < killDeadline) {
+          sleepSyncMs(2);
+        }
+      }
+    }
+    cleanupTempDir();
+  };
+
+  if (!child.pid) {
+    cleanupTempDir();
+    return {
+      ok: false,
+      error: 'Refusing removal: python3 is unavailable to acquire runtime.lock.',
+    };
+  }
+
+  const deadline = Date.now() + lockTimeoutMs + 3000;
+  while (Date.now() < deadline) {
+    if (existsSync(statusPath)) {
+      let statusTxt = '';
+      try {
+        statusTxt = readFileSync(statusPath, 'utf-8').trim();
+      } catch {
+        statusTxt = '';
+      }
+      if (statusTxt === 'LOCKED') {
+        return {
+          ok: true,
+          release: stopChildAndWait,
+        };
+      }
+      if (statusTxt === 'BUSY') {
+        stopChildAndWait();
+        return {
+          ok: false,
+          error: 'Refusing removal: runtime.lock is held by another writer.',
+        };
+      }
+    }
+    if (!isProcessAlive(child.pid)) {
+      break;
+    }
+    sleepSyncMs(5);
+  }
+
+  stopChildAndWait();
+  const reason = spawnErr?.code === 'ENOENT' ? 'python3 is unavailable' : 'timed out or failed';
+  return {
+    ok: false,
+    error: `Refusing removal: ${reason} while acquiring runtime.lock.`,
+  };
+}
 
 export function isProcessAlive(pid) {
   const n = Number(pid || 0);
@@ -1749,16 +1895,51 @@ export function removeProjectData(
       }
     }
 
-    for (let idx = 0; idx < prepared.length; idx += 1) {
-      const item = prepared[idx];
-      try {
-        if (typeof ioHooks?.beforeRename === 'function') {
-          ioHooks.beforeRename(item.targetPath);
-        }
-        const remaining = prepared.slice(idx);
-        const alreadyRenamed = prepared.slice(0, idx);
-        const midCheck = verifyInputsUnchanged(remaining, alreadyRenamed);
-        if (!midCheck.ok) {
+    const runtimeDir = join(realRoot, '.agents', 'coordinator', 'runtime');
+    const lockGuard = acquireRuntimeFlockSync(runtimeDir);
+    if (!lockGuard.ok) {
+      return {
+        ok: false,
+        removed: false,
+        reportFingerprint: expectedFp,
+        newReportFingerprint: '',
+        repo: report.repo,
+        copies,
+        removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+        keptForManualCheck: report.nameDiffersWithEvidence,
+        untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
+        errors: [{ file: join(runtimeDir, 'runtime.lock'), message: lockGuard.error }],
+      };
+    }
+
+    try {
+      for (let idx = 0; idx < prepared.length; idx += 1) {
+        const item = prepared[idx];
+        try {
+          if (typeof ioHooks?.beforeRename === 'function') {
+            ioHooks.beforeRename(item.targetPath);
+          }
+          const remaining = prepared.slice(idx);
+          const alreadyRenamed = prepared.slice(0, idx);
+          const midCheck = verifyInputsUnchanged(remaining, alreadyRenamed);
+          if (!midCheck.ok) {
+            return {
+              ok: false,
+              removed: prepared.some((p) => p.renamed),
+              reportFingerprint: expectedFp,
+              newReportFingerprint: '',
+              repo: report.repo,
+              copies,
+              removedItems: buildPartialRemovedItems(prepared),
+              unchangedFiles: prepared.filter((p) => !p.renamed).map((p) => p.targetPath),
+              keptForManualCheck: report.nameDiffersWithEvidence,
+              untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
+              errors: [{ file: midCheck.file, message: midCheck.message }],
+            };
+          }
+          renameSync(item.tmpPath, item.realTargetPath);
+          item.renamed = true;
+        } catch (err) {
           return {
             ok: false,
             removed: prepared.some((p) => p.renamed),
@@ -1770,31 +1951,17 @@ export function removeProjectData(
             unchangedFiles: prepared.filter((p) => !p.renamed).map((p) => p.targetPath),
             keptForManualCheck: report.nameDiffersWithEvidence,
             untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
-            errors: [{ file: midCheck.file, message: midCheck.message }],
+            errors: [
+              {
+                file: item.targetPath,
+                message: `Failed updating ${item.targetPath}: ${err?.code || err?.message || err}`,
+              },
+            ],
           };
         }
-        renameSync(item.tmpPath, item.realTargetPath);
-        item.renamed = true;
-      } catch (err) {
-        return {
-          ok: false,
-          removed: prepared.some((p) => p.renamed),
-          reportFingerprint: expectedFp,
-          newReportFingerprint: '',
-          repo: report.repo,
-          copies,
-          removedItems: buildPartialRemovedItems(prepared),
-          unchangedFiles: prepared.filter((p) => !p.renamed).map((p) => p.targetPath),
-          keptForManualCheck: report.nameDiffersWithEvidence,
-          untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
-          errors: [
-            {
-              file: item.targetPath,
-              message: `Failed updating ${item.targetPath}: ${err?.code || err?.message || err}`,
-            },
-          ],
-        };
       }
+    } finally {
+      lockGuard.release();
     }
   } finally {
     for (const item of prepared) {

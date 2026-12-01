@@ -5013,7 +5013,7 @@ test('bot-created PRs show on board in Gate 4 during assessment/concerns, advanc
           bot_assessment_summary: 'Major version bump 4.5.0 -> 5.0.0 requires operator review',
           bot_concerns: ['Major version bump 4.5.0 -> 5.0.0 requires operator review'],
           head_branch: 'dependabot/npm_and_yarn/vite-5.0.0',
-          head_oid: '4970003abcdef000000000000000000000000000',
+          head_oid: '4970000000000000000000000000000000000000',
           merge_state_status: 'CLEAN',
           passing_checks_count: 3,
           pending_checks: [],
@@ -5188,7 +5188,7 @@ test('bot-created PRs show on board in Gate 4 during assessment/concerns, advanc
       (m) =>
         m.includes('BOT_PR_APPROVED') &&
         m.includes('497') &&
-        m.includes('--match-head-commit 4970003abcdef000000000000000000000000000')
+        m.includes('--match-head-commit 4970000000000000000000000000000000000000')
     )
   );
 });

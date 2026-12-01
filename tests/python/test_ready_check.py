@@ -509,6 +509,15 @@ class IncompleteDataTests(ReadyCheckBase):
             ["UNRESOLVED_HUMAN_THREADS"],
         )
 
+    def test_ready_check_quarantines_untrusted_thread_during_a_pause(self) -> None:
+        untrusted = self._thread(2, False)
+        untrusted["comments"]["nodes"][0]["authorAssociation"] = "NONE"
+        untrusted["comments"]["nodes"][0]["author"] = {"login": "stranger"}
+        self.assertEqual(
+            self._ready_check_during_a_pause(lambda *_a, **_k: self._threads_answer([untrusted])),
+            ["UNRESOLVED_UNTRUSTED_THREADS"],
+        )
+
     def test_ready_check_refuses_when_the_thread_state_still_cannot_be_read(self) -> None:
         codes = self._ready_check_during_a_pause(RuntimeError("rate limit"))
         self.assertEqual(codes, ["REVIEW_THREADS_UNKNOWN"])

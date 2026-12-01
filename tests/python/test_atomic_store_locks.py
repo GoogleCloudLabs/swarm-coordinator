@@ -139,11 +139,15 @@ class AtomicStoreLockTests(unittest.TestCase):
         orig_open = os.open
         orig_fsync = os.fsync
         orig_close = os.close
+        orig_replace = os.replace
         sentinel_dir_fd = 98765
         events: list[str] = []
+        o_accmode = getattr(os, "O_ACCMODE", 3)
+        o_rdonly = getattr(os, "O_RDONLY", 0)
 
         def fake_open(path: Any, flags: int, mode: int = 0o777, *args: Any, **kwargs: Any) -> int:
-            if Path(path) == self.runtime and flags == getattr(os, "O_RDONLY", 0):
+            if Path(path) == self.runtime:
+                self.assertEqual(flags & o_accmode, o_rdonly)
                 events.append("open_dir")
                 return sentinel_dir_fd
             return orig_open(path, flags, mode, *args, **kwargs)
@@ -160,14 +164,19 @@ class AtomicStoreLockTests(unittest.TestCase):
                 return
             orig_close(fd)
 
+        def fake_replace(src: Any, dst: Any) -> None:
+            events.append("replace")
+            orig_replace(src, dst)
+
         with (
             mock.patch("os.open", side_effect=fake_open),
             mock.patch("os.fsync", side_effect=fake_fsync),
             mock.patch("os.close", side_effect=fake_close),
+            mock.patch("os.replace", side_effect=fake_replace),
         ):
             _atomic_write_text(target, '{"v": 1}\n')
 
-        self.assertEqual(events, ["open_dir", "fsync_dir", "close_dir"])
+        self.assertEqual(events, ["replace", "open_dir", "fsync_dir", "close_dir"])
         self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 1}\n')
 
         # Dir fsync raising EINVAL still closes dir_fd and succeeds cleanly.
@@ -183,10 +192,11 @@ class AtomicStoreLockTests(unittest.TestCase):
             mock.patch("os.open", side_effect=fake_open),
             mock.patch("os.fsync", side_effect=failing_dir_fsync),
             mock.patch("os.close", side_effect=fake_close),
+            mock.patch("os.replace", side_effect=fake_replace),
         ):
             _atomic_write_text(target, '{"v": 2}\n')
 
-        self.assertEqual(events, ["open_dir", "fsync_dir_einval", "close_dir"])
+        self.assertEqual(events, ["replace", "open_dir", "fsync_dir_einval", "close_dir"])
         self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 2}\n')
 
         # Dir open raising EACCES degrades cleanly without error.
@@ -195,7 +205,8 @@ class AtomicStoreLockTests(unittest.TestCase):
         def failing_dir_open(
             path: Any, flags: int, mode: int = 0o777, *args: Any, **kwargs: Any
         ) -> int:
-            if Path(path) == self.runtime and flags == getattr(os, "O_RDONLY", 0):
+            if Path(path) == self.runtime:
+                self.assertEqual(flags & o_accmode, o_rdonly)
                 events.append("open_dir_eacces")
                 raise OSError(errno.EACCES, "Permission denied")
             return orig_open(path, flags, mode, *args, **kwargs)
@@ -204,11 +215,33 @@ class AtomicStoreLockTests(unittest.TestCase):
             mock.patch("os.open", side_effect=failing_dir_open),
             mock.patch("os.fsync", side_effect=fake_fsync),
             mock.patch("os.close", side_effect=fake_close),
+            mock.patch("os.replace", side_effect=fake_replace),
         ):
             _atomic_write_text(target, '{"v": 3}\n')
 
-        self.assertEqual(events, ["open_dir_eacces"])
+        self.assertEqual(events, ["replace", "open_dir_eacces"])
         self.assertEqual(target.read_text(encoding="utf-8"), '{"v": 3}\n')
+        self.assertEqual(sorted(p.name for p in self.runtime.iterdir()), ["dirsync.json"])
+
+        # Unexpected hardware OSError (e.g. EIO) on dir fsync closes dir_fd and propagates.
+        events.clear()
+
+        def eio_dir_fsync(fd: int) -> None:
+            if fd == sentinel_dir_fd:
+                events.append("fsync_dir_eio")
+                raise OSError(errno.EIO, "I/O error")
+            orig_fsync(fd)
+
+        with (
+            mock.patch("os.open", side_effect=fake_open),
+            mock.patch("os.fsync", side_effect=eio_dir_fsync),
+            mock.patch("os.close", side_effect=fake_close),
+            mock.patch("os.replace", side_effect=fake_replace),
+        ):
+            with self.assertRaises(OSError) as ctx:
+                _atomic_write_text(target, '{"v": 4}\n')
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+        self.assertEqual(events, ["replace", "open_dir", "fsync_dir_eio", "close_dir"])
         self.assertEqual(sorted(p.name for p in self.runtime.iterdir()), ["dirsync.json"])
 
     def _seed_escapes_file(self) -> tuple[Path, bytes]:

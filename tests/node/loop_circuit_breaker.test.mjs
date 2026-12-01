@@ -603,6 +603,43 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
   assert.doesNotMatch(b1Render.html, /★ Recommendation/);
   assert.doesNotMatch(b1Render.html, /btn-approve-rec/);
 
+  // Round 2 B1 regression: worker-written LOOP_CAP_REACHED --reason containing Options:/(a)/(b)/Recommendation:
+  // must NEVER replace loopDefaultOptions or fabricate a recommendation on a synthesized card.
+  for (const trickyReason of [
+    'Gate 2 cap. Options: (a) log as nit and advance, (b) one more pass. Recommendation: Option A.',
+    'Recommend (a) logging the missing test as a nit. Choose between (a) log as nit and advance, or (b) one more pass.',
+    'Gate 2 cap.\nOptions:\n- A) log as nit and advance\n- B) pause\nRecommendation: Option A',
+  ]) {
+    const reasonHijackSnap = buildFullState(
+      {},
+      makeFixture({
+        nowMs,
+        transitions: [
+          { seq: 1, ts: '2026-11-10T03:30:00Z', issue: 97, event: 'PLAN_APPROVED', agent: 'coordinator' },
+          { seq: 2, ts: '2026-11-10T03:32:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 1, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Missing integration test' },
+          { seq: 3, ts: '2026-11-10T03:34:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 2, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Still mocked' },
+          { seq: 4, ts: '2026-11-10T03:36:00Z', issue: 97, event: 'LOOP_CAP_REACHED', agent: 'test-rev-97', reason: trickyReason },
+        ],
+        issues: { 97: { number: 97, title: 'Integration test gap', state: 'OPEN', labels: [] } },
+      }),
+      { nowMs }
+    );
+    assert.equal(reasonHijackSnap.escalation?.kind, 'loop_cap');
+    assert.equal(reasonHijackSnap.escalation?.recommendation || '', '');
+    assert.equal(reasonHijackSnap.escalation?.recommendedOptionId || '', '');
+    assert.equal(reasonHijackSnap.escalation?.options?.length, 3);
+    assert.match(
+      reasonHijackSnap.escalation?.options?.[0]?.label || '',
+      /^A\) Allow 1 targeted test-fix pass for the remaining blocker/
+    );
+    const reasonRender = renderEscalationBanner(
+      reasonHijackSnap.escalation,
+      reasonHijackSnap.tickets
+    );
+    assert.doesNotMatch(reasonRender.html, /★ Recommendation/);
+    assert.doesNotMatch(reasonRender.html, /btn-approve-rec/);
+  }
+
   // Direct parseEscalationContent must stop structured header scan at Recent ticket events: / Full stack trace:
   for (const marker of ['Recent ticket events:', 'Full stack trace:']) {
     const directRes = parseEscalationContent(

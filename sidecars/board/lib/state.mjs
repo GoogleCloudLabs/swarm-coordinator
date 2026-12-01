@@ -2166,21 +2166,22 @@ function buildFullStateWithoutVersion(
                 replyText: `Break the review loop on #${trippedTicket.issue}: log any non-P0 polish via append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance cleanly (only if no CODE_BUG, SPEC, or security blocker remains).`,
               },
             ];
-        const parsed = parseEscalationContent(reasonLine, {
-          issue: trippedTicket.issue,
-          headline: `#${trippedTicket.issue} — ${trippedTicket.title}`,
-          defaultOptions: loopDefaultOptions,
-        });
+        const summaryText = cleanTruncateSentence(reasonLine, 280);
         escalation = {
           key: escKey,
           kind: 'loop_cap',
+          issue: trippedTicket.issue,
+          headline: `#${trippedTicket.issue} — ${trippedTicket.title}`,
           conversationId: trippedTicket.activeWorker?.conversationId || coordConvId,
           source: `#${trippedTicket.issue}${trippedTicket.pr ? ` (PR #${trippedTicket.pr.number})` : ''}`,
           roundHistory: roundHistoryByIssue.get(trippedTicket.issue) || [],
-          ...parsed,
+          options: loopDefaultOptions,
+          recommendation: '',
+          recommendedOptionId: '',
+          remainingBlocker: '',
           fullText: fullLoopText,
-          summary: cleanTruncateSentence(reasonLine, 280),
-          text: cleanTruncateSentence(reasonLine, 280),
+          summary: summaryText,
+          text: summaryText,
         };
       }
     }

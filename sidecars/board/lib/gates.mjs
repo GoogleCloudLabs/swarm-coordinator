@@ -2366,6 +2366,7 @@ export function inferTicketFromSignals({
           botConcerns,
           branch: pr.head_branch,
           headOid: headShort,
+          head_oid: String(pr.head_oid || ''),
           containsMain: Boolean(pr.contains_origin_main),
           mergeFastPath: Boolean(pr.merge_fast_path),
           needsTrialMergeGate: Boolean(pr.needs_trial_merge_gate),

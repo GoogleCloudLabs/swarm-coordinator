@@ -290,6 +290,9 @@ _COORD_HOOK_MARKER = ".installed_v2"
 _PRIOR_HOOKS_FILE = "prior_hooks_path.json"
 _STANDARD_PASSTHROUGH_HOOKS = ("pre-commit", "commit-msg", "prepare-commit-msg")
 _SAFE_HOOK_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_RESERVED_HOOK_FILES = frozenset(
+    {_COORD_HOOK_MARKER, _PRIOR_HOOKS_FILE, ".installed_v1", "pre-push"}
+)
 
 
 def _discover_team_hooks(
@@ -299,7 +302,7 @@ def _discover_team_hooks(
 
     Follows symlinks to existing executable regular files while ignoring hidden
     files, directories, broken/dir symlinks, non-executables, ``*.sample``,
-    ``pre-push`` (handled separately), and unsafe names.
+    installer metadata/``pre-push`` (handled separately), and unsafe names.
     """
     discovered: set[str] = set(_STANDARD_PASSTHROUGH_HOOKS)
     seen_dirs: set[Path] = {hooks_dir_resolved}
@@ -321,7 +324,7 @@ def _discover_team_hooks(
             name = entry.name
             if (
                 name.startswith(".")
-                or name == "pre-push"
+                or name in _RESERVED_HOOK_FILES
                 or name.endswith(".sample")
                 or not _SAFE_HOOK_NAME_RE.fullmatch(name)
             ):
@@ -338,7 +341,11 @@ def _build_passthrough_hook_script(
     hook_name: str, prior_q: str, self_hooks_q: str, common_hooks_q: str
 ) -> str:
     """Build a passthrough wrapper chaining prior -> $top/.githooks with common/hooks fallback."""
-    if not _SAFE_HOOK_NAME_RE.fullmatch(hook_name) or hook_name.startswith("."):
+    if (
+        not _SAFE_HOOK_NAME_RE.fullmatch(hook_name)
+        or hook_name.startswith(".")
+        or hook_name in _RESERVED_HOOK_FILES
+    ):
         raise ValueError(f"Unsafe hook name: {hook_name!r}")
     return (
         "#!/usr/bin/env bash\n"
@@ -510,7 +517,7 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
         (prior_path, wt_path / ".githooks", common_dir / "hooks"),
         hooks_dir_resolved,
     )
-    keep_names = set(hook_names) | {"pre-push", _COORD_HOOK_MARKER, _PRIOR_HOOKS_FILE}
+    keep_names = set(hook_names) | _RESERVED_HOOK_FILES
     for existing in hooks_dir.iterdir():
         if existing.name in keep_names or existing.name.startswith("."):
             continue
@@ -544,6 +551,9 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
             "fi\n"
         )
 
+    exe_q = shlex.quote(sys.executable)
+    cli_q = shlex.quote(str(cli_path))
+    repo_q = shlex.quote(str(repo_abs))
     pre_push_script = (
         "#!/usr/bin/env bash\n"
         "set -uo pipefail\n"
@@ -552,7 +562,7 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
         'if [ "${COORD_ALLOW_UNGATED_PUSH:-0}" != "1" ]; then\n'
         "  while read -r local_ref local_sha remote_ref remote_sha; do\n"
         '    [ -n "${local_sha:-}" ] || continue\n'
-        f'    "{sys.executable}" "{cli_path}" --repo-dir "{repo_abs}" '
+        f"    {exe_q} {cli_q} --repo-dir {repo_q} "
         'check-push-receipt --sha "$local_sha" --ref "${local_ref:-}" '
         '--worktree "$(pwd)" || exit 1\n'
         '  done <<< "$payload"\n'

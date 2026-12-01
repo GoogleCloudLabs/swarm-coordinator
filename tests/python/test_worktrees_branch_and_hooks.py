@@ -1001,6 +1001,54 @@ class WorktreesForwardAllTeamHooksTests(unittest.TestCase):
         events2 = hook_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(events2, ["common-post-checkout", "githooks-post-commit"])
 
+    def test_b1_reserved_installer_filenames_ignored_across_reinstall(self) -> None:
+        wt_path = self.root / "worker-reserved"
+        _git(
+            self.repo,
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/105-reserved",
+            str(wt_path),
+            env=self.env,
+        )
+        team_hooks = self.root / "team-reserved-hooks"
+        hook_log = self.root / "reserved.log"
+        _write_exec_hook(
+            team_hooks,
+            "post-commit",
+            f'#!/usr/bin/env bash\necho "reserved-post-commit" >> "{hook_log}"\n',
+        )
+        # Executable files matching coord-hooks metadata/marker names must not overwrite state.
+        for reserved in ("prior_hooks_path.json", ".installed_v2", ".installed_v1"):
+            _write_exec_hook(team_hooks, reserved, "#!/usr/bin/env bash\nexit 0\n")
+
+        _git(self.repo, "config", "extensions.worktreeConfig", "true", env=self.env)
+        _git(wt_path, "config", "--worktree", "core.hooksPath", str(team_hooks), env=self.env)
+
+        for _ in range(2):
+            code_ins, _out_ins, err_ins = self._run("worktrees", "--install-hooks", str(wt_path))
+            self.assertEqual(code_ins, 0, err_ins)
+
+        wt_gd = Path(
+            _git(
+                wt_path, "rev-parse", "--path-format=absolute", "--git-dir", env=self.env
+            ).stdout.strip()
+        )
+        coord_hooks = wt_gd / "coord-hooks"
+        prior_meta = json.loads((coord_hooks / "prior_hooks_path.json").read_text(encoding="utf-8"))
+        self.assertEqual(prior_meta["scope"], "worktree")
+        self.assertEqual(Path(prior_meta["path"]).resolve(), team_hooks.resolve())
+        self.assertEqual((coord_hooks / ".installed_v2").read_text(encoding="utf-8"), "2\n")
+        self.assertFalse((coord_hooks / ".installed_v1").exists())
+
+        _commit(wt_path, "res.py", "Z = 1\n", "feat: reserved names safe", env=self.env)
+        self.assertEqual(
+            hook_log.read_text(encoding="utf-8").splitlines(),
+            ["reserved-post-commit"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

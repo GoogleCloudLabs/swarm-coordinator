@@ -296,6 +296,39 @@ class Issue119VerifyGateHeadPinningTests(unittest.TestCase):
         blocker_codes = [b["code"] for b in res.get("blockers", [])]
         self.assertIn("LOCAL_GATE_NOT_VERIFIED_ON_HEAD", blocker_codes)
 
+    def test_round1_b1_dirty_start_cleaned_during_gate_refuses_receipt(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/119-dirty-start", "origin/main")
+        start_sha = commit_file(self.repo, "src/app.py", "VAL = 'broken'\n", "feat: broken")
+        # Leave an uncommitted edit at start, then let gate_command revert it to clean.
+        (self.repo / "src/app.py").write_text("VAL = 'fixed'\n", encoding="utf-8")
+        clean_cmd = (
+            'python3 -c "'
+            "import pathlib, subprocess; "
+            "assert 'fixed' in pathlib.Path('src/app.py').read_text(encoding='utf-8'); "
+            "subprocess.run(['git', 'checkout', '-q', '--', 'src/app.py'], check=True)"
+            '"'
+        )
+        code, out, err = run_cli(
+            self.cli,
+            [
+                "--repo-dir",
+                str(self.repo),
+                "verify-gate",
+                "--issue",
+                "119",
+                "--gate-command",
+                clean_cmd,
+                "--json",
+            ],
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertEqual(payload["start_head_oid"], start_sha)
+        self.assertEqual(payload["end_head_oid"], start_sha)
+        self.assertFalse(payload["receipt_recorded"])
+        self.assertIn("uncommitted changes", str(payload.get("receipt_warning") or ""))
+        self.assertEqual(_read_receipts(self.repo), [])
+
 
 class Issue122SensitiveFastTrackAndWarningsTests(unittest.TestCase):
     @classmethod
@@ -508,6 +541,97 @@ class Issue122SensitiveFastTrackAndWarningsTests(unittest.TestCase):
             with self.subTest(case="empty_sensitive_hard_floor", path=rel_path):
                 payload = self._run_vg(f"feat/122-floor-{idx}", rel_path, body)
                 self.assertFalse(payload["fast_track_eligible"], payload)
+
+    def test_round1_b2_renaming_sensitive_file_out_stays_not_fast_track(self) -> None:
+        legacy_globs = [".agents/**", "**/*.md", "docs/**"]
+        git(self.repo, "checkout", "-q", "main")
+        write_config(
+            self.repo,
+            gate_command="./scripts/verify.sh",
+            fast_track_globs=legacy_globs,
+            settle_seconds=0,
+        )
+        git(self.repo, "add", "--", ".agents/coordinator/coordinator.json")
+        git(self.repo, "commit", "-q", "-m", "chore: config for rename checks")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+        for idx, (src, dst) in enumerate(
+            [
+                (".githooks/pre-push", "docs/pre-push.md"),
+                (".agents/coordinator/review-pitfalls.md", "docs/pitfalls.md"),
+                ("scripts/verify.sh", "docs/verify.md"),
+            ],
+            start=1,
+        ):
+            with self.subTest(src=src, dst=dst):
+                git(self.repo, "checkout", "-q", "-b", f"feat/122-mv-{idx}", "origin/main")
+                git(self.repo, "mv", src, dst)
+                git(self.repo, "commit", "-q", "-m", f"rename {src} to {dst}")
+                code, out, err = run_cli(
+                    self.cli,
+                    [
+                        "--repo-dir",
+                        str(self.repo),
+                        "verify-gate",
+                        "--issue",
+                        "122",
+                        "--base",
+                        "origin/main",
+                        "--skip-command",
+                        "--json",
+                    ],
+                )
+                self.assertEqual(code, 0, err or out)
+                self.assertFalse(json.loads(out)["fast_track_eligible"])
+
+    def test_round1_b3_committed_ignored_coord_files_stay_not_fast_track(self) -> None:
+        legacy_globs = [".agents/**", "**/*.md", "docs/**"]
+        git(self.repo, "checkout", "-q", "main")
+        write_config(
+            self.repo,
+            gate_command="true",
+            sensitive_paths=[],
+            fast_track_globs=legacy_globs,
+            settle_seconds=0,
+        )
+        git(self.repo, "add", "--", ".agents/coordinator/coordinator.json")
+        git(self.repo, "commit", "-q", "-m", "chore: empty sensitive_paths for b3")
+        set_origin_main(self.repo, git(self.repo, "rev-parse", "main"))
+
+        for idx, (rel_path, body) in enumerate(
+            [
+                (".agents/coordinator/coordinator.local.json", '{"dry_run": true}\n'),
+                (".agents/coordinator/nit-backlog.md", "# Nits\n"),
+                (
+                    ".agents/coordinator/runtime/gate_receipts.jsonl",
+                    '{"head_oid": "0000000000000001", "passed": true}\n',
+                ),
+            ],
+            start=1,
+        ):
+            with self.subTest(path=rel_path):
+                git(self.repo, "checkout", "-q", "-b", f"feat/122-b3-{idx}", "origin/main")
+                commit_file(self.repo, "README.md", f"# Widget\nChange {idx}.\n", "docs: readme")
+                target = self.repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body, encoding="utf-8")
+                git(self.repo, "add", "-f", "--", rel_path)
+                git(self.repo, "commit", "-q", "-m", f"commit {rel_path}")
+                code, out, err = run_cli(
+                    self.cli,
+                    [
+                        "--repo-dir",
+                        str(self.repo),
+                        "verify-gate",
+                        "--issue",
+                        "122",
+                        "--base",
+                        "origin/main",
+                        "--json",
+                    ],
+                )
+                self.assertEqual(code, 0, err or out)
+                self.assertFalse(json.loads(out)["fast_track_eligible"])
 
     def test_ac4_backlog_never_fast_tracks_sensitive_paths(self) -> None:
         legacy_globs = [

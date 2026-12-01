@@ -57,6 +57,7 @@ from coord_lib.config import (
 )
 from coord_lib.path_policy import (
     fast_track_globs_warnings,
+    is_effective_sensitive_path,
     is_path_fast_track_eligible,
 )
 from coord_lib.pr_enrichment import (
@@ -2007,9 +2008,12 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             if matches_any_pattern(path_str, locked_patterns):
                 locked_file_collisions.append(path_str)
 
+    all_diff_paths = {p for _, old_p, new_p in diff_entries for p in (old_p, new_p) if p}
+    touches_sensitive = any(is_effective_sensitive_path(p, cfg) for p in all_diff_paths)
     fast_track_eligible = bool(
         changed_files
         and not deleted_test_files
+        and not touches_sensitive
         and all(
             is_path_fast_track_eligible(p, cfg, fast_track_globs=fast_track_globs)
             for p in changed_files
@@ -2166,6 +2170,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     end_head_oid = _read_head_oid(target_wt)
     head_moved = bool(head_moved_in_queue or (start_head_oid and end_head_oid != start_head_oid))
     clean_for_receipt = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
+    both_clean = bool(start_clean and clean_for_receipt)
     receipt_recorded = False
     receipt_warning: str | None = None
     if head_moved:
@@ -2174,7 +2179,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             f"{end_head_oid or '<unknown>'} — no push receipt recorded! "
             "Re-run verify-gate on the new commit."
         )
-    elif not args.skip_command and passed and not clean_for_receipt:
+    elif not args.skip_command and passed and not both_clean:
         receipt_warning = (
             "Working tree has uncommitted changes outside .agents/coordinator/ — "
             "no push receipt recorded yet! Commit changes and re-run verify-gate before git push."
@@ -2184,7 +2189,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         and start_head_oid
         and end_head_oid == start_head_oid
         and (
-            (passed and clean_for_receipt)
+            (passed and both_clean)
             or (not passed and not static_preflight_failed and total_duration_s > 0)
         )
     ):

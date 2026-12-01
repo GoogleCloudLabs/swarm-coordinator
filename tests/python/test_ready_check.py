@@ -1182,9 +1182,14 @@ class MissingBaseBranchTests(ReadyCheckBase):
     def test_project_without_configured_main_branch_uses_default_and_docs_state_it(self) -> None:
         # With no base_branch in coordinator.json (or empty/whitespace), "main" is used as today.
         for cfg in (
-            {"settle_seconds": 0, "default_reviewers": []},
-            {"base_branch": "", "settle_seconds": 0, "default_reviewers": []},
-            {"base_branch": "   ", "settle_seconds": 0, "default_reviewers": []},
+            {"settle_seconds": 0, "default_reviewers": [], "auto_merge": True},
+            {"base_branch": "", "settle_seconds": 0, "default_reviewers": [], "auto_merge": True},
+            {
+                "base_branch": "   ",
+                "settle_seconds": 0,
+                "default_reviewers": [],
+                "auto_merge": True,
+            },
         ):
             with self.subTest(cfg=cfg):
                 code, out, _ = self._run_promote([self.clean_node(base="main")], cfg=cfg)

@@ -217,8 +217,8 @@ Review and merge:
 | `cross_family_review` | `true` | Sends the Gate 2 and Gate 4 reviews to a different model family, when that family has enough quota. The Cross-Model switch on the board changes it. |
 | `min_cross_family_quota_pct` | `15` | The share of quota, from 0 to 100, a family must have left. Below it, no new developer starts on that family, and reviews fall back to the same family. |
 | `settle_seconds` | `300` | How long to wait after CI finishes, so that review bots can post. `0` means no wait. |
-| `default_reviewers` | `[]` | People to ask for review at Gate 5. If the list is empty and GitHub asks for no approval, a clean, settled pull request goes straight to `READY_TO_MERGE`. |
-| `auto_merge` | `true` | With `false`, a pull request that is ready waits at `READY_FOR_MANUAL_MERGE` for you to merge it. |
+| `default_reviewers` | `[]` | People to ask for review at Gate 5. If the list is empty and GitHub asks for no approval, a clean, settled pull request waits at `READY_FOR_MANUAL_MERGE` by default, or moves to `READY_TO_MERGE` when `auto_merge` is `true`. |
+| `auto_merge` | `false` | Default `false`: a pull request that is ready waits at `READY_FOR_MANUAL_MERGE` for you to merge it. Set to `true` in `coordinator.json` or `coordinator.local.json` to merge clean, settled pull requests automatically. |
 | `dry_run` | `false` | Holds a pull request ahead of the request to reviewers (`DRY_RUN_NO_REVIEWER_PING`) and ahead of the merge (`DRY_RUN_HOLD`). Holds merges of local branches too. |
 | `shared_contract_patterns` | lock files and schemas | Files many tickets share. Pull requests that touch them merge after the unrelated ones. |
 | `merged_retention_hours` | `24` | How long a merged card stays on the board. After that it moves to `runtime/archive.jsonl`. Zero or less turns this off. |
@@ -262,7 +262,7 @@ The command also lists the files that open pull requests have locked, in two lis
 
 **Gate 4, Independent review.** The code reviewer posts `ADV_CHANGES_NEEDED`, with a cause, or `ADV_REVIEW_CLEAN`. A staged ticket stays here, counted as waiting for a person, until the pull request under it is merged. A ready pull request comes back to this gate if CI fails, a conflict appears, a thread is open, or a commit made after ready has no review.
 
-**Gate 5, Wait and merge.** The pull request manager waits out the settle time, obeys the dry-run and manual-merge settings, and merges what is approved. On a repository with no required reviewers a clean pull request moves to `READY_TO_MERGE` once CI has settled.
+**Gate 5, Wait and merge.** The pull request manager waits out the settle time, obeys the dry-run and manual-merge settings, and merges what is approved when `auto_merge` is `true` (holding at `READY_FOR_MANUAL_MERGE` by default when `auto_merge` is `false`). On a repository with no required reviewers, a clean, settled pull request moves to `READY_FOR_MANUAL_MERGE` by default, or `READY_TO_MERGE` when `auto_merge` is `true`.
 
 **Gate 6, Merged.** Merged worktrees and old branches are removed. Markdown tickets are set to done. The result is written to the board history. After the retention time the records are moved to `archive.jsonl`.
 

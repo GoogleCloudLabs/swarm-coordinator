@@ -16,7 +16,7 @@
   "teammate_logins": [],
   "settle_seconds": 300,
   "dry_run": false,
-  "auto_merge": true,
+  "auto_merge": false,
   "cross_family_review": true,
   "min_cross_family_quota_pct": 15,
   "merged_retention_hours": 24,

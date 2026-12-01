@@ -17,7 +17,7 @@ Long detail is in `<SKILL_DIR>/references/`, one file per topic. Each section be
 ## 1. Repository Bootstrap & Communication Backends
 
 1. Run `python3 <SKILL_DIR>/scripts/coord_cli.py info --json`. If `.agents/coordinator/coordinator.json` does not exist yet in the target repository, run `python3 <SKILL_DIR>/scripts/coord_cli.py init` once (`--local-tickets` if using local Markdown tickets).
-2. From the answer take `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` and `host_capacity.recommended_wave_lanes`. Machine-specific overrides belong in gitignored `.agents/coordinator/coordinator.local.json`, so the committed `coordinator.json` stays portable.
+2. From the answer take `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` and `host_capacity.recommended_wave_lanes`. Machine-specific overrides belong in gitignored `.agents/coordinator/coordinator.local.json`, so the committed `coordinator.json` stays portable. (`auto_merge` defaults to `false`; set `"auto_merge": true` in `coordinator.json` or `coordinator.local.json` to enable automatic merges.)
 3. Read every ticket through `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json`, whatever the backlog source.
 4. With the native `swarm` runtime, load the host's `swarm` skill, use per-ticket channels (`t-<N>`) or `[#<N>]` prefixes, park with `swarm_wait`, and pass an explicit `model` on every worker spawn. Workers must never call `swarm_wait` while a background shell command is running: wait for the command to finish or end the turn so the completion event wakes the agent. Without it, use the local board (`coord_cli.py board post`, `board read`) and one worktree per developer.
 5. Record every gate handoff as a typed event with `coord_cli.py transition --issue <N> --event <EVENT> --agent <role>`.
@@ -118,7 +118,7 @@ Read `<SKILL_DIR>/references/gates-1-to-4.md` when a ticket enters one of Gates 
 - **Enter:** `ADV_REVIEW_CLEAN` on the head commit.
 - **Do:**
   1. If Gate 4 caught a repeatable trap that is not yet in `.agents/coordinator/review-pitfalls.md`, add one lesson with `coord_cli.py pitfalls --area <slug> --origin <BUCKET> --add "<rule>"`. Keep the file within budget: at most 35 bullets and 12 KiB (`coord_cli.py pitfalls --audit --json`). When `status` is `bloated`, compact the file before adding.
-  2. With `delivery_mode == "local_branch"`: leave the verified branch for inspection when `dry_run == true` or `auto_merge == false`; otherwise merge it into `<base_branch>`.
+  2. With `delivery_mode == "local_branch"`: leave the verified branch for inspection when `dry_run == true` or `auto_merge == false` (the default); otherwise merge it into `<base_branch>` when `auto_merge == true`.
   3. With `delivery_mode == "github_pr"`: run `coord_cli.py promote-ready --pr <PR> --issue <N> --json` and, once it reports `promoted: true`, post `@pr-mgr TAKEOVER PR #<PR> (closes #<N>, head <FINAL_SHA>)`. It is the only supported way to mark a PR Ready. Never run `<gh_cli> pr ready` or `transition --event TAKEOVER` by hand. Fix every blocker it lists and run it again. With `dry_run == true`, keep the PR in Draft and report readiness.
   4. Wait for GitHub with `python3 <SKILL_DIR>/scripts/coord_cli.py watch --json` as a background command and end your turn.
   5. After each `watch` wake-up or timeout, check `coord_cli.py prs --json` for stalled PRs and wake or dispatch the right worker.
@@ -138,7 +138,7 @@ Read `<SKILL_DIR>/references/gate-5-ready-and-merge.md` when a ticket has a clea
 Read `<SKILL_DIR>/references/gate-6-after-merge.md` after a merge, on a `HUMAN_ESCAPE_CAPTURED` notice, and before you act on the Scorecard: it holds the escape rules for a solo-owner repository, the one-time escape sweep after an upgrade, the Scorecard verdicts, and how to answer the operator's Scorecard messages.
 
 ### Autonomous Bot-Created PR Assessment & Merge (`assess-bot-pr`)
-When `coord_cli.py prs` shows an open PR with `is_bot_pr == true`, record `BOT_PR_ASSESSING` and run `python3 <SKILL_DIR>/scripts/coord_cli.py assess-bot-pr --pr <PR> --run-gate --record --post --json`. On `CONCERNS`, do not approve or merge: escalate with the Structured Decision Format. On `LGTM`, approve and squash-merge only once `ci_settled_5m == true` and `next_action == "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"`, with `dry_run == false` and `auto_merge == true`.
+When `coord_cli.py prs` shows an open PR with `is_bot_pr == true`, record `BOT_PR_ASSESSING` and run `python3 <SKILL_DIR>/scripts/coord_cli.py assess-bot-pr --pr <PR> --run-gate --record --post --json`. On `CONCERNS`, do not approve or merge: escalate with the Structured Decision Format. On `LGTM`, approve and squash-merge only once `ci_settled_5m == true` and `next_action == "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"`, with `dry_run == false` and explicit `auto_merge == true` (default `false` holds clean bot PRs at `READY_FOR_MANUAL_MERGE`).
 
 Read `<SKILL_DIR>/references/bot-pull-requests.md` when a bot PR appears: it holds the exact transition, approve and merge commands and what the assessment looks at.
 

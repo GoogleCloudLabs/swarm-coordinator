@@ -106,7 +106,7 @@ class CheckRunDedupBase(unittest.TestCase):
         self.head = commit_file(self.repo, "src/app.py", "print('hi')\n", "feat: app")
         self.short = self.head[:7]
         record_gate_pass(self.repo, self.head, issue=45)
-        write_config(self.repo, settle_seconds=0, default_reviewers=[])
+        write_config(self.repo, settle_seconds=0, default_reviewers=[], auto_merge=True)
         self.remote = self.cli.RemoteRepoInfo(
             host="github.com", owner="acme-org", name="widget-api"
         )

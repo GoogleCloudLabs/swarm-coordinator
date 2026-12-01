@@ -555,7 +555,7 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     nit_nums = _nit_tracker_numbers(cfg)
     base_branch = _configured_base_branch(cfg)
     dry_run = bool(cfg.get("dry_run", False))
-    auto_merge = bool(cfg.get("auto_merge", True))
+    auto_merge = bool(cfg.get("auto_merge", False))
     settle_target = _resolve_settle_seconds(cfg)
 
     use_cache = not bool(getattr(args, "no_cache", False) or getattr(args, "force", False))

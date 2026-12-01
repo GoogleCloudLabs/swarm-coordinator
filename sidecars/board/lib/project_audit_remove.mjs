@@ -292,7 +292,48 @@ function finalizeProcessTableResult(processes, sourceLabel) {
   return { ok: true, processes, error: '' };
 }
 
-export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe = null } = {}) {
+function probeProcessCwdWithLsof(pid, runExec) {
+  let res;
+  try {
+    res = runExec('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'], {
+      encoding: 'utf-8',
+      timeout: 5000,
+    });
+  } catch (err) {
+    return { cwd: '', cwdError: String(err?.code || err?.message || err) };
+  }
+  if (!res || res.error || res.status !== 0) {
+    const errMsg =
+      res?.error?.code ||
+      res?.error?.message ||
+      String(res?.stderr || '').trim() ||
+      `lsof failed (${res?.status ?? 'unknown'})`;
+    return { cwd: '', cwdError: String(errMsg) };
+  }
+  for (const rawLine of String(res.stdout || '').split(/\r?\n/)) {
+    if (rawLine.startsWith('n') && rawLine.length > 1) {
+      const candidate = rawLine.slice(1);
+      if (!isAbsolute(candidate)) {
+        return { cwd: '', cwdError: `lsof returned invalid cwd: ${candidate}` };
+      }
+      try {
+        const real = realpathSync(candidate);
+        if (!statSync(real).isDirectory()) {
+          return { cwd: '', cwdError: `lsof cwd is not a directory: ${candidate}` };
+        }
+        return { cwd: real, cwdError: '' };
+      } catch (err) {
+        return {
+          cwd: '',
+          cwdError: `lsof cwd unreadable (${err?.code || err?.message || err}): ${candidate}`,
+        };
+      }
+    }
+  }
+  return { cwd: '', cwdError: 'lsof returned no cwd' };
+}
+
+export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe = null, execProbe = null } = {}) {
   if (typeof processProbe === 'function') {
     try {
       const res = processProbe();
@@ -416,15 +457,25 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
     return finalizeProcessTableResult(processes, procRoot);
   }
 
-  const psRes = spawnSync('ps', ['-eo', 'pid=,uid=,args='], {
-    encoding: 'utf-8',
-    timeout: 5000,
-  });
-  if (psRes.error || psRes.status !== 0) {
+  const runExec = typeof execProbe === 'function' ? execProbe : spawnSync;
+  let psRes;
+  try {
+    psRes = runExec('ps', ['-eo', 'pid=,uid=,args='], {
+      encoding: 'utf-8',
+      timeout: 5000,
+    });
+  } catch (err) {
     return {
       ok: false,
       processes: [],
-      error: `Could not inspect running processes (${psRes.error?.message || psRes.stderr || 'ps failed'}).`,
+      error: `Could not inspect running processes (${err?.message || err}).`,
+    };
+  }
+  if (!psRes || psRes.error || psRes.status !== 0) {
+    return {
+      ok: false,
+      processes: [],
+      error: `Could not inspect running processes (${psRes?.error?.message || psRes?.stderr || 'ps failed'}).`,
     };
   }
   const processes = [];
@@ -434,13 +485,25 @@ export function detectRunningBoardProcesses({ procRoot = '/proc', processProbe =
     const pid = Number(m[1]);
     const uid = Number(m[2]);
     if (myUid !== null && uid !== myUid) continue;
+    const cmdline = m[3].trim();
+    const isSelf = pid === process.pid;
+    const maybeBoard =
+      !isSelf && (cmdline.includes('main.mjs') || /sidecars[\\/]board/.test(cmdline));
+    let cwd = isSelf ? safeRealpath(process.cwd()) : '';
+    let cwdError = '';
+    if (maybeBoard) {
+      const lsofRes = probeProcessCwdWithLsof(pid, runExec);
+      cwd = lsofRes.cwd;
+      cwdError = lsofRes.cwdError;
+    }
     processes.push(
       buildNormalizedProcessRecord({
         pid,
         uid,
-        cmdline: m[3].trim(),
-        cwd: pid === process.pid ? process.cwd() : '',
-        env: pid === process.pid ? { ...process.env } : null,
+        cmdline,
+        cwd,
+        env: isSelf ? { ...process.env } : null,
+        cwdError,
       })
     );
   }
@@ -560,9 +623,11 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
     };
   }
 
-  const cwdRoot = resolveMainGitRoot(cwd) || safeRealpath(cwd);
+  const rawCwdRoot = resolveMainGitRoot(cwd) || safeRealpath(cwd);
+  const cwdRoot = rawCwdRoot ? safeRealpath(rawCwdRoot) : '';
   const targetEnv = String(proc.env.COORDINATOR_TARGET_REPO || '').trim();
-  const targetRoot = targetEnv ? resolveMainGitRoot(targetEnv) || safeRealpath(targetEnv) : '';
+  const rawTargetRoot = targetEnv ? resolveMainGitRoot(targetEnv) || safeRealpath(targetEnv) : '';
+  const targetRoot = rawTargetRoot ? safeRealpath(rawTargetRoot) : '';
   if ((cwdRoot && cwdRoot === realRoot) || (targetRoot && targetRoot === realRoot) || cmd.includes(realRoot)) {
     return {
       relevant: true,
@@ -570,9 +635,9 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
     };
   }
 
-  const procHome = proc.env.HOME ? resolve(String(proc.env.HOME)) : '';
+  const procHome = proc.env.HOME ? safeRealpath(resolve(String(proc.env.HOME))) : '';
   const procData = proc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
-    ? resolve(String(proc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR))
+    ? safeRealpath(resolve(String(proc.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR)))
     : '';
   if (!procHome && !procData) {
     return {
@@ -789,14 +854,18 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null }
   return { ok: true, kind: '', error: '' };
 }
 
-function checkBoardAndSwarmsForRemoval(realRoot, gitSlug, { swarms = null, procRoot = '/proc', processProbe = null } = {}) {
-  const procRes = detectRunningBoardProcesses({ procRoot, processProbe });
+function checkBoardAndSwarmsForRemoval(
+  realRoot,
+  gitSlug,
+  { swarms = null, procRoot = '/proc', processProbe = null, execProbe = null } = {}
+) {
+  const procRes = detectRunningBoardProcesses({ procRoot, processProbe, execProbe });
   if (!procRes.ok) {
     return { ok: false, error: procRes.error };
   }
-  const curHome = process.env.HOME ? resolve(String(process.env.HOME)) : '';
+  const curHome = process.env.HOME ? safeRealpath(resolve(String(process.env.HOME))) : '';
   const curDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
-    ? resolve(String(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR))
+    ? safeRealpath(resolve(String(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR)))
     : '';
   for (const proc of procRes.processes) {
     const verdict = classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir);
@@ -1174,6 +1243,7 @@ export function removeProjectData(
     swarms = null,
     procRoot = '/proc',
     processProbe = null,
+    execProbe = null,
     ioHooks = null,
     now = () => new Date(),
   } = {}
@@ -1225,6 +1295,7 @@ export function removeProjectData(
     swarms,
     procRoot,
     processProbe,
+    execProbe,
   });
   if (!boardCheck.ok) {
     return {
@@ -1694,6 +1765,7 @@ export function removeProjectData(
       swarms: curSwarms,
       procRoot,
       processProbe,
+      execProbe,
     });
     if (!reCheckBoard.ok) return { ok: false, file: realRoot, message: reCheckBoard.error };
     const skipPaths = alreadyRenamed.length > 0 ? new Set(alreadyRenamed.map((p) => p.targetPath)) : null;

@@ -19,6 +19,7 @@
 import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1205,7 +1206,9 @@ test('Round 2 regressions: B1 ps/missing-cwd/missing-env/every-field checks and 
     const psProbe = board.detectRunningBoardProcesses({ procRoot: path.join(work, 'missing-proc') });
     assert.equal(psProbe.ok, true);
     assert.equal(psProbe.processes.some((p) => p.pid === process.pid), true);
-    const otherPs = psProbe.processes.find((p) => p.pid !== process.pid);
+    const otherPs = psProbe.processes.find(
+      (p) => p.pid !== process.pid && !p.cmdline.includes('main.mjs') && !/sidecars[\\/]board/.test(p.cmdline)
+    );
     if (otherPs) {
       assert.equal(otherPs.cwd, '');
       assert.equal(otherPs.env, null);
@@ -1455,4 +1458,393 @@ test('beforePlan (c): drop-count check refuses when lines to drop differ from li
   assert.equal(fs.readFileSync(x.ledgerPath).equals(expectedLedger), true);
   assert.equal(fs.readFileSync(x.opPath, 'utf-8'), x.opOrig);
   assert.deepEqual(fs.readdirSync(x.rt).sort(), ['board_ledger.jsonl', 'operator_state.json']);
+});
+
+test('Issue #124 AC1: ps fallback runs lsof only for candidate board/main.mjs processes and blocks relative main.mjs board', () => {
+  const missingProc = path.join(work, 'no-proc-124-ac1');
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+
+  const lsofPids = [];
+  const unrelatedDir = path.join(work, 'unrelated-tool-124');
+  fs.mkdirSync(unrelatedDir, { recursive: true });
+  const execProbe = (cmd, args) => {
+    if (cmd === 'ps') {
+      return {
+        status: 0,
+        stdout: [
+          `${process.pid} ${myUid} node --test tests/node/audit_project_data_remove.test.mjs`,
+          `41001 ${myUid} /usr/bin/python3 -m http.server 8000`,
+          `41002 ${myUid} /opt/host/node_basic --import=loader.mjs main.mjs`,
+          `41003 ${myUid} node main.mjs`,
+        ].join('\n'),
+        stderr: '',
+      };
+    }
+    if (cmd === 'lsof') {
+      const pidIdx = args.indexOf('-p');
+      const pid = pidIdx >= 0 ? Number(args[pidIdx + 1]) : -1;
+      lsofPids.push(pid);
+      assert.deepEqual(args, ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
+      if (pid === 41002) {
+        return {
+          status: 0,
+          stdout: `p41002\nfcwd\nn${path.join(REPO_ROOT, 'sidecars', 'board')}\n`,
+          stderr: '',
+        };
+      }
+      if (pid === 41003) {
+        return {
+          status: 0,
+          stdout: `p41003\nfcwd\nn${unrelatedDir}\n`,
+          stderr: '',
+        };
+      }
+    }
+    throw new Error(`Unexpected command: ${cmd} ${JSON.stringify(args)}`);
+  };
+
+  const probe = board.detectRunningBoardProcesses({ procRoot: missingProc, execProbe });
+  assert.equal(probe.ok, true);
+  assert.deepEqual([...lsofPids].sort((a, b) => a - b), [41002, 41003]);
+  const nonCandidate = probe.processes.find((p) => p.pid === 41001);
+  const boardCandidate = probe.processes.find((p) => p.pid === 41002);
+  const unrelatedCandidate = probe.processes.find((p) => p.pid === 41003);
+  assert.equal(nonCandidate.cwd, '');
+  assert.equal(nonCandidate.cwdError || '', '');
+  assert.equal(boardCandidate.cwd, fs.realpathSync(path.join(REPO_ROOT, 'sidecars', 'board')));
+  assert.equal(unrelatedCandidate.cwd, fs.realpathSync(unrelatedDir));
+
+  // Blocking case: board running as relative `node main.mjs` with lsof cwd=sidecars/board refuses removal.
+  const billing = makeProject('billing-124-ac1', 'acme-org/billing-web');
+  const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
+    ].join('\n') + '\n'
+  );
+  const rep = board.auditProjectData(billing);
+  const snap = snapshotTree(work, path.dirname(TEST_HOME));
+
+  const rBoard = board.removeProjectData(billing, {
+    reportFingerprint: rep.reportFingerprint,
+    procRoot: missingProc,
+    execProbe: (cmd, args) => {
+      if (cmd === 'ps') {
+        return {
+          status: 0,
+          stdout: [
+            `${process.pid} ${myUid} node --test tests/node/audit_project_data_remove.test.mjs`,
+            `41010 ${myUid} node main.mjs`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (cmd === 'lsof') {
+        assert.deepEqual(args, ['-a', '-p', '41010', '-d', 'cwd', '-Fn']);
+        return {
+          status: 0,
+          stdout: `p41010\nfcwd\nn${path.join(REPO_ROOT, 'sidecars', 'board')}\n`,
+          stderr: '',
+        };
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
+    },
+  });
+  assert.equal(rBoard.ok, false);
+  assert.match(rBoard.errors[0].message, /41010/);
+  assert.doesNotMatch(rBoard.errors[0].message, /without a readable working folder/);
+  assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+});
+
+test('Issue #124 AC1 (real ps + lsof): spawns relative main.mjs child and resolves realpath cwd without execProbe', async (t) => {
+  const hasLsof = spawnSync('lsof', ['-v'], { encoding: 'utf-8' });
+  if (hasLsof.error?.code === 'ENOENT') {
+    t.skip('lsof is not installed on PATH');
+    return;
+  }
+
+  const missingProc = path.join(work, 'no-proc-124-real');
+  const realChildDir = path.join(work, 'real-lsof-child-124');
+  const aliasChildDir = path.join(work, 'alias-lsof-child-124');
+  fs.mkdirSync(realChildDir, { recursive: true });
+  fs.symlinkSync(realChildDir, aliasChildDir);
+  fs.writeFileSync(
+    path.join(realChildDir, 'main.mjs'),
+    "process.stdout.write('ready\\n'); setInterval(() => {}, 1000);\n"
+  );
+
+  const child = spawn(process.execPath, ['main.mjs'], {
+    cwd: aliasChildDir,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+
+  try {
+    await new Promise((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => rejectReady(new Error('child main.mjs did not become ready')), 5000);
+      let buf = '';
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf-8');
+        if (buf.includes('ready')) {
+          clearTimeout(timer);
+          resolveReady();
+        }
+      });
+      child.once('error', (err) => {
+        clearTimeout(timer);
+        rejectReady(err);
+      });
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        rejectReady(new Error(`child exited early with code ${code}`));
+      });
+    });
+
+    const probe = board.detectRunningBoardProcesses({ procRoot: missingProc });
+    assert.equal(probe.ok, true, probe.error);
+    const childRec = probe.processes.find((p) => p.pid === child.pid);
+    assert.ok(childRec, `expected real ps+lsof probe to include child pid ${child.pid}`);
+    assert.equal(childRec.cwdError || '', '');
+    assert.equal(childRec.cwd, fs.realpathSync(aliasChildDir));
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      await new Promise((done) => {
+        const killTimer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // already exited
+          }
+          done();
+        }, 2000);
+        child.once('close', () => {
+          clearTimeout(killTimer);
+          done();
+        });
+      });
+    }
+  }
+});
+
+test('Issue #124 AC1 (non-blocking control): ps fallback allows unrelated relative main.mjs when lsof resolves non-board cwd', () => {
+  const missingProc = path.join(work, 'no-proc-124-ctrl');
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const billing = makeProject('billing-124-ctrl', 'acme-org/billing-web');
+  const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
+    ].join('\n') + '\n'
+  );
+  const rep = board.auditProjectData(billing);
+  const unrelatedDir = path.join(work, 'unrelated-control-124');
+  fs.mkdirSync(unrelatedDir, { recursive: true });
+  const rOk = board.removeProjectData(billing, {
+    reportFingerprint: rep.reportFingerprint,
+    procRoot: missingProc,
+    now: fixedClock(),
+    execProbe: (cmd) => {
+      if (cmd === 'ps') {
+        return {
+          status: 0,
+          stdout: [
+            `${process.pid} ${myUid} node --test tests/node/audit_project_data_remove.test.mjs`,
+            `41014 ${myUid} node main.mjs`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (cmd === 'lsof') {
+        return {
+          status: 0,
+          stdout: `p41014\nfcwd\nn${unrelatedDir}\n`,
+          stderr: '',
+        };
+      }
+      throw new Error(`Unexpected command: ${cmd}`);
+    },
+  });
+  assert.equal(rOk.ok, true, JSON.stringify(rOk.errors));
+});
+
+test('Issue #124 AC2: ps denial and lsof error/denial/missing-n-line fail closed without ignoring candidate processes', () => {
+  const missingProc = path.join(work, 'no-proc-124-ac2');
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const billing = makeProject('billing-124-ac2', 'acme-org/billing-web');
+  const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
+    ].join('\n') + '\n'
+  );
+  const rep = board.auditProjectData(billing);
+  const snap = snapshotTree(work, path.dirname(TEST_HOME));
+
+  // ps denial fails closed.
+  {
+    const execProbe = (cmd) => {
+      assert.equal(cmd, 'ps');
+      return { status: 1, stdout: '', stderr: 'ps: Operation not permitted' };
+    };
+    const probe = board.detectRunningBoardProcesses({ procRoot: missingProc, execProbe });
+    assert.equal(probe.ok, false);
+    const rPsFail = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      procRoot: missingProc,
+      execProbe,
+    });
+    assert.equal(rPsFail.ok, false);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+  }
+
+  // lsof errors/denials/missing-n-line/exit-0 error strings/unresolvable paths fail closed with cwdError.
+  for (const lsofResult of [
+    { error: Object.assign(new Error('spawnSync lsof EACCES'), { code: 'EACCES' }), status: null, stdout: '', stderr: '' },
+    { status: 1, stdout: '', stderr: 'lsof: Operation not permitted' },
+    { status: 0, stdout: 'p41011\nfcwd\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nncwd|rtd info error: Operation not permitted\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nn/proc/41011/cwd (readlink: Permission denied)\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nn/no/such/dir-124\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nn/tmp/jos\\xc3\\xa9 dir\n', stderr: '' },
+  ]) {
+    const execProbe = (cmd) => {
+      if (cmd === 'ps') {
+        return {
+          status: 0,
+          stdout: [
+            `${process.pid} ${myUid} node --test tests/node/audit_project_data_remove.test.mjs`,
+            `41011 ${myUid} node main.mjs`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      if (cmd === 'lsof') return lsofResult;
+      throw new Error(`Unexpected command: ${cmd}`);
+    };
+    const probe = board.detectRunningBoardProcesses({ procRoot: missingProc, execProbe });
+    assert.equal(probe.ok, true);
+    const proc = probe.processes.find((p) => p.pid === 41011);
+    assert.ok(proc, 'expected pid 41011 from injected ps');
+    assert.equal(proc.cwd, '');
+    assert.ok(proc.cwdError, `Expected cwdError for lsofResult=${JSON.stringify(lsofResult)}`);
+
+    const rFail = board.removeProjectData(billing, {
+      reportFingerprint: rep.reportFingerprint,
+      procRoot: missingProc,
+      execProbe,
+    });
+    assert.equal(rFail.ok, false);
+    assert.match(rFail.errors[0].message, /41011/);
+    assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
+  }
+});
+
+test('Issue #124 AC3: /var vs /private/var symlinked data dir and lsof cwd normalize via safeRealpath', () => {
+  const missingProc = path.join(work, 'no-proc-124-ac3');
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+  const billing = makeProject('billing-124-ac3', 'acme-org/billing-web');
+  const rt = path.join(billing, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101 }),
+    ].join('\n') + '\n'
+  );
+  const rep = board.auditProjectData(billing);
+
+  const privateBase = path.join(work, 'private-var-124');
+  const varAlias = path.join(work, 'var-alias-124');
+  const realData = path.join(privateBase, 'data');
+  const aliasData = path.join(varAlias, 'data');
+  const realBoardAlias = path.join(varAlias, 'board-link');
+  fs.mkdirSync(realData, { recursive: true });
+  fs.symlinkSync(privateBase, varAlias);
+  fs.symlinkSync(path.join(REPO_ROOT, 'sidecars', 'board'), realBoardAlias);
+
+  const prevDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+  try {
+    // Direction 1: current process uses symlink alias, board process uses realpath.
+    process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = aliasData;
+    const repAlias = board.auditProjectData(billing);
+    const rAlias = board.removeProjectData(billing, {
+      reportFingerprint: repAlias.reportFingerprint,
+      now: fixedClock(),
+      processProbe: () => ({
+        ok: true,
+        processes: [
+          ...cleanProcesses().processes,
+          {
+            pid: 41013,
+            uid: myUid,
+            args: ['node', '/opt/other/sidecars/board/main.mjs'],
+            cmdline: 'node /opt/other/sidecars/board/main.mjs',
+            cwd: '/opt/other/sidecars/board',
+            env: { HOME: '/tmp/other-home-124', ANTIGRAVITY_EXECUTABLE_DATA_DIR: realData },
+          },
+        ],
+      }),
+    });
+    assert.equal(rAlias.ok, false);
+    assert.match(rAlias.errors[0].message, /41013/);
+
+    // Direction 2: current process uses realpath, board process uses symlink alias.
+    process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = realData;
+    const repReal = board.auditProjectData(billing);
+    const rReal = board.removeProjectData(billing, {
+      reportFingerprint: repReal.reportFingerprint,
+      now: fixedClock(),
+      processProbe: () => ({
+        ok: true,
+        processes: [
+          ...cleanProcesses().processes,
+          {
+            pid: 41015,
+            uid: myUid,
+            args: ['node', '/opt/other/sidecars/board/main.mjs'],
+            cmdline: 'node /opt/other/sidecars/board/main.mjs',
+            cwd: '/opt/other/sidecars/board',
+            env: { HOME: '/tmp/other-home-124', ANTIGRAVITY_EXECUTABLE_DATA_DIR: aliasData },
+          },
+        ],
+      }),
+    });
+    assert.equal(rReal.ok, false);
+    assert.match(rReal.errors[0].message, /41015/);
+  } finally {
+    if (prevDataDir === undefined) delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prevDataDir;
+  }
+
+  const probeAlias = board.detectRunningBoardProcesses({
+    procRoot: missingProc,
+    execProbe: (cmd) => {
+      if (cmd === 'ps') {
+        return {
+          status: 0,
+          stdout: [
+            `${process.pid} ${myUid} node --test`,
+            `41012 ${myUid} node main.mjs`,
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return {
+        status: 0,
+        stdout: `p41012\nfcwd\nn${realBoardAlias}\n`,
+        stderr: '',
+      };
+    },
+  });
+  assert.equal(probeAlias.ok, true);
+  assert.equal(
+    probeAlias.processes.find((p) => p.pid === 41012).cwd,
+    fs.realpathSync(path.join(REPO_ROOT, 'sidecars', 'board'))
+  );
 });

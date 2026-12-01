@@ -144,7 +144,7 @@ class SkillContentTests(unittest.TestCase):
             "## 2. Escalation Contract",
             "[NEEDS_DECISION]",
             "## 5. Review Loop Circuit Breakers",
-            "Hard caps: **2** Gate-2 test rounds, **3** Draft Gate-4 rounds, "
+            "Hard caps: **3** Gate-2 test rounds, **3** Draft Gate-4 rounds, "
             "**2** post-Ready bounces",
             "(`assess-bot-pr`)",
         ):

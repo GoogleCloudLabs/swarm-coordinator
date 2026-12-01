@@ -377,10 +377,16 @@ export function parseEscalationContent(rawText, meta = {}) {
 
   let headline = String(meta.headline || '').trim();
   const summaryLines = [];
+  const blockerLines = [];
   const options = [];
   const recLines = [];
   let section = '';
   let sawStructuredHeader = false;
+  const pushOption = (opt) => {
+    const idx = options.findIndex((o) => o.id === opt.id);
+    if (idx >= 0) options[idx] = opt;
+    else options.push(opt);
+  };
 
   for (let idx = 0; idx < lines.length; idx++) {
     const rawLine = lines[idx];
@@ -388,6 +394,14 @@ export function parseEscalationContent(rawText, meta = {}) {
     if (!trimmed) {
       if (section === 'summary' && summaryLines.length > 0) section = 'after_summary';
       continue;
+    }
+
+    if (
+      /^(?:#+\s*)?(?:\*\*|__)?(?:Full\s+Trace|Full\s+stack\s+trace|Recent\s+ticket\s+events)(?:\*\*|__)?\s*:(?:\*\*|__)?/i.test(
+        trimmed
+      )
+    ) {
+      break;
     }
 
     if (idx === 0 && /\[NEEDS_DECISION\]|\bNEEDS_DECISION\b/i.test(trimmed)) {
@@ -401,7 +415,8 @@ export function parseEscalationContent(rawText, meta = {}) {
       continue;
     }
 
-    const sumHdr = /^(?:#+\s*)?(?:\*\*)?Summary(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    const sumHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Summary(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
     if (sumHdr) {
       sawStructuredHeader = true;
       section = 'summary';
@@ -409,22 +424,37 @@ export function parseEscalationContent(rawText, meta = {}) {
       continue;
     }
 
-    const optHdr = /^(?:#+\s*)?(?:\*\*)?Options?(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    const blockerHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Remaining\s+blockers?(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(
+        trimmed
+      );
+    if (blockerHdr) {
+      sawStructuredHeader = true;
+      section = 'blocker';
+      if (blockerHdr[1].trim()) blockerLines.push(stripSimpleMd(blockerHdr[1]));
+      continue;
+    }
+
+    const optHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Options?(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
     if (optHdr) {
       sawStructuredHeader = true;
       section = 'options';
       if (optHdr[1].trim()) {
-        const body = stripSimpleMd(optHdr[1]);
-        options.push({
-          id: 'A',
-          label: `A) ${body}`,
-          replyText: `Option A: ${body}`,
-        });
+        const body = stripSimpleMd(optHdr[1]).trim();
+        if (body) {
+          pushOption({
+            id: 'A',
+            label: `A) ${body}`,
+            replyText: `Option A: ${body}`,
+          });
+        }
       }
       continue;
     }
 
-    const recHdr = /^(?:#+\s*)?(?:\*\*)?Recommendation(?:\*\*)?\s*:\s*(.*)$/i.exec(trimmed);
+    const recHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?Recommendation(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
     if (recHdr) {
       sawStructuredHeader = true;
       section = 'recommendation';
@@ -433,7 +463,7 @@ export function parseEscalationContent(rawText, meta = {}) {
     }
 
     if (
-      /^(?:#+\s*)?(?:\*\*)?(?:Context|Details?|Background|Notes?|Full\s+Trace|Recent\s+ticket\s+events)(?:\*\*)?\s*:/i.test(
+      /^(?:#+\s*)?(?:\*\*|__)?(?:Context|Details?|Background|Notes?)(?:\*\*|__)?\s*:(?:\*\*|__)?/i.test(
         trimmed
       )
     ) {
@@ -443,6 +473,8 @@ export function parseEscalationContent(rawText, meta = {}) {
 
     if (section === 'summary') {
       summaryLines.push(stripSimpleMd(trimmed));
+    } else if (section === 'blocker') {
+      blockerLines.push(stripSimpleMd(trimmed));
     } else if (section === 'options') {
       const optMatch =
         /^(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?([A-Za-z0-9]+)[).:\-](?:\*\*)?\s+(.+)$/i.exec(
@@ -450,20 +482,24 @@ export function parseEscalationContent(rawText, meta = {}) {
         );
       if (optMatch) {
         const id = optMatch[1].toUpperCase();
-        const body = stripSimpleMd(optMatch[2]);
-        options.push({
-          id,
-          label: `${id}) ${body}`,
-          replyText: `Option ${id}: ${body}`,
-        });
+        const body = stripSimpleMd(optMatch[2]).trim();
+        if (body) {
+          pushOption({
+            id,
+            label: `${id}) ${body}`,
+            replyText: `Option ${id}: ${body}`,
+          });
+        }
       } else if (/^[-*•]\s+/.test(trimmed)) {
         const id = String.fromCharCode(65 + options.length);
-        const body = stripSimpleMd(trimmed);
-        options.push({
-          id,
-          label: `${id}) ${body}`,
-          replyText: `Option ${id}: ${body}`,
-        });
+        const body = stripSimpleMd(trimmed).trim();
+        if (body) {
+          pushOption({
+            id,
+            label: `${id}) ${body}`,
+            replyText: `Option ${id}: ${body}`,
+          });
+        }
       }
     } else if (section === 'recommendation') {
       recLines.push(stripSimpleMd(trimmed));
@@ -472,7 +508,19 @@ export function parseEscalationContent(rawText, meta = {}) {
 
   // Fallback extraction when message did not use explicit Summary/Options/Recommendation headers
   if (!sawStructuredHeader || (summaryLines.length === 0 && options.length === 0)) {
-    const cleanedLead = fullText
+    const leadLines = [];
+    for (const line of lines) {
+      if (
+        /^(?:Recent\s+ticket\s+events|Full\s+stack\s+trace|Context|Details?)\s*:/i.test(
+          line.trim()
+        )
+      ) {
+        break;
+      }
+      leadLines.push(line);
+    }
+    const leadText = leadLines.join('\n').trim();
+    const cleanedLead = leadText
       .replace(/^@\S+\s+/, '')
       .replace(/^\[#\d+\]\s*/, '')
       .replace(/^(?:\[NEEDS_DECISION\]|NEEDS_DECISION|NEEDS_USER)\s*[:—–-]?\s*/i, '')
@@ -480,20 +528,15 @@ export function parseEscalationContent(rawText, meta = {}) {
 
     if (options.length === 0) {
       const candidateLines = [];
-      for (const line of lines) {
-        if (
-          /^(?:Recent\s+ticket\s+events|Full\s+stack\s+trace|Context|Details?)\s*:/i.test(
-            line.trim()
-          )
-        ) {
-          break;
-        }
+      for (const line of leadLines) {
         const m =
           /^\s*(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?([A-Da-d1-4])[).](?:\*\*)?\s+(.+)$/.exec(line);
         if (m) {
           const id = m[1].toUpperCase();
-          const body = stripSimpleMd(m[2]);
-          candidateLines.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+          const body = stripSimpleMd(m[2]).trim();
+          if (body) {
+            candidateLines.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+          }
         }
       }
       if (candidateLines.length >= 2) {
@@ -507,16 +550,21 @@ export function parseEscalationContent(rawText, meta = {}) {
       /\(\s*[bB2]\s*\)/.test(cleanedLead)
     ) {
       const inlineRe =
-        /\(\s*([a-zA-Z0-9])\s*\)\s*([^;]+?)(?=(?:,\s*(?:or\s+)?|\s+or\s+)\(\s*[a-zA-Z0-9]\s*\)|[.?!](?:\s|$)|$)/g;
+        /\(\s*([a-zA-Z0-9])\s*\)\s*([^;]+?)(?=(?:,\s*(?:or\s+)?|\s+or\s+)\(\s*[a-zA-Z0-9]\s*\)|(?<!\b(?:e\.g|i\.e))[.?!](?:\s|$)|$)/gi;
       const seenIds = new Set();
+      const inlineCandidates = [];
       for (const m of cleanedLead.matchAll(inlineRe)) {
         const prefixBefore = cleanedLead.slice(Math.max(0, m.index - 24), m.index);
         if (/\b(?:recommend|suggest|prefer|pick|choose)\s*$/i.test(prefixBefore)) continue;
         const id = m[1].toUpperCase();
         if (seenIds.has(id)) continue;
         seenIds.add(id);
-        const body = stripSimpleMd(m[2]).replace(/,\s*$/, '');
-        options.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+        const body = stripSimpleMd(m[2]).replace(/,\s*$/, '').trim();
+        if (!body) continue;
+        inlineCandidates.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+      }
+      if (inlineCandidates.length >= 2) {
+        for (const c of inlineCandidates) options.push(c);
       }
     }
 
@@ -535,7 +583,7 @@ export function parseEscalationContent(rawText, meta = {}) {
         .replace(/\b(?:Fixes|Options?)\s+need\s+a\s+decision\s*:[\s\S]*$/i, '')
         .replace(/\(\s*[aA1]\s*\)[\s\S]*$/, '')
         .trim();
-      const questionLine = lines
+      const questionLine = leadLines
         .map((l) => l.trim())
         .find((l) => l.endsWith('?') && l.length <= 220);
       const baseSummary = beforeInlineOpts || questionLine || firstPara;
@@ -543,14 +591,19 @@ export function parseEscalationContent(rawText, meta = {}) {
     }
   }
 
-  if (options.length === 0 && Array.isArray(meta.defaultOptions) && meta.defaultOptions.length > 0) {
+  if (options.length < 2 && Array.isArray(meta.defaultOptions) && meta.defaultOptions.length > 0) {
+    options.length = 0;
     for (const opt of meta.defaultOptions) options.push(opt);
   }
   if (recLines.length === 0 && meta.defaultRecommendation) {
     recLines.push(String(meta.defaultRecommendation).trim());
   }
 
-  const summary = cleanTruncateSentence(summaryLines.join(' ').trim() || fullText, 300);
+  const remainingBlocker = blockerLines.join('\n').trim();
+  const summary = cleanTruncateSentence(
+    summaryLines.join(' ').trim() || remainingBlocker || fullText,
+    300
+  );
   const recommendation = recLines.join(' ').trim();
   let recommendedOptionId = '';
   if (recommendation && options.length > 0) {
@@ -566,6 +619,7 @@ export function parseEscalationContent(rawText, meta = {}) {
     issue,
     headline,
     summary,
+    remainingBlocker,
     options,
     recommendation,
     recommendedOptionId,

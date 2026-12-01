@@ -22,9 +22,10 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - **Round 1** is your comprehensive full-PR audit.
    - **Round 2+ (and any Post-Ready Bounce Re-Review)** are **strictly delta-scoped**: raise a Blocking Issue **only** for (a) an incomplete or broken fix to a prior `B1..Bm` / bounce item, (b) a *new regression introduced in `git diff <prev_reviewed_sha>..<head_sha>`*, or (c) a missed **P0** security, secret-leak, or data-corruption defect. Any newly noticed suggestion on untouched Round 1 lines goes straight to `coord_cli.py append-nits`.
 7. **Hard Loop Cap (3 Draft Rounds / 2 Post-Bounce Rounds):**
-   - Draft PR cap: at most **3** review rounds (`Round 1` + up to 2 delta rounds).
+   - Draft PR cap: at most **3** review rounds (`Round 1` + up to 2 delta rounds; any single bounded extension for converging, undisputed fixes requires Coordinator approval, with a hard ceiling of 4 rounds).
    - Post-Ready bounce cap: at most **2** re-review rounds per bounce.
-   - At the cap (or if `dev-<N>` flags a spec conflict), **STOP pinging `@dev-<N>`** and escalate to `@coordinator LOOP_CAP_REACHED PR #<PR> Round <K> (<head_sha[:7]>) — <1-line summary>`.
+   - Escalate immediately (do **NOT** wait for the cap) on a `SPEC` or `PLAN` dispute, `REVIEW_CONFLICT`, or the same defect repeating across 2 or more rounds.
+   - At the cap or on an immediate trigger, **STOP pinging `@dev-<N>`** and escalate to `@coordinator LOOP_CAP_REACHED PR #<PR> Round <K> (<head_sha[:7]>) — <1-line summary>`.
 8. **Never call `swarm_wait` while a background command is running:**
    - Wait for any background shell command to finish or end your turn without `swarm_wait` so the completion notification wakes you. Calling `swarm_wait` before a background test run finishes freezes your review.
 

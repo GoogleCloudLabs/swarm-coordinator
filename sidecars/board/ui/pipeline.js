@@ -602,7 +602,7 @@ function renderTicketCard(t) {
     : '';
 
   const lgTipBody = lg
-    ? `${lg.reason ? lg.reason + ' · ' : ''}Budgets used — Gate 2 Red-Test rounds: ${lg.testChangesRounds}/2 · Gate 4 Adv failure streak: ${lg.advFailureStreak}/${lg.advStreakCap} (${lg.advTotalRounds} total rounds) · Post-Ready bounces: ${lg.bounceCycles}/2.`
+    ? `${lg.reason ? lg.reason + ' · ' : ''}Budgets used — Gate 2 Red-Test rounds: ${lg.testChangesRounds}/${lg.testChangesCap || 3} · Gate 4 Adv failure streak: ${lg.advFailureStreak}/${lg.advStreakCap} (${lg.advTotalRounds} total rounds) · Post-Ready bounces: ${lg.bounceCycles}/2.`
     : '';
 
   return `

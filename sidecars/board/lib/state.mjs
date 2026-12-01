@@ -1506,6 +1506,8 @@ function buildFullStateWithoutVersion(
       : []
     : readRiskBands(repoRoot, repoInfo?.repoSlug || '');
 
+  const CHANGE_REQUEST_EVENTS = new Set(['TESTS_CHANGES_NEEDED', 'ADV_CHANGES_NEEDED', 'BOUNCE']);
+  const roundHistoryByIssue = new Map();
   const tickets = [];
   for (const issue of [...issueSet].sort((a, b) => a - b)) {
     const workstream = workstreamById.get(issue) || null;
@@ -1859,6 +1861,28 @@ function buildFullStateWithoutVersion(
       bundled: bundleIssues.length > 1,
       bundleIssues,
     });
+    let lastMergeIdx = -1;
+    let hasReopenedAfterMerge = false;
+    for (let i = 0; i < issueTransitions.length; i++) {
+      const ev = String(issueTransitions[i]?.event || '').toUpperCase();
+      if (ev === 'MERGED') lastMergeIdx = i;
+      else if (ev === 'REOPENED' && lastMergeIdx >= 0) hasReopenedAfterMerge = true;
+    }
+    const phaseChangeTransitions =
+      hasReopenedAfterMerge && lastMergeIdx >= 0
+        ? issueTransitions.slice(lastMergeIdx + 1)
+        : issueTransitions;
+    const changeHistory = phaseChangeTransitions
+      .filter((tr) => CHANGE_REQUEST_EVENTS.has(String(tr?.event || '').toUpperCase()))
+      .map((tr) => ({
+        event: String(tr.event || '').toUpperCase(),
+        round: Number.isFinite(Number(tr.round)) && Number(tr.round) > 0 ? Number(tr.round) : 0,
+        origin: String(tr.origin || '').trim(),
+        reason: String(tr.reason || '').trim(),
+      }));
+    if (changeHistory.length > 0) {
+      roundHistoryByIssue.set(issue, changeHistory.slice(-8));
+    }
     tickets.push(ticket);
   }
 
@@ -2100,37 +2124,64 @@ function buildFullStateWithoutVersion(
         const fullLoopText = recentEvLines
           ? `${reasonLine}\n\nRecent ticket events:\n${recentEvLines}`
           : reasonLine;
-        const parsed = parseEscalationContent(fullLoopText, {
-          issue: trippedTicket.issue,
-          headline: `#${trippedTicket.issue} — ${trippedTicket.title}`,
-          defaultOptions: [
-            {
-              id: 'A',
-              label: `A) Break loop — log non-P0 items to nit backlog and advance #${trippedTicket.issue}`,
-              replyText: `Break the review loop on #${trippedTicket.issue}: log any non-P0 items via append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance cleanly.`,
-            },
-            {
-              id: 'B',
-              label: `B) Allow 1 targeted fix + delta re-review pass on #${trippedTicket.issue}`,
-              replyText: `Allow one more targeted dev fix + delta adversarial pass on #${trippedTicket.issue} focused strictly on the remaining blocker.`,
-            },
-            {
-              id: 'C',
-              label: `C) Pause #${trippedTicket.issue} for manual review while keeping other tickets moving`,
-              replyText: `Pause #${trippedTicket.issue} for my inspection and keep all other tickets moving.`,
-            },
-          ],
-          defaultRecommendation:
-            'Option A — log non-P0 polish to the nit backlog and advance unless a true spec or invariant conflict remains.',
-        });
+        const isGate2Loop =
+          trippedTicket.gate === 2 ||
+          (trippedTicket.loopGuard.testChangesRounds > 0 &&
+            trippedTicket.loopGuard.advTotalRounds === 0 &&
+            trippedTicket.loopGuard.bounceCycles === 0 &&
+            !trippedTicket.pr);
+        const loopDefaultOptions = isGate2Loop
+          ? [
+              {
+                id: 'A',
+                label: 'A) Allow 1 targeted test-fix pass for the remaining blocker',
+                replyText: `Allow 1 targeted Gate 2 test-fix pass on #${trippedTicket.issue} focused strictly on the remaining blocker, then re-run the test audit.`,
+              },
+              {
+                id: 'B',
+                label: `B) Pause #${trippedTicket.issue} for manual inspection while other tickets keep moving`,
+                replyText: `Pause #${trippedTicket.issue} for manual inspection and keep all other tickets moving.`,
+              },
+              {
+                id: 'C',
+                label: `C) Override and advance #${trippedTicket.issue} to Gate 3 implementation (only if the remaining item is non-blocking)`,
+                replyText: `Override Gate 2 on #${trippedTicket.issue} (confirming the remaining item is non-blocking), record TESTS_APPROVED, and advance #${trippedTicket.issue} to Gate 3 implementation.`,
+              },
+            ]
+          : [
+              {
+                id: 'A',
+                label: 'A) Allow 1 targeted fix + delta re-review pass',
+                replyText: `Allow 1 targeted dev fix + delta adversarial re-review pass on #${trippedTicket.issue} focused strictly on the remaining blocker.`,
+              },
+              {
+                id: 'B',
+                label: `B) Pause #${trippedTicket.issue} for manual inspection while other tickets keep moving`,
+                replyText: `Pause #${trippedTicket.issue} for manual inspection and keep all other tickets moving.`,
+              },
+              {
+                id: 'C',
+                label:
+                  'C) Break loop — log non-P0 polish via append-nits and post the loop ruling (only if no CODE_BUG, SPEC or security blocker remains)',
+                replyText: `Break the review loop on #${trippedTicket.issue}: log any non-P0 polish via append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance cleanly (only if no CODE_BUG, SPEC, or security blocker remains).`,
+              },
+            ];
+        const summaryText = cleanTruncateSentence(reasonLine, 280);
         escalation = {
           key: escKey,
           kind: 'loop_cap',
+          issue: trippedTicket.issue,
+          headline: `#${trippedTicket.issue} — ${trippedTicket.title}`,
           conversationId: trippedTicket.activeWorker?.conversationId || coordConvId,
-          source: `Loop Circuit Breaker · #${trippedTicket.issue}${trippedTicket.pr ? ` (PR #${trippedTicket.pr.number})` : ''}`,
-          ...parsed,
-          summary: cleanTruncateSentence(reasonLine, 280),
-          text: cleanTruncateSentence(reasonLine, 280),
+          source: `#${trippedTicket.issue}${trippedTicket.pr ? ` (PR #${trippedTicket.pr.number})` : ''}`,
+          roundHistory: roundHistoryByIssue.get(trippedTicket.issue) || [],
+          options: loopDefaultOptions,
+          recommendation: '',
+          recommendedOptionId: '',
+          remainingBlocker: '',
+          fullText: fullLoopText,
+          summary: summaryText,
+          text: summaryText,
         };
       }
     }

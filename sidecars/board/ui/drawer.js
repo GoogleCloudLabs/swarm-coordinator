@@ -392,12 +392,12 @@ function renderDrawer() {
         <strong>Loop Circuit Breaker:</strong>
         <span class="pill mono ${t.loopGuard.tripped ? 'pill-red' : t.loopGuard.warn ? 'pill-amber' : 'pill-green'}" style="margin-left:6px;" ${tipAttr(
           'Review Loop Caps',
-          'Hard caps prevent endless review loops: max 2 Gate-2 red-test rounds, max 3 consecutive Draft adversarial rounds, and max 2 post-Ready bounce cycles.'
+          'Hard caps prevent endless review loops: max 3 Gate-2 red-test rounds, max 3 consecutive Draft adversarial rounds, and max 2 post-Ready bounce cycles.'
         )}>
           ${t.loopGuard.tripped ? esc(t.loopGuard.badge || 'TRIPPED') : 'Within Cap'}
         </span>
         <span class="mono" style="margin-left:6px; color:var(--muted-foreground,#94a3b8)">
-          Tests ${t.loopGuard.testChangesRounds}/2 · Adv streak ${t.loopGuard.advFailureStreak}/${t.loopGuard.advStreakCap} (${t.loopGuard.advTotalRounds} total) · Bounces ${t.loopGuard.bounceCycles}/2
+          Tests ${t.loopGuard.testChangesRounds}/${t.loopGuard.testChangesCap || 3} · Adv streak ${t.loopGuard.advFailureStreak}/${t.loopGuard.advStreakCap} (${t.loopGuard.advTotalRounds} total) · Bounces ${t.loopGuard.bounceCycles}/2
         </span>
         ${t.loopGuard.reason ? `<div style="margin-top:4px; color:var(--tone-red);">${esc(t.loopGuard.reason)}</div>` : ''}
       </div>`

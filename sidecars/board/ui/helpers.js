@@ -14,6 +14,8 @@
 
 // Board UI shared state, formatting, tooltips, host bridges, action dispatch, and telemetry strip.
 
+const GATE2_TEST_ROUND_CAP = 3;
+
 const GATES = [
   {
     id: 1,
@@ -25,7 +27,7 @@ const GATES = [
     id: 2,
     short: '2. Red Tests',
     title: '2. Red Tests & Audit',
-    hint: 'Developer writes failing behavioral tests covering AC1..ACk at public interfaces. An independent Test-Expert Reviewer runs tests blind within a 2-round circuit-breaker cap.',
+    hint: `Developer writes failing behavioral tests covering AC1..ACk at public interfaces. An independent Test-Expert Reviewer runs tests blind within a ${GATE2_TEST_ROUND_CAP}-round circuit-breaker cap.`,
   },
   {
     id: 3,

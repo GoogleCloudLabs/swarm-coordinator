@@ -1999,6 +1999,7 @@ export function inferTicketFromSignals({
   const advStreakCap = Number(pr?.adv_loop_cap || (pr && !pr.is_draft ? 2 : 3));
   const hasActiveBoardTrip = lastLoopTripSeq > lastLoopResolvedSeq;
 
+  const GATE2_CHANGE_ROUND_CAP = 3;
   let loopTripped = false;
   let loopWarn = false;
   let loopBadge = '';
@@ -2011,10 +2012,10 @@ export function inferTicketFromSignals({
         ? '🛑 Review Conflict'
         : '🛑 Loop Cap Tripped';
       loopReason = lastLoopTripReason;
-    } else if (!hasTestsApproved && testChangesRounds >= 2) {
+    } else if (!hasTestsApproved && testChangesRounds >= GATE2_CHANGE_ROUND_CAP) {
       loopTripped = true;
-      loopBadge = `🛑 Test Loop ${testChangesRounds}/2`;
-      loopReason = `Red-test audit hit ${testChangesRounds}/2 change rounds without convergence.`;
+      loopBadge = `🛑 Test Loop ${testChangesRounds}/${GATE2_CHANGE_ROUND_CAP}`;
+      loopReason = `Red-test audit hit ${testChangesRounds}/${GATE2_CHANGE_ROUND_CAP} change rounds without convergence.`;
     } else if (Boolean(pr?.adv_loop_cap_exceeded)) {
       loopTripped = true;
       loopBadge = `🛑 Adv Loop ${advFailureStreak}/${advStreakCap}`;
@@ -2023,9 +2024,11 @@ export function inferTicketFromSignals({
       loopTripped = true;
       loopBadge = `🛑 Bounce Cap ${bounceCycles}/2`;
       loopReason = `Ready PR has bounced ${bounceCycles} times (cap: 2 bounces).`;
-    } else if (gate === 2 && testChangesRounds > 0 && !hasTestsApproved) {
+    } else if (gate === 2 && testChangesRounds >= GATE2_CHANGE_ROUND_CAP - 1 && !hasTestsApproved) {
       loopWarn = true;
-      loopBadge = `⚠ Test Loop ${testChangesRounds}/2`;
+      loopBadge = `⚠ Test Loop ${testChangesRounds}/${GATE2_CHANGE_ROUND_CAP}`;
+    } else if (gate === 2 && testChangesRounds > 0 && !hasTestsApproved) {
+      loopBadge = `Test Loop ${testChangesRounds}/${GATE2_CHANGE_ROUND_CAP}`;
     } else if (gate === 4) {
       if (pr && !pr.is_draft && bounceCycles > 0) {
         loopWarn = bounceCycles >= 2 || advFailureStreak >= 1;
@@ -2045,6 +2048,7 @@ export function inferTicketFromSignals({
     badge: loopBadge,
     reason: loopReason,
     testChangesRounds,
+    testChangesCap: GATE2_CHANGE_ROUND_CAP,
     advTotalRounds,
     advFailureStreak,
     advStreakCap,

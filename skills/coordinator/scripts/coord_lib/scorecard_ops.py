@@ -55,6 +55,7 @@ from coord_lib.config import (
     _record_graphql_cooldown,
     _resolve_graphql_min_remaining,
     _runtime_context,
+    _strip_dot_slash,
     discover_repo_root,
     gh_rest_json,
     gql,
@@ -1155,7 +1156,9 @@ def _scoped_gate_prefixes(pattern_key: str) -> list[str]:
     """Literal directory prefixes governed by one scoped_gates key ("docs/**, web/**")."""
     out: list[str] = []
     for glob in str(pattern_key).split(","):
-        literal = re.split(r"[*?\[]", glob.strip().lstrip("./"), maxsplit=1)[0].strip("/")
+        literal = re.split(r"[*?\[]", _strip_dot_slash(glob, strip_leading_slash=True), maxsplit=1)[
+            0
+        ].strip("/")
         if literal and literal not in out:
             out.append(literal)
     return out
@@ -1193,7 +1196,10 @@ def find_scoped_gate_blind_spots(
     spots: list[dict[str, Any]] = []
     for pattern_key, command in scoped.items():
         cmd = str(command or "")
-        cmd_tokens = {tok.strip("\"'").lstrip("./").rstrip("/") for tok in cmd.split()}
+        cmd_tokens = {
+            _strip_dot_slash(tok.strip("\"'"), strip_leading_slash=True).rstrip("/")
+            for tok in cmd.split()
+        }
         for prefix in _scoped_gate_prefixes(str(pattern_key)):
             ref_re = _prefix_reference_regex(prefix)
             for test_file in test_files:

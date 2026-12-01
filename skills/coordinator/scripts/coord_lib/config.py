@@ -158,10 +158,20 @@ def parse_iso_timestamp(ts: str | None) -> datetime | None:
     return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(UTC)
 
 
+def _strip_dot_slash(path: str, *, strip_leading_slash: bool = False) -> str:
+    """Strip leading `./` segments without stripping leading dots from dotfiles."""
+    cleaned = str(path or "").strip()
+    if strip_leading_slash:
+        return re.sub(r"^(?:\./|/)+", "", cleaned)
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
 def matches_path_pattern(rel_path: str, pattern: str) -> bool:
     """Match a POSIX relative path against exact, `dir/**`, `**/glob`, or fnmatch patterns."""
-    norm_path = re.sub(r"^(?:\./|/)+", "", rel_path.strip())
-    norm_pat = re.sub(r"^(?:\./|/)+", "", pattern.strip())
+    norm_path = _strip_dot_slash(rel_path, strip_leading_slash=True)
+    norm_pat = _strip_dot_slash(pattern, strip_leading_slash=True)
     if not norm_path or not norm_pat:
         return False
     if norm_path == norm_pat:

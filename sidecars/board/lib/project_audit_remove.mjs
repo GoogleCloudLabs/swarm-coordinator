@@ -312,7 +312,22 @@ function probeProcessCwdWithLsof(pid, runExec) {
   }
   for (const rawLine of String(res.stdout || '').split(/\r?\n/)) {
     if (rawLine.startsWith('n') && rawLine.length > 1) {
-      return { cwd: safeRealpath(rawLine.slice(1)), cwdError: '' };
+      const candidate = rawLine.slice(1);
+      if (!isAbsolute(candidate)) {
+        return { cwd: '', cwdError: `lsof returned invalid cwd: ${candidate}` };
+      }
+      try {
+        const real = realpathSync(candidate);
+        if (!statSync(real).isDirectory()) {
+          return { cwd: '', cwdError: `lsof cwd is not a directory: ${candidate}` };
+        }
+        return { cwd: real, cwdError: '' };
+      } catch (err) {
+        return {
+          cwd: '',
+          cwdError: `lsof cwd unreadable (${err?.code || err?.message || err}): ${candidate}`,
+        };
+      }
     }
   }
   return { cwd: '', cwdError: 'lsof returned no cwd' };

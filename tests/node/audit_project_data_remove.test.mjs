@@ -1703,11 +1703,15 @@ test('Issue #124 AC2: ps denial and lsof error/denial/missing-n-line fail closed
     assert.deepEqual(snapshotTree(work, path.dirname(TEST_HOME)), snap);
   }
 
-  // lsof errors/denials/missing-n-line fail closed with cwdError.
+  // lsof errors/denials/missing-n-line/exit-0 error strings/unresolvable paths fail closed with cwdError.
   for (const lsofResult of [
     { error: Object.assign(new Error('spawnSync lsof EACCES'), { code: 'EACCES' }), status: null, stdout: '', stderr: '' },
     { status: 1, stdout: '', stderr: 'lsof: Operation not permitted' },
     { status: 0, stdout: 'p41011\nfcwd\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nncwd|rtd info error: Operation not permitted\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nn/proc/41011/cwd (readlink: Permission denied)\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nn/no/such/dir-124\n', stderr: '' },
+    { status: 0, stdout: 'p41011\nfcwd\nn/tmp/jos\\xc3\\xa9 dir\n', stderr: '' },
   ]) {
     const execProbe = (cmd) => {
       if (cmd === 'ps') {

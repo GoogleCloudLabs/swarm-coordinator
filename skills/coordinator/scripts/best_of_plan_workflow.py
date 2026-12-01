@@ -158,6 +158,25 @@ def build_candidate_prompt(lens_name: str, lens_guidance: str) -> str:
     )
 
 
+def select_winner(verdict: dict, indexed: list) -> tuple:
+    """Validate verdict['winner_number'] in 1..len(indexed) and return the winning entry."""
+    if not isinstance(verdict, dict) or "winner_number" not in verdict:
+        raise ValueError(
+            f"Missing winner_number in verdict {verdict!r}: "
+            f"expected an integer in 1..{len(indexed)}"
+        )
+    winner_number = verdict["winner_number"]
+    if (
+        isinstance(winner_number, bool)
+        or not isinstance(winner_number, int)
+        or not (1 <= winner_number <= len(indexed))
+    ):
+        raise ValueError(
+            f"Invalid winner_number {winner_number!r}: expected an integer in 1..{len(indexed)}"
+        )
+    return indexed[winner_number - 1]
+
+
 phase(f"Generate 3 Candidate Plans for #{issue_num}")
 raw_candidates = await parallel(
     LENSES,
@@ -201,7 +220,7 @@ verdict = await agent(
     model=candidate_model,
 )
 
-winner_orig_idx, winner_plan = indexed[verdict["winner_number"] - 1]
+winner_orig_idx, winner_plan = select_winner(verdict, indexed)
 result = {
     "issue": issue_num,
     "winning_lens": winner_plan["lens"],

@@ -23,7 +23,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -922,6 +921,59 @@ def _cmd_worktrees_create(
     return 0
 
 
+def _parse_worktree_porcelain(raw_wt: str) -> list[dict[str, str]]:
+    """Parse `git worktree list --porcelain` records into per-worktree dicts."""
+    entries: list[dict[str, str]] = []
+    cur: dict[str, str] = {}
+    for line in raw_wt.splitlines() + [""]:
+        if not line.strip():
+            if "worktree" in cur:
+                entries.append(cur)
+            cur = {}
+            continue
+        key, sep, rest = line.partition(" ")
+        if key == "locked":
+            cur["locked"] = "true"
+            if rest.strip():
+                cur["lock_reason"] = rest.strip()
+        else:
+            cur[key] = rest if sep else "true"
+    return entries
+
+
+def _worktree_status_lines(wt_path: Path) -> tuple[list[str], str | None]:
+    """Return (status_lines, error_reason) for wt_path, failing closed on git or OS errors."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(wt_path), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return [], str(exc) or exc.__class__.__name__
+    if proc.returncode != 0:
+        err_lines = [ln.strip() for ln in proc.stderr.splitlines() if ln.strip()]
+        snippet = err_lines[0] if err_lines else f"exit code {proc.returncode}"
+        return [], snippet
+    return proc.stdout.splitlines(), None
+
+
+def _git_worktree_remove(repo_dir: Path, target: Path) -> str | None:
+    """Remove a worktree with `git worktree remove` (no --force). Returns error text or None."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "worktree", "remove", str(target)],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return str(exc) or exc.__class__.__name__
+    if proc.returncode != 0:
+        err_lines = [ln.strip() for ln in proc.stderr.splitlines() if ln.strip()]
+        return err_lines[0] if err_lines else f"exit code {proc.returncode}"
+    return None
+
+
 def cmd_worktrees(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
     # Always the main checkout, even when --repo-dir names a linked worktree. Otherwise the
@@ -956,16 +1008,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
         check=True,
     ).stdout
 
-    entries: list[dict[str, str]] = []
-    cur: dict[str, str] = {}
-    for line in raw_wt.splitlines() + [""]:
-        if not line.strip():
-            if "worktree" in cur:
-                entries.append(cur)
-            cur = {}
-            continue
-        parts = line.split(" ", 1)
-        cur[parts[0]] = parts[1] if len(parts) > 1 else "true"
+    entries = _parse_worktree_porcelain(raw_wt)
 
     wt_paths = [Path(e["worktree"]) for e in entries]
     live_procs = _find_live_processes_in_paths(wt_paths)
@@ -1019,6 +1062,24 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
             )
             continue
 
+        if "locked" in e:
+            lock_reason = e.get("lock_reason", "").strip()
+            reason = f"worktree is locked ({lock_reason})" if lock_reason else "worktree is locked"
+            size_mb = _dir_size_mb(p) if (p.exists() and not args.skip_sizes) else 0.0
+            report.append(
+                {
+                    "path": str(p),
+                    "branch": branch,
+                    "head": head[:7],
+                    "is_main": False,
+                    "verdict": "HOLD_LOCKED",
+                    "classification": "HOLD_LOCKED",
+                    "reason": reason,
+                    "size_mb": size_mb,
+                }
+            )
+            continue
+
         if not p.exists():
             report.append(
                 {
@@ -1036,11 +1097,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
 
         rp = p.resolve()
         procs = live_procs.get(rp, [])
-        status_out = subprocess.run(
-            ["git", "-C", str(p), "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-        ).stdout.splitlines()
+        status_out, status_error = _worktree_status_lines(p)
         size_mb = _dir_size_mb(p) if not args.skip_sizes else 0.0
         commits_past_base = _commits_past_base(repo_dir, head, base_ref)
         age_minutes = _worktree_age_minutes(p, now_ts)
@@ -1048,6 +1105,9 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
         if procs:
             verdict = "KEEP_LIVE_PROCESS"
             reason = f"active process: {procs[0]}"
+        elif status_error is not None:
+            verdict = "HOLD_GIT_ERROR"
+            reason = f"git status failed: {status_error}"
         elif branch and branch in open_branch_to_pr:
             verdict = "KEEP_OPEN_PR"
             reason = f"open PR #{open_branch_to_pr[branch]} on branch {branch}"
@@ -1114,6 +1174,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
     removed = 0
     freed_mb = 0.0
     pruned_branches: list[str] = []
+    remove_errors: list[str] = []
     prune_aborted = bool(do_prune and pr_list_error is not None)
     if prune_aborted:
         print(
@@ -1123,12 +1184,25 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     elif do_prune:
+        failed_remove_paths: set[str] = set()
         for r in safe_rows:
             target = Path(r["path"])
             if target.exists() and target.resolve() != repo_dir:
-                shutil.rmtree(target)
+                rm_err = _git_worktree_remove(repo_dir, target)
+                if rm_err is not None:
+                    remove_errors.append(f"{target}: {rm_err}")
+                    failed_remove_paths.add(r["path"])
+                    continue
                 removed += 1
                 freed_mb += float(r["size_mb"])
+        if failed_remove_paths:
+            kept_rows = [
+                r
+                for r in report
+                if r["verdict"] != "SAFE_TO_REMOVE" or r["path"] in failed_remove_paths
+            ]
+        for msg in remove_errors:
+            print(f"Failed to remove worktree {msg}", file=sys.stderr)
         subprocess.run(
             ["git", "-C", str(repo_dir), "worktree", "prune"],
             check=True,
@@ -1145,9 +1219,10 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
             merged_branch_to_pr=merged_branch_to_pr,
         )
 
+    exit_code = 2 if prune_aborted else (1 if remove_errors else 0)
     if args.json:
         print(json.dumps(report, indent=2))
-        return 2 if prune_aborted else 0
+        return exit_code
 
     by_verdict: dict[str, list[dict[str, Any]]] = {}
     for item in report:
@@ -1159,6 +1234,8 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
         "KEEP_LIVE_PROCESS",
         "KEEP_NO_COMMITS",
         "KEEP_TOO_NEW",
+        "HOLD_LOCKED",
+        "HOLD_GIT_ERROR",
         "HOLD_DIRTY",
         "HOLD_UNMERGED",
         "HOLD_PR_LIST_UNKNOWN",
@@ -1190,7 +1267,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
             f"\nDry run complete: {len(safe_rows)} worktree(s) ({tot_free:.0f} MB)"
             " are SAFE_TO_REMOVE. Pass --prune-merged (or --gc-apply) to delete them cleanly."
         )
-    return 2 if prune_aborted else 0
+    return exit_code
 
 
 def _collect_branch_diff_entries(worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:

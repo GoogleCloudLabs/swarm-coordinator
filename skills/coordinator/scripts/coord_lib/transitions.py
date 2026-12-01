@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -176,6 +177,40 @@ def _read_seq_state(seq_state_path: Path) -> dict[str, int]:
     }
 
 
+_DIR_FSYNC_UNSUPPORTED_ERRNOS: frozenset[int] = frozenset(
+    getattr(errno, name)
+    for name in (
+        "EINVAL",
+        "EACCES",
+        "EPERM",
+        "ENOTSUP",
+        "EOPNOTSUPP",
+        "EBADF",
+        "EISDIR",
+        "ENOSYS",
+    )
+    if hasattr(errno, name)
+)
+
+
+def _fsync_parent_dir(dir_path: Path) -> None:
+    """Best-effort fsync of a parent directory after os.replace."""
+    try:
+        dir_fd = os.open(dir_path, getattr(os, "O_RDONLY", 0))
+    except OSError as exc:
+        if exc.errno in _DIR_FSYNC_UNSUPPORTED_ERRNOS or os.name != "posix":
+            return
+        raise
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        if exc.errno in _DIR_FSYNC_UNSUPPORTED_ERRNOS or os.name != "posix":
+            return
+        raise
+    finally:
+        os.close(dir_fd)
+
+
 def _atomic_write_text(target_path: Path, content: str) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     target_mode: int | None = None
@@ -202,6 +237,7 @@ def _atomic_write_text(target_path: Path, content: str) -> None:
             os.chmod(tmp_path, target_mode)
         os.replace(tmp_path, target_path)
         tmp_path = None
+        _fsync_parent_dir(target_path.parent)
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)

@@ -267,6 +267,8 @@ The command also lists the files that open pull requests have locked, in two lis
 
 **Gate 6, Merged.** Merged worktrees and old branches are removed. Markdown tickets are set to done. The result is written to the board history. After the retention time the records are moved to `archive.jsonl`.
 
+Review loop caps limit Gate 2 to 3 test-review rounds (warning at round 2, with round 3 as a bounded extension when converging), Draft Gate 4 to 3 adversarial-review rounds (plus 1 bounded extension pass to round 4 when converging), and Ready pull requests to 2 post-Ready bounces.
+
 ### 4.2 Recorded events
 
 `coord_cli.py transition` writes each step to `transitions.jsonl` under a file lock. It accepts 21 event names and refuses any other.
@@ -368,7 +370,7 @@ When it refuses, it exits with an error, names each blocker, and changes nothing
 
 Listed, each worktree gets one of six labels: `SAFE_TO_REMOVE`, `HOLD_DIRTY`, `HOLD_UNMERGED`, `KEEP_NO_COMMITS`, `KEEP_TOO_NEW` or `HOLD_PR_LIST_UNKNOWN`.
 
-`--prune-merged` removes merged worktrees and their local branches. It never removes a worktree that has no commits past its base, has uncommitted files, or is younger than `worktree_prune_min_age_minutes`. It removes nothing at all when the open pull requests cannot be listed.
+`--prune-merged` runs `git worktree remove` to delete merged worktrees and their local branches, which also deletes untracked `.gitignore`d files (such as `.env`) inside merged worktree directories by design. It never removes a worktree that has no commits past its base, has uncommitted files, or is younger than `worktree_prune_min_age_minutes`. It removes nothing at all when the open pull requests cannot be listed.
 
 ### 5.5 Recording events
 

@@ -95,6 +95,7 @@ def _select_pr_next_action(
     base_branch: str = "main",
     needs_human_changes_fix: bool = False,
     unresolved_human_threads: list[Any] | tuple[Any, ...] = (),
+    unresolved_untrusted_threads: list[Any] | tuple[Any, ...] = (),
     unresolved_bot_threads: list[Any] | tuple[Any, ...] = (),
     bot_body_inline_reviews: list[Any] | tuple[Any, ...] = (),
     is_bot_pr: bool = False,
@@ -135,6 +136,8 @@ def _select_pr_next_action(
         return "FAILING_CI"
     if unresolved_bot_threads or bot_body_inline_reviews:
         return "UNRESOLVED_BOT_THREADS"
+    if unresolved_untrusted_threads:
+        return "UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR"
     if is_bot_pr and bot_assessment_status == "concerns":
         return "BOT_PR_CONCERNS_NEEDS_OPERATOR"
     if is_bot_pr and bot_assessment_status == "assessing":
@@ -335,6 +338,7 @@ def _enrich_open_pr_node(
 
     unresolved_bot_threads: list[dict[str, Any]] = []
     unresolved_human_threads: list[dict[str, Any]] = []
+    unresolved_untrusted_threads: list[dict[str, Any]] = []
     for th in (pr.get("reviewThreads") or {}).get("nodes") or []:
         if th.get("isResolved"):
             continue
@@ -346,7 +350,7 @@ def _enrich_open_pr_node(
         c_author_obj = first.get("author") or {}
         c_author = c_author_obj.get("login") or ""
         c_author_type = str(c_author_obj.get("__typename") or c_author_obj.get("type") or "")
-        entry = {
+        entry: dict[str, Any] = {
             "thread_id": th.get("id"),
             "first_comment_db_id": first.get("databaseId"),
             "author": c_author,
@@ -359,7 +363,16 @@ def _enrich_open_pr_node(
         if _is_bot_login(c_author, bot_logins, author_type=c_author_type, require_allowlist=False):
             unresolved_bot_threads.append(entry)
         else:
-            unresolved_human_threads.append(entry)
+            trusted = is_trusted_author(
+                first, trusted_logins=eff_trusted_logins, viewer_resolver=_viewer_login
+            )
+            entry["trusted"] = trusted
+            if trusted:
+                unresolved_human_threads.append(entry)
+            else:
+                # Keep snippet strictly from trusted comments so stranger text never enters output.
+                entry["snippet"] = ""
+                unresolved_untrusted_threads.append(entry)
 
     bot_body_inline_reviews: list[dict[str, Any]] = []
     for rev in (pr.get("reviews") or {}).get("nodes") or []:
@@ -741,6 +754,7 @@ def _enrich_open_pr_node(
         base_branch=base_branch,
         needs_human_changes_fix=needs_human_changes_fix,
         unresolved_human_threads=unresolved_human_threads,
+        unresolved_untrusted_threads=unresolved_untrusted_threads,
         unresolved_bot_threads=unresolved_bot_threads,
         bot_body_inline_reviews=bot_body_inline_reviews,
         is_bot_pr=is_bot_pr,
@@ -843,6 +857,7 @@ def _enrich_open_pr_node(
         "settle_seconds_remaining": settle_remaining,
         "ci_settled_5m": ci_settled,
         "unresolved_human_threads": unresolved_human_threads,
+        "unresolved_untrusted_threads": unresolved_untrusted_threads,
         "unresolved_bot_threads": unresolved_bot_threads,
         "bot_body_inline_reviews_on_head": bot_body_inline_reviews,
         "next_action": next_action,
@@ -1095,6 +1110,7 @@ def cmd_prs(args: argparse.Namespace) -> int:
             f" merge={r['merge_state_status']}, main_in_head={r['contains_origin_main']},"
             f" {fast_tag}, settled_5m={r['ci_settled_5m']},"
             f" human_threads={len(r['unresolved_human_threads'])},"
+            f" untrusted_threads={len(r['unresolved_untrusted_threads'])},"
             f" bot_threads={len(r['unresolved_bot_threads'])})"
         )
         print(f"    {r['title']}")
@@ -1143,6 +1159,11 @@ def cmd_prs(args: argparse.Namespace) -> int:
             print(
                 f"    HUMAN THREAD [{t['thread_id']}] @{t['author']}"
                 f" {t['path']}:{t['line']} -> {t['snippet'][:100]}"
+            )
+        for t in r.get("unresolved_untrusted_threads") or []:
+            print(
+                f"    UNTRUSTED THREAD [{t['thread_id']}] @{t['author']}"
+                f" {t['path']}:{t['line']} (operator triage required)"
             )
         for t in r["unresolved_bot_threads"]:
             print(

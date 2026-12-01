@@ -16,11 +16,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
 import re
+import tempfile
 import unicodedata
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -85,6 +88,116 @@ def _transitions_file_path(repo_root: Path, explicit_path: str | None = None) ->
     return _runtime_dir_path(repo_root) / "transitions.jsonl"
 
 
+RUNTIME_LOCK_NAME = "runtime.lock"
+SEQ_STATE_NAME = "seq_state.json"
+
+
+@contextlib.contextmanager
+def _runtime_lock(runtime_dir: Path) -> Iterator[None]:
+    """Hold an exclusive flock on a stable, never-unlinked lockfile in runtime_dir."""
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = runtime_dir / RUNTIME_LOCK_NAME
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _safe_seq_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
+def _archive_row_matches_stream(obj: dict[str, Any], stream: str) -> bool:
+    kind = obj.get("archive_kind")
+    if kind is not None:
+        return str(kind) == ("board" if stream == "board" else "transition")
+    if stream == "transitions":
+        return "event" in obj
+    return "text" in obj and "event" not in obj
+
+
+def _max_seq_in_jsonl(path: Path, *, stream: str | None = None) -> int:
+    if not path.is_file():
+        return 0
+    max_seq = 0
+    with path.open("r", encoding="utf-8") as fh:
+        for ln in fh:
+            if not ln.strip():
+                continue
+            try:
+                obj = json.loads(ln)
+            except (ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if stream is not None and not _archive_row_matches_stream(obj, stream):
+                continue
+            max_seq = max(max_seq, _safe_seq_int(obj.get("seq")))
+    return max_seq
+
+
+def _read_seq_state(seq_state_path: Path) -> dict[str, int]:
+    state = {"board": 0, "transitions": 0}
+    if not seq_state_path.is_file():
+        return state
+    try:
+        raw = json.loads(seq_state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return state
+    if not isinstance(raw, dict):
+        return state
+    return {
+        "board": _safe_seq_int(raw.get("board")),
+        "transitions": _safe_seq_int(raw.get("transitions")),
+    }
+
+
+def _atomic_write_text(target_path: Path, content: str) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_path.parent,
+            prefix=f".{target_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_fh:
+            tmp_path = Path(tmp_fh.name)
+            tmp_fh.write(content)
+            tmp_fh.flush()
+        os.replace(tmp_path, target_path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _compute_next_seq_and_state(
+    runtime_dir: Path, *, stream: str, active_path: Path
+) -> tuple[int, dict[str, int]]:
+    state = _read_seq_state(runtime_dir / SEQ_STATE_NAME)
+    archive_path = runtime_dir / "archive.jsonl"
+    current_max = max(
+        state[stream],
+        _max_seq_in_jsonl(active_path),
+        _max_seq_in_jsonl(archive_path, stream=stream),
+    )
+    next_seq = current_max + 1
+    next_state = dict(state)
+    next_state[stream] = next_seq
+    return next_seq, next_state
+
+
 def _append_board_entry(
     board_path: Path,
     *,
@@ -101,35 +214,25 @@ def _append_board_entry(
         formatted_text = raw_msg
     mentions = sorted(set(MENTION_RE.findall(formatted_text)))
 
-    board_path.parent.mkdir(parents=True, exist_ok=True)
-    with board_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            max_seq = 0
-            for ln in fh:
-                if not ln.strip():
-                    continue
-                try:
-                    obj = json.loads(ln)
-                    max_seq = max(max_seq, int(obj.get("seq") or 0))
-                except (ValueError, json.JSONDecodeError):
-                    continue
-            entry: dict[str, Any] = {
-                "seq": max_seq + 1,
-                "time": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "agent": author.strip(),
-                "kind": kind or "post",
-                "channel": channel or "main",
-                "issue": issue_num,
-                "mentions": mentions,
-                "text": formatted_text,
-            }
-            fh.seek(0, os.SEEK_END)
+    runtime_dir = board_path.parent
+    with _runtime_lock(runtime_dir):
+        next_seq, next_state = _compute_next_seq_and_state(
+            runtime_dir, stream="board", active_path=board_path
+        )
+        entry: dict[str, Any] = {
+            "seq": next_seq,
+            "time": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "agent": author.strip(),
+            "kind": kind or "post",
+            "channel": channel or "main",
+            "issue": issue_num,
+            "mentions": mentions,
+            "text": formatted_text,
+        }
+        with board_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
             fh.flush()
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        _atomic_write_text(runtime_dir / SEQ_STATE_NAME, json.dumps(next_state, indent=2) + "\n")
     return entry
 
 
@@ -271,47 +374,37 @@ def _append_transition_entry(
         if norm_event != "BOUNCE" and round_num is None:
             raise SystemExit(f"{norm_event} needs --round with the review round number.")
 
-    transitions_path.parent.mkdir(parents=True, exist_ok=True)
-    with transitions_path.open("a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            fh.seek(0)
-            max_seq = 0
-            for ln in fh:
-                if not ln.strip():
-                    continue
-                try:
-                    obj = json.loads(ln)
-                    max_seq = max(max_seq, int(obj.get("seq") or 0))
-                except (ValueError, json.JSONDecodeError):
-                    continue
-            entry: dict[str, Any] = {
-                "seq": max_seq + 1,
-                "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "issue": int(issue),
-                "pr": int(pr) if pr is not None else None,
-                "event": norm_event,
-                "head_oid": head_oid.strip(),
-                "agent": agent.strip() or "coordinator",
-                "reason": reason.strip(),
-            }
-            if norm_origin:
-                entry["origin"] = norm_origin
-            if round_num is not None:
-                entry["round"] = int(round_num)
-            if norm_category:
-                entry["test_category"] = norm_category
-            if norm_trigger:
-                entry["trigger"] = norm_trigger
-            if forced:
-                # The check that normally guards this event was skipped by hand. The
-                # reason field says why.
-                entry["forced"] = True
-            fh.seek(0, os.SEEK_END)
+    runtime_dir = transitions_path.parent
+    with _runtime_lock(runtime_dir):
+        next_seq, next_state = _compute_next_seq_and_state(
+            runtime_dir, stream="transitions", active_path=transitions_path
+        )
+        entry: dict[str, Any] = {
+            "seq": next_seq,
+            "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "issue": int(issue),
+            "pr": int(pr) if pr is not None else None,
+            "event": norm_event,
+            "head_oid": head_oid.strip(),
+            "agent": agent.strip() or "coordinator",
+            "reason": reason.strip(),
+        }
+        if norm_origin:
+            entry["origin"] = norm_origin
+        if round_num is not None:
+            entry["round"] = int(round_num)
+        if norm_category:
+            entry["test_category"] = norm_category
+        if norm_trigger:
+            entry["trigger"] = norm_trigger
+        if forced:
+            # The check that normally guards this event was skipped by hand. The
+            # reason field says why.
+            entry["forced"] = True
+        with transitions_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
             fh.flush()
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        _atomic_write_text(runtime_dir / SEQ_STATE_NAME, json.dumps(next_state, indent=2) + "\n")
     return entry
 
 
@@ -334,6 +427,8 @@ GATE2_ORIGIN_BUCKETS = ("MOCK_DRIFT", "MISSING_AC", "WEAK_ASSERTION", "ASYMMETRY
 
 def _compact_expired_runtime_records(repo_root: Path, cfg: dict[str, Any]) -> dict[str, int]:
     """Archive completed MERGED ticket rows older than merged_retention_hours into archive.jsonl."""
+    if _view_only():
+        return {"archived_issues": 0, "archived_rows": 0}
     raw_hours = cfg.get("merged_retention_hours", 24)
     try:
         retention_hours = float(raw_hours) if raw_hours is not None else 24.0
@@ -349,105 +444,132 @@ def _compact_expired_runtime_records(repo_root: Path, cfg: dict[str, Any]) -> di
 
     now = cli_attr("_utc_now", _utc_now)()
     cutoff_seconds = retention_hours * 3600.0
-
-    tr_rows: list[tuple[str, dict[str, Any] | None]] = []
-    latest_by_issue: dict[int, tuple[str, datetime | None, int]] = {}
-    for idx, ln in enumerate(tr_path.read_text(encoding="utf-8").splitlines()):
-        if not ln.strip():
-            continue
-        try:
-            obj = json.loads(ln)
-        except json.JSONDecodeError:
-            tr_rows.append((ln, None))
-            continue
-        tr_rows.append((ln, obj))
-        iss = int(obj.get("issue") or 0)
-        if iss <= 0:
-            continue
-        ev = str(obj.get("event") or "").upper()
-        dt = parse_iso_timestamp(str(obj.get("ts") or ""))
-        seq = int(obj.get("seq") or idx)
-        prev = latest_by_issue.get(iss)
-        if prev is None or seq >= prev[2]:
-            latest_by_issue[iss] = (ev, dt, seq)
-
-    expired_issues: set[int] = set()
-    for iss, (ev, dt, _) in latest_by_issue.items():
-        if ev == "MERGED" and dt is not None and (now - dt).total_seconds() > cutoff_seconds:
-            expired_issues.add(iss)
-
-    if not expired_issues:
-        return {"archived_issues": 0, "archived_rows": 0}
-
-    archive_path = runtime_dir / "archive.jsonl"
-    bd_path = runtime_dir / "board.jsonl"
-    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    archived_entries: list[str] = []
-    kept_tr_lines: list[str] = []
-
     tombstone_patch: dict[str, dict[str, Any]] = {}
-    for raw_ln, obj in tr_rows:
-        if obj is not None and int(obj.get("issue") or 0) in expired_issues:
-            iss_num = int(obj["issue"])
-            if str(obj.get("event") or "").upper() == "MERGED":
-                tombstone_patch[str(iss_num)] = {
-                    "terminal": True,
-                    "merged_pr": obj.get("pr"),
-                    "merged_at": obj.get("ts") or now_iso,
-                    "seq": obj.get("seq"),
-                }
-            archived_entries.append(
-                json.dumps({"archive_kind": "transition", "archived_at": now_iso, **obj})
-            )
-        else:
-            kept_tr_lines.append(raw_ln)
+    archived_issues_count = 0
+    archived_rows_count = 0
 
-    kept_bd_lines: list[str] = []
-    has_bd = bd_path.is_file()
-    if has_bd:
-        for raw_ln in bd_path.read_text(encoding="utf-8").splitlines():
-            if not raw_ln.strip():
+    with _runtime_lock(runtime_dir):
+        if not tr_path.is_file():
+            return {"archived_issues": 0, "archived_rows": 0}
+
+        tr_rows: list[tuple[str, dict[str, Any] | None]] = []
+        latest_by_issue: dict[int, tuple[str, datetime | None, int]] = {}
+        max_tr_seq = 0
+        for idx, ln in enumerate(tr_path.read_text(encoding="utf-8").splitlines()):
+            if not ln.strip():
                 continue
             try:
-                b_obj = json.loads(raw_ln)
+                obj = json.loads(ln)
             except json.JSONDecodeError:
-                kept_bd_lines.append(raw_ln)
+                tr_rows.append((ln, None))
                 continue
-            b_iss = int(b_obj.get("issue") or 0)
-            if b_iss in expired_issues:
+            if not isinstance(obj, dict):
+                tr_rows.append((ln, None))
+                continue
+            tr_rows.append((ln, obj))
+            row_seq = _safe_seq_int(obj.get("seq"))
+            max_tr_seq = max(max_tr_seq, row_seq)
+            iss = int(obj.get("issue") or 0)
+            if iss <= 0:
+                continue
+            ev = str(obj.get("event") or "").upper()
+            dt = parse_iso_timestamp(str(obj.get("ts") or ""))
+            seq = row_seq or idx
+            prev = latest_by_issue.get(iss)
+            if prev is None or seq >= prev[2]:
+                latest_by_issue[iss] = (ev, dt, seq)
+
+        expired_issues: set[int] = set()
+        for iss, (ev, dt, _) in latest_by_issue.items():
+            if ev == "MERGED" and dt is not None and (now - dt).total_seconds() > cutoff_seconds:
+                expired_issues.add(iss)
+
+        if not expired_issues:
+            return {"archived_issues": 0, "archived_rows": 0}
+
+        archive_path = runtime_dir / "archive.jsonl"
+        bd_path = runtime_dir / "board.jsonl"
+        now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        archived_entries: list[str] = []
+        kept_tr_lines: list[str] = []
+
+        for raw_ln, obj in tr_rows:
+            if obj is not None and int(obj.get("issue") or 0) in expired_issues:
+                iss_num = int(obj["issue"])
+                if str(obj.get("event") or "").upper() == "MERGED":
+                    tombstone_patch[str(iss_num)] = {
+                        "terminal": True,
+                        "merged_pr": obj.get("pr"),
+                        "merged_at": obj.get("ts") or now_iso,
+                        "seq": obj.get("seq"),
+                    }
                 archived_entries.append(
-                    json.dumps({"archive_kind": "board", "archived_at": now_iso, **b_obj})
+                    json.dumps({"archive_kind": "transition", "archived_at": now_iso, **obj})
                 )
             else:
-                kept_bd_lines.append(raw_ln)
+                kept_tr_lines.append(raw_ln)
 
-    runtime_dir.mkdir(parents=True, exist_ok=True)
-    with archive_path.open("a+", encoding="utf-8") as arch_fh:
-        fcntl.flock(arch_fh.fileno(), fcntl.LOCK_EX)
-        try:
-            if archived_entries:
-                arch_fh.seek(0, os.SEEK_END)
+        kept_bd_lines: list[str] = []
+        max_bd_seq = 0
+        has_bd = bd_path.is_file()
+        if has_bd:
+            for raw_ln in bd_path.read_text(encoding="utf-8").splitlines():
+                if not raw_ln.strip():
+                    continue
+                try:
+                    b_obj = json.loads(raw_ln)
+                except json.JSONDecodeError:
+                    kept_bd_lines.append(raw_ln)
+                    continue
+                if not isinstance(b_obj, dict):
+                    kept_bd_lines.append(raw_ln)
+                    continue
+                max_bd_seq = max(max_bd_seq, _safe_seq_int(b_obj.get("seq")))
+                b_iss = int(b_obj.get("issue") or 0)
+                if b_iss in expired_issues:
+                    archived_entries.append(
+                        json.dumps({"archive_kind": "board", "archived_at": now_iso, **b_obj})
+                    )
+                else:
+                    kept_bd_lines.append(raw_ln)
+
+        prev_state = _read_seq_state(runtime_dir / SEQ_STATE_NAME)
+        next_state = {
+            "board": max(
+                prev_state["board"],
+                max_bd_seq,
+                _max_seq_in_jsonl(archive_path, stream="board"),
+            ),
+            "transitions": max(
+                prev_state["transitions"],
+                max_tr_seq,
+                _max_seq_in_jsonl(archive_path, stream="transitions"),
+            ),
+        }
+
+        if archived_entries:
+            with archive_path.open("a", encoding="utf-8") as arch_fh:
                 arch_fh.write("\n".join(archived_entries) + "\n")
                 arch_fh.flush()
-            tr_tmp = runtime_dir / ".transitions.jsonl.tmp"
-            tr_tmp.write_text(
-                ("\n".join(kept_tr_lines) + "\n") if kept_tr_lines else "",
-                encoding="utf-8",
+        _atomic_write_text(
+            tr_path,
+            ("\n".join(kept_tr_lines) + "\n") if kept_tr_lines else "",
+        )
+        if has_bd:
+            _atomic_write_text(
+                bd_path,
+                ("\n".join(kept_bd_lines) + "\n") if kept_bd_lines else "",
             )
-            tr_tmp.replace(tr_path)
-            if has_bd:
-                bd_tmp = runtime_dir / ".board.jsonl.tmp"
-                bd_tmp.write_text(
-                    ("\n".join(kept_bd_lines) + "\n") if kept_bd_lines else "",
-                    encoding="utf-8",
-                )
-                bd_tmp.replace(bd_path)
-        finally:
-            fcntl.flock(arch_fh.fileno(), fcntl.LOCK_UN)
+        _atomic_write_text(
+            runtime_dir / SEQ_STATE_NAME,
+            json.dumps(next_state, indent=2) + "\n",
+        )
+        archived_issues_count = len(expired_issues)
+        archived_rows_count = len(archived_entries)
 
     if tombstone_patch:
         cli_attr("update_gh_meta_cache", update_gh_meta_cache)(
             repo_root, tombstones=tombstone_patch
         )
 
-    return {"archived_issues": len(expired_issues), "archived_rows": len(archived_entries)}
+    return {"archived_issues": archived_issues_count, "archived_rows": archived_rows_count}

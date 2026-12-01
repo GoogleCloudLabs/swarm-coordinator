@@ -1050,5 +1050,236 @@ class WorktreesForwardAllTeamHooksTests(unittest.TestCase):
         )
 
 
+class WorktreesRemoteBranchResumeTests(unittest.TestCase):
+    """Issue #134: worktrees --create resumes origin/<ticket-branch> when local branch is absent."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="coord-wt134-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.env = _isolated_git_env()
+        self.bare = self.root / "origin.git"
+        self.seed = self.root / "seed"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "main", str(self.bare)],
+            check=True,
+            capture_output=True,
+            env=self.env,
+        )
+        subprocess.run(
+            ["git", "init", "-q", "-b", "main", str(self.seed)],
+            check=True,
+            capture_output=True,
+            env=self.env,
+        )
+        _git(self.seed, "config", "user.email", "dev@example.com", env=self.env)
+        _git(self.seed, "config", "user.name", "Dev User", env=self.env)
+        _git(self.seed, "config", "commit.gpgsign", "false", env=self.env)
+        _git(self.seed, "remote", "add", "origin", str(self.bare), env=self.env)
+        _commit(self.seed, "app.py", "X = 1\n", "initial", env=self.env)
+        write_config(self.seed, gate_command="python3 -c 'pass'")
+        _git(self.seed, "add", "--", ".agents/coordinator/coordinator.json", env=self.env)
+        _git(self.seed, "commit", "-q", "-m", "chore: config", env=self.env)
+        self.main_sha = _git(self.seed, "rev-parse", "HEAD", env=self.env).stdout.strip()
+        _git(self.seed, "push", "-q", "-u", "origin", "main", env=self.env)
+
+    def _fresh_clone(self, name: str) -> Path:
+        clone = self.root / name
+        subprocess.run(
+            ["git", "clone", "-q", str(self.bare), str(clone)],
+            check=True,
+            capture_output=True,
+            env=self.env,
+        )
+        _git(clone, "config", "user.email", "dev@example.com", env=self.env)
+        _git(clone, "config", "user.name", "Dev User", env=self.env)
+        _git(clone, "config", "commit.gpgsign", "false", env=self.env)
+        return clone
+
+    def _run_on(self, repo: Path, *args: str) -> tuple[int, str, str]:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return run_cli(self.cli, ["--repo-dir", str(repo), *args])
+
+    def test_134_ac1_resumes_origin_ticket_branch_on_fresh_clone_without_local_branch(self) -> None:
+        _git(self.seed, "checkout", "-q", "-b", "feat/134-remote-resume", "main", env=self.env)
+        remote_sha = _commit(
+            self.seed, "remote_work.py", "R = 1\n", "feat: remote work", env=self.env
+        )
+        _git(self.seed, "push", "-q", "-u", "origin", "feat/134-remote-resume", env=self.env)
+        _git(self.seed, "checkout", "-q", "main", env=self.env)
+
+        # Fresh clone has only main locally; delete cached remote branch ref too so fetch brings it.
+        clone = self._fresh_clone("clone-json")
+        _git(clone, "config", "branch.autoSetupMerge", "false", env=self.env)
+        _git(
+            clone,
+            "branch",
+            "-r",
+            "-D",
+            "origin/feat/134-remote-resume",
+            env=self.env,
+        )
+        local_check = _git(
+            clone,
+            "show-ref",
+            "--verify",
+            "refs/heads/feat/134-remote-resume",
+            env=self.env,
+            check=False,
+        )
+        self.assertNotEqual(local_check.returncode, 0)
+
+        code, out, err = self._run_on(
+            clone, "worktrees", "--create", "134", "remote-resume", "--json"
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        wt_path = Path(payload["path"])
+        self.assertTrue(wt_path.is_dir())
+        self.assertTrue(payload["resumed"], payload)
+        self.assertEqual(payload["resumed_from"], "origin/feat/134-remote-resume", payload)
+        self.assertEqual(payload["head_oid"], remote_sha, payload)
+        self.assertEqual(payload["head"], remote_sha[:7], payload)
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
+            remote_sha,
+        )
+        self.assertEqual(
+            _git(
+                clone, "rev-parse", "refs/heads/feat/134-remote-resume", env=self.env
+            ).stdout.strip(),
+            remote_sha,
+        )
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "--abbrev-ref", "@{u}", env=self.env).stdout.strip(),
+            "origin/feat/134-remote-resume",
+        )
+
+        # Text output also reports remote ref plus full and short SHAs.
+        clone_txt = self._fresh_clone("clone-txt")
+        code_t, out_t, err_t = self._run_on(
+            clone_txt, "worktrees", "--create", "134", "remote-resume"
+        )
+        self.assertEqual(code_t, 0, err_t or out_t)
+        self.assertIn("resum", out_t.lower())
+        self.assertIn("origin/feat/134-remote-resume", out_t)
+        self.assertIn(remote_sha, out_t)
+        self.assertIn(remote_sha[:7], out_t)
+
+    def test_134_ac2_conflicting_explicit_base_refused_when_only_origin_branch_exists(
+        self,
+    ) -> None:
+        _git(self.seed, "checkout", "-q", "-b", "feat/134-conflict", "main", env=self.env)
+        remote_sha = _commit(
+            self.seed, "remote_keep.py", "K = 1\n", "feat: remote keep", env=self.env
+        )
+        _git(self.seed, "push", "-q", "-u", "origin", "feat/134-conflict", env=self.env)
+        _git(self.seed, "checkout", "-q", "main", env=self.env)
+
+        clone = self._fresh_clone("clone-conflict")
+        _git(clone, "checkout", "-q", "-b", "other-base", "main", env=self.env)
+        other_sha = _commit(clone, "other.py", "O = 1\n", "other base commit", env=self.env)
+        _git(clone, "checkout", "-q", "main", env=self.env)
+
+        code, out, err = self._run_on(
+            clone,
+            "worktrees",
+            "--create",
+            "134",
+            "conflict",
+            "--base",
+            "other-base",
+        )
+        self.assertNotEqual(code, 0)
+        combined = out + "\n" + err
+        self.assertIn(remote_sha[:7], combined)
+        self.assertIn(other_sha[:7], combined)
+        expected_wt = (clone.parent / ".coord-worktrees") / f"{clone.name}-134-conflict"
+        self.assertFalse(expected_wt.exists())
+        local_check = _git(
+            clone,
+            "show-ref",
+            "--verify",
+            "refs/heads/feat/134-conflict",
+            env=self.env,
+            check=False,
+        )
+        self.assertNotEqual(local_check.returncode, 0)
+
+    def test_134_ac3_offline_without_local_or_cached_remote_creates_from_base_ref(self) -> None:
+        _git(self.seed, "checkout", "-q", "-b", "feat/134-offline-new", "main", env=self.env)
+        _commit(self.seed, "unfetched.py", "U = 1\n", "feat: unfetched", env=self.env)
+        _git(self.seed, "push", "-q", "-u", "origin", "feat/134-offline-new", env=self.env)
+        _git(self.seed, "checkout", "-q", "main", env=self.env)
+
+        clone = self._fresh_clone("clone-offline")
+        _git(clone, "branch", "-r", "-D", "origin/feat/134-offline-new", env=self.env)
+
+        code, out, err = self._run_on(
+            clone, "worktrees", "--create", "134", "offline-new", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertFalse(payload["resumed"], payload)
+        self.assertIsNone(payload.get("resumed_from"), payload)
+        self.assertEqual(payload["head_oid"], self.main_sha, payload)
+        self.assertEqual(payload["head"], self.main_sha[:7], payload)
+        wt_path = Path(payload["path"])
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
+            self.main_sha,
+        )
+
+    def test_134_ac3b_offline_with_cached_remote_branch_resumes_from_origin(self) -> None:
+        _git(self.seed, "checkout", "-q", "-b", "feat/134-offline-cached", "main", env=self.env)
+        cached_sha = _commit(
+            self.seed, "cached.py", "C = 1\n", "feat: cached remote commit", env=self.env
+        )
+        _git(self.seed, "push", "-q", "-u", "origin", "feat/134-offline-cached", env=self.env)
+        _git(self.seed, "checkout", "-q", "main", env=self.env)
+
+        clone = self._fresh_clone("clone-offline-cached")
+        code, out, err = self._run_on(
+            clone, "worktrees", "--create", "134", "offline-cached", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertTrue(payload["resumed"], payload)
+        self.assertEqual(payload["resumed_from"], "origin/feat/134-offline-cached", payload)
+        self.assertEqual(payload["head_oid"], cached_sha, payload)
+        self.assertEqual(payload["head"], cached_sha[:7], payload)
+        wt_path = Path(payload["path"])
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
+            cached_sha,
+        )
+
+    def test_134_ac4_explicit_reset_overrides_origin_branch_and_starts_at_base_ref(self) -> None:
+        _git(self.seed, "checkout", "-q", "-b", "feat/134-reset-remote", "main", env=self.env)
+        _commit(self.seed, "remote_old.py", "OLD = 1\n", "feat: remote old", env=self.env)
+        _git(self.seed, "push", "-q", "-u", "origin", "feat/134-reset-remote", env=self.env)
+        _git(self.seed, "checkout", "-q", "main", env=self.env)
+
+        clone = self._fresh_clone("clone-reset")
+        code, out, err = self._run_on(
+            clone, "worktrees", "--create", "134", "reset-remote", "--reset", "--json"
+        )
+        self.assertEqual(code, 0, err or out)
+        payload = json.loads(out)
+        self.assertFalse(payload["resumed"], payload)
+        self.assertIsNone(payload.get("resumed_from"), payload)
+        self.assertEqual(payload["head_oid"], self.main_sha, payload)
+        self.assertEqual(payload["head"], self.main_sha[:7], payload)
+        wt_path = Path(payload["path"])
+        self.assertEqual(
+            _git(wt_path, "rev-parse", "HEAD", env=self.env).stdout.strip(),
+            self.main_sha,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

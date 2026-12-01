@@ -56,9 +56,10 @@ from coord_lib.config import (
     update_gh_meta_cache,
 )
 from coord_lib.path_policy import (
+    evaluate_verify_gate_policy,
     fast_track_globs_warnings,
-    is_effective_sensitive_path,
-    is_path_fast_track_eligible,
+    parse_diff_name_status_lines,
+    split_glob_patterns,
 )
 from coord_lib.pr_enrichment import (
     _default_worktree,
@@ -891,6 +892,14 @@ def _cmd_worktrees_create(
     wt_path = wt_root / f"{repo_dir.name}-{issue_num}-{slug}"
 
     existing_branch_sha = _rev_parse_commit(repo_dir, f"refs/heads/{branch}")
+    remote_branch_ref = f"origin/{branch}"
+    remote_branch_sha = (
+        _rev_parse_commit(repo_dir, f"refs/remotes/{remote_branch_ref}")
+        if existing_branch_sha is None and not reset_requested
+        else None
+    )
+    resume_sha = existing_branch_sha or remote_branch_sha
+    resume_label = branch if existing_branch_sha else remote_branch_ref
     target_base_sha: str | None = None
     if explicit_base is not None:
         target_base_sha = _rev_parse_commit(repo_dir, explicit_base)
@@ -899,24 +908,23 @@ def _cmd_worktrees_create(
             return 1
 
     def _has_conflicting_base() -> bool:
-        if existing_branch_sha is None or explicit_base is None or reset_requested:
+        if resume_sha is None or explicit_base is None or reset_requested:
             return False
         assert target_base_sha is not None
         default_sha = _rev_parse_commit(repo_dir, default_base_ref)
-        default_mb = (
-            _git_merge_base(repo_dir, existing_branch_sha, default_sha) if default_sha else None
-        )
-        if target_base_sha == existing_branch_sha or (
+        default_mb = _git_merge_base(repo_dir, resume_sha, default_sha) if default_sha else None
+        if target_base_sha == resume_sha or (
             default_mb is not None and target_base_sha == default_mb
         ):
             return False
         print(
-            f"Refused to move existing branch {branch} ({existing_branch_sha}) to "
+            f"Refused to move existing branch {resume_label} ({resume_sha}) to "
             f"--base {explicit_base} ({target_base_sha}); pass --reset to overwrite.",
             file=sys.stderr,
         )
         return True
 
+    resumed_from: str | None = None
     if wt_path.exists():
         cur_br = subprocess.run(
             ["git", "-C", str(wt_path), "rev-parse", "--abbrev-ref", "HEAD"],
@@ -958,21 +966,59 @@ def _cmd_worktrees_create(
         else:
             action = "existing"
     elif existing_branch_sha is None:
-        if _rev_parse_commit(repo_dir, base_ref) is None:
-            print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
-            return 1
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "worktree", "prune"],
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "worktree", "add", "-b", branch, str(wt_path), base_ref],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        action = "created"
+        if remote_branch_sha is not None:
+            if _has_conflicting_base():
+                return 1
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "worktree", "prune"],
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_dir),
+                    "worktree",
+                    "add",
+                    "--track",
+                    "-b",
+                    branch,
+                    str(wt_path),
+                    remote_branch_ref,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            action = "resumed"
+            resumed_from = remote_branch_ref
+        else:
+            if _rev_parse_commit(repo_dir, base_ref) is None:
+                print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
+                return 1
+            subprocess.run(
+                ["git", "-C", str(repo_dir), "worktree", "prune"],
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(repo_dir),
+                    "worktree",
+                    "add",
+                    "-b",
+                    branch,
+                    str(wt_path),
+                    base_ref,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            action = "created"
     else:
         if _has_conflicting_base():
             return 1
@@ -1010,6 +1056,7 @@ def _cmd_worktrees_create(
                 text=True,
             )
             action = "resumed"
+            resumed_from = branch
 
     _configure_worktree_git_defaults(
         wt_path, repo_dir, install_hooks=not getattr(args, "no_install_hooks", False)
@@ -1026,14 +1073,20 @@ def _cmd_worktrees_create(
         "base_ref": base_ref,
         "path": str(wt_path),
         "head": head_oid[:7],
+        "head_oid": head_oid,
         "resumed": action == "resumed",
+        "resumed_from": resumed_from,
         "reset": action == "reset",
         "existing": action == "existing",
     }
     if args.json:
         print(json.dumps(payload, indent=2))
     elif action == "resumed":
-        print(f"Resumed existing branch {branch} at worktree {wt_path} (head {head_oid[:7]})")
+        src_note = f"from {resumed_from} " if resumed_from == remote_branch_ref else ""
+        print(
+            f"Resumed existing branch {branch} {src_note}at worktree {wt_path} "
+            f"(head {head_oid[:7]} / {head_oid})"
+        )
     elif action == "reset":
         print(f"Reset branch {branch} to {base_ref} at worktree {wt_path} (head {head_oid[:7]})")
     elif action == "existing":
@@ -1419,7 +1472,7 @@ def _collect_branch_diff_entries(
         mb_proc.stdout.strip() if mb_proc.returncode == 0 and mb_proc.stdout.strip() else base_ref
     )
 
-    diff_cmd = ["git", "-C", str(worktree), "diff", "--name-status", "-M", anchor]
+    diff_cmd = ["git", "-C", str(worktree), "diff", "--name-status", "-M", "-C", anchor]
     if pin_to_head:
         diff_cmd.append(head_ref)
     diff_proc = subprocess.run(
@@ -1428,21 +1481,7 @@ def _collect_branch_diff_entries(
         text=True,
         check=True,
     )
-    entries: list[tuple[str, str, str]] = []
-    seen_paths: set[str] = set()
-    for line in diff_proc.stdout.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        code = parts[0].strip()
-        if code.startswith("R") and len(parts) >= 3:
-            old_p, new_p = parts[1].strip(), parts[2].strip()
-            entries.append(("R", old_p, new_p))
-            seen_paths.update({old_p, new_p})
-        elif len(parts) >= 2:
-            rel_p = parts[1].strip()
-            entries.append((code[0], rel_p, rel_p))
-            seen_paths.add(rel_p)
+    entries, seen_paths = parse_diff_name_status_lines(diff_proc.stdout)
 
     if not pin_to_head:
         untracked = subprocess.run(
@@ -1553,7 +1592,10 @@ def _scan_workflow_files_for_hazards(
         fp = worktree / rel_p
         if not fp.is_file():
             continue
-        content = fp.read_text(encoding="utf-8", errors="replace")
+        try:
+            content = fp.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
         if is_ghes and _GHES_BAD_ARTIFACT_RE.search(content):
             findings.append(
                 {
@@ -1581,8 +1623,7 @@ def _scan_workflow_files_for_hazards(
     return findings
 
 
-def _split_glob_patterns(raw: str) -> tuple[str, ...]:
-    return tuple(p.strip() for p in str(raw or "").split(",") if p.strip())
+_split_glob_patterns = split_glob_patterns
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -1968,57 +2009,23 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     diff_entries = _collect_branch_diff_entries(
         target_wt, base_ref, head_ref=head_ref, pin_to_head=pin_diff
     )
-    ignored_coord_files = {
-        ".agents/coordinator/coordinator.local.json",
-        ".agents/coordinator/nit-backlog.md",
-    }
-    changed_files = sorted(
-        {
-            new_p
-            for code, _, new_p in diff_entries
-            if new_p
-            and not new_p.startswith(".agents/coordinator/runtime/")
-            and new_p not in ignored_coord_files
-        }
+    policy = evaluate_verify_gate_policy(
+        diff_entries,
+        cfg=cfg,
+        test_globs=test_globs,
+        fast_track_globs=fast_track_globs,
+        assigned_patterns=assigned_patterns,
+        locked_patterns=locked_patterns,
+        cli_gate_command=args.gate_command,
     )
-
-    deleted_test_files: list[str] = []
-    for code, old_p, new_p in diff_entries:
-        if code == "D" and matches_any_pattern(old_p, test_globs):
-            deleted_test_files.append(old_p)
-        elif (
-            code == "R"
-            and matches_any_pattern(old_p, test_globs)
-            and not matches_any_pattern(new_p, test_globs)
-        ):
-            deleted_test_files.append(old_p)
-    deleted_test_files = sorted(set(deleted_test_files))
-
-    assigned_file_drift: list[str] = []
-    if assigned_patterns:
-        for path_str in changed_files:
-            if matches_any_pattern(path_str, test_globs):
-                continue
-            if not matches_any_pattern(path_str, assigned_patterns):
-                assigned_file_drift.append(path_str)
-
-    locked_file_collisions: list[str] = []
-    if locked_patterns:
-        for path_str in changed_files:
-            if matches_any_pattern(path_str, locked_patterns):
-                locked_file_collisions.append(path_str)
-
-    all_diff_paths = {p for _, old_p, new_p in diff_entries for p in (old_p, new_p) if p}
-    touches_sensitive = any(is_effective_sensitive_path(p, cfg) for p in all_diff_paths)
-    fast_track_eligible = bool(
-        changed_files
-        and not deleted_test_files
-        and not touches_sensitive
-        and all(
-            is_path_fast_track_eligible(p, cfg, fast_track_globs=fast_track_globs)
-            for p in changed_files
-        )
-    )
+    changed_files: list[str] = policy["changed_files"]
+    touched_files: list[str] = policy["touched_files"]
+    deleted_test_files: list[str] = policy["deleted_test_files"]
+    assigned_file_drift: list[str] = policy["assigned_file_drift"]
+    locked_file_collisions: list[str] = policy["locked_file_collisions"]
+    fast_track_eligible: bool = policy["fast_track_eligible"]
+    scoped_gate_pattern: str | None = policy["scoped_gate_pattern"]
+    gate_cmd: str = policy["gate_command"]
 
     secret_leak_findings = (
         []
@@ -2033,7 +2040,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     )
     is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
     workflow_hazard_findings = _scan_workflow_files_for_hazards(
-        target_wt, changed_files, is_ghes=is_ghes_host
+        target_wt, touched_files, is_ghes=is_ghes_host
     )
     test_deletion_violation = bool(deleted_test_files and not args.allow_test_deletion)
     static_preflight_failed = bool(
@@ -2043,20 +2050,6 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         or secret_leak_findings
         or workflow_hazard_findings
     )
-
-    scoped_gate_pattern: str | None = None
-    gate_cmd = args.gate_command or str(cfg.get("gate_command") or "")
-    raw_scoped_gates = cfg.get("scoped_gates")
-    if changed_files and not args.gate_command and isinstance(raw_scoped_gates, dict):
-        for raw_pattern, fast_cmd in raw_scoped_gates.items():
-            sub_patterns = list(_split_glob_patterns(str(raw_pattern)))
-            cmd_str = str(fast_cmd or "").strip()
-            if not sub_patterns or not cmd_str:
-                continue
-            if all(matches_any_pattern(p, sub_patterns) for p in changed_files):
-                scoped_gate_pattern = str(raw_pattern)
-                gate_cmd = cmd_str
-                break
 
     host_cap = detect_host_capacity()
     cpu_count = int(host_cap["cpu_count"])
@@ -2137,7 +2130,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                     cmd_str = str(extra_cmd or "").strip()
                     if not sub_patterns or not cmd_str:
                         continue
-                    if any(matches_any_pattern(p, sub_patterns) for p in changed_files):
+                    if any(matches_any_pattern(p, sub_patterns) for p in touched_files):
                         pg_run = run_gate_command(
                             cmd_str,
                             cwd=target_wt,
@@ -2161,14 +2154,15 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                             timed_out = bool(pg_run["timed_out"])
                             break
 
-    passed = bool(cmd_exit_code == 0 and not static_preflight_failed and not head_moved_in_queue)
+    end_head_oid = _read_head_oid(target_wt)
+    head_moved = bool(head_moved_in_queue or (start_head_oid and end_head_oid != start_head_oid))
+    retry_required = head_moved
+    passed = bool(cmd_exit_code == 0 and not static_preflight_failed and not head_moved)
     path_gates_seconds = round(
         sum(float(r.get("duration_seconds") or 0.0) for r in path_gate_results), 2
     )
     total_duration_s = round(cmd_duration_s + path_gates_seconds, 2)
 
-    end_head_oid = _read_head_oid(target_wt)
-    head_moved = bool(head_moved_in_queue or (start_head_oid and end_head_oid != start_head_oid))
     clean_for_receipt = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
     both_clean = bool(start_clean and clean_for_receipt)
     receipt_recorded = False
@@ -2177,7 +2171,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         receipt_warning = (
             f"HEAD moved during verify-gate from {start_head_oid} to "
             f"{end_head_oid or '<unknown>'} — no push receipt recorded! "
-            "Re-run verify-gate on the new commit."
+            f"Re-run verify-gate on {end_head_oid or 'the new commit'}."
         )
     elif not args.skip_command and passed and not both_clean:
         receipt_warning = (
@@ -2224,12 +2218,15 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         "head_oid": end_head_oid or None,
         "start_head_oid": start_head_oid or None,
         "end_head_oid": end_head_oid or None,
+        "head_moved": head_moved,
+        "retry_required": retry_required,
         "receipt_recorded": receipt_recorded,
         "receipt_warning": receipt_warning,
         "base_ref": base_ref,
         "passed": passed,
         "fast_track_eligible": fast_track_eligible,
         "changed_files": changed_files,
+        "touched_files": touched_files,
         "assigned_file_drift": assigned_file_drift,
         "locked_file_collisions": locked_file_collisions,
         "deleted_test_files": deleted_test_files,

@@ -117,7 +117,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "github-actions[bot]",
         "dependabot[bot]",
         "renovate[bot]",
-        "code-review",
         "code-review[bot]",
     ],
     "ignored_check_names": [],
@@ -2007,31 +2006,33 @@ def _nit_tracker_numbers(config: dict[str, Any]) -> set[int]:
 
 def _is_bot_login(
     login: str,
-    bot_logins: set[str],
+    bot_logins: set[str] | list[str],
     *,
     author_type: str = "",
     head_branch: str = "",
+    require_allowlist: bool = True,
 ) -> bool:
-    if author_type and author_type.strip().lower() == "bot":
+    del head_branch
+    norm_type = (author_type or "").strip().lower()
+    if norm_type and norm_type != "bot":
+        return False
+    if not require_allowlist and norm_type == "bot":
         return True
-    if head_branch:
-        norm_branch = head_branch.strip().lower()
-        if norm_branch.startswith(("dependabot/", "renovate/", "snyk-fix-", "snyk-upgrade-")):
-            return True
     if not login:
         return False
     norm_login = login.strip().lower()
-    bare_login = norm_login.removeprefix("app/").removesuffix("[bot]")
-    norm_bots = {b.strip().lower() for b in bot_logins if b} | {
-        b.strip().lower().removeprefix("app/").removesuffix("[bot]") for b in bot_logins if b
-    }
-    return (
-        login in bot_logins
-        or norm_login in norm_bots
-        or (bool(bare_login) and bare_login in norm_bots)
-        or norm_login.endswith("[bot]")
-        or norm_login.startswith("app/")
-    )
+    norm_bots = {str(b).strip().lower() for b in bot_logins if b and str(b).strip()}
+    if not require_allowlist:
+        return (
+            norm_login in norm_bots or norm_login.endswith("[bot]") or norm_login.startswith("app/")
+        )
+    if not norm_bots:
+        return False
+    if norm_type == "bot":
+        bare_login = norm_login.removeprefix("app/").removesuffix("[bot]")
+        bare_bots = {b.removeprefix("app/").removesuffix("[bot]") for b in norm_bots}
+        return norm_login in norm_bots or (bool(bare_login) and bare_login in bare_bots)
+    return norm_login in norm_bots
 
 
 def extract_pr_issue_refs(

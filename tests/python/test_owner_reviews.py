@@ -415,12 +415,14 @@ class OwnerReviewTests(unittest.TestCase):
             "reviews": {
                 "nodes": [
                     {
+                        "authorAssociation": "COLLABORATOR",
                         "author": {"login": "bob"},
                         "state": "APPROVED",
                         "submittedAt": at(18),
                         "body": "",
                     },
                     {
+                        "authorAssociation": "COLLABORATOR",
                         "author": {"login": "alice"},
                         "state": "CHANGES_REQUESTED",
                         "submittedAt": at(30),

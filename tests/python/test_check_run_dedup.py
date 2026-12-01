@@ -204,6 +204,10 @@ class CheckRunDedupBase(unittest.TestCase):
             title="Bump urllib3 from 2.2.2 to 2.2.3",
             files=["requirements.txt"],
             contexts=contexts,
+            extra={
+                "author": {"__typename": "Bot", "login": "dependabot[bot]"},
+                "isCrossRepository": False,
+            },
         )
         with (
             mock.patch.object(
@@ -568,6 +572,7 @@ class ParityAndTransportTests(CheckRunDedupBase):
                     {
                         "id": 1,
                         "user": {"login": "leaddev"},
+                        "author_association": "OWNER",
                         "created_at": "2026-11-07T11:06:00Z",
                         "body": LGTM.format(sha=self.short),
                     }
@@ -1312,6 +1317,7 @@ class MultiWorkflowSameJobNameTests(CheckRunDedupBase):
                         {
                             "id": 1,
                             "user": {"login": "leaddev"},
+                            "author_association": "OWNER",
                             "created_at": "2026-11-07T11:06:00Z",
                             "body": LGTM.format(sha=self.short),
                         }

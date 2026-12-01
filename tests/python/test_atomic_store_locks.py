@@ -244,6 +244,7 @@ class AtomicStoreLockTests(unittest.TestCase):
                         "reviews": {
                             "nodes": [
                                 {
+                                    "authorAssociation": "COLLABORATOR",
                                     "author": {"login": "alice"},
                                     "state": "CHANGES_REQUESTED",
                                     "submittedAt": "2026-11-07T12:15:00Z",

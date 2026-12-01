@@ -20,6 +20,7 @@ import ast
 import asyncio
 import io
 import json
+import re
 import subprocess
 import tempfile
 import types
@@ -67,6 +68,56 @@ async def _exec_top_level_async_script(
         if isinstance(maybe_coro, types.CoroutineType) or asyncio.iscoroutine(maybe_coro):
             await maybe_coro
     return buf.getvalue(), ns
+
+
+def _load_workflow_function(script_path: Path, func_name: str) -> Any:
+    """Compile and return a single top-level function from a workflow script via AST."""
+    source = script_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(script_path))
+    func_node = next(
+        (
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == func_name
+        ),
+        None,
+    )
+    if func_node is None:
+        raise AssertionError(
+            f"{script_path.name} does not define pure helper function {func_name!r}"
+        )
+    module = ast.Module(body=[func_node], type_ignores=[])
+    ast.fix_missing_locations(module)
+    ns: dict[str, Any] = {}
+    exec(compile(module, str(script_path), "exec"), ns)  # noqa: S102
+    return ns[func_name]
+
+
+def _has_top_level_await(source: str) -> bool:
+    """Return True iff module-level code contains at least one await outside defs/classes."""
+    tree = ast.parse(source)
+
+    def _contains_top_level_await(node: ast.AST) -> bool:
+        if isinstance(node, ast.Await):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return False
+        return any(_contains_top_level_await(child) for child in ast.iter_child_nodes(node))
+
+    return any(_contains_top_level_await(stmt) for stmt in tree.body)
+
+
+def _sample_candidate_plan(lens_name: str) -> dict[str, Any]:
+    return {
+        "lens": lens_name,
+        "summary": f"Summary for {lens_name}.",
+        "acceptance_criteria": ["AC1: Validate bounds"],
+        "files_to_touch": ["src/handler.py"],
+        "locked_file_collisions": [],
+        "public_test_seams": ["tests/test_handler.py"],
+        "key_invariants_and_failure_modes": ["Bounds enforced"],
+        "ambiguities_for_human": [],
+    }
 
 
 class PortableWorkflowScriptTests(unittest.TestCase):
@@ -208,6 +259,156 @@ class PortableWorkflowScriptTests(unittest.TestCase):
             built = json.loads(stdout_str)
             self.assertEqual(built["branch"], "prototype/77-variants")
             self.assertTrue(built["typecheck_and_build_passed"])
+
+    def _run_best_of_plan_with_verdict(self, judge_verdict: dict[str, Any]) -> tuple[str, str]:
+        """Run best_of_plan_workflow.py with a given judge verdict and return (stdout, prompt)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_temp_repo(repo, "https://github.com/acme-org/widget-api.git")
+            judge_prompts: list[str] = []
+
+            async def fake_agent(prompt: str, **kwargs: Any) -> dict[str, Any]:
+                role = kwargs.get("role", "")
+                if "Judge" in role:
+                    judge_prompts.append(prompt)
+                    return judge_verdict
+                return _sample_candidate_plan(role)
+
+            async def fake_parallel(items: list[Any], fn: Any) -> list[Any]:
+                return [await fn(item) for item in items]
+
+            stdout_str, _ = asyncio.run(
+                _exec_top_level_async_script(
+                    BEST_OF_PLAN_PATH,
+                    {
+                        "args": {"issue": 106, "repo_dir": str(repo), "model": "pro"},
+                        "phase": lambda _: None,
+                        "log": lambda _: None,
+                        "agent": fake_agent,
+                        "parallel": fake_parallel,
+                    },
+                )
+            )
+            return stdout_str, judge_prompts[0]
+
+    def test_best_of_plan_rejects_invalid_winner_number_end_to_end(self) -> None:
+        base_verdict = {
+            "why_winner_won": "Best plan.",
+            "hybrid_grafts_from_runners_up": [],
+            "final_approved_plan_brief": "Ship it.",
+            "human_questions_if_any": [],
+        }
+        cases: list[tuple[str, dict[str, Any], str]] = [
+            ("zero", {**base_verdict, "winner_number": 0}, "0"),
+            ("negative_one", {**base_verdict, "winner_number": -1}, "-1"),
+            ("negative_three", {**base_verdict, "winner_number": -3}, "-3"),
+            ("above_len", {**base_verdict, "winner_number": 4}, "4"),
+            ("bool_true", {**base_verdict, "winner_number": True}, "True"),
+            ("bool_false", {**base_verdict, "winner_number": False}, "False"),
+            ("none", {**base_verdict, "winner_number": None}, "None"),
+            ("float", {**base_verdict, "winner_number": 2.0}, "2.0"),
+            ("numeric_str", {**base_verdict, "winner_number": "2"}, "'2'"),
+            ("missing_key", {**base_verdict}, "winner_number"),
+        ]
+        for label, verdict, expected_token in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError) as ctx:
+                    self._run_best_of_plan_with_verdict(verdict)
+                msg = str(ctx.exception)
+                self.assertIn(expected_token, msg)
+                self.assertIn("1..3", msg)
+
+    def test_best_of_plan_selects_exact_first_middle_and_last_winner_end_to_end(self) -> None:
+        for pos in (1, 2, 3):
+            with self.subTest(winner_number=pos):
+                verdict = {
+                    "winner_number": pos,
+                    "why_winner_won": f"Candidate {pos} was strongest.",
+                    "hybrid_grafts_from_runners_up": [],
+                    "final_approved_plan_brief": "Proceed.",
+                    "human_questions_if_any": [],
+                }
+                stdout_str, judge_prompt = self._run_best_of_plan_with_verdict(verdict)
+                pattern = (
+                    rf"=== Candidate {pos} ===\n"
+                    r"(\{.*?\})(?=\n\n=== Candidate|\n\nPick the winning candidate)"
+                )
+                match = re.search(pattern, judge_prompt, flags=re.DOTALL)
+                self.assertIsNotNone(match, f"Candidate {pos} block missing from judge prompt")
+                assert match is not None
+                expected_cand = json.loads(match.group(1))
+                result = json.loads(stdout_str)
+                self.assertEqual(result["winning_lens"], expected_cand["lens"])
+
+    def test_select_winner_helper_rejects_invalid_and_edge_inputs(self) -> None:
+        select_winner = _load_workflow_function(BEST_OF_PLAN_PATH, "select_winner")
+        indexed = [
+            (0, _sample_candidate_plan("Lens A")),
+            (1, _sample_candidate_plan("Lens B")),
+            (2, _sample_candidate_plan("Lens C")),
+        ]
+        invalid_cases: list[tuple[str, dict[str, Any], str]] = [
+            ("zero", {"winner_number": 0}, "0"),
+            ("negative_one", {"winner_number": -1}, "-1"),
+            ("negative_large", {"winner_number": -10}, "-10"),
+            ("above_len", {"winner_number": 4}, "4"),
+            ("bool_true", {"winner_number": True}, "True"),
+            ("bool_false", {"winner_number": False}, "False"),
+            ("none", {"winner_number": None}, "None"),
+            ("float", {"winner_number": 2.0}, "2.0"),
+            ("numeric_str", {"winner_number": "2"}, "'2'"),
+            ("missing_key", {"why_winner_won": "missing"}, "winner_number"),
+        ]
+        for label, verdict, expected_token in invalid_cases:
+            with self.subTest(case=label):
+                with self.assertRaises(ValueError) as ctx:
+                    select_winner(verdict, indexed)
+                msg = str(ctx.exception)
+                self.assertIn(expected_token, msg)
+                self.assertIn("1..3", msg)
+
+        for empty_case_label, verdict, expected_token in [
+            ("empty_indexed_two", {"winner_number": 2}, "2"),
+            ("empty_indexed_zero", {"winner_number": 0}, "0"),
+            ("empty_indexed_missing", {}, "winner_number"),
+        ]:
+            with self.subTest(case=empty_case_label):
+                with self.assertRaises(ValueError) as ctx:
+                    select_winner(verdict, [])
+                msg = str(ctx.exception)
+                self.assertIn(expected_token, msg)
+                self.assertIn("1..0", msg)
+
+    def test_select_winner_helper_selects_first_middle_and_last(self) -> None:
+        select_winner = _load_workflow_function(BEST_OF_PLAN_PATH, "select_winner")
+        indexed = [
+            (2, _sample_candidate_plan("First Shuffled")),
+            (0, _sample_candidate_plan("Middle Shuffled")),
+            (1, _sample_candidate_plan("Last Shuffled")),
+        ]
+        for pos, expected in ((1, indexed[0]), (2, indexed[1]), (3, indexed[2])):
+            with self.subTest(winner_number=pos):
+                self.assertEqual(select_winner({"winner_number": pos}, indexed), expected)
+
+    def test_workflow_scripts_preserve_top_level_await(self) -> None:
+        for path in (BEST_OF_PLAN_PATH, UI_VARIANTS_PATH):
+            with self.subTest(script=path.name):
+                source = path.read_text(encoding="utf-8")
+                self.assertTrue(
+                    _has_top_level_await(source),
+                    f"{path.name} must retain top-level await for run_workflow",
+                )
+                with self.assertRaises(SyntaxError):
+                    compile(source, str(path), "exec")
+                compile(
+                    source,
+                    str(path),
+                    "exec",
+                    flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+                )
+
+        # Verify the check itself catches scripts whose top-level await was removed or wrapped.
+        self.assertFalse(_has_top_level_await("x = 1\nasync def main():\n    await foo()\n"))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,42 @@
 
 Newest release first. This file starts at 0.5.5.
 
+## 0.6.1
+
+Hardened default merge safety, reviewer trust checks, local check gates, crash recovery, Git worktree setup and macOS support.
+
+### Added
+
+- Per-ticket token counts in the board detail drawer (`#84`).
+- Offline multi-ticket interrupted-wave recovery test suite (`#83`).
+- macOS board process working-directory resolution via `lsof` + `safeRealpath`, plus a `verify-macos` job on `macos-latest` in GitHub Actions (`#124`).
+- `Reviewer Trust Model` section in `SECURITY.md` documenting trusted author associations, `MEMBER` org scope, branch-protection guidance and untrusted inline review handling (`#136`).
+
+### Changed
+
+- `auto_merge` now defaults to `false` in starter configs, `coord_cli.py init` (including `--force`) and the board sidecar (`#92`).
+- Reviewer Reading Guide formatting tightened for human scanning, keeping focus on what to review (`#78`).
+- Coordinator docs updated to delegate worktree branch and hook setup to `coord_cli.py` (`#118`), align Gate 2 round limits and worktree cleanup docs across `README.md`, `docs/PRD.md`, `docs/TDD.md` and Gate 6 references (`#107`, `#108`, `#125`), and link `SECURITY.md` from `docs/TDD.md` (`#136`).
+
+### Fixed
+
+- PR author trust, verified bot identity, safe bot gate runs and untrusted inline review thread quarantine under `UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR` (`#97`, `#98`, `#99`, `#121`).
+- Board Bot PR actions now honor `auto_merge` and `dry_run`, require 40-character hexadecimal SHAs in `resolveBotPrHeadOid` and pin merges with `--match-head-commit` (`#120`, `#136`).
+- `coord_cli.py verify-gate` pins diffs and checks to the starting `HEAD`, exits non-zero with `passed: false`, `head_moved: true` and `retry_required: true` (writing no push receipt) if `HEAD` moves while queued or mid-run (`#119`, `#135`), and recomputes automatic pytest workers on nested gate runs (`#89`).
+- Fast-track, sensitive-path and rename/copy path policy hardening via `coord_lib/path_policy.py`: fast-track skipping never matches `sensitive_paths`, Git hooks or `.agents/coordinator/**`; leading dots on repo paths are preserved across backlog, risk band and Scorecard (`#117`); renamed and copied files pass both source and destination paths to fast-track, lock, drift, scoped-gate and path-gate checks (`#102`, `#103`, `#122`, `#133`); non-Python leading-indentation edits stay in core review (`#123`).
+- Crash-safe state updates across Python and Node: shared `runtime.lock`, atomic file rewrites with parent-directory `fsync`, compaction journals and monotonic event sequence numbers persisted across archival (`#80`, `#90`, `#101`, `#104`).
+- Worktree lifecycle safety: `coord_cli.py worktrees --create` preserves existing local branches, resumes remote `origin/<branch>` on clean clones (with `--reset` to start fresh from base), forwards all executable repository Git hooks into managed worktrees and leaves `worktrees` listing read-only; `--prune-merged` uses `git worktree remove` and fails closed on `git status` errors (`#79`, `#81`, `#100`, `#105`, `#134`).
+- Board UI and workflow hygiene: archived open Ready pull requests stay visible and stub telemetry is suppressed (`#93`); Loop Circuit Breaker banner, Gate 2 round cap and escalation brief fixed (`#107`, `#108`); `winner_number` bounds validation added in `best_of_plan_workflow.py` (`#113`); unused `require_trusted` argument removed from `summarize_adversarial_reviews` in `verdicts.py` (`#125`).
+
+### Upgrade notes
+
+- Pull with `git pull --ff-only` in your plugin folder (or unpack the 0.6.1 tarball) and restart the host.
+- Because `auto_merge` now defaults to `false`, add `"auto_merge": true` to `coordinator.json` (project) or `coordinator.local.json` (machine) if you still want green pull requests to merge automatically. Large GitHub organizations should review `Reviewer Trust Model` in `SECURITY.md` before enabling `auto_merge`.
+
+### Tests
+
+- Python suite: 953 tests. Node suite: 597 tests in each of three time zones (`UTC`, `America/Los_Angeles`, `Asia/Tokyo`).
+
 ## 0.6.0
 
 Reading guides, risk bands with Scorecard calibration and scoped board indexing.

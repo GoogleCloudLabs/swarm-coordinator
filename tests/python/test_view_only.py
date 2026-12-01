@@ -159,10 +159,12 @@ class ViewOnlyWorktreesTests(unittest.TestCase):
         self.assertFalse((self.root / ".git" / "FETCH_HEAD").exists())
         self.assertFalse((self.root / ".agents").exists())
 
-    def test_without_the_setting_the_push_guard_is_installed_as_before(self) -> None:
+    def test_without_the_setting_listing_still_installs_no_hooks(self) -> None:
+        config = (self.root / ".git" / "config").read_bytes()
         with mock.patch.dict(os.environ, {"COORD_VIEW_ONLY": ""}):
             self._list()
-        self.assertNotEqual(self._hook_dirs(), [])
+        self.assertEqual(self._hook_dirs(), [])
+        self.assertEqual((self.root / ".git" / "config").read_bytes(), config)
 
 
 if __name__ == "__main__":

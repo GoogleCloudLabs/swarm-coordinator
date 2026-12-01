@@ -27,12 +27,24 @@ import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from coord_lib import cli_attr
+from coord_lib.path_policy import (
+    DEFAULT_FAST_TRACK_GLOBS,
+    fast_track_globs_warnings,
+)
+from coord_lib.path_policy import (
+    matches_any_pattern as _policy_matches_any_pattern,
+)
+from coord_lib.path_policy import (
+    matches_path_pattern as _policy_matches_path_pattern,
+)
+from coord_lib.path_policy import (
+    strip_dot_slash as _policy_strip_dot_slash,
+)
 
 UTC = timezone.utc
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
@@ -102,12 +114,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     ],
     "sensitive_paths": None,
     "generated_file_globs": None,
-    "fast_track_globs": [
-        "[!.]*.md",
-        "docs/**",
-        "LICENSE",
-        ".gitignore",
-    ],
+    "fast_track_globs": list(DEFAULT_FAST_TRACK_GLOBS),
     "nit_collector_issues": {"default": None},
     "ready_labels": [],
     "human_only_labels": ["ready-for-human", "human-only"],
@@ -160,39 +167,16 @@ def parse_iso_timestamp(ts: str | None) -> datetime | None:
 
 def _strip_dot_slash(path: str, *, strip_leading_slash: bool = False) -> str:
     """Strip leading `./` segments without stripping leading dots from dotfiles."""
-    cleaned = str(path or "").strip()
-    if strip_leading_slash:
-        return re.sub(r"^(?:\./|/)+", "", cleaned)
-    while cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return cleaned
+    return _policy_strip_dot_slash(path, strip_leading_slash=strip_leading_slash)
 
 
 def matches_path_pattern(rel_path: str, pattern: str) -> bool:
     """Match a POSIX relative path against exact, `dir/**`, `**/glob`, or fnmatch patterns."""
-    norm_path = _strip_dot_slash(rel_path, strip_leading_slash=True)
-    norm_pat = _strip_dot_slash(pattern, strip_leading_slash=True)
-    if not norm_path or not norm_pat:
-        return False
-    if norm_path == norm_pat:
-        return True
-    if norm_pat.endswith("/**"):
-        prefix = norm_pat[:-3].rstrip("/")
-        if norm_path == prefix or norm_path.startswith(f"{prefix}/"):
-            return True
-    if norm_pat.endswith("/"):
-        prefix = norm_pat.rstrip("/")
-        if norm_path == prefix or norm_path.startswith(f"{prefix}/"):
-            return True
-    if norm_pat.startswith("**/"):
-        tail = norm_pat[3:]
-        if matches_path_pattern(norm_path, tail):
-            return True
-    return fnmatchcase(norm_path, norm_pat)
+    return _policy_matches_path_pattern(rel_path, pattern)
 
 
 def matches_any_pattern(rel_path: str, patterns: list[str] | tuple[str, ...]) -> bool:
-    return any(matches_path_pattern(rel_path, pat) for pat in patterns)
+    return _policy_matches_any_pattern(rel_path, patterns)
 
 
 _URL_CREDENTIALS_RE = re.compile(r"(://)[^/\s]*@")
@@ -2435,6 +2419,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "bot_logins": list(cfg.get("bot_logins") or []),
         "shared_contract_patterns": list(cfg.get("shared_contract_patterns") or []),
         "fast_track_globs": list(cfg.get("fast_track_globs") or []),
+        "config_warnings": fast_track_globs_warnings(cfg),
         "nit_collector_issues": dict(cfg.get("nit_collector_issues") or {}),
         "tracker_issue_numbers": list(cfg.get("tracker_issue_numbers") or []),
         "settle_seconds": _resolve_settle_seconds(cfg),
@@ -2454,4 +2439,6 @@ def cmd_info(args: argparse.Namespace) -> int:
     else:
         for k, v in payload.items():
             print(f"{k}: {v}")
+        for warning in payload["config_warnings"]:
+            print(f"WARNING: {warning}")
     return 0

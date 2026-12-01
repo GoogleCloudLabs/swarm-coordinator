@@ -58,6 +58,7 @@ from coord_lib.config import (
     run_gh_cli,
     update_gh_meta_cache,
 )
+from coord_lib.path_policy import is_effective_sensitive_path
 
 
 def _coerce_ticket_int(val: Any) -> int | None:
@@ -1298,15 +1299,15 @@ def _classify_overlap_file(
     conf = cfg or {}
     norm = _strip_dot_slash(path, strip_leading_slash=True)
     base = norm.rsplit("/", 1)[-1].lower()
-    if (
-        base in _REFERENCE_DOC_BASENAMES
-        or base.startswith("license")
-        or norm.startswith(".agents/")
-    ):
+    if base in _REFERENCE_DOC_BASENAMES or base.startswith("license"):
         return "reference"
     if norm in invoked or matches_any_pattern(
         norm, _config_str_list(conf, "bundle_reference_globs")
     ):
+        return "reference"
+    if is_effective_sensitive_path(norm, conf):
+        return "code"
+    if norm.startswith(".agents/"):
         return "reference"
     fast_track = _config_str_list(conf, "fast_track_globs") or list(
         DEFAULT_CONFIG.get("fast_track_globs") or []
@@ -1541,6 +1542,8 @@ def _is_non_code_ticket(
     shared_surface: list[str] | None = None,
 ) -> bool:
     """Spikes, research, and docs-only tickets stay out of code bundles."""
+    if split["code"]:
+        return False
     for lbl in rec.get("labels") or []:
         if _NON_CODE_TICKET_LABEL_RE.search(str(lbl)):
             return True
@@ -1596,8 +1599,9 @@ def _infer_shared_code_surface(
     )
 
     def is_core_code(path: str) -> bool:
-        base = path.rsplit("/", 1)[-1].lower()
-        if base in _MANIFEST_BASENAMES or base.startswith("."):
+        norm = _strip_dot_slash(path, strip_leading_slash=True)
+        base = norm.rsplit("/", 1)[-1].lower()
+        if base in _MANIFEST_BASENAMES or base.startswith(".") or norm.startswith(".agents/"):
             return False
         if _classify_overlap_file(path, conf) != "code":
             return False

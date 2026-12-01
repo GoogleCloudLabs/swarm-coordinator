@@ -48,6 +48,7 @@ import {
   isCopyNumberOnlyRow,
   mergeDaemonTokensForSlug,
   mergeWorkerTokenEntry,
+  normalizeTokenCounts,
   normalizeWorkerRole,
   parseArchiveRecords,
   parseTransitionRecords,
@@ -1077,3 +1078,128 @@ export function getLedgerStore(repoRoot = '') {
   return store;
 }
 registerLedgerStoreGetter(getLedgerStore);
+
+const STANDING_DAEMON_PREFIXES = ['coordinator', 'pr-mgr', 'pr_mgr', 'monitor'];
+const TOKEN_ROLE_ORDER = { developer: 0, test_reviewer: 1, code_reviewer: 2 };
+
+function isStandingDaemonTokenSource(name, role) {
+  const n = String(name || '').trim().toLowerCase();
+  const r = String(role || '').trim().toLowerCase();
+  return STANDING_DAEMON_PREFIXES.some(
+    (p) => n === p || n.startsWith(`${p}-`) || r === p || r.startsWith(`${p}-`)
+  );
+}
+
+function resolveWorkerTokenModel(rawModel, role, ledgerRecord) {
+  const direct = String(rawModel || '').trim();
+  if (direct && !isUnsetModelName(direct)) return direct;
+  const fallback =
+    role === 'developer'
+      ? ledgerRecord?.devModel
+      : role === 'code_reviewer'
+      ? ledgerRecord?.advModel
+      : '';
+  const fbTrimmed = String(fallback || '').trim();
+  return fbTrimmed && !isUnsetModelName(fbTrimmed) ? fbTrimmed : '';
+}
+
+/**
+ * Aggregate per-ticket token usage across live worker snapshots and saved
+ * `board_ledger.jsonl` `workerTokenUsage` rows without double-counting live
+ * workers or including standing daemons.
+ */
+export function summarizeTicketTokenUsage({
+  workers = [],
+  ledgerRecord = null,
+  bundled = false,
+  bundleIssues = [],
+} = {}) {
+  const cleanBundleIssues = [
+    ...new Set(
+      (Array.isArray(bundleIssues) ? bundleIssues : [])
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    ),
+  ].sort((a, b) => a - b);
+  const isBundled = Boolean(bundled || cleanBundleIssues.length > 1);
+
+  const byKey = new Map();
+  const absorb = (rawEntry, rawKey = '') => {
+    if (!rawEntry || typeof rawEntry !== 'object') return;
+    const name = String(rawEntry.name || rawKey || '').trim();
+    const convId = String(rawEntry.conversationId || '').trim();
+    const rawRole = rawEntry.kind || rawEntry.role || name || rawKey;
+    if (isStandingDaemonTokenSource(name, rawRole) || isStandingDaemonTokenSource(rawKey, rawRole)) {
+      return;
+    }
+    const role = normalizeWorkerRole(rawRole);
+    if (!role) return;
+    const counts = normalizeTokenCounts(rawEntry.tokenUsage || rawEntry);
+    if (!counts) return;
+
+    let targetKey = convId ? `conv:${convId}` : name ? `name:${name}` : '';
+    if (!targetKey) return;
+
+    if (convId && !byKey.has(targetKey) && name && byKey.has(`name:${name}`)) {
+      byKey.set(targetKey, byKey.get(`name:${name}`));
+      byKey.delete(`name:${name}`);
+    } else if (!convId && name && !byKey.has(targetKey)) {
+      const nameMatches = [...byKey.entries()].filter(([, v]) => v.name === name);
+      if (nameMatches.length === 1) targetKey = nameMatches[0][0];
+    }
+
+    const prev = byKey.get(targetKey) || null;
+    const resolvedModel = resolveWorkerTokenModel(rawEntry.model, role, ledgerRecord);
+    const input_tokens = Math.max(prev?.input_tokens || 0, counts.input_tokens);
+    const output_tokens = Math.max(prev?.output_tokens || 0, counts.output_tokens);
+    const cache_read_tokens = Math.max(prev?.cache_read_tokens || 0, counts.cache_read_tokens);
+    byKey.set(targetKey, {
+      name: name || prev?.name || '',
+      role,
+      model: resolvedModel || prev?.model || '',
+      conversationId: convId || prev?.conversationId || '',
+      input_tokens,
+      output_tokens,
+      uncached_tokens: input_tokens + output_tokens,
+      cache_read_tokens,
+    });
+  };
+
+  const savedMap =
+    ledgerRecord?.workerTokenUsage && typeof ledgerRecord.workerTokenUsage === 'object'
+      ? ledgerRecord.workerTokenUsage
+      : null;
+  if (savedMap) {
+    for (const [wKey, entry] of Object.entries(savedMap)) {
+      absorb(entry, wKey);
+    }
+  }
+  for (const w of Array.isArray(workers) ? workers : []) {
+    absorb(w, w?.name || '');
+  }
+
+  const workerRows = [...byKey.values()].sort((a, b) => {
+    const rDiff = (TOKEN_ROLE_ORDER[a.role] ?? 9) - (TOKEN_ROLE_ORDER[b.role] ?? 9);
+    return rDiff !== 0 ? rDiff : a.name.localeCompare(b.name);
+  });
+
+  let input_tokens = 0;
+  let output_tokens = 0;
+  let cache_read_tokens = 0;
+  for (const w of workerRows) {
+    input_tokens += w.input_tokens;
+    output_tokens += w.output_tokens;
+    cache_read_tokens += w.cache_read_tokens;
+  }
+
+  return {
+    known: workerRows.length > 0,
+    input_tokens,
+    output_tokens,
+    uncached_tokens: input_tokens + output_tokens,
+    cache_read_tokens,
+    bundled: isBundled,
+    bundleIssues: isBundled ? cleanBundleIssues : [],
+    workers: workerRows,
+  };
+}

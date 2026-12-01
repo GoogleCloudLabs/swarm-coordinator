@@ -1705,7 +1705,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
                 "additions": 1,
                 "deletions": 1,
                 "status": "modified",
-                "patch": "@@ -1,1 +1,1 @@\n-    return x + 1\n+    return   x + 1\n",
+                "patch": "@@ -1,1 +1,1 @@\n-    return x + 1\n+    return x + 1   \n",
             },
         ]
         _, data, _, _ = self._run_reading_guide(pr_files=pr_files_with_remote)
@@ -1937,6 +1937,22 @@ class AcceptanceCheckTests(ReadingGuideBase):
         sens_sec = b3_data["markdown"][b3_data["markdown"].index("### Sensitive files") :]
         ci_line = next(ln for ln in sens_sec.splitlines() if ".github/workflows/ci.yml" in ln)
         self.assertIn("Verify read-only token permissions.", ci_line)
+
+
+class Issue103PointerTests(ReadingGuideBase):
+    """Focused #103 check; full matrix lives in test_sensitive_paths_and_whitespace_classifier."""
+
+    def test_103_python_string_literal_whitespace_edit_stays_in_core_logic(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        base_sha = commit_file(self.repo, "src/state.py", 'S = "in progress"\n', "base state")
+        set_origin_main(self.repo, base_sha)
+        git(self.repo, "checkout", "-q", "feat/1-change")
+        git(self.repo, "rebase", "-q", "origin/main")
+        commit_file(self.repo, "src/state.py", 'S = "inprogress"\n', "edit literal")
+        _, data, _, _ = self._run_reading_guide()
+        groups = {item["path"]: item["group"] for item in data["reading_order"]}
+        self.assertEqual(groups["src/state.py"], "core_logic")
+        self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 2, "files": 1})
 
 
 if __name__ == "__main__":

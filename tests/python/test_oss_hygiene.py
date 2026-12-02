@@ -531,7 +531,7 @@ class OssHygieneTests(unittest.TestCase):
             buglink = "".join(("b", "/123456789"))
             domain = "host." + "".join(("c", "o", "r", "p", ".goog"))
             email = "alice@" + "".join(("g", "o", "o", "g", "l", "e", ".com"))
-            codename = "".join(("A", "r", "g", "o", "n"))
+            codename = "".join(("F", "a", "b", "l", "e"))
             fake_pat = "ghp_" + ("A" * 24)
             (root / "notes.md").write_text(
                 f"See {shortlink} and {buglink} on {domain} "
@@ -584,7 +584,6 @@ class OssHygieneTests(unittest.TestCase):
 
     def test_codename_rule_is_case_insensitive(self) -> None:
         for parts in (
-            ("a", "r", "g", "o", "n"),
             ("c", "a", "r", "b", "o", "n"),
             ("F", "A", "B", "L", "E"),
             ("j", "e", "t", "s", "k", "i"),
@@ -596,27 +595,29 @@ class OssHygieneTests(unittest.TestCase):
         gem = "".join(("g", "e", "m", "i", "n", "i"))
         opus = "".join(("o", "p", "u", "s"))
         sonnet = "".join(("S", "o", "n", "n", "e", "t"))
+        hydro = "".join(("h", "y", "d", "r", "o", "g", "e", "n"))
+        argon = "".join(("A", "r", "g", "o", "n"))
         samples = (
-            "".join(("h", "y", "d", "r", "o", "g", "e", "n")) + "-l-tf-high",
             "".join(("l", "a", "u", "n", "c", "h"))
             + "-"
             + "".join(("c", "a", "n", "d", "i", "d", "a", "t", "e")),
             "".join(("L", "a", "u", "n", "c", "h"))
             + " "
             + "".join(("C", "a", "n", "d", "i", "d", "a", "t", "e")),
-            f"{gem}-4",
-            f"{gem.capitalize()} 4 preview",
-            f"{gem}-3.8-flash",
-            f"claude-{opus}-5",
-            f"{sonnet} 5",
         )
         for sample in samples:
             self.assertIn("unreleased-model", self._rules_for_line(f"model: {sample}"), sample)
         # Released public model names stay allowed.
         for allowed in (
             f"{gem}-2.5-pro",
+            f"{gem}-3.8-flash",
+            f"{gem}-4",
+            f"{gem.capitalize()} 4 {argon}",
+            f"{gem.capitalize()} 4 {hydro}",
             f"claude-{opus}-4-6",
+            f"claude-{opus}-5",
             f"claude-{sonnet.lower()}-4-6",
+            f"{sonnet} 5",
             "gpt-4o",
         ):
             self.assertEqual(self._rules_for_line(f"model: {allowed}"), set(), allowed)
@@ -737,7 +738,7 @@ class OssHygieneTests(unittest.TestCase):
     def test_ac1_non_ascii_filenames_are_checked_by_all_applicable_rules(self) -> None:
         valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
         bad_gif = self._gif(blocks=(b"\x21\xfe" + self._gif_subblocks(b"internal comment"),))
-        codename = "".join(("A", "r", "g", "o", "n"))
+        codename = "".join(("F", "a", "b", "l", "e"))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "repo"
@@ -798,7 +799,7 @@ class OssHygieneTests(unittest.TestCase):
     def test_ac2_special_char_filenames_are_checked_by_all_applicable_rules(self) -> None:
         valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
         bad_png = self._png(self._IHDR, (b"tEXt", b"Author\x00someone"), self._IDAT, self._IEND)
-        codename = "".join(("A", "r", "g", "o", "n"))
+        codename = "".join(("F", "a", "b", "l", "e"))
         cases = (
             ("double-quote", 'a"b'),
             ("backslash", "a\\b"),
@@ -986,7 +987,7 @@ class OssHygieneTests(unittest.TestCase):
 
     def test_ac4_symlinks_refuse_binary_external_directory_and_scan_valid_text(self) -> None:
         valid_gif = self._gif(blocks=(self._GIF_LOOP_BLOCK, self._GIF_GCE_BLOCK))
-        codename = "".join(("A", "r", "g", "o", "n"))
+        codename = "".join(("F", "a", "b", "l", "e"))
         email = "steward@" + "".join(("g", "o", "o", "g", "l", "e", ".com"))
 
         with tempfile.TemporaryDirectory() as tmp:

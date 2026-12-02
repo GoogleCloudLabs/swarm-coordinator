@@ -75,3 +75,12 @@ The "Linked issue" check passes a pull request whose description closes an issue
 ## Issues and the Coordinator
 
 The Coordinator can be told to take only issues that are marked ready. Set `ready_labels` in `.agents/coordinator/coordinator.json`, for example to `["ready-for-agent"]`. An open issue with none of the named labels is then listed as `not_ready`; it is never dispatched. With the setting empty, any open issue with no open blocker is work the Coordinator may dispatch; the exceptions are issues with a label listed under `human_only_labels` or `epic_labels`. Does your repository take issues from the public? Then set `ready_labels`.
+
+### External issues: lock or clone before marking `ready-for-agent`
+
+On a public GitHub repository, the author of an issue can still edit its body after a maintainer adds `ready-for-agent` unless the issue is locked. When `ready_labels` is active, `coord_cli.py backlog` gates issues authored by external or untrusted accounts (`authorAssociation: NONE`):
+
+- **Unlocked external issues** are held out of `dispatchable_ready` (`UNTRUSTED_ISSUE_AUTHOR_UNLOCKED`) and never sent to a coding agent.
+- **Locked external issues** are dispatched only when issue event history confirms a trusted maintainer applied `ready-for-agent`, the issue was locked at or before labeling (with no subsequent unlock), and no post-label edit occurred; unreadable or unverified event histories fail closed.
+
+Before adding `ready-for-agent` to a vetted external issue, either **lock** the issue first (so the reporter cannot edit it afterward) or **clone** its vetted requirements into a new maintainer-authored issue and close or link the external report.

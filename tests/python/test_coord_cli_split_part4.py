@@ -68,7 +68,7 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
     "__init__": set(),
     "path_policy": set(),
     "config": {"__init__", "path_policy"},
-    "backlog": {"__init__", "config", "path_policy"},
+    "backlog": {"__init__", "config", "path_policy", "verdicts"},
     "pr_queries": {"__init__", "config"},
     "verdicts": {"__init__", "config"},
     "transitions": {"__init__", "config"},

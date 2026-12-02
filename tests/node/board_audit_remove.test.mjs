@@ -19,6 +19,7 @@ import { TEST_DATA_DIR, TEST_HOME } from './_isolate.mjs';
 import { readBoardUiSource } from './_board_ui_src.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -29,6 +30,7 @@ import vm from 'node:vm';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BOARD_DIR = path.join(REPO_ROOT, 'sidecars', 'board');
+const COORD_CLI = path.join(REPO_ROOT, 'skills', 'coordinator', 'scripts', 'coord_cli.py');
 const APP_JS = readBoardUiSource(BOARD_DIR);
 const board = await import(path.join(BOARD_DIR, 'main.mjs'));
 
@@ -161,6 +163,7 @@ function mountAuditUiHarness({ baseUrl, token, workspaceUri, workspaceUris = [],
   const escSrc = sliceBetween('function esc(s) {', '\nfunction tipAttr(');
   const apiFetchSrc = sliceBetween('const apiFetch = (url, opts = {}) => {', '\nfunction esc(');
   const noticeSrc = sliceBetween('function renderDataWarnings(data) {', '\n// Closes one notice.');
+  const closeNoticeSrc = sliceBetween('async function closeDataNotice(id) {', '\n// Audit Cleanup Modal');
   const modalSrc = sliceBetween('// Audit Cleanup Modal', '\n// End Audit Cleanup Modal');
 
   const makeClassList = (initial = []) => {
@@ -323,7 +326,6 @@ function mountAuditUiHarness({ baseUrl, token, workspaceUri, workspaceUris = [],
       apiCalls.push({ path: reqPath, method: reqOpts.method || 'GET', status: resp.status, body: parsedBody });
       return resp;
     },
-    closeDataNotice: () => {},
     showToast: (msg, isErr) => toasts.push({ msg, isErr: Boolean(isErr) }),
     pollAll: async () => {
       pollCount += 1;
@@ -339,7 +341,7 @@ function mountAuditUiHarness({ baseUrl, token, workspaceUri, workspaceUris = [],
   };
 
   vm.runInNewContext(
-    `${escSrc}\n${apiFetchSrc}\n${noticeSrc}\n${modalSrc}\nthis.__app = { ui, renderDataWarnings, openAuditCleanupModal, closeAuditCleanupModal };`,
+    `${escSrc}\n${apiFetchSrc}\n${noticeSrc}\n${closeNoticeSrc}\n${modalSrc}\nthis.__app = { ui, renderDataWarnings, closeDataNotice, openAuditCleanupModal, closeAuditCleanupModal };`,
     ctx
   );
 
@@ -351,6 +353,7 @@ function mountAuditUiHarness({ baseUrl, token, workspaceUri, workspaceUris = [],
     getPollCount: () => pollCount,
     pollAndRender: () => ctx.pollAll(),
     renderDataWarnings: (data) => ctx.__app.renderDataWarnings(data),
+    closeDataNotice: (id) => ctx.__app.closeDataNotice(id),
     openAuditCleanupModal: () => ctx.__app.openAuditCleanupModal(),
   };
 }
@@ -685,7 +688,7 @@ test('AC8: live swarm on project disables confirmation in modal and refuses POST
   makeSwarm(SWARM_BILLING, billing, {
     members: {
       coordinator: { conversation_id: SWARM_BILLING, role: 'coordinator', killed: false },
-      'dev-1': { conversation_id: '22222222-2222-4222-8222-222222222222', role: 'dev', killed: false, wake_mode: 'working' },
+      'dev-77': { conversation_id: '22222222-2222-4222-8222-222222222222', role: 'dev', killed: false, wake_mode: 'working' },
     },
   });
 
@@ -1475,4 +1478,899 @@ test('Ticket #143 AC1-AC3: stale/shadowed local board unblocks cleanup, while li
   assert.equal(recentLocalCheck.ok, false, 'Non-shadowed local board with recent message must still block cleanup');
   assert.equal(recentLocalCheck.kind, 'live_swarm');
   assert.match(recentLocalCheck.error, new RegExp(`local-${recentLocalBase}`));
+});
+
+test('Ticket #146 AC1 & AC2: audit Notice close button, findingsFingerprint/noticeId stability, persistence across restarts, and repo isolation', async (t) => {
+  const { emptyOperatorState, syncOperatorStateCacheAfterRemoval } = await import(
+    path.join(BOARD_DIR, 'lib', 'runtime.mjs')
+  );
+  const repoA = makeProject('dismiss-a', 'acme-org/dismiss-a');
+  const repoB = makeProject('dismiss-b', 'acme-org/dismiss-b');
+  const rtA = path.join(repoA, '.agents', 'coordinator', 'runtime');
+  const rtB = path.join(repoB, '.agents', 'coordinator', 'runtime');
+
+  for (const [rt, slug] of [
+    [rtA, 'acme-org/dismiss-a'],
+    [rtB, 'acme-org/dismiss-b'],
+  ]) {
+    fs.writeFileSync(
+      path.join(rt, 'transitions.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
+    );
+    fs.writeFileSync(
+      path.join(rt, 'board_ledger.jsonl'),
+      [
+        JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
+        JSON.stringify({ key: `${slug}#11`, repoSlug: slug, issue: 11, title: 'Active #11', gate: 2, steps: 5 }),
+        JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+      ].join('\n') + '\n'
+    );
+  }
+
+  // emptyOperatorState() keys must stay untouched (no dismissedAuditFingerprint default key).
+  assert.deepEqual(Object.keys(emptyOperatorState()).sort(), [
+    'dismissedEscalations',
+    'pausedIssues',
+    'promotedPitfalls',
+    'scorecardActions',
+  ]);
+
+  const srv = await startTestBoardServer({
+    stateOpts: { noRefresh: true },
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => srv.close());
+
+  const harnessA = mountAuditUiHarness({
+    baseUrl: srv.baseUrl,
+    token: srv.token,
+    workspaceUri: `file://${repoA}`,
+  });
+  await harnessA.pollAndRender();
+
+  const auditA = harnessA.ui.lastData?.projectDataAudit;
+  assert.equal(auditA?.hasFindings, true);
+  assert.equal(auditA?.dismissed, false);
+  assert.match(auditA?.findingsFingerprint || '', /^[0-9a-f]{64}$/);
+  assert.match(auditA?.noticeId || '', /^[0-9a-f]{16}$/);
+
+  const realA = fs.realpathSync(repoA);
+  const rawAuditA = board.auditProjectData(repoA);
+  const expectedFpA = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: 1,
+        repoRoot: realA,
+        historyRows: rawAuditA.historyRows,
+        nameDiffersWithEvidence: rawAuditA.nameDiffersWithEvidence,
+        dismissedBanners: rawAuditA.dismissedBanners,
+        scorecardMarks: rawAuditA.scorecardMarks,
+        skippedLines: rawAuditA.skippedLines,
+      })
+    )
+    .digest('hex');
+  const expectedNoticeIdA = createHash('sha256')
+    .update(`project_data_audit\u0000${realA}\u0000${expectedFpA}`)
+    .digest('hex')
+    .slice(0, 16);
+  assert.equal(auditA.findingsFingerprint, expectedFpA);
+  assert.equal(auditA.noticeId, expectedNoticeIdA);
+
+  // Close button sits beside Review & clean up… inside [data-audit-notice].
+  const boxA = harnessA.boxes['data-notices-banner'];
+  assert.equal(boxA.classList.contains('hidden'), false);
+  const reviewIdx = boxA.innerHTML.indexOf('data-open-audit-cleanup');
+  const closeIdx = boxA.innerHTML.indexOf(`data-close-notice="${expectedNoticeIdA}"`);
+  assert.ok(reviewIdx > 0 && closeIdx > reviewIdx, 'AC1: close button rendered beside Review & clean up…');
+  const closeBtn = boxA.querySelector(`[data-close-notice="${expectedNoticeIdA}"]`);
+  assert.ok(closeBtn, 'AC1: [data-close-notice] button present');
+
+  // Click × -> hides immediately, posts /api/notice/close, persists dismissedAuditFingerprint.
+  const clickPromise = closeBtn.click();
+  assert.equal(boxA.classList.contains('hidden'), true, 'AC1: banner hides immediately on click');
+  await clickPromise;
+  const closeCall = harnessA.apiCalls.find((c) => c.path === '/api/notice/close');
+  assert.ok(closeCall && closeCall.method === 'POST' && closeCall.status === 200 && closeCall.body?.ok === true, 'AC1: POST /api/notice/close succeeded');
+
+  const opA = JSON.parse(fs.readFileSync(path.join(rtA, 'operator_state.json'), 'utf-8'));
+  assert.equal(opA.dismissedAuditFingerprint, expectedFpA);
+
+  // Refresh & simulated board restart in a fresh subprocess keep it hidden.
+  await harnessA.pollAndRender();
+  assert.equal(harnessA.ui.lastData.projectDataAudit.hasFindings, true);
+  assert.equal(harnessA.ui.lastData.projectDataAudit.dismissed, true);
+  assert.equal(boxA.classList.contains('hidden'), true);
+
+  const restartScript = `
+    import assert from 'node:assert/strict';
+    import { buildFullState } from ${JSON.stringify(path.join(BOARD_DIR, 'main.mjs'))};
+    const snap = buildFullState({ explicitRepoDir: ${JSON.stringify(repoA)} }, null, { noRefresh: true });
+    assert.equal(snap.projectDataAudit.hasFindings, true);
+    assert.equal(snap.projectDataAudit.dismissed, true);
+    assert.equal(snap.projectDataAudit.findingsFingerprint, ${JSON.stringify(expectedFpA)});
+    assert.equal(snap.projectDataAudit.noticeId, ${JSON.stringify(expectedNoticeIdA)});
+  `;
+  const restartRes = spawnSync(process.execPath, ['--input-type=module', '-e', restartScript], {
+    encoding: 'utf-8',
+    env: process.env,
+  });
+  assert.equal(restartRes.status, 0, restartRes.stderr || restartRes.stdout);
+
+  // AC2: Active evidenced ticket transitions + ledger writes do NOT alter findingsFingerprint or reopen banner.
+  fs.appendFileSync(
+    path.join(rtA, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:05:00Z', issue: 12, event: 'PLAN_APPROVED' })}\n`
+  );
+  fs.writeFileSync(
+    path.join(rtA, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 3, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/dismiss-a#11', repoSlug: 'acme-org/dismiss-a', issue: 11, title: 'Active #11', gate: 3, steps: 42 }),
+      JSON.stringify({ key: 'acme-org/dismiss-a#12', repoSlug: 'acme-org/dismiss-a', issue: 12, title: 'Active #12', gate: 2, steps: 9 }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+  await harnessA.pollAndRender();
+  assert.equal(harnessA.ui.lastData.projectDataAudit.findingsFingerprint, expectedFpA);
+  assert.equal(harnessA.ui.lastData.projectDataAudit.noticeId, expectedNoticeIdA);
+  assert.equal(harnessA.ui.lastData.projectDataAudit.dismissed, true);
+  assert.equal(boxA.classList.contains('hidden'), true);
+
+  // AC2: Repo B's audit notice remains open and distinct.
+  const harnessB = mountAuditUiHarness({
+    baseUrl: srv.baseUrl,
+    token: srv.token,
+    workspaceUri: `file://${repoB}`,
+  });
+  await harnessB.pollAndRender();
+  assert.equal(harnessB.ui.lastData.projectDataAudit.hasFindings, true);
+  assert.equal(harnessB.ui.lastData.projectDataAudit.dismissed, false);
+  assert.notEqual(harnessB.ui.lastData.projectDataAudit.noticeId, expectedNoticeIdA);
+  assert.equal(harnessB.boxes['data-notices-banner'].classList.contains('hidden'), false);
+  assert.equal(fs.existsSync(path.join(rtB, 'operator_state.json')), false, 'AC2: Repo B operator_state.json untouched');
+
+  // AC2: Adding a new finding to Repo A changes findingsFingerprint & noticeId and reopens the banner.
+  fs.appendFileSync(
+    path.join(rtA, 'board_ledger.jsonl'),
+    `${JSON.stringify({ key: 'acme-org/orders-api#105', repoSlug: 'acme-org/orders-api', issue: 105, title: 'New Foreign #105' })}\n`
+  );
+  await harnessA.pollAndRender();
+  const newAuditA = harnessA.ui.lastData.projectDataAudit;
+  assert.notEqual(newAuditA.findingsFingerprint, expectedFpA);
+  assert.notEqual(newAuditA.noticeId, expectedNoticeIdA);
+  assert.equal(newAuditA.dismissed, false);
+  assert.equal(boxA.classList.contains('hidden'), false);
+  assert.ok(
+    boxA.querySelector(`[data-close-notice="${newAuditA.noticeId}"]`),
+    'AC2: reopened audit banner carries the new noticeId on [data-close-notice]'
+  );
+
+  // AC2: syncOperatorStateCacheAfterRemoval keeps dismissedAuditFingerprint in sync.
+  board.loadOperatorState(repoA);
+  assert.equal(board.loadOperatorState(repoA).dismissedAuditFingerprint, expectedFpA);
+  const opOnDisk = JSON.parse(fs.readFileSync(path.join(rtA, 'operator_state.json'), 'utf-8'));
+  opOnDisk.dismissedAuditFingerprint = '0'.repeat(64);
+  fs.writeFileSync(path.join(rtA, 'operator_state.json'), JSON.stringify(opOnDisk, null, 2));
+  syncOperatorStateCacheAfterRemoval(repoA);
+  assert.equal(board.loadOperatorState(repoA).dismissedAuditFingerprint, '0'.repeat(64));
+});
+
+test('Ticket #146 AC3 & AC4: safe cleanup during non-overlapping live swarm/local board vs overlap, gate PID, unknown, and unreadable refusals', async (t) => {
+  const { checkProjectRuntimeLiveness } = await import(path.join(BOARD_DIR, 'lib', 'project_audit_remove.mjs'));
+
+  // AC3 Part 1: Non-overlapping live native swarm allows GET + modal + POST cleanup with liveSwarmNote.
+  const safeProj = makeProject('safe-live-swarm', 'acme-org/safe-live-swarm');
+  const safeRt = path.join(safeProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(safeRt, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 55, event: 'PLAN_APPROVED' })}\n`
+  );
+  fs.writeFileSync(
+    path.join(safeRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/safe-live-swarm#55', repoSlug: 'acme-org/safe-live-swarm', issue: 55, title: 'Active #55' }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Stale Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(safeRt, 'operator_state.json'),
+    JSON.stringify({ pausedIssues: {}, dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true }, promotedPitfalls: {}, scorecardActions: {} })
+  );
+  const safeSwarmId = '77771111-1111-4111-8111-111111111111';
+  const safeSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', safeSwarmId);
+  makeSwarm(safeSwarmId, safeProj, {
+    title: 'Wave #55',
+    members: {
+      coordinator: { conversation_id: safeSwarmId, role: 'coordinator', killed: false },
+      'dev-55': { conversation_id: '55555555-5555-4555-8555-555555555555', role: 'dev', killed: false, wake_mode: 'working' },
+      'dev-101': { conversation_id: '10101010-1010-4010-8010-101010101010', role: 'dev', killed: true },
+    },
+  });
+  t.after(() => fs.rmSync(safeSwarmDir, { recursive: true, force: true }));
+
+  const safeSrv = await startTestBoardServer({
+    boundRepoRoot: safeProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => safeSrv.close());
+
+  const safeGet = await (
+    await fetch(`${safeSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${safeProj}`)}`)
+  ).json();
+  assert.equal(safeGet.ok, true);
+  assert.equal(safeGet.liveSwarmActive, false);
+  assert.equal(safeGet.liveSwarmError, '');
+  assert.match(safeGet.liveSwarmNote || '', /Wave #55|77771111-1111-4111-8111-111111111111/);
+
+  const safeHarness = mountAuditUiHarness({
+    baseUrl: safeSrv.baseUrl,
+    token: safeSrv.token,
+    workspaceUri: `file://${safeProj}`,
+  });
+  await safeHarness.pollAndRender();
+  await safeHarness.boxes['data-notices-banner'].querySelector('[data-open-audit-cleanup]').click();
+  const safeModal = safeHarness.boxes['audit-cleanup-modal'];
+  const liveNotePos = safeModal.innerHTML.indexOf('data-audit-live-note');
+  const listPos = safeModal.innerHTML.indexOf('data-audit-group="historyRows"');
+  assert.ok(liveNotePos > 0 && listPos > liveNotePos, 'AC3: liveSwarmNote rendered above item list');
+  assert.doesNotMatch(safeModal.innerHTML, /data-audit-live-warning/);
+  const safeConfirmBtn = safeModal.querySelector('[data-audit-confirm]');
+  assert.equal(safeConfirmBtn.disabled, false, 'AC3: Remove button enabled when zero overlap');
+  await safeConfirmBtn.click();
+  assert.match(safeModal.innerHTML, /Removed 2 items/);
+  const safeLedgerAfter = fs.readFileSync(path.join(safeRt, 'board_ledger.jsonl'), 'utf-8');
+  assert.doesNotMatch(safeLedgerAfter, /orders-api#101/);
+  assert.match(safeLedgerAfter, /safe-live-swarm#55/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(safeRt, 'operator_state.json'), 'utf-8')).dismissedEscalations, {});
+
+  // AC3 Part 2: Non-overlapping active non-shadowed local board allows cleanup.
+  const safeLocalProj = makeProject('safe-local-board', 'acme-org/safe-local-board');
+  const safeLocalRt = path.join(safeLocalProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(safeLocalRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#103', repoSlug: 'acme-org/orders-api', issue: 103, title: 'Foreign #103' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(safeLocalRt, 'members.json'),
+    JSON.stringify({
+      title: 'Local Active',
+      members: {
+        coordinator: { conversation_id: 'local', role: 'coordinator', killed: false },
+        'dev-66': { conversation_id: '66666666-6666-4666-8666-666666666666', role: 'dev', killed: false },
+      },
+    })
+  );
+  fs.writeFileSync(
+    path.join(safeLocalRt, 'board.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: new Date().toISOString(), agent: 'coordinator', text: 'Working on #67' })}\n`
+  );
+  const safeLocalSrv = await startTestBoardServer({
+    boundRepoRoot: safeLocalProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => safeLocalSrv.close());
+  const localGet = await (
+    await fetch(`${safeLocalSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${safeLocalProj}`)}`)
+  ).json();
+  assert.equal(localGet.liveSwarmActive, false);
+  assert.equal(localGet.liveSwarmError, '');
+  assert.match(localGet.liveSwarmNote || '', /local-/);
+  const localPost = await fetch(`${safeLocalSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': safeLocalSrv.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${safeLocalProj}`,
+      reportFingerprint: localGet.reportFingerprint,
+      expectedFindingsFingerprint: localGet.findingsFingerprint,
+    }),
+  });
+  assert.equal(localPost.status, 200);
+  const localPostBody = await localPost.json();
+  assert.equal(localPostBody.removed, true);
+  assert.doesNotMatch(fs.readFileSync(path.join(safeLocalRt, 'board_ledger.jsonl'), 'utf-8'), /orders-api#103/);
+
+  // AC4 Refusals:
+  // 4a-foreign: Live non-killed dev-101 overlaps slated foreign `another_project` row acme-org/orders-api#101.
+  const foreignOverlapProj = makeProject('overlap-foreign', 'acme-org/overlap-foreign');
+  const foreignOverlapRt = path.join(foreignOverlapProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(foreignOverlapRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+  const foreignSwarmId = '77770000-0000-4000-8000-000000000001';
+  const foreignSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', foreignSwarmId);
+  makeSwarm(foreignSwarmId, foreignOverlapProj, {
+    title: 'Foreign Overlap Wave',
+    members: {
+      coordinator: { conversation_id: foreignSwarmId, role: 'coordinator', killed: false },
+      'dev-101': { conversation_id: '10101010-1010-4010-8010-101010101011', role: 'dev', killed: false },
+    },
+  });
+  t.after(() => fs.rmSync(foreignSwarmDir, { recursive: true, force: true }));
+  const foreignSrv = await startTestBoardServer({
+    boundRepoRoot: foreignOverlapProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => foreignSrv.close());
+  const foreignSnapBefore = snapshotTree(foreignOverlapProj);
+  const foreignGet = await (
+    await fetch(`${foreignSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${foreignOverlapProj}`)}`)
+  ).json();
+  assert.equal(foreignGet.liveSwarmActive, true);
+  assert.match(foreignGet.liveSwarmError, /#101|Foreign Overlap Wave|77770000/);
+  const foreignPost = await fetch(`${foreignSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': foreignSrv.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${foreignOverlapProj}`,
+      reportFingerprint: foreignGet.reportFingerprint,
+      expectedFindingsFingerprint: foreignGet.findingsFingerprint,
+    }),
+  });
+  assert.equal(foreignPost.status, 409);
+  assert.deepEqual(snapshotTree(foreignOverlapProj), foreignSnapBefore);
+
+  // 4a: #N reference in live native swarm title overlaps slated #102.
+  const titleProj = makeProject('overlap-title', 'acme-org/overlap-title');
+  const titleRt = path.join(titleProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(titleRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/overlap-title#102', repoSlug: 'acme-org/overlap-title', issue: 102, title: 'Unbacked #102' }),
+    ].join('\n') + '\n'
+  );
+  const titleSwarmId = '77772222-2222-4222-8222-222222222222';
+  const titleSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', titleSwarmId);
+  makeSwarm(titleSwarmId, titleProj, {
+    title: 'Hotfix #102',
+    members: {
+      coordinator: { conversation_id: titleSwarmId, role: 'coordinator', killed: false },
+      'dev-99': { conversation_id: '99999999-9999-4999-8999-999999999999', role: 'dev', killed: false },
+    },
+  });
+  t.after(() => fs.rmSync(titleSwarmDir, { recursive: true, force: true }));
+  const titleSrv = await startTestBoardServer({
+    boundRepoRoot: titleProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => titleSrv.close());
+  const titleSnapBefore = snapshotTree(titleProj);
+  const titleGet = await (
+    await fetch(`${titleSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${titleProj}`)}`)
+  ).json();
+  assert.equal(titleGet.liveSwarmActive, true);
+  assert.match(titleGet.liveSwarmError, /#102|Hotfix #102|77772222/);
+  const titlePost = await fetch(`${titleSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': titleSrv.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${titleProj}`,
+      reportFingerprint: titleGet.reportFingerprint,
+      expectedFindingsFingerprint: titleGet.findingsFingerprint,
+    }),
+  });
+  assert.equal(titlePost.status, 409);
+  assert.deepEqual(snapshotTree(titleProj), titleSnapBefore);
+
+  // 4b: Active local board message referencing #104 overlaps slated #104.
+  const msgProj = makeProject('overlap-local-msg', 'acme-org/overlap-local-msg');
+  const msgRt = path.join(msgProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(msgRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/overlap-local-msg#104', repoSlug: 'acme-org/overlap-local-msg', issue: 104, title: 'Unbacked #104' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(msgRt, 'board.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: new Date().toISOString(), agent: 'coordinator', text: '[#104] Starting work' })}\n`
+  );
+  const msgSrv = await startTestBoardServer({
+    boundRepoRoot: msgProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => msgSrv.close());
+  const msgSnapBefore = snapshotTree(msgProj);
+  const msgGet = await (
+    await fetch(`${msgSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${msgProj}`)}`)
+  ).json();
+  assert.equal(msgGet.liveSwarmActive, true);
+  assert.match(msgGet.liveSwarmError, /#104|local-/);
+  const msgPost = await fetch(`${msgSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': msgSrv.token },
+    body: JSON.stringify({ workspaceUri: `file://${msgProj}`, reportFingerprint: msgGet.reportFingerprint }),
+  });
+  assert.equal(msgPost.status, 409);
+  const msgPostBody = await msgPost.json();
+  assert.match(msgPostBody.error || '', /#104|local-/);
+  assert.deepEqual(snapshotTree(msgProj), msgSnapBefore);
+
+  // 4c: Selected removeLanes overlapping active work lane (vs unchosen removeLanes: [] positive control),
+  // and dismissed banner overlapping live swarm ID.
+  const laneSwarms = [
+    {
+      id: safeSwarmId,
+      isLocalBoard: false,
+      isLive: true,
+      repoRoot: safeProj,
+      repoSlug: 'acme-org/safe-live-swarm',
+      title: 'Lane Wave',
+      members: {
+        coordinator: { role: 'coordinator', killed: false },
+        'dev-nit-alpha': { role: 'dev', killed: false },
+      },
+    },
+  ];
+  const laneAuditReport = {
+    historyRows: [
+      { key: 'acme-org/safe-live-swarm#9111111', issue: 9111111, isWorkLane: true, workstreamSlug: 'nit-alpha', reasonCode: 'unknown_work_lane' },
+    ],
+    dismissedBanners: [],
+  };
+  const laneControlCheck = checkProjectRuntimeLiveness(safeProj, 'acme-org/safe-live-swarm', {
+    allowNonOverlappingLiveSwarm: true,
+    swarms: laneSwarms,
+    auditReport: laneAuditReport,
+    removeLanes: [],
+  });
+  assert.equal(laneControlCheck.ok, true, 'unchosen unknown_work_lane must not block when removeLanes is empty');
+
+  const laneOverlapCheck = checkProjectRuntimeLiveness(safeProj, 'acme-org/safe-live-swarm', {
+    allowNonOverlappingLiveSwarm: true,
+    swarms: laneSwarms,
+    auditReport: laneAuditReport,
+    removeLanes: ['nit-alpha'],
+  });
+  assert.equal(laneOverlapCheck.ok, false);
+  assert.equal(laneOverlapCheck.kind, 'live_swarm');
+  assert.match(laneOverlapCheck.error, new RegExp(`nit-alpha|Lane Wave|${safeSwarmId}`));
+
+  const bannerOverlapCheck = checkProjectRuntimeLiveness(safeProj, 'acme-org/safe-live-swarm', {
+    allowNonOverlappingLiveSwarm: true,
+    swarms: [
+      {
+        id: safeSwarmId,
+        isLocalBoard: false,
+        isLive: true,
+        repoRoot: safeProj,
+        repoSlug: 'acme-org/safe-live-swarm',
+        title: 'Banner Wave',
+        members: {
+          coordinator: { role: 'coordinator', killed: false },
+          'dev-55': { role: 'dev', killed: false },
+        },
+      },
+    ],
+    auditReport: {
+      historyRows: [],
+      dismissedBanners: [{ key: `${safeSwarmId}:board:1`, owner: safeSwarmId }],
+    },
+  });
+  assert.equal(bannerOverlapCheck.ok, false);
+  assert.equal(bannerOverlapCheck.kind, 'live_swarm');
+
+  // 4d: Active verify-gate PID blocks even alongside a non-overlapping live swarm when its issue does not overlap slated rows.
+  const gateProj = makeProject('gate-nonoverlap', 'acme-org/gate-nonoverlap');
+  const gateRt = path.join(gateProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(gateRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+  const gateLiveSwarmId = '77775555-5555-4555-8555-555555555555';
+  const gateLiveSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', gateLiveSwarmId);
+  makeSwarm(gateLiveSwarmId, gateProj, {
+    title: 'Non-overlapping Gate Wave #88',
+    members: {
+      coordinator: { conversation_id: gateLiveSwarmId, role: 'coordinator', killed: false },
+      'dev-88': { conversation_id: '88888888-8888-4888-8888-888888888888', role: 'dev', killed: false },
+    },
+  });
+  t.after(() => fs.rmSync(gateLiveSwarmDir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(gateRt, 'gate_queue.json'),
+    JSON.stringify({ entries: [{ issue: 55, state: 'running', pid: process.pid }] })
+  );
+  const gateSrv = await startTestBoardServer({
+    boundRepoRoot: gateProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => gateSrv.close());
+  const gateSnapBefore = snapshotTree(gateProj);
+  const gateGet = await (
+    await fetch(`${gateSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${gateProj}`)}`)
+  ).json();
+  assert.equal(gateGet.liveSwarmActive, true);
+  assert.match(gateGet.liveSwarmError, new RegExp(String(process.pid)));
+  const gatePost = await fetch(`${gateSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': gateSrv.token },
+    body: JSON.stringify({ workspaceUri: `file://${gateProj}`, reportFingerprint: gateGet.reportFingerprint }),
+  });
+  assert.equal(gatePost.status, 409);
+  assert.deepEqual(snapshotTree(gateProj), gateSnapBefore);
+
+  // 4e: Unknown liveness or unknown repoRoot on live native swarm refuses.
+  const unkLiveness = checkProjectRuntimeLiveness(safeProj, 'acme-org/safe-live-swarm', {
+    allowNonOverlappingLiveSwarm: true,
+    swarms: [{ id: '77773333-3333-4333-8333-333333333333', isLocalBoard: false }],
+    auditReport: { historyRows: [], dismissedBanners: [] },
+  });
+  assert.equal(unkLiveness.ok, false);
+  const unkRoot = checkProjectRuntimeLiveness(safeProj, 'acme-org/safe-live-swarm', {
+    allowNonOverlappingLiveSwarm: true,
+    swarms: [{ id: '77774444-4444-4444-8444-444444444444', isLocalBoard: false, isLive: true, repoRoot: '' }],
+    auditReport: { historyRows: [], dismissedBanners: [] },
+  });
+  assert.equal(unkRoot.ok, false);
+
+  // 4f: Unreadable gate_queue.json refuses with liveSwarmActive: true on GET and 409 on POST (even alongside a non-overlapping live swarm).
+  fs.writeFileSync(path.join(gateRt, 'gate_queue.json'), '{not-json');
+  const badGateSnapBefore = snapshotTree(gateProj);
+  const badGateGet = await (
+    await fetch(`${gateSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${gateProj}`)}`)
+  ).json();
+  assert.equal(badGateGet.liveSwarmActive, true);
+  const badGatePost = await fetch(`${gateSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': gateSrv.token },
+    body: JSON.stringify({ workspaceUri: `file://${gateProj}`, reportFingerprint: badGateGet.reportFingerprint }),
+  });
+  assert.equal(badGatePost.status, 409);
+  assert.deepEqual(snapshotTree(gateProj), badGateSnapBefore);
+});
+
+test('Ticket #146 AC5: expectedFindingsFingerprint preserves concurrent active-ticket writes while rejecting evidence gain and beforeRename byte changes', async (t) => {
+  const proj = makeProject('concurrent-live', 'acme-org/concurrent-live');
+  const rt = path.join(proj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rt, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n` +
+      `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:01:00Z', issue: 12, event: 'PLAN_APPROVED' })}\n`
+  );
+  const ledgerPath = path.join(rt, 'board_ledger.jsonl');
+  fs.writeFileSync(
+    ledgerPath,
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/concurrent-live#11', repoSlug: 'acme-org/concurrent-live', issue: 11, title: 'Active #11', gate: 2, steps: 5 }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+  const swarmId = '88881111-1111-4111-8111-111111111111';
+  const swarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmId);
+  makeSwarm(swarmId, proj, {
+    title: 'Active #11 Wave',
+    members: {
+      coordinator: { conversation_id: swarmId, role: 'coordinator', killed: false },
+      'dev-11': { conversation_id: '11112222-3333-4444-8555-666677778888', role: 'dev', killed: false },
+    },
+  });
+  t.after(() => fs.rmSync(swarmDir, { recursive: true, force: true }));
+
+  const srv = await startTestBoardServer({
+    boundRepoRoot: proj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => srv.close());
+
+  const harness = mountAuditUiHarness({
+    baseUrl: srv.baseUrl,
+    token: srv.token,
+    workspaceUri: `file://${proj}`,
+  });
+  await harness.pollAndRender();
+  await harness.boxes['data-notices-banner'].querySelector('[data-open-audit-cleanup]').click();
+
+  // While modal is open, active-ticket ledger writes (#11 steps=88, new evidenced #12) & swarm logs arrive.
+  fs.writeFileSync(
+    ledgerPath,
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 3, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/concurrent-live#11', repoSlug: 'acme-org/concurrent-live', issue: 11, title: 'Active #11', gate: 3, steps: 88 }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+      JSON.stringify({ key: 'acme-org/concurrent-live#12', repoSlug: 'acme-org/concurrent-live', issue: 12, title: 'Active #12', gate: 2, steps: 4 }),
+    ].join('\n') + '\n'
+  );
+  fs.appendFileSync(
+    path.join(swarmDir, '.system_generated', 'swarm', 'board.jsonl'),
+    `${JSON.stringify({ seq: 2, ts: '2026-11-01T10:02:00Z', agent: 'dev-11', text: '[#11] Progressing' })}\n`
+  );
+
+  // Confirm succeeds via matching findingsFingerprint and preserves newer active-ticket writes on disk!
+  await harness.boxes['audit-cleanup-modal'].querySelector('[data-audit-confirm]').click();
+  const modal = harness.boxes['audit-cleanup-modal'];
+  assert.match(modal.innerHTML, /Removed 1 item/);
+  const afterLedger = fs.readFileSync(ledgerPath, 'utf-8');
+  assert.doesNotMatch(afterLedger, /orders-api#101/);
+  assert.match(afterLedger, /"steps":88/);
+  assert.match(afterLedger, /concurrent-live#12/);
+
+  // Negative 1: stale row gaining evidence while modal is open still rejects with 409.
+  const projEv = makeProject('conc-gain-ev', 'acme-org/conc-gain-ev');
+  const rtEv = path.join(projEv, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rtEv, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/conc-gain-ev#202', repoSlug: 'acme-org/conc-gain-ev', issue: 202, title: 'Unbacked #202' }),
+    ].join('\n') + '\n'
+  );
+  const srvEv = await startTestBoardServer({
+    boundRepoRoot: projEv,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => srvEv.close());
+  const getEv = await (
+    await fetch(`${srvEv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projEv}`)}`)
+  ).json();
+  fs.writeFileSync(
+    path.join(rtEv, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 202, event: 'PLAN_APPROVED' })}\n`
+  );
+  const snapEvBefore = snapshotTree(projEv);
+  const postEv = await fetch(`${srvEv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srvEv.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${projEv}`,
+      reportFingerprint: getEv.reportFingerprint,
+      expectedFindingsFingerprint: getEv.findingsFingerprint,
+    }),
+  });
+  assert.equal(postEv.status, 409);
+  assert.deepEqual(snapshotTree(projEv), snapEvBefore);
+
+  // Negative 2: target bytes changed right before atomic rename (beforeRename) still rejects with 409.
+  const projHook = makeProject('conc-before-rename', 'acme-org/conc-before-rename');
+  const rtHook = path.join(projHook, '.agents', 'coordinator', 'runtime');
+  const hookLedgerPath = path.join(rtHook, 'board_ledger.jsonl');
+  fs.writeFileSync(
+    path.join(rtHook, 'transitions.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-11-01T10:00:00Z', issue: 11, event: 'PLAN_APPROVED' })}\n`
+  );
+  fs.writeFileSync(
+    hookLedgerPath,
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/conc-before-rename#11', repoSlug: 'acme-org/conc-before-rename', issue: 11, title: 'Active #11', steps: 1 }),
+      JSON.stringify({ key: 'acme-org/orders-api#301', repoSlug: 'acme-org/orders-api', issue: 301, title: 'Foreign #301' }),
+    ].join('\n') + '\n'
+  );
+  let mutated = false;
+  const srvHook = await startTestBoardServer({
+    boundRepoRoot: projHook,
+    auditOpts: {
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforeRename() {
+          if (mutated) return;
+          mutated = true;
+          fs.writeFileSync(
+            hookLedgerPath,
+            [
+              JSON.stringify({ ledgerFormat: 2, rows: 2, legacyImportedSlugs: [] }),
+              JSON.stringify({ key: 'acme-org/conc-before-rename#11', repoSlug: 'acme-org/conc-before-rename', issue: 11, title: 'Active #11', steps: 99 }),
+              JSON.stringify({ key: 'acme-org/orders-api#301', repoSlug: 'acme-org/orders-api', issue: 301, title: 'Foreign #301' }),
+            ].join('\n') + '\n'
+          );
+        },
+      },
+    },
+  });
+  t.after(() => srvHook.close());
+  const getHook = await (
+    await fetch(`${srvHook.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projHook}`)}`)
+  ).json();
+  const postHook = await fetch(`${srvHook.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srvHook.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${projHook}`,
+      reportFingerprint: getHook.reportFingerprint,
+      expectedFindingsFingerprint: getHook.findingsFingerprint,
+    }),
+  });
+  assert.equal(postHook.status, 409);
+  assert.match(fs.readFileSync(hookLedgerPath, 'utf-8'), /"steps":99/);
+});
+
+test('Ticket #146 AC6 & AC7: board lock ordering (runtime.lock -> operator_state.json.lock) vs CLI non-deadlock and strict CLI/default blocking', async (t) => {
+  // AC6 Part 1: Board removal editing operator_state.json acquires runtime.lock then operator_state.json.lock.
+  const proj = makeProject('lock-order', 'acme-org/lock-order');
+  const rt = path.join(proj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(rt, 'operator_state.json'),
+    JSON.stringify({ pausedIssues: {}, dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true }, promotedPitfalls: {}, scorecardActions: {} }, null, 2)
+  );
+  const opLockPath = path.join(rt, 'operator_state.json.lock');
+  const rtLockPath = path.join(rt, 'runtime.lock');
+
+  let locksObservedDuringRename = null;
+  const checkLocksNonBlocking = (paths) => {
+    const py = `
+import errno, fcntl, json, sys
+out = {}
+for p in sys.argv[1:]:
+    with open(p, "a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            out[p] = False
+        except OSError as e:
+            out[p] = e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
+print(json.dumps(out))
+`;
+    const res = spawnSync('python3', ['-c', py, ...paths], { encoding: 'utf-8' });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+
+  const lockSrv = await startTestBoardServer({
+    boundRepoRoot: proj,
+    auditOpts: {
+      processProbe: cleanProcesses,
+      now: fixedClock(),
+      ioHooks: {
+        beforeRename() {
+          locksObservedDuringRename = checkLocksNonBlocking([rtLockPath, opLockPath]);
+        },
+      },
+    },
+  });
+  t.after(() => lockSrv.close());
+
+  // Hold operator_state.json.lock externally -> board removal must serialize/wait and refuse cleanly on timeout.
+  const holdReadyPath = path.join(work, `hold-ready-${Math.random().toString(16).slice(2, 8)}`);
+  const holderPy = `
+import fcntl, pathlib, signal, sys, time
+p = pathlib.Path(sys.argv[1])
+r = pathlib.Path(sys.argv[2])
+def _stop(_s, _f): raise SystemExit(0)
+signal.signal(signal.SIGTERM, _stop)
+with p.open("a+", encoding="utf-8") as fh:
+    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    r.write_text("HELD\\n", encoding="utf-8")
+    while True:
+        time.sleep(0.05)
+`;
+  const holder = spawn('python3', ['-c', holderPy, opLockPath, holdReadyPath], { stdio: 'ignore' });
+  t.after(() => {
+    try { holder.kill('SIGTERM'); } catch {}
+    fs.rmSync(holdReadyPath, { force: true });
+  });
+  for (let i = 0; i < 100 && !fs.existsSync(holdReadyPath); i += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  assert.equal(fs.existsSync(holdReadyPath), true, 'lock holder ready');
+
+  const prevLockTimeout = process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS;
+  process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS = '200';
+  t.after(() => {
+    if (prevLockTimeout === undefined) delete process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS;
+    else process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS = prevLockTimeout;
+  });
+
+  const opStateFilePath = path.join(rt, 'operator_state.json');
+  const opBytesBeforeLockTests = fs.readFileSync(opStateFilePath);
+
+  const auditLock = await (
+    await fetch(`${lockSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${proj}`)}`)
+  ).json();
+  const blockedByOpLock = await fetch(`${lockSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': lockSrv.token },
+    body: JSON.stringify({ workspaceUri: `file://${proj}`, reportFingerprint: auditLock.reportFingerprint }),
+  });
+  assert.equal(blockedByOpLock.status, 409);
+  const blockedBody = await blockedByOpLock.json();
+  assert.match(blockedBody.error || '', /operator_state\.json\.lock/);
+  assert.equal(Buffer.compare(fs.readFileSync(opStateFilePath), opBytesBeforeLockTests), 0, 'AC6: operator_state.json bytes unchanged on lock refusal');
+
+  // Hold BOTH runtime.lock and operator_state.json.lock -> board removal must fail on runtime.lock first (proving runtime.lock -> operator_state.json.lock order).
+  const rtHoldReadyPath = path.join(work, `hold-rt-ready-${Math.random().toString(16).slice(2, 8)}`);
+  const rtHolder = spawn('python3', ['-c', holderPy, rtLockPath, rtHoldReadyPath], { stdio: 'ignore' });
+  t.after(() => {
+    try { rtHolder.kill('SIGTERM'); } catch {}
+    fs.rmSync(rtHoldReadyPath, { force: true });
+  });
+  for (let i = 0; i < 100 && !fs.existsSync(rtHoldReadyPath); i += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  assert.equal(fs.existsSync(rtHoldReadyPath), true, 'runtime.lock holder ready');
+
+  const blockedByRtFirst = await fetch(`${lockSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': lockSrv.token },
+    body: JSON.stringify({ workspaceUri: `file://${proj}`, reportFingerprint: auditLock.reportFingerprint }),
+  });
+  assert.equal(blockedByRtFirst.status, 409);
+  const rtFirstBody = await blockedByRtFirst.json();
+  assert.match(rtFirstBody.error || '', /runtime\.lock/);
+  assert.doesNotMatch(rtFirstBody.error || '', /operator_state\.json\.lock/);
+  assert.equal(Buffer.compare(fs.readFileSync(opStateFilePath), opBytesBeforeLockTests), 0, 'AC6: operator_state.json bytes unchanged when runtime.lock blocks first');
+
+  rtHolder.kill('SIGTERM');
+  await new Promise((resolve) => rtHolder.once('exit', resolve));
+  holder.kill('SIGTERM');
+  await new Promise((resolve) => holder.once('exit', resolve));
+
+  // Now board removal acquires both runtime.lock and operator_state.json.lock, and unlocks both after.
+  const okRm = await fetch(`${lockSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': lockSrv.token },
+    body: JSON.stringify({ workspaceUri: `file://${proj}`, reportFingerprint: auditLock.reportFingerprint }),
+  });
+  assert.equal(okRm.status, 200);
+  assert.deepEqual(locksObservedDuringRename, { [rtLockPath]: true, [opLockPath]: true });
+  assert.deepEqual(checkLocksNonBlocking([rtLockPath, opLockPath]), { [rtLockPath]: false, [opLockPath]: false });
+
+  // AC6 Part 2: CLI audit-project-data --remove when operator_state.json.lock exists does NOT deadlock (Python holds it, Node skips it).
+  const cliProj = makeProject('cli-no-deadlock', 'acme-org/cli-no-deadlock');
+  const cliRt = path.join(cliProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(cliRt, 'operator_state.json'),
+    JSON.stringify({ pausedIssues: {}, dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true }, promotedPitfalls: {}, scorecardActions: {} }, null, 2)
+  );
+  fs.writeFileSync(path.join(cliRt, 'operator_state.json.lock'), '');
+  const cliAudit = board.auditProjectData(cliProj);
+  const cliRm = spawnSync(
+    'python3',
+    [COORD_CLI, '--repo-dir', cliProj, 'audit-project-data', '--remove', '--report-fingerprint', cliAudit.reportFingerprint, '--json'],
+    { encoding: 'utf-8', env: process.env }
+  );
+  assert.equal(cliRm.status, 0, cliRm.stderr || cliRm.stdout);
+  assert.equal(JSON.parse(cliRm.stdout).removed, true);
+
+  // AC7: Default removeProjectData and CLI --remove still block when a non-overlapping live swarm exists.
+  const liveCliProj = makeProject('cli-live-block', 'acme-org/cli-live-block');
+  const liveCliRt = path.join(liveCliProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(liveCliRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
+    ].join('\n') + '\n'
+  );
+  const liveCliSwarmId = '88882222-2222-4222-8222-222222222222';
+  const liveCliSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', liveCliSwarmId);
+  makeSwarm(liveCliSwarmId, liveCliProj, {
+    title: 'Wave #55',
+    members: {
+      coordinator: { conversation_id: liveCliSwarmId, role: 'coordinator', killed: false },
+      'dev-55': { conversation_id: '55551111-1111-4111-8111-111111111111', role: 'dev', killed: false },
+    },
+  });
+  t.after(() => fs.rmSync(liveCliSwarmDir, { recursive: true, force: true }));
+
+  const liveCliAudit = board.auditProjectData(liveCliProj);
+  const defaultCallRes = board.removeProjectData(liveCliProj, {
+    reportFingerprint: liveCliAudit.reportFingerprint,
+    processProbe: cleanProcesses,
+  });
+  assert.equal(defaultCallRes.ok, false);
+  assert.match(defaultCallRes.errors?.[0]?.message || '', /live swarm/i);
+
+  const cliLiveRm = spawnSync(
+    'python3',
+    [COORD_CLI, '--repo-dir', liveCliProj, 'audit-project-data', '--remove', '--report-fingerprint', liveCliAudit.reportFingerprint, '--json'],
+    { encoding: 'utf-8', env: process.env }
+  );
+  assert.equal(cliLiveRm.status, 2);
+  const cliLiveJson = JSON.parse(cliLiveRm.stdout);
+  assert.equal(cliLiveJson.ok, false);
+  assert.match(cliLiveJson.errors?.[0]?.message || '', /live swarm/i);
 });

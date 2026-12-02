@@ -55,7 +55,12 @@ import {
   resolveMainGitRoot,
   swarmMatchesRepo,
 } from './discovery.mjs';
-import { areAuditInputsValid, runProjectDataAudit } from './project_audit.mjs';
+import {
+  areAuditInputsValid,
+  parseWorkerNameIssues,
+  parseWorkerNameWorkstream,
+  runProjectDataAudit,
+} from './project_audit.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -66,9 +71,9 @@ const BOARD_MAIN_REAL = safeRealpath(join(BOARD_DIR_REAL, 'main.mjs'));
 const AUDIT_PY_LOCK_HOLDER = `
 import errno, fcntl, os, pathlib, signal, sys, time
 
-lock_path = pathlib.Path(sys.argv[1])
-status_path = pathlib.Path(sys.argv[2])
-timeout_s = max(0.05, float(sys.argv[3]) / 1000.0)
+status_path = pathlib.Path(sys.argv[1])
+timeout_s = max(0.05, float(sys.argv[2]) / 1000.0)
+lock_paths = [pathlib.Path(p) for p in sys.argv[3:]]
 orig_ppid = os.getppid()
 
 def _stop(_sig, _frame):
@@ -77,31 +82,44 @@ def _stop(_sig, _frame):
 signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
 
-lock_path.parent.mkdir(parents=True, exist_ok=True)
-deadline = time.monotonic() + timeout_s
-with lock_path.open("a+", encoding="utf-8") as fh:
-    while True:
+acquired = []
+try:
+    for idx, lock_path in enumerate(lock_paths):
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("a+", encoding="utf-8")
+        deadline = time.monotonic() + timeout_s
+        locked = False
         try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except OSError as exc:
-            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
-                if time.monotonic() >= deadline:
-                    tmp_s = status_path.with_suffix(".tmp")
-                    tmp_s.write_text("BUSY\\n", encoding="utf-8")
-                    os.replace(tmp_s, status_path)
-                    sys.exit(2)
-                time.sleep(0.015)
-            else:
-                raise
-    try:
-        tmp_s = status_path.with_suffix(".tmp")
-        tmp_s.write_text("LOCKED\\n", encoding="utf-8")
-        os.replace(tmp_s, status_path)
-        while os.getppid() == orig_ppid:
-            time.sleep(0.1)
-    finally:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                        if time.monotonic() >= deadline:
+                            tmp_s = status_path.with_suffix(".tmp")
+                            tmp_s.write_text(f"BUSY:{idx}\\n", encoding="utf-8")
+                            os.replace(tmp_s, status_path)
+                            sys.exit(2)
+                        time.sleep(0.015)
+                    else:
+                        raise
+        finally:
+            if not locked:
+                fh.close()
+        acquired.append(fh)
+    tmp_s = status_path.with_suffix(".tmp")
+    tmp_s.write_text("LOCKED\\n", encoding="utf-8")
+    os.replace(tmp_s, status_path)
+    while os.getppid() == orig_ppid:
+        time.sleep(0.1)
+finally:
+    for fh in reversed(acquired):
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            fh.close()
 `;
 
 function sleepSyncMs(ms) {
@@ -109,16 +127,23 @@ function sleepSyncMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function acquireRuntimeFlockSync(runtimeDir) {
+function acquireRuntimeFlockSync(runtimeDir, { lockOpState = false } = {}) {
   const rawTimeout = Number(process.env.COORD_FALLBACK_LOCK_TIMEOUT_MS);
   const lockTimeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, 30_000) : 5000;
-  const lockPath = join(runtimeDir, 'runtime.lock');
+  const lockPaths = [join(runtimeDir, 'runtime.lock')];
+  if (lockOpState) {
+    lockPaths.push(join(runtimeDir, `${OPERATOR_STATE_FILE_NAME}.lock`));
+  }
   const tempDir = mkdtempSync(join(tmpdir(), 'coord-audit-lock-'));
   const statusPath = join(tempDir, 'status');
-  const child = spawn('python3', ['-c', AUDIT_PY_LOCK_HOLDER, lockPath, statusPath, String(lockTimeoutMs)], {
-    stdio: ['ignore', 'ignore', 'ignore'],
-  });
+  const child = spawn(
+    'python3',
+    ['-c', AUDIT_PY_LOCK_HOLDER, statusPath, String(lockTimeoutMs), ...lockPaths],
+    {
+      stdio: ['ignore', 'ignore', 'ignore'],
+    }
+  );
   let spawnErr = null;
   child.on('error', (err) => {
     spawnErr = err;
@@ -163,6 +188,7 @@ function acquireRuntimeFlockSync(runtimeDir) {
     cleanupTempDir();
     return {
       ok: false,
+      file: lockPaths[0],
       error: 'Refusing removal: python3 is unavailable to acquire runtime.lock.',
     };
   }
@@ -182,11 +208,19 @@ function acquireRuntimeFlockSync(runtimeDir) {
           release: stopChildAndWait,
         };
       }
-      if (statusTxt === 'BUSY') {
+      if (statusTxt.startsWith('BUSY')) {
+        const idxStr = statusTxt.includes(':') ? statusTxt.split(':')[1] : '0';
+        const lockIdx = Number.isInteger(Number(idxStr)) && Number(idxStr) >= 0 && Number(idxStr) < lockPaths.length
+          ? Number(idxStr)
+          : 0;
+        const busyPath = lockPaths[lockIdx];
+        const busyLabel =
+          basename(busyPath) === 'runtime.lock' ? 'runtime.lock' : `runtime/${basename(busyPath)}`;
         stopChildAndWait();
         return {
           ok: false,
-          error: 'Refusing removal: runtime.lock is held by another writer.',
+          file: busyPath,
+          error: `Refusing removal: ${busyLabel} is held by another writer.`,
         };
       }
     }
@@ -200,6 +234,7 @@ function acquireRuntimeFlockSync(runtimeDir) {
   const reason = spawnErr?.code === 'ENOENT' ? 'python3 is unavailable' : 'timed out or failed';
   return {
     ok: false,
+    file: lockPaths[0],
     error: `Refusing removal: ${reason} while acquiring runtime.lock.`,
   };
 }
@@ -662,13 +697,24 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
   };
 }
 
-export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, nowMs = Date.now() } = {}) {
+export function checkProjectRuntimeLiveness(
+  realRoot,
+  gitSlug,
+  {
+    swarms = null,
+    nowMs = Date.now(),
+    allowNonOverlappingLiveSwarm = false,
+    auditReport = null,
+    removeLanes = [],
+  } = {}
+) {
   const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
   const localMembersPath = join(rtDir, 'members.json');
   const localBoardPath = join(rtDir, 'board.jsonl');
   const gateQueuePath = join(rtDir, 'gate_queue.json');
 
   let localMemberMap = {};
+  let localTitle = '';
   const lmStat = statOf(localMembersPath);
   if (!(lmStat.size < 0 && lmStat.missing)) {
     if (lmStat.size < 0) {
@@ -683,6 +729,7 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, 
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('not a JSON object');
       }
+      if (parsed.title) localTitle = String(parsed.title);
       if (parsed.members && typeof parsed.members === 'object') localMemberMap = parsed.members;
     } catch (err) {
       return {
@@ -807,6 +854,7 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, 
   }
 
   const allSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
+  const liveOwnSwarms = [];
   for (const s of allSwarms) {
     if (!s || s.isLocalBoard) continue;
     if (typeof s.isLive !== 'boolean') {
@@ -825,15 +873,12 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, 
       };
     }
     if (swarmMatchesRepo(s, realRoot, gitSlug)) {
-      const label = s.title ? `"${s.title}" (${s.id})` : s.id;
-      return {
-        ok: false,
-        kind: 'live_swarm',
-        error: `Live swarm ${label} is running on this project; run the step again when it has ended.`,
-      };
+      liveOwnSwarms.push(s);
     }
   }
 
+  let localBoardActive = false;
+  const localId = `local-${basename(realRoot)}`;
   const localShadowedByNative = allSwarms.some(
     (s) => s && !s.isLocalBoard && swarmMatchesRepo(s, realRoot, gitSlug)
   );
@@ -841,7 +886,6 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, 
     !localShadowedByNative &&
     (!(lmStat.size < 0 && lmStat.missing) || !(lbStat.size < 0 && lbStat.missing))
   ) {
-    const localId = `local-${basename(realRoot)}`;
     const localLive = classifySwarmLiveness({
       memberMap: localMemberMap,
       boardMsgs: localBoardMsgs,
@@ -852,21 +896,206 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, 
       nowMs,
     });
     if (localLive.isLive) {
+      localBoardActive = true;
+    }
+  }
+
+  if (!allowNonOverlappingLiveSwarm) {
+    if (liveOwnSwarms.length > 0) {
+      const s = liveOwnSwarms[0];
+      const label = s.title ? `"${s.title}" (${s.id})` : s.id;
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `Live swarm ${label} is running on this project; run the step again when it has ended.`,
+      };
+    }
+    if (localBoardActive) {
       return {
         ok: false,
         kind: 'live_swarm',
         error: `Local board ${localId} is active on this project; run the step again when it has ended.`,
       };
     }
+    return { ok: true, kind: '', error: '', liveSwarmNote: '' };
   }
 
-  return { ok: true, kind: '', error: '' };
+  if (liveOwnSwarms.length === 0 && !localBoardActive) {
+    return { ok: true, kind: '', error: '', liveSwarmNote: '' };
+  }
+
+  // Board mode: collect active issues, work lanes, and live swarm IDs, and allow cleanup
+  // only when zero slated items overlap active work.
+  const activeIssues = new Set();
+  const activeWorkLanes = new Set();
+  const liveSwarmIds = new Set();
+  const issueOwners = new Map();
+  const laneOwners = new Map();
+  const swarmIdOwners = new Map();
+
+  const noteOwner = (map, key, label) => {
+    if (!map.has(key)) map.set(key, label);
+  };
+  const collectHandle = (name, ownerLabel) => {
+    const parsedIss = parseWorkerNameIssues(name);
+    if (parsedIss) {
+      for (const n of parsedIss.issues) {
+        activeIssues.add(n);
+        noteOwner(issueOwners, n, ownerLabel);
+      }
+    }
+    const parsedWs = parseWorkerNameWorkstream(name);
+    if (parsedWs?.slug) {
+      const slug = parsedWs.slug.toLowerCase();
+      activeWorkLanes.add(slug);
+      noteOwner(laneOwners, slug, ownerLabel);
+    }
+  };
+  const collectHashIssues = (text, ownerLabel) => {
+    for (const m of String(text || '').matchAll(/#(\d{1,6})\b/g)) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > 0) {
+        activeIssues.add(n);
+        noteOwner(issueOwners, n, ownerLabel);
+      }
+    }
+  };
+
+  const activeLabels = [];
+  for (const s of liveOwnSwarms) {
+    const label = s.title ? `Live swarm "${s.title}" (${s.id})` : `Live swarm ${s.id}`;
+    activeLabels.push(label);
+    if (s.id) {
+      const sid = String(s.id);
+      liveSwarmIds.add(sid);
+      noteOwner(swarmIdOwners, sid, label);
+    }
+    collectHashIssues(s.title, label);
+    for (const [mName, mem] of Object.entries(s.members || {})) {
+      if (!mem || typeof mem !== 'object') continue;
+      if (mem.killed || String(mem.state || '').toLowerCase() === 'killed') continue;
+      collectHandle(mName, label);
+    }
+  }
+  if (localBoardActive) {
+    const label = `Local board ${localId}`;
+    activeLabels.push(label);
+    liveSwarmIds.add(localId);
+    noteOwner(swarmIdOwners, localId, label);
+    collectHashIssues(localTitle, label);
+    for (const [mName, mem] of Object.entries(localMemberMap || {})) {
+      if (!mem || typeof mem !== 'object') continue;
+      if (mem.killed || String(mem.state || '').toLowerCase() === 'killed') continue;
+      collectHandle(mName, label);
+    }
+    for (const msg of localBoardMsgs) {
+      if (!msg || typeof msg !== 'object') continue;
+      const msgIss = Number(msg.issue || 0);
+      if (Number.isInteger(msgIss) && msgIss > 0) {
+        activeIssues.add(msgIss);
+        noteOwner(issueOwners, msgIss, label);
+      }
+      if (msg.agent) collectHandle(msg.agent, label);
+      if (typeof msg.text === 'string' && msg.text) {
+        collectHashIssues(msg.text, label);
+        for (const m of msg.text.matchAll(/@([a-z0-9_-]+)/gi)) {
+          collectHandle(m[1], label);
+        }
+      }
+    }
+  }
+
+  const selectedLanes = new Set(
+    (Array.isArray(removeLanes) ? removeLanes : [])
+      .map((l) => String(l || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const rows = Array.isArray(auditReport?.historyRows) ? auditReport.historyRows : [];
+  const slatedRows = rows.filter(
+    (r) =>
+      r &&
+      (r.reasonCode === 'another_project' ||
+        r.reasonCode === 'no_evidence' ||
+        (r.reasonCode === 'unknown_work_lane' &&
+          selectedLanes.has(String(r.workstreamSlug || '').trim().toLowerCase())))
+  );
+
+  for (const row of slatedRows) {
+    const iss = Number(row.issue || 0);
+    const prNum = Number(row.prNumber || 0);
+    const slug = String(row.workstreamSlug || '').trim().toLowerCase();
+    if (iss > 0 && activeIssues.has(iss)) {
+      const owner = issueOwners.get(iss) || activeLabels[0];
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `${owner} is running on this project and overlaps candidate ticket #${iss}; run the step again when it has ended.`,
+      };
+    }
+    if (prNum > 0 && activeIssues.has(prNum)) {
+      const owner = issueOwners.get(prNum) || activeLabels[0];
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `${owner} is running on this project and overlaps candidate PR #${prNum}; run the step again when it has ended.`,
+      };
+    }
+    if (row.isWorkLane && slug && activeWorkLanes.has(slug)) {
+      const owner = laneOwners.get(slug) || activeLabels[0];
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `${owner} is running on this project and overlaps work lane "${slug}"; run the step again when it has ended.`,
+      };
+    }
+  }
+
+  for (const slug of selectedLanes) {
+    if (activeWorkLanes.has(slug)) {
+      const owner = laneOwners.get(slug) || activeLabels[0];
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `${owner} is running on this project and overlaps selected work lane "${slug}"; run the step again when it has ended.`,
+      };
+    }
+  }
+
+  const banners = Array.isArray(auditReport?.dismissedBanners) ? auditReport.dismissedBanners : [];
+  for (const b of banners) {
+    const rawKey = String(b?.key || '');
+    const colon = rawKey.indexOf(':');
+    const ownerId = String(b?.owner || (colon > 0 ? rawKey.slice(0, colon) : ''));
+    if (ownerId && liveSwarmIds.has(ownerId)) {
+      const owner = swarmIdOwners.get(ownerId) || activeLabels[0];
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `${owner} is running on this project and owns dismissed banner "${rawKey}"; run the step again when it has ended.`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    kind: '',
+    error: '',
+    liveSwarmNote: `Active on this project (${activeLabels.join('; ')}), but none of the items slated for removal overlap active tickets or work lanes. Cleanup is safe and preserves active-ticket writes.`,
+  };
 }
 
 function checkBoardAndSwarmsForRemoval(
   realRoot,
   gitSlug,
-  { swarms = null, procRoot = '/proc', processProbe = null, execProbe = null } = {}
+  {
+    swarms = null,
+    procRoot = '/proc',
+    processProbe = null,
+    execProbe = null,
+    allowNonOverlappingLiveSwarm = false,
+    auditReport = null,
+    removeLanes = [],
+  } = {}
 ) {
   const procRes = detectRunningBoardProcesses({ procRoot, processProbe, execProbe });
   if (!procRes.ok) {
@@ -883,7 +1112,12 @@ function checkBoardAndSwarmsForRemoval(
     }
   }
 
-  const liveRes = checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms });
+  const liveRes = checkProjectRuntimeLiveness(realRoot, gitSlug, {
+    swarms,
+    allowNonOverlappingLiveSwarm,
+    auditReport,
+    removeLanes,
+  });
   return liveRes.ok ? { ok: true, error: '' } : { ok: false, error: liveRes.error };
 }
 
@@ -1247,6 +1481,7 @@ export function removeProjectData(
   repoDir = '',
   {
     reportFingerprint = '',
+    expectedFindingsFingerprint = '',
     removeMarks = [],
     removeLanes = [],
     swarms = null,
@@ -1255,9 +1490,31 @@ export function removeProjectData(
     execProbe = null,
     ioHooks = null,
     now = () => new Date(),
+    allowNonOverlappingLiveSwarm = false,
+    acquireOperatorStateLock = false,
   } = {}
 ) {
   const expectedFp = String(reportFingerprint || '').trim().toLowerCase();
+  const expectedFindingsFp = String(expectedFindingsFingerprint || '').trim().toLowerCase();
+  if (expectedFindingsFp && !/^[0-9a-f]{64}$/.test(expectedFindingsFp)) {
+    return {
+      ok: false,
+      removed: false,
+      reportFingerprint: expectedFp,
+      newReportFingerprint: '',
+      repo: { repoRoot: String(repoDir || ''), repoSlug: '', localBoardId: '' },
+      copies: [],
+      removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
+      keptForManualCheck: [],
+      untouched: { workLanes: [], scorecardMarks: [] },
+      errors: [
+        {
+          file: '',
+          message: 'Refusing removal: expectedFindingsFingerprint must be a 64-character hex SHA-256.',
+        },
+      ],
+    };
+  }
   if (!/^[0-9a-f]{64}$/.test(expectedFp)) {
     return {
       ok: false,
@@ -1299,12 +1556,16 @@ export function removeProjectData(
   const realRoot = safeRealpath(resolveMainGitRoot(resolvedInput) || resolvedInput);
   const gitSlug = readLocalRepoMetadataSync(realRoot).repoSlug || '';
 
-  // Step 1: Check for any running board sidecar, active local board, active gate queue, or live swarm.
+  // Step 1: Check for any running board sidecar, active gate queue, or overlapping/blocking swarm.
+  const preAudit = allowNonOverlappingLiveSwarm ? runProjectDataAudit(realRoot, { swarms }) : null;
   const boardCheck = checkBoardAndSwarmsForRemoval(realRoot, gitSlug, {
     swarms,
     procRoot,
     processProbe,
     execProbe,
+    allowNonOverlappingLiveSwarm,
+    auditReport: preAudit?.report?.ok ? preAudit.report : null,
+    removeLanes,
   });
   if (!boardCheck.ok) {
     return {
@@ -1321,7 +1582,7 @@ export function removeProjectData(
     };
   }
 
-  // Step 2: Re-run the audit and verify the report fingerprint matches.
+  // Step 2: Re-run the audit and verify the report fingerprint (or findingsFingerprint in board mode) matches.
   const { report, inputs, rowTargets } = runProjectDataAudit(realRoot, { swarms });
   if (!report.ok) {
     return {
@@ -1337,7 +1598,11 @@ export function removeProjectData(
       errors: report.errors,
     };
   }
-  if (String(report.reportFingerprint || '').toLowerCase() !== expectedFp) {
+  const matchesReportFp = String(report.reportFingerprint || '').toLowerCase() === expectedFp;
+  const matchesFindingsFp =
+    Boolean(allowNonOverlappingLiveSwarm && expectedFindingsFp) &&
+    String(report.findingsFingerprint || '').toLowerCase() === expectedFindingsFp;
+  if (!matchesReportFp && !matchesFindingsFp) {
     return {
       ok: false,
       removed: false,
@@ -1775,15 +2040,39 @@ export function removeProjectData(
       procRoot,
       processProbe,
       execProbe,
+      allowNonOverlappingLiveSwarm,
+      auditReport: report,
+      removeLanes,
     });
     if (!reCheckBoard.ok) return { ok: false, file: realRoot, message: reCheckBoard.error };
     const skipPaths = alreadyRenamed.length > 0 ? new Set(alreadyRenamed.map((p) => p.targetPath)) : null;
     if (!areAuditInputsValid(inputs, curSwarms, { skipPaths })) {
-      return {
-        ok: false,
-        file: realRoot,
-        message: 'Project or swarm files changed between check and write; refusing removal.',
-      };
+      if (allowNonOverlappingLiveSwarm && expectedFindingsFp && alreadyRenamed.length === 0) {
+        const reAudit = runProjectDataAudit(realRoot, { swarms: curSwarms });
+        if (
+          !reAudit.report.ok ||
+          String(reAudit.report.findingsFingerprint || '').toLowerCase() !== expectedFindingsFp
+        ) {
+          return {
+            ok: false,
+            file: realRoot,
+            message: 'Audit findings changed between check and write; refusing removal.',
+          };
+        }
+        const reLive = checkProjectRuntimeLiveness(realRoot, gitSlug, {
+          swarms: curSwarms,
+          allowNonOverlappingLiveSwarm: true,
+          auditReport: reAudit.report,
+          removeLanes,
+        });
+        if (!reLive.ok) return { ok: false, file: realRoot, message: reLive.error };
+      } else if (!(allowNonOverlappingLiveSwarm && expectedFindingsFp && alreadyRenamed.length > 0)) {
+        return {
+          ok: false,
+          file: realRoot,
+          message: 'Project or swarm files changed between check and write; refusing removal.',
+        };
+      }
     }
     for (const p of checkPlans) {
       const targetChk = assertTargetInsideRuntimeDir(p.targetPath);
@@ -1975,7 +2264,10 @@ export function removeProjectData(
     }
 
     const runtimeDir = join(realRoot, '.agents', 'coordinator', 'runtime');
-    const lockGuard = acquireRuntimeFlockSync(runtimeDir);
+    const editsOpState = plans.some((p) => p.targetPath === opStatePath);
+    const lockGuard = acquireRuntimeFlockSync(runtimeDir, {
+      lockOpState: Boolean(acquireOperatorStateLock && editsOpState),
+    });
     if (!lockGuard.ok) {
       return {
         ok: false,
@@ -1987,7 +2279,7 @@ export function removeProjectData(
         removedItems: { historyRows: [], dismissedBanners: [], scorecardMarks: [], workLanes: [] },
         keptForManualCheck: report.nameDiffersWithEvidence,
         untouched: { workLanes: untouchedLanes, scorecardMarks: untouchedMarks },
-        errors: [{ file: join(runtimeDir, 'runtime.lock'), message: lockGuard.error }],
+        errors: [{ file: lockGuard.file || join(runtimeDir, 'runtime.lock'), message: lockGuard.error }],
       };
     }
 

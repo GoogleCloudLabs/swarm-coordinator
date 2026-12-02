@@ -552,6 +552,26 @@ export function noteDataWarning(file, kind, message, { level = 'warning', key = 
 // to any file, and a board that restarts starts with none closed.
 const closedNotices = new Set();
 const notSetUpNoticeRoots = new Set();
+const activeAuditNotices = new Map();
+
+export function registerAuditNotice(id, repoRoot, findingsFingerprint) {
+  const cleanId = String(id || '');
+  const cleanFp = String(findingsFingerprint || '');
+  if (!/^[0-9a-f]{16}$/.test(cleanId) || !repoRoot || !cleanFp) return;
+  activeAuditNotices.set(cleanId, {
+    id: cleanId,
+    repoRoot: String(repoRoot),
+    findingsFingerprint: cleanFp,
+  });
+}
+
+export function getAuditNoticeMeta(id) {
+  return activeAuditNotices.get(String(id || '')) || null;
+}
+
+export function isAuditNoticeClosed(id) {
+  return closedNotices.has(String(id || ''));
+}
 
 // The id of an entry: the same for the same kind and file, so it holds from one state
 // answer to the next. The file is a path inside one project, so two projects never share
@@ -591,6 +611,11 @@ export function closeDataNotice(id) {
   const wanted = String(id || '');
   if (!/^[0-9a-f]{16}$/.test(wanted)) return { ok: false, error: 'No such notice.' };
   if (closedNotices.has(wanted)) return { ok: true };
+  if (activeAuditNotices.has(wanted)) {
+    closedNotices.add(wanted);
+    notifyStateInvalidated();
+    return { ok: true };
+  }
   const held = [...dataWarnings.values(), ...DEMO_DATA_NOTICES];
   for (const store of ledgerStores.values()) held.push(...store.warnings);
   for (const store of noticeStores) {
@@ -1131,6 +1156,7 @@ export function syncOperatorStateCacheAfterRemoval(repoRoot) {
       hit.state.dismissedEscalations = {};
       hit.state.promotedPitfalls = {};
       hit.state.scorecardActions = {};
+      delete hit.state.dismissedAuditFingerprint;
       hit.stamp = 'missing';
       hit.unreadable = '';
     } else {
@@ -1145,6 +1171,11 @@ export function syncOperatorStateCacheAfterRemoval(repoRoot) {
       hit.state.dismissedEscalations = fresh.dismissedEscalations;
       hit.state.promotedPitfalls = fresh.promotedPitfalls;
       hit.state.scorecardActions = fresh.scorecardActions;
+      if (typeof fresh.dismissedAuditFingerprint === 'string' && fresh.dismissedAuditFingerprint) {
+        hit.state.dismissedAuditFingerprint = fresh.dismissedAuditFingerprint;
+      } else {
+        delete hit.state.dismissedAuditFingerprint;
+      }
       hit.stamp = stamp;
       hit.unreadable = '';
       operatorStateOwner.set(hit.state, p);

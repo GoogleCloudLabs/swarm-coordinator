@@ -315,14 +315,38 @@ test('board state and page render one quiet line only when clean audit finds ite
     { noRefresh: true }
   );
   assert.equal(dirtySnap.projectDataAudit.hasFindings, true);
-  assert.match(dirtySnap.projectDataAudit.line, /coord_cli\.py audit-project-data/);
+  assert.doesNotMatch(
+    dirtySnap.projectDataAudit.line,
+    /`/,
+    'AC4: audit Notice line must not contain literal raw backticks'
+  );
+  assert.doesNotMatch(
+    dirtySnap.projectDataAudit.line,
+    /no local evidence/i,
+    'AC4: audit Notice line must avoid internal jargon like "no local evidence"'
+  );
+  assert.match(
+    dirtySnap.projectDataAudit.line,
+    /nothing is broken/i,
+    'AC4: audit Notice line must reassure the user that nothing is broken'
+  );
+  assert.match(
+    dirtySnap.projectDataAudit.line,
+    /backup/i,
+    'AC4: audit Notice line must explain that backups are created before anything is removed'
+  );
   const dirtyRendered = renderAuditBanner(dirtySnap);
   assert.equal(dirtyRendered.notices.classes.has('hidden'), false);
   assert.equal(dirtyRendered.problems.classes.has('hidden'), true);
   const noticeMatches = dirtyRendered.notices.innerHTML.match(/class="data-notice"/g) || [];
   assert.equal(noticeMatches.length, 1);
-  const cmdMatches = dirtyRendered.notices.innerHTML.match(/coord_cli\.py audit-project-data/g) || [];
-  assert.equal(cmdMatches.length, 1);
+  assert.doesNotMatch(
+    dirtyRendered.notices.innerHTML,
+    /`/,
+    'AC4: rendered audit Notice banner must contain zero literal backticks'
+  );
+  assert.match(dirtyRendered.notices.innerHTML, /backup/i);
+  assert.match(dirtyRendered.notices.innerHTML, /data-open-audit-cleanup="1"/);
 
   // XSS check: HTML characters in projectDataAudit.line must be escaped on the page.
   const injectedRendered = renderAuditBanner({

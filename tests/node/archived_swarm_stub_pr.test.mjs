@@ -852,3 +852,284 @@ test('AC1 & AC2 regression (B2): older archived swarm keeps reviewQueue empty wh
   );
   assert.deepEqual(newerSnap.reviewQueue.map((q) => q.issue), [95]);
 });
+
+test('Ticket #144 AC6-AC10: Live repository view when zero live swarms, Archived Swarm banner punctuation & switch button, archived isolation, and live-swarm auto-select', async (t) => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const LIVE_REPO_SWARM_ID = '__live_repo__';
+
+  const nowMs = Date.parse('2026-12-01T12:00:00Z');
+  const archivedId = 'aaaa1111-2222-4333-8444-555566667799';
+  const liveId = 'bbbb1111-2222-4333-8444-555566667799';
+  const archivedSwarm = {
+    id: archivedId,
+    shortId: 'aaaa1111',
+    title: 'Wave F Archived',
+    isLocalBoard: false,
+    isLive: false,
+    isArchived: true,
+    liveWorkerCount: 0,
+    killedWorkerCount: 4,
+    retiredReason: 'All 4 workers completed and reaped',
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    members: {
+      coordinator: { conversation_id: archivedId, role: 'coordinator', killed: true },
+      'dev-93': { conversation_id: '22222222-2222-4222-8222-222222222293', killed: true },
+    },
+  };
+  const liveSwarm = {
+    id: liveId,
+    shortId: 'bbbb1111',
+    title: 'Wave G Live',
+    isLocalBoard: false,
+    isLive: true,
+    isArchived: false,
+    liveWorkerCount: 1,
+    killedWorkerCount: 0,
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    members: {
+      coordinator: { conversation_id: liveId, role: 'coordinator', killed: false },
+      'dev-512': { conversation_id: '33333333-3333-4333-8333-333333333512', killed: false },
+    },
+  };
+  const sharedRepo = {
+    repoRoot: '/workspace/widget-api',
+    repoSlug: 'acme-org/widget-api',
+    webBaseUrl: 'https://github.com/acme-org/widget-api',
+    mergedRetentionHours: 24,
+    settleSeconds: 300,
+  };
+  const openPr = {
+    number: 510,
+    title: 'feat: open repo PR (#465)',
+    is_draft: false,
+    head_branch: 'feat/465-live-repo',
+    head_oid: '0000000000000000000000000000000000000011',
+    closing_issues: [465],
+    related_issues: [465],
+    passing_checks_count: 3,
+    pending_checks: [],
+    failing_checks: [],
+    ci_settled_5m: true,
+    next_action: 'WAITING_HUMAN_REVIEW',
+  };
+  const backlog = {
+    backlog_source: 'github',
+    dispatchable_ready: [
+      { number: 470, title: 'Up Next ticket #470', labels: ['area:board'] },
+    ],
+    soft_ready: [],
+    in_flight_pr: [],
+  };
+  const issues = {
+    93: { number: 93, title: 'Recent archived ticket', state: 'CLOSED', labels: ['area:board'] },
+    465: { number: 465, title: 'Open PR ticket #465', state: 'OPEN', labels: ['area:board'] },
+    470: { number: 470, title: 'Up Next ticket #470', state: 'OPEN', labels: ['area:board'] },
+  };
+
+  // AC6: On a project with >=1 open PRs and only archived swarms (zero live swarms),
+  // explicit Live repository view shows current open PRs and Up Next backlog without mixing in reaped workers.
+  const liveRepoSnap = buildFullState(
+    { requestedSwarmId: LIVE_REPO_SWARM_ID, explicitRepoDir: '/workspace/widget-api' },
+    {
+      nowMs,
+      swarms: [archivedSwarm],
+      repo: sharedRepo,
+      boardMsgs: [
+        { seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'dev-93', issue: 93, text: '[#93] MERGED PR #100' },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-12-01T10:00:00Z', issue: 93, pr: 100, event: 'MERGED', agent: 'coordinator' },
+      ],
+      prs: [openPr],
+      prsUpdatedAt: nowMs,
+      backlog,
+      issues,
+    },
+    { nowMs }
+  );
+  assert.equal(liveRepoSnap.requestedSwarmMissing, false);
+  assert.equal(liveRepoSnap.swarm?.id, LIVE_REPO_SWARM_ID);
+  assert.equal(liveRepoSnap.swarm?.isLiveRepoView, true);
+  assert.equal(liveRepoSnap.swarm?.isArchived, false);
+  assert.equal(liveRepoSnap.swarm?.reapedCount, 0);
+  assert.deepEqual(liveRepoSnap.tickets.map((t) => t.issue), [465]);
+  assert.equal(liveRepoSnap.tickets[0].pr?.number, 510);
+  assert.deepEqual(liveRepoSnap.tickets[0].workers, []);
+  assert.deepEqual(liveRepoSnap.upNext?.items.map((it) => it.issue), [470]);
+
+  // Also default to Live repository view when no swarmId is requested, zero live swarms exist, and open PRs exist.
+  const autoLiveRepoSnap = buildFullState(
+    { explicitRepoDir: '/workspace/widget-api' },
+    {
+      nowMs,
+      swarms: [archivedSwarm],
+      repo: sharedRepo,
+      prs: [openPr],
+      prsUpdatedAt: nowMs,
+      backlog,
+      issues,
+    },
+    { nowMs }
+  );
+  assert.equal(autoLiveRepoSnap.requestedSwarmMissing, false);
+  assert.equal(autoLiveRepoSnap.swarm?.id, LIVE_REPO_SWARM_ID);
+  assert.deepEqual(autoLiveRepoSnap.tickets.map((t) => t.issue), [465]);
+
+  // AC6/AC10 real non-fixture path: on-disk archived swarm with requestedSwarmId: '__live_repo__'
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-live-repo-real-')));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const realRepo = path.join(tmpDir, 'widget-real');
+  const realAppData = path.join(tmpDir, 'appdata');
+  fs.mkdirSync(path.join(realRepo, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(realRepo, '.git', 'config'),
+    '[remote "origin"]\n\turl = https://github.com/acme-org/widget-real.git\n'
+  );
+  fs.mkdirSync(path.join(realRepo, '.agents', 'coordinator', 'runtime'), { recursive: true });
+  fs.writeFileSync(path.join(realRepo, '.agents', 'coordinator', 'coordinator.json'), '{}');
+  const realArchId = 'cccc1111-2222-4333-8444-555566667799';
+  const realSwarmDir = path.join(realAppData, 'brain', realArchId, '.system_generated', 'swarm');
+  fs.mkdirSync(realSwarmDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(realSwarmDir, 'members.json'),
+    JSON.stringify({
+      title: 'Real Archived Wave',
+      members: {
+        coordinator: { conversation_id: realArchId, role: 'coordinator', killed: true },
+        'dev-1': { conversation_id: '44444444-4444-4444-8444-444444444441', role: 'dev', killed: true },
+      },
+    })
+  );
+  fs.writeFileSync(
+    path.join(realSwarmDir, 'board.jsonl'),
+    `${JSON.stringify({
+      seq: 1,
+      ts: '2026-12-01T10:00:00Z',
+      agent: 'coordinator',
+      kind: 'brief',
+      text: `@dev-1 WORKSPACE_PATH: ${realRepo}`,
+    })}\n`
+  );
+  const realSnap = buildFullState(
+    { requestedSwarmId: LIVE_REPO_SWARM_ID, explicitRepoDir: realRepo },
+    null,
+    { appDataDirs: [realAppData], noRefresh: true }
+  );
+  assert.equal(realSnap.swarm?.id, LIVE_REPO_SWARM_ID);
+  assert.equal(realSnap.requestedSwarmMissing, false);
+
+  // AC8: Explicitly selecting the archived swarm via requestedSwarmId still isolates and hides unrelated PR #510 (#465).
+  const explicitArchivedSnap = buildFullState(
+    { requestedSwarmId: archivedId, explicitRepoDir: '/workspace/widget-api' },
+    {
+      nowMs,
+      swarms: [archivedSwarm],
+      repo: sharedRepo,
+      boardMsgs: [
+        { seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'dev-93', issue: 93, text: '[#93] MERGED PR #100' },
+      ],
+      transitions: [
+        { seq: 1, ts: '2026-12-01T10:00:00Z', issue: 93, pr: 100, event: 'MERGED', agent: 'coordinator' },
+      ],
+      prs: [openPr],
+      prsUpdatedAt: nowMs,
+      backlog,
+      issues,
+    },
+    { nowMs }
+  );
+  assert.equal(explicitArchivedSnap.swarm?.id, archivedId);
+  assert.equal(explicitArchivedSnap.swarm?.isArchived, true);
+  assert.equal(explicitArchivedSnap.swarm?.suppressedOpenPrCount, 1);
+  assert.deepEqual(explicitArchivedSnap.tickets.map((t) => t.issue), [93]);
+
+  // AC9: When a live swarm is running, default selection picks the live swarm as before.
+  const liveAutoSnap = buildFullState(
+    { explicitRepoDir: '/workspace/widget-api' },
+    {
+      nowMs,
+      swarms: [liveSwarm, archivedSwarm],
+      repo: sharedRepo,
+      prs: [openPr],
+      prsUpdatedAt: nowMs,
+      backlog,
+      issues,
+    },
+    { nowMs }
+  );
+  assert.equal(liveAutoSnap.swarm?.id, liveId);
+
+  // AC7: Archived Swarm banner punctuation ("...completed and reaped. Current open pull requests...")
+  // and 1-click switch button to Live repository view.
+  const escMatch = /function esc\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  const bannerMatch = /function renderArchivedSwarmBanner\([^)]*\)\s*\{[\s\S]*?\n\}/.exec(APP_JS);
+  assert.ok(escMatch && bannerMatch, 'Expected esc and renderArchivedSwarmBanner in UI source');
+  let bannerHtml = '';
+  const listeners = {};
+  let switchBtnEl = null;
+  const bannerEl = {
+    classList: { add() {}, remove() {} },
+    get innerHTML() {
+      return bannerHtml;
+    },
+    set innerHTML(v) {
+      bannerHtml = String(v || '');
+      const m = /data-switch-live-swarm="([^"]*)"/.exec(bannerHtml);
+      switchBtnEl = m
+        ? {
+            getAttribute: (k) => (k === 'data-switch-live-swarm' ? m[1] : null),
+            addEventListener: (ev, fn) => {
+              listeners[ev] = fn;
+            },
+          }
+        : null;
+    },
+    querySelector(sel) {
+      if (sel === '[data-switch-live-swarm]') return switchBtnEl;
+      return null;
+    },
+  };
+  let synced = false;
+  let polled = false;
+  const uiState = { selectedSwarmId: archivedId, userPinnedSwarm: true };
+  const runBanner = new Function(
+    'document',
+    'ui',
+    'syncUrlQuery',
+    'pollAll',
+    `${escMatch[0]}; ${bannerMatch[0]}; return renderArchivedSwarmBanner;`
+  )(
+    { getElementById: (id) => (id === 'archived-swarm-banner' ? bannerEl : null) },
+    uiState,
+    () => {
+      synced = true;
+    },
+    () => {
+      polled = true;
+    }
+  );
+  runBanner(explicitArchivedSnap);
+  assert.match(
+    bannerHtml,
+    /All 4 workers completed and reaped\. Current open pull requests \(1\) are hidden/,
+    'AC7: Archived Swarm banner must include period after reaped before Current open pull requests'
+  );
+  assert.ok(switchBtnEl, 'AC7: Expected switch-to-live-repo button when no live swarm exists');
+  assert.equal(switchBtnEl.getAttribute('data-switch-live-swarm'), '__live_repo__');
+  assert.ok(listeners.click, 'AC7: Expected click listener bound to switch button');
+  listeners.click({ currentTarget: switchBtnEl });
+  assert.equal(uiState.selectedSwarmId, '__live_repo__');
+  assert.equal(synced, true);
+  assert.equal(polled, true);
+
+  // AC7 edge case: retiredReason that already ends with '.' must not produce '..'
+  runBanner({
+    ...explicitArchivedSnap,
+    swarm: { ...explicitArchivedSnap.swarm, retiredReason: 'Session retired.' },
+  });
+  assert.match(bannerHtml, /Session retired\. Current open pull requests \(1\) are hidden/);
+  assert.doesNotMatch(bannerHtml, /\.\./);
+});

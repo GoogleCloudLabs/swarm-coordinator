@@ -3683,7 +3683,7 @@ test('listSwarms, selectSwarm, and archived buildFullState infer repoRoot/isLive
     for (const r of [repoWidget, repoLocalOnly]) {
       fs.writeFileSync(
         path.join(r, '.agents', 'coordinator', 'runtime', 'board.jsonl'),
-        `${JSON.stringify({ seq: 1, ts: '2026-11-13T10:00:00Z', agent: 'coordinator', text: 'Local wave active' })}\n`
+        `${JSON.stringify({ seq: 1, ts: new Date().toISOString(), agent: 'coordinator', text: 'Local wave active' })}\n`
       );
     }
 
@@ -3829,6 +3829,58 @@ test('listSwarms, selectSwarm, and archived buildFullState infer repoRoot/isLive
       ],
     });
     assert.equal(revivedCheck.isLive, true, 'New worker brief after [done] revives swarm liveness');
+
+    // #143 AC1 & AC3: Stale local board with zero live workers is NOT live, while active local worker IS live
+    const staleLocalCheck = classifySwarmLiveness({
+      memberMap: {
+        coordinator: { killed: false, role: 'coordinator' },
+        'dev-10': { killed: true, role: 'dev' },
+      },
+      boardMsgs: [
+        { seq: 1, ts: '2026-10-01T10:00:00Z', agent: 'dev-10', text: '[#10] old message' },
+      ],
+      isLocalBoard: true,
+      nowMs: Date.parse('2026-12-01T12:00:00Z'),
+    });
+    assert.equal(staleLocalCheck.isLive, false, 'Stale local board with zero live workers must not be live');
+
+    const activeLocalCheck = classifySwarmLiveness({
+      memberMap: {
+        coordinator: { killed: false, role: 'coordinator' },
+        'dev-11': { killed: false, role: 'dev' },
+      },
+      boardMsgs: [
+        { seq: 1, ts: '2026-10-01T10:00:00Z', agent: 'dev-11', text: '[#11] active worker' },
+      ],
+      isLocalBoard: true,
+      nowMs: Date.parse('2026-12-01T12:00:00Z'),
+    });
+    assert.equal(activeLocalCheck.isLive, true, 'Local board with non-killed worker must stay live');
+
+    const recentLocalCheck = classifySwarmLiveness({
+      memberMap: {
+        coordinator: { killed: false, role: 'coordinator' },
+      },
+      boardMsgs: [
+        { seq: 1, ts: '2026-12-01T11:59:00Z', agent: 'coordinator', text: 'Active local wave' },
+      ],
+      isLocalBoard: true,
+      nowMs: Date.parse('2026-12-01T12:00:00Z'),
+    });
+    assert.equal(recentLocalCheck.isLive, true, 'Non-shadowed local board with recent message and no retirement post must be live');
+
+    const recentRetiredLocalCheck = classifySwarmLiveness({
+      memberMap: {
+        coordinator: { killed: false, role: 'coordinator' },
+      },
+      boardMsgs: [
+        { seq: 1, ts: '2026-12-01T11:59:00Z', agent: 'coordinator', text: 'Active local wave' },
+        { seq: 2, ts: '2026-12-01T11:59:30Z', agent: 'coordinator', text: '[done] session retired' },
+      ],
+      isLocalBoard: true,
+      nowMs: Date.parse('2026-12-01T12:00:00Z'),
+    });
+    assert.equal(recentRetiredLocalCheck.isLive, false, 'Local board with recent message followed by retirement post must not be live');
 
     // Auto-selection from ANY conversation (including the retired coordinator conversation!) picks live swarm
     const pickedFromRandomConv = selectSwarm(

@@ -1114,6 +1114,19 @@ test('the dropdown never offers another project swarm as the choice for this pro
   const own = swarmSelect([mine, other], 's-mine');
   assert.match(own, /^<option value="s-mine">/);
   assert.doesNotMatch(own, /No active swarm for this project/);
+  assert.doesNotMatch(own, /__live_repo__/);
+  // A project with only archived swarms offers a selectable Live repository option both when
+  // Live repository is active and when an archived swarm is selected (short and expanded lists).
+  const archivedMine = { id: 's-arch', title: 'Archived wave', repoSlug: 'acme-org/billing-web', matchesActiveRepo: true, isLive: false, isArchived: true };
+  const liveRepoOpts = swarmSelect([archivedMine], '__live_repo__');
+  assert.match(liveRepoOpts, /<option value="__live_repo__">Live repository \(no active swarm\)<\/option>/);
+  assert.match(liveRepoOpts, /value="s-arch"/);
+  const archivedSelectedClosed = swarmSelect([archivedMine], 's-arch');
+  assert.match(archivedSelectedClosed, /<option value="__live_repo__">Live repository \(no active swarm\)<\/option>/);
+  assert.match(archivedSelectedClosed, /value="s-arch"/);
+  const archivedSelectedOpen = swarmSelect([archivedMine], 's-arch', { showAll: true });
+  assert.match(archivedSelectedOpen, /<option value="__live_repo__">Live repository \(no active swarm\)<\/option>/);
+  assert.match(archivedSelectedOpen, /value="s-arch"/);
 });
 
 test('the page handles no swarm, an unknown project and a swarm that is gone', () => {

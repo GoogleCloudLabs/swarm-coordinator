@@ -446,10 +446,14 @@ function resolveScopedBoardProject(
 
 function formatBoardLiveSwarmMessage(liveCheck) {
   if (!liveCheck || liveCheck.ok) return '';
-  if (liveCheck.kind === 'live_swarm' || liveCheck.kind === 'active_gate') {
+  const raw = String(liveCheck.error || '').trim();
+  if (!raw) {
     return 'A live swarm is running on this project; try again after the swarm has ended.';
   }
-  return liveCheck.error || 'A live swarm is running on this project; try again after the swarm has ended.';
+  if (/run the step again when it has ended/i.test(raw)) {
+    return raw.replace(/run the step again when it has ended/gi, 'try again after the swarm has ended');
+  }
+  return raw;
 }
 
 export async function boardAuditProjectData(params = {}, opts = {}) {

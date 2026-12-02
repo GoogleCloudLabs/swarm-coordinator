@@ -662,7 +662,7 @@ function classifyBoardProcessForRepo(proc, realRoot, curHome, curDataDir) {
   };
 }
 
-export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null } = {}) {
+export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null, nowMs = Date.now() } = {}) {
   const rtDir = join(realRoot, '.agents', 'coordinator', 'runtime');
   const localMembersPath = join(rtDir, 'members.json');
   const localBoardPath = join(rtDir, 'board.jsonl');
@@ -710,24 +710,6 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null }
         ok: false,
         kind: 'unreadable',
         error: `Local board.jsonl could not be read (${err?.code || err?.message || err}): ${localBoardPath}`,
-      };
-    }
-  }
-
-  if (!(lmStat.size < 0 && lmStat.missing) || !(lbStat.size < 0 && lbStat.missing)) {
-    const localId = `local-${basename(realRoot)}`;
-    const localLive = classifySwarmLiveness({
-      memberMap: localMemberMap,
-      boardMsgs: localBoardMsgs,
-      appData: findAppDataDirs()[0] || null,
-      isLocalBoard: true,
-      repoRoot: realRoot,
-    });
-    if (localLive.isLive) {
-      return {
-        ok: false,
-        kind: 'live_swarm',
-        error: `Local board ${localId} is up on this project; run the step again when it has ended.`,
       };
     }
   }
@@ -843,10 +825,37 @@ export function checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms = null }
       };
     }
     if (swarmMatchesRepo(s, realRoot, gitSlug)) {
+      const label = s.title ? `"${s.title}" (${s.id})` : s.id;
       return {
         ok: false,
         kind: 'live_swarm',
-        error: `Live swarm ${s.id} is running on this project; run the step again when it has ended.`,
+        error: `Live swarm ${label} is running on this project; run the step again when it has ended.`,
+      };
+    }
+  }
+
+  const localShadowedByNative = allSwarms.some(
+    (s) => s && !s.isLocalBoard && swarmMatchesRepo(s, realRoot, gitSlug)
+  );
+  if (
+    !localShadowedByNative &&
+    (!(lmStat.size < 0 && lmStat.missing) || !(lbStat.size < 0 && lbStat.missing))
+  ) {
+    const localId = `local-${basename(realRoot)}`;
+    const localLive = classifySwarmLiveness({
+      memberMap: localMemberMap,
+      boardMsgs: localBoardMsgs,
+      appData: findAppDataDirs()[0] || null,
+      isLocalBoard: true,
+      isShadowed: false,
+      repoRoot: realRoot,
+      nowMs,
+    });
+    if (localLive.isLive) {
+      return {
+        ok: false,
+        kind: 'live_swarm',
+        error: `Local board ${localId} is active on this project; run the step again when it has ended.`,
       };
     }
   }

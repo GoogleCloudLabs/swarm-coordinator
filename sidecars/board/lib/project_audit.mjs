@@ -1332,7 +1332,7 @@ export function buildProjectDataAuditSummary(repoRoot, { swarms = null } = {}) {
   return {
     hasFindings: true,
     command: PROJECT_DATA_AUDIT_COMMAND,
-    line: `Saved project data has items with no local evidence. Run \`${PROJECT_DATA_AUDIT_COMMAND}\` to list them.`,
+    line: 'Found saved history entries that do not match this repository (nothing is broken). Click Review & clean up… to preview them; backups are created before anything is removed.',
     counts: result.counts,
   };
 }

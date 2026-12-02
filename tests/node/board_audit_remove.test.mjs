@@ -57,13 +57,13 @@ function makeProject(name, slug = `acme-org/${name}`) {
   return repoDir;
 }
 
-function makeSwarm(id, repoDir, { members = null, msgs = null } = {}) {
+function makeSwarm(id, repoDir, { title = 'Wave', members = null, msgs = null } = {}) {
   const sdir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', id, '.system_generated', 'swarm');
   fs.mkdirSync(sdir, { recursive: true });
   fs.writeFileSync(
     path.join(sdir, 'members.json'),
     JSON.stringify({
-      title: 'Wave',
+      title,
       members: members || {
         coordinator: { conversation_id: id, role: 'coordinator', killed: false },
         'dev-1': { conversation_id: '11111111-1111-4111-8111-111111111111', role: 'dev', killed: true },
@@ -1251,4 +1251,228 @@ test('Gate 4 B1: reloadFromDiskAfterRemoval preserves _canWrite=false on newer l
       fs.chmodSync(unreadablePath, 0o644);
     }
   }
+});
+
+test('Ticket #143 AC1-AC3: stale/shadowed local board unblocks cleanup, while live swarm, active verify-gate PID, and active local workers block with specific reasons', async (t) => {
+  const { checkProjectRuntimeLiveness } = await import(path.join(BOARD_DIR, 'lib', 'project_audit_remove.mjs'));
+  // AC1: Archived native swarm + stale local board.jsonl (old messages, zero live workers) -> unblocked!
+  const staleProj = makeProject('stale-local', 'acme-org/stale-local');
+  const staleRt = path.join(staleProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(staleRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/stale-local#71', repoSlug: 'acme-org/stale-local', issue: 71, title: 'Old #71' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(staleRt, 'board.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: '2026-10-01T10:00:00Z', agent: 'coordinator', text: 'Old wave message without retirement' })}\n`
+  );
+  fs.writeFileSync(
+    path.join(staleRt, 'members.json'),
+    JSON.stringify({
+      title: 'Old Local Wave',
+      members: {
+        coordinator: { conversation_id: 'local', role: 'coordinator', killed: false },
+        'dev-71': { conversation_id: '71717171-1111-4111-8111-111111111171', role: 'dev', killed: true },
+      },
+    })
+  );
+  const archivedNativeId = '99991111-1111-4111-8111-111111111111';
+  const staleSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', archivedNativeId);
+  makeSwarm(archivedNativeId, staleProj, {
+    title: 'Archived Native Wave',
+    members: {
+      coordinator: { conversation_id: archivedNativeId, role: 'coordinator', killed: false },
+      'dev-1': { conversation_id: '11111111-1111-4111-8111-111111111119', role: 'dev', killed: true },
+    },
+  });
+  t.after(() => fs.rmSync(staleSwarmDir, { recursive: true, force: true }));
+
+  const staleLiveCheck = checkProjectRuntimeLiveness(staleProj, 'acme-org/stale-local');
+  assert.equal(staleLiveCheck.ok, true, `AC1: expected ok:true for stale/shadowed local board, got ${JSON.stringify(staleLiveCheck)}`);
+
+  const staleSrv = await startTestBoardServer({
+    boundRepoRoot: staleProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => staleSrv.close());
+  const staleHarness = mountAuditUiHarness({
+    baseUrl: staleSrv.baseUrl,
+    token: staleSrv.token,
+    workspaceUri: `file://${staleProj}`,
+  });
+  await staleHarness.pollAndRender();
+  await staleHarness.boxes['data-notices-banner'].querySelector('[data-open-audit-cleanup]').click();
+  const staleModal = staleHarness.boxes['audit-cleanup-modal'];
+  const staleConfirmBtn = staleModal.querySelector('[data-audit-confirm]');
+  assert.equal(staleConfirmBtn.disabled, false, 'AC1: Remove button must be enabled when only stale/shadowed local board exists');
+  await staleConfirmBtn.click();
+  assert.match(staleModal.innerHTML, /Removed 1 item/, 'AC1: cleanup completes normally');
+
+  // AC2a: Live native swarm blocks and surfaces swarm title/id in modal and POST 409.
+  const liveProj = makeProject('live-reason', 'acme-org/live-reason');
+  const liveRt = path.join(liveProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(liveRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/live-reason#72', repoSlug: 'acme-org/live-reason', issue: 72, title: 'Unbacked #72' }),
+    ].join('\n') + '\n'
+  );
+  const liveNativeId = '99992222-2222-4222-8222-222222222222';
+  const liveSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', liveNativeId);
+  makeSwarm(liveNativeId, liveProj, {
+    title: 'Active Billing Wave',
+    members: {
+      coordinator: { conversation_id: liveNativeId, role: 'coordinator', killed: false },
+      'dev-72': { conversation_id: '72727272-2222-4222-8222-222222222272', role: 'dev', killed: false, wake_mode: 'working' },
+    },
+  });
+  t.after(() => fs.rmSync(liveSwarmDir, { recursive: true, force: true }));
+
+  const liveSrv = await startTestBoardServer({
+    boundRepoRoot: liveProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => liveSrv.close());
+  const liveHarness = mountAuditUiHarness({
+    baseUrl: liveSrv.baseUrl,
+    token: liveSrv.token,
+    workspaceUri: `file://${liveProj}`,
+  });
+  await liveHarness.pollAndRender();
+  await liveHarness.boxes['data-notices-banner'].querySelector('[data-open-audit-cleanup]').click();
+  const liveModal = liveHarness.boxes['audit-cleanup-modal'];
+  assert.equal(liveModal.querySelector('[data-audit-confirm]').disabled, true);
+  assert.match(liveModal.innerHTML, /Active Billing Wave|99992222-2222-4222-8222-222222222222/);
+  const liveAuditJson = await (
+    await fetch(`${liveSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${liveProj}`)}`)
+  ).json();
+  const livePostRes = await fetch(`${liveSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': liveSrv.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${liveProj}`,
+      reportFingerprint: liveAuditJson.reportFingerprint,
+    }),
+  });
+  assert.equal(livePostRes.status, 409);
+  const livePostBody = await livePostRes.json();
+  assert.match(livePostBody.error || '', /Active Billing Wave|99992222-2222-4222-8222-222222222222/);
+
+  // AC1/AC5 shadowed case: archived native swarm shadows even a local members.json with non-killed worker -> ok: true.
+  const shadowedProj = makeProject('shadowed-proj', 'acme-org/shadowed-proj');
+  const shadowedRt = path.join(shadowedProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(shadowedRt, 'members.json'),
+    JSON.stringify({
+      title: 'Shadowed Local',
+      members: {
+        coordinator: { conversation_id: 'local', role: 'coordinator', killed: false },
+        'dev-75': { conversation_id: '75757575-5555-4555-8555-555555555575', role: 'dev', killed: false },
+      },
+    })
+  );
+  const shadowedArchId = '99995555-5555-4555-8555-555555555555';
+  const shadowedSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', shadowedArchId);
+  makeSwarm(shadowedArchId, shadowedProj, {
+    title: 'Archived Native Shadowing Wave',
+    members: {
+      coordinator: { conversation_id: shadowedArchId, role: 'coordinator', killed: false },
+      'dev-1': { conversation_id: '11111111-1111-4111-8111-111111111175', role: 'dev', killed: true },
+    },
+  });
+  t.after(() => fs.rmSync(shadowedSwarmDir, { recursive: true, force: true }));
+  const shadowedCheck = checkProjectRuntimeLiveness(shadowedProj, 'acme-org/shadowed-proj');
+  assert.equal(shadowedCheck.ok, true, `AC1/AC5: local board shadowed by archived native swarm must not block: ${JSON.stringify(shadowedCheck)}`);
+
+  // AC2b: Active verify-gate PID in gate_queue.json blocks and surfaces PID in modal and POST 409.
+  const gateProj = makeProject('active-gate', 'acme-org/active-gate');
+  const gateRt = path.join(gateProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(gateRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/active-gate#73', repoSlug: 'acme-org/active-gate', issue: 73, title: 'Unbacked #73' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(gateRt, 'gate_queue.json'),
+    JSON.stringify({ entries: [{ issue: 73, state: 'running', pid: process.pid }] })
+  );
+  const gateSrv = await startTestBoardServer({
+    boundRepoRoot: gateProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => gateSrv.close());
+  const gateAudit = await (
+    await fetch(`${gateSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${gateProj}`)}`)
+  ).json();
+  assert.equal(gateAudit.liveSwarmActive, true);
+  assert.match(gateAudit.liveSwarmError, new RegExp(`verify-gate.*${process.pid}|${process.pid}.*verify-gate`, 'i'));
+
+  // AC3: Non-shadowed local board with live non-coordinator workers blocks and names the local board.
+  const localLiveProj = makeProject('widget-worker', 'acme-org/widget-worker');
+  const localLiveBase = path.basename(localLiveProj);
+  const localLiveRt = path.join(localLiveProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(localLiveRt, 'board_ledger.jsonl'),
+    [
+      JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/widget-worker#74', repoSlug: 'acme-org/widget-worker', issue: 74, title: 'Unbacked #74' }),
+    ].join('\n') + '\n'
+  );
+  fs.writeFileSync(
+    path.join(localLiveRt, 'members.json'),
+    JSON.stringify({
+      title: 'Local Active Wave',
+      members: {
+        coordinator: { conversation_id: 'local', role: 'coordinator', killed: false },
+        'dev-74': { conversation_id: '74747474-4444-4444-8444-444444444474', role: 'dev', killed: false },
+      },
+    })
+  );
+  const localLiveCheck = checkProjectRuntimeLiveness(localLiveProj, 'acme-org/widget-worker');
+  assert.equal(localLiveCheck.ok, false);
+  assert.equal(localLiveCheck.kind, 'live_swarm');
+  assert.match(localLiveCheck.error, /local board/i);
+  assert.match(localLiveCheck.error, new RegExp(`local-${localLiveBase}`));
+
+  const localLiveSrv = await startTestBoardServer({
+    boundRepoRoot: localLiveProj,
+    auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+  });
+  t.after(() => localLiveSrv.close());
+  const localAudit = await (
+    await fetch(`${localLiveSrv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${localLiveProj}`)}`)
+  ).json();
+  assert.equal(localAudit.liveSwarmActive, true);
+  assert.match(localAudit.liveSwarmError, /local board/i);
+  assert.match(localAudit.liveSwarmError, new RegExp(`local-${localLiveBase}`));
+  const localPostRes = await fetch(`${localLiveSrv.baseUrl}/api/audit-project-data/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': localLiveSrv.token },
+    body: JSON.stringify({
+      workspaceUri: `file://${localLiveProj}`,
+      reportFingerprint: localAudit.reportFingerprint,
+    }),
+  });
+  assert.equal(localPostRes.status, 409);
+  const localPostBody = await localPostRes.json();
+  assert.match(localPostBody.error || '', /local board/i);
+
+  // AC3 recency: Non-shadowed local board with zero live workers but fresh recent message (no retirement post) still blocks.
+  const recentLocalProj = makeProject('recent-board', 'acme-org/recent-board');
+  const recentLocalBase = path.basename(recentLocalProj);
+  const recentLocalRt = path.join(recentLocalProj, '.agents', 'coordinator', 'runtime');
+  fs.writeFileSync(
+    path.join(recentLocalRt, 'board.jsonl'),
+    `${JSON.stringify({ seq: 1, ts: new Date().toISOString(), agent: 'coordinator', text: 'Fresh local wave' })}\n`
+  );
+  const recentLocalCheck = checkProjectRuntimeLiveness(recentLocalProj, 'acme-org/recent-board');
+  assert.equal(recentLocalCheck.ok, false, 'Non-shadowed local board with recent message must still block cleanup');
+  assert.equal(recentLocalCheck.kind, 'live_swarm');
+  assert.match(recentLocalCheck.error, new RegExp(`local-${recentLocalBase}`));
 });

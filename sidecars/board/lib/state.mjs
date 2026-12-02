@@ -35,6 +35,7 @@ import {
 } from './runtime.mjs';
 import { computeCrossFamilyStatus, resolveModelFamily } from './models.mjs';
 import {
+  LIVE_REPO_SWARM_ID,
   PROJECT_CLONE_NAME_MESSAGE,
   PROJECT_MULTI_MESSAGE,
   PROJECT_UNKNOWN_MESSAGE,
@@ -486,7 +487,7 @@ function buildFullStateWithoutVersion(
     convProjectRoot = '';
     noProjectReason = PROJECT_CLONE_NAME_MESSAGE;
   }
-  const activeSwarm = fixture
+  const resolvedSwarm = fixture
     ? fixture.swarm || (requestedSwarmId ? selectSwarm(swarms, requestedSwarmId, currentConvId, resolvedExplicitRepo) : swarms[0] || null)
     : selectSwarm(swarms, requestedSwarmId, currentConvId, resolvedExplicitRepo, {
         convInfo: placedInfo,
@@ -495,10 +496,43 @@ function buildFullStateWithoutVersion(
       });
   // A swarm picked by hand that is no longer there: the page is told, and drops it.
   const requestedSwarmMissing = Boolean(
-    requestedSwarmId && !swarms.some((s) => s.id === requestedSwarmId)
+    requestedSwarmId &&
+      requestedSwarmId !== LIVE_REPO_SWARM_ID &&
+      !swarms.some((s) => s.id === requestedSwarmId)
   );
+  const fallbackRepoRoot =
+    convProjectRoot ||
+    (fixture || noProjectReason
+      ? ''
+      : projectRootOfFolder(process.env.COORDINATOR_TARGET_REPO || '', {
+          appDataDirs: runtimeAppDataDirs,
+        }));
+  const makeLiveRepoSwarm = (rootDir, slug = '') => ({
+    id: LIVE_REPO_SWARM_ID, isLocalBoard: false, isLiveRepoView: true, isLive: true, isArchived: false,
+    repoRoot: rootDir, repoSlug: slug || (rootDir ? readLocalRepoMetadataSync(rootDir).repoSlug : '') || '',
+    appData: null, boardPath: '', title: 'Live repository (no active swarm)', members: {}, liveWorkerCount: 0,
+  });
+  let activeSwarm = resolvedSwarm;
+  if (requestedSwarmId === LIVE_REPO_SWARM_ID && !noProjectReason) {
+    const targetRoot = resolvedExplicitRepo || fallbackRepoRoot || (fixture ? fixture.repo?.repoRoot || '' : '');
+    if (targetRoot) activeSwarm = makeLiveRepoSwarm(targetRoot, fixture?.repo?.repoSlug || '');
+  } else if (
+    !requestedSwarmId && !fixture?.swarm && resolvedSwarm?.isArchived && !resolvedSwarm.isLocalBoard && !noProjectReason
+  ) {
+    const targetRoot = resolvedSwarm.repoRoot || resolvedExplicitRepo || fallbackRepoRoot;
+    const targetSlug = resolvedSwarm.repoSlug || (targetRoot ? readLocalRepoMetadataSync(targetRoot).repoSlug : '') || fixture?.repo?.repoSlug || '';
+    const hasLiveForRepo = swarms.some((s) => s && !s.isArchived && s.isLive !== false && swarmMatchesRepo(s, targetRoot, targetSlug));
+    const peekPrs = fixture
+      ? fixture.prs || (Array.isArray(fixture.ghMetaCache?.open_prs) ? fixture.ghMetaCache.open_prs : [])
+      : targetRoot ? getRepoCache(targetRoot).prs.list : [];
+    if (!hasLiveForRepo && Array.isArray(peekPrs) && peekPrs.length > 0 && targetRoot) {
+      activeSwarm = makeLiveRepoSwarm(targetRoot, targetSlug);
+    }
+  }
   const selection = !activeSwarm
     ? 'none'
+    : activeSwarm.isLiveRepoView
+    ? 'live_repo'
     : requestedSwarmId && activeSwarm.id === requestedSwarmId
     ? 'requested'
     : 'auto';
@@ -507,13 +541,6 @@ function buildFullStateWithoutVersion(
     // The conversation's own project, or one the operator named in the environment. The
     // plugin's folder and the folder the board runs in are never used: with no project
     // the answer is empty and no project's files are read or written.
-    const fallbackRepoRoot =
-      convProjectRoot ||
-      (fixture || noProjectReason
-        ? ''
-        : projectRootOfFolder(process.env.COORDINATOR_TARGET_REPO || '', {
-            appDataDirs: runtimeAppDataDirs,
-          }));
     const rc = getRepoCache(fallbackRepoRoot);
     if (fallbackRepoRoot && !fixture) rc.viewOnly = true;
     if (fallbackRepoRoot && mayRefresh) {
@@ -589,8 +616,9 @@ function buildFullStateWithoutVersion(
     title,
     members: rawMembers = {},
   } = activeSwarm;
+  const isLiveRepoView = Boolean(activeSwarm.isLiveRepoView);
   const isArchivedSwarm = Boolean(activeSwarm.isArchived && !isLocalBoard);
-  const boardMsgs = fixture ? fixture.boardMsgs || [] : parseBoardJsonlFile(boardPath);
+  const boardMsgs = isLiveRepoView ? [] : fixture ? fixture.boardMsgs || [] : parseBoardJsonlFile(boardPath);
 
   const activeCatalogModels = fixture?.availableModels || quotaCache.models || [];
   const enrichedMembers = {};
@@ -721,7 +749,7 @@ function buildFullStateWithoutVersion(
   }
   const projectUnknown = !fixture && !repoRoot;
   const rc = getRepoCache(repoRoot);
-  if (repoRoot && !fixture) rc.viewOnly = false;
+  if (repoRoot && !fixture) rc.viewOnly = isLiveRepoView;
   if (repoRoot && mayRefresh) {
     kickRepoRefresh(repoRoot, false);
   }
@@ -730,12 +758,15 @@ function buildFullStateWithoutVersion(
     ...Object.values(repoInfo.nitCollectorIssues || {}).map((n) => Number(n)),
     ...(repoInfo.trackerIssueNumbers || []).map((n) => Number(n)),
   ]);
-  const archiveData = fixture
-    ? fixture.archive || { transitions: [], boardMsgs: [] }
-    : parseArchiveRecords(repoRoot);
+  const archiveData =
+    isLiveRepoView
+      ? { transitions: [], boardMsgs: [] }
+      : fixture
+      ? fixture.archive || { transitions: [], boardMsgs: [] }
+      : parseArchiveRecords(repoRoot);
   const liveTransitions = fixture ? fixture.transitions || [] : parseTransitionRecords(repoRoot);
   const archivedTransitions = Array.isArray(archiveData?.transitions) ? archiveData.transitions : [];
-  const archivedBoardMsgs = isArchivedSwarm
+  const archivedBoardMsgs = isArchivedSwarm || isLiveRepoView
     ? []
     : Array.isArray(archiveData?.boardMsgs)
     ? archiveData.boardMsgs
@@ -751,10 +782,31 @@ function buildFullStateWithoutVersion(
       if (entry.timeMs > archivedCutoffMs) archivedCutoffMs = entry.timeMs;
     }
   }
+  const rawPrsList = fixture
+    ? fixture.prs || (Array.isArray(fixture.ghMetaCache?.open_prs) ? fixture.ghMetaCache.open_prs : [])
+    : rc.prs.list;
+  const liveRepoOpenPrNums = new Set();
+  const liveRepoOpenIssueNums = new Set();
+  if (isLiveRepoView) {
+    for (const pr of rawPrsList) {
+      if (Number(pr?.number) > 0) liveRepoOpenPrNums.add(Number(pr.number));
+      for (const n of extractIssuesFromPr(pr)) liveRepoOpenIssueNums.add(Number(n));
+      for (const n of Array.isArray(pr?.related_issues) ? pr.related_issues : []) {
+        if (Number(n) > 0) liveRepoOpenIssueNums.add(Number(n));
+      }
+    }
+  }
   const seenTransitionKeys = new Set();
   const transitions = [];
   for (const tr of [...archivedTransitions, ...liveTransitions]) {
     if (!tr || !(Number(tr.issue) > 0) || typeof tr.event !== 'string') continue;
+    if (
+      isLiveRepoView &&
+      !liveRepoOpenIssueNums.has(Number(tr.issue)) &&
+      !(Number(tr.pr) > 0 && liveRepoOpenPrNums.has(Number(tr.pr)))
+    ) {
+      continue;
+    }
     if (isArchivedSwarm && archivedCutoffMs > 0) {
       const trMs = parseBoardTimeMs(tr.ts || '');
       if (trMs > archivedCutoffMs) continue;
@@ -764,9 +816,6 @@ function buildFullStateWithoutVersion(
     seenTransitionKeys.add(trKey);
     transitions.push(tr);
   }
-  const rawPrsList = fixture
-    ? fixture.prs || (Array.isArray(fixture.ghMetaCache?.open_prs) ? fixture.ghMetaCache.open_prs : [])
-    : rc.prs.list;
   // On archived swarms, only retain open PRs whose PR number appears in this swarm's boardMsgs.
   const archivedPrFilter = isArchivedSwarm
     ? filterArchivedSwarmOpenPrs(rawPrsList, {
@@ -787,7 +836,9 @@ function buildFullStateWithoutVersion(
   const diskMeta = fixture
     ? fixture.ghMetaCache || (fixture.repoRoot ? readGhMetaCache(fixture.repoRoot) : null)
     : null;
-  const mergedPrsMap = fixture
+  const mergedPrsMap = isLiveRepoView
+    ? {}
+    : fixture
     ? { ...(diskMeta?.mergedPrs || {}), ...(fixture.mergedPrs || {}) }
     : rc.mergedPrs.map;
   const tombstonesMap = fixture
@@ -1892,7 +1943,8 @@ function buildFullStateWithoutVersion(
   // History is saved only for a swarm that belongs to the project the store is for. The
   // store checks the same thing again itself.
   const swarmOwnsRepo =
-    Boolean(fixture) || (Boolean(repoRoot) && (!activeSwarm.repoRoot || activeSwarm.repoRoot === repoRoot));
+    !isLiveRepoView &&
+    (Boolean(fixture) || (Boolean(repoRoot) && (!activeSwarm.repoRoot || activeSwarm.repoRoot === repoRoot)));
   if (
     (!fixture || runtimeOpts?.ledgerStore) &&
     swarmOwnsRepo &&
@@ -2207,7 +2259,7 @@ function buildFullStateWithoutVersion(
     }
   }
 
-  if (isArchivedSwarm) {
+  if (isArchivedSwarm || isLiveRepoView) {
     escalation = null;
   }
 
@@ -2329,11 +2381,13 @@ function buildFullStateWithoutVersion(
         ? emptyProjectDataAudit()
         : buildProjectDataAuditSummary(repoRoot, { swarms }),
     swarms: swarmsForPage(swarms, repoRoot, activeRepoSlug, swarmId),
+    liveRepoMode: isLiveRepoView,
     swarm: {
       id: swarmId,
-      shortId: isLocalBoard ? 'local' : swarmId.slice(0, 8),
+      shortId: isLiveRepoView ? 'repo' : isLocalBoard ? 'local' : swarmId.slice(0, 8),
       title,
-      mode: isLocalBoard ? 'local-board' : 'swarm',
+      mode: isLiveRepoView ? 'live-repo' : isLocalBoard ? 'local-board' : 'swarm',
+      isLiveRepoView,
       isLive: !isArchivedSwarm,
       isArchived: isArchivedSwarm,
       liveWorkerCount: Number(activeSwarm.liveWorkerCount ?? workingCount + waitingCount),

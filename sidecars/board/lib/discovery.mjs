@@ -1168,6 +1168,9 @@ export function parseBoardJsonlFile(boardPath) {
   return msgs;
 }
 
+export const LIVE_REPO_SWARM_ID = '__live_repo__';
+export const LOCAL_BOARD_RECENCY_MS = 60 * 60 * 1000;
+
 const RETIREMENT_POST_RE =
   /^\s*\[(?:done|retired|complete|completed|closed)\]\b|\b(?:session|swarm|wave)\s+retired\b|\ball\s+waves?\s+complete(?:d)?\s+and\s+retired\b|\bwork\s+moved\s+to\s+new\b/i;
 
@@ -1176,7 +1179,10 @@ export function classifySwarmLiveness({
   boardMsgs = [],
   appData = null,
   isLocalBoard = false,
+  isShadowed = false,
   repoRoot = '',
+  nowMs = Date.now(),
+  localRecencyMs = LOCAL_BOARD_RECENCY_MS,
 } = {}) {
   let liveWorkerCount = 0;
   let liveNonMonitorCount = 0;
@@ -1203,6 +1209,7 @@ export function classifySwarmLiveness({
   let latestRetirement = null;
   let latestWorkerActivitySeq = -1;
   let latestWorkerActivityMs = 0;
+  let latestLocalActivityMs = 0;
   for (const msg of boardMsgs || []) {
     if (!msg || typeof msg.seq !== 'number') continue;
     const author = String(msg.agent || '').trim().toLowerCase();
@@ -1213,12 +1220,16 @@ export function classifySwarmLiveness({
       if (kind === 'brief') {
         if (msg.seq >= latestWorkerActivitySeq) latestWorkerActivitySeq = msg.seq;
         if (tMs > latestWorkerActivityMs) latestWorkerActivityMs = tMs;
+        if (tMs > latestLocalActivityMs) latestLocalActivityMs = tMs;
       } else if (RETIREMENT_POST_RE.test(text)) {
         latestRetirement = { seq: msg.seq, timeMs: tMs, text: oneLine(text, 160) };
+      } else if (tMs > latestLocalActivityMs) {
+        latestLocalActivityMs = tMs;
       }
     } else if (author) {
       if (msg.seq >= latestWorkerActivitySeq) latestWorkerActivitySeq = msg.seq;
       if (tMs > latestWorkerActivityMs) latestWorkerActivityMs = tMs;
+      if (tMs > latestLocalActivityMs) latestLocalActivityMs = tMs;
     }
   }
 
@@ -1248,7 +1259,10 @@ export function classifySwarmLiveness({
 
   let isLive = false;
   if (isLocalBoard) {
-    isLive = !retiredAfterLastWorker;
+    const hasLiveWorkers = liveWorkerCount >= 1 && !onlyMonitorLeftAfterReap;
+    const hasRecentLocalActivity =
+      latestLocalActivityMs > 0 && nowMs - latestLocalActivityMs <= localRecencyMs;
+    isLive = !isShadowed && !retiredAfterLastWorker && (hasLiveWorkers || hasRecentLocalActivity);
   } else {
     isLive = liveWorkerCount >= 1 && !retiredAfterLastWorker && !onlyMonitorLeftAfterReap;
   }
@@ -2091,6 +2105,7 @@ export function selectSwarm(
   opts = {}
 ) {
   if (!Array.isArray(swarms) || !swarms.length) return null;
+  if (requestedSwarmId === LIVE_REPO_SWARM_ID) return null;
   if (requestedSwarmId) {
     const hit = swarms.find((s) => s.id === requestedSwarmId);
     if (hit) return hit;

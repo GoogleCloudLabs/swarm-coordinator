@@ -70,23 +70,29 @@ function buildSwarmSelectHtml(swarms, activeSwarmId, isDemo) {
       formatSwarmOptionLabel(s, { duplicateTitles, showRepo })
     )}</option>`;
 
+  const selectedObj = swarms.find((s) => s.id === activeSwarmId);
+  const offerLiveRepo =
+    (activeLive.length === 0 && activeArchived.length > 0) ||
+    activeSwarmId === '__live_repo__' ||
+    Boolean(selectedObj?.isArchived);
+  const liveRepoChoice = `<option value="__live_repo__">Live repository (no active swarm)</option>`;
   // This project has no swarm of its own to show: an empty choice stands first, so the
   // list never picks another project's swarm by itself and there is a way back to it.
-  const noneForProject = !activeSwarmId;
+  const noneForProject = !activeSwarmId && !offerLiveRepo;
   const emptyChoice = `<option value="">No active swarm for this project</option>`;
 
   if (!ui.showAllSwarms) {
     const visible = [...activeLive];
-    if (visible.length === 0 && activeArchived.length > 0 && !noneForProject) {
+    if (visible.length === 0 && activeArchived.length > 0) {
       visible.push(activeArchived[0]);
     }
-    if (activeSwarmId && !visible.some((s) => s.id === activeSwarmId)) {
-      const selectedObj = swarms.find((s) => s.id === activeSwarmId);
+    if (activeSwarmId && activeSwarmId !== '__live_repo__' && !visible.some((s) => s.id === activeSwarmId)) {
       if (selectedObj) visible.push(selectedObj);
     }
     const hiddenCount = Math.max(0, swarms.length - visible.length);
     const parts = visible.map((s) => renderOpt(s, s.matchesActiveRepo === false));
-    if (noneForProject) parts.unshift(emptyChoice);
+    if (offerLiveRepo) parts.unshift(liveRepoChoice);
+    else if (noneForProject) parts.unshift(emptyChoice);
     if (hiddenCount > 0) {
       parts.push(
         `<option value="__show_all_swarms__">📂 Show archived / other repos (${hiddenCount})…</option>`
@@ -96,7 +102,8 @@ function buildSwarmSelectHtml(swarms, activeSwarmId, isDemo) {
   }
 
   const groups = [];
-  if (noneForProject) groups.push(emptyChoice);
+  if (offerLiveRepo) groups.push(liveRepoChoice);
+  else if (noneForProject) groups.push(emptyChoice);
   if (activeLive.length > 0) {
     groups.push(
       `<optgroup label="Active Repository · Live">${activeLive
@@ -187,12 +194,23 @@ function renderDataWarnings(data) {
   noticeBox.classList.remove('hidden');
   if (shown === ui.noticesShown) return;
   ui.noticesShown = shown;
+  const auditCmd =
+    !ui.demoMode && !data?.demo && data?.projectDataAudit?.hasFindings && data?.projectDataAudit?.command
+      ? String(data.projectDataAudit.command)
+      : '';
   const auditHtml = auditLine
     ? `
     <div class="data-notice" data-audit-notice="1">
       <span class="pill">Notice</span>
       <span class="data-notice-text">${esc(auditLine)}</span>
       <button type="button" class="btn btn-secondary btn-xs data-notice-action" data-open-audit-cleanup="1">Review &amp; clean up…</button>
+      ${
+        auditCmd
+          ? `<details class="data-notice-details"><summary>Details</summary><div>CLI: ${esc(
+              auditCmd
+            )}</div></details>`
+          : ''
+      }
     </div>`
     : '';
   noticeBox.innerHTML =
@@ -691,7 +709,8 @@ function renderArchivedSwarmBanner(data) {
     banner.innerHTML = '';
     return;
   }
-  const reason = data.swarm.retiredReason || 'This swarm run has finished.';
+  const rawReason = String(data.swarm.retiredReason || 'This swarm run has finished.').trim();
+  const reason = /[.!?…]$/.test(rawReason) ? rawReason : `${rawReason}.`;
   const prCount = Number(data.swarm.suppressedOpenPrCount || 0);
   const prNote =
     prCount > 0
@@ -699,24 +718,25 @@ function renderArchivedSwarmBanner(data) {
       : 'Current repository pull requests are isolated from this archived run.';
   const liveId = String(data.swarm.liveReplacementSwarmId || '').trim();
   const liveTitle = String(data.swarm.liveReplacementTitle || 'Active Swarm').trim();
+  const switchBtnHtml = liveId
+    ? `<button type="button" class="btn btn-success btn-xs" data-switch-live-swarm="${esc(
+        liveId
+      )}">🟢 Switch to Live · ${esc(liveTitle)}</button>`
+    : prCount > 0
+    ? `<button type="button" class="btn btn-primary btn-xs" data-switch-live-swarm="__live_repo__">Show live repository</button>`
+    : '';
   banner.classList.remove('hidden');
   banner.innerHTML = `
     <div class="archived-banner-text">
       <span class="pill pill-amber">Archived Swarm</span>
       <span><strong>${esc(data.swarm.title || 'Retired Swarm')}</strong> — ${esc(reason)} ${esc(prNote)}</span>
     </div>
-    ${
-      liveId
-        ? `<button type="button" class="btn btn-success btn-xs" data-switch-live-swarm="${esc(
-            liveId
-          )}">🟢 Switch to Live · ${esc(liveTitle)}</button>`
-        : ''
-    }
+    ${switchBtnHtml}
   `;
   banner.querySelector('[data-switch-live-swarm]')?.addEventListener('click', (e) => {
     const targetId = e.currentTarget.getAttribute('data-switch-live-swarm') || '';
     ui.selectedSwarmId = targetId;
-    ui.userPinnedSwarm = false;
+    ui.userPinnedSwarm = targetId === '__live_repo__';
     syncUrlQuery();
     void pollAll();
   });
@@ -778,8 +798,9 @@ function renderHeader(data) {
 
   const select = document.getElementById('swarm-select');
   const swarms = data.swarms || [];
+  const activeSelectId = data.swarm?.id || (data.liveRepoMode ? '__live_repo__' : '');
   const desiredOptions =
-    `${ui.demoMode ? 'demo' : 'live'}:${ui.showAllSwarms ? 'all' : 'scoped'}:${data.swarm?.id || ''}::` +
+    `${ui.demoMode ? 'demo' : 'live'}:${ui.showAllSwarms ? 'all' : 'scoped'}:${activeSelectId}::` +
     swarms
       .map(
         (s) =>
@@ -790,16 +811,16 @@ function renderHeader(data) {
       .join('|');
   if (select.dataset.sig !== desiredOptions) {
     select.dataset.sig = desiredOptions;
-    select.innerHTML = buildSwarmSelectHtml(swarms, data.swarm?.id || '', Boolean(data.demo));
+    select.innerHTML = buildSwarmSelectHtml(swarms, activeSelectId, Boolean(data.demo));
   }
-  if (data.swarm?.id && select.value !== data.swarm.id) {
-    select.value = data.swarm.id;
+  if (activeSelectId && select.value !== activeSelectId) {
+    select.value = activeSelectId;
   }
-  if (!data.swarm && !ui.showAllSwarms && select.value !== '') {
+  if (!activeSelectId && !ui.showAllSwarms && select.value !== '') {
     select.value = '';
   }
-  // There is nothing to revive when no swarm is shown.
-  document.getElementById('btn-revive').disabled = !data.demo && !data.swarm;
+  // There is nothing to revive when no swarm is shown (or in Live repository mode).
+  document.getElementById('btn-revive').disabled = !data.demo && (!data.swarm || Boolean(data.swarm.isLiveRepoView));
 
   renderArchivedSwarmBanner(data);
   renderPluginUpdateNotice(data);
@@ -815,6 +836,15 @@ function renderHeader(data) {
       : 'No active swarm for this project yet. Start /coordinator or click 🎭 Demo Mode to preview.';
     rerevBtn.classList.add('hidden');
     drainBtn?.classList.add('hidden');
+  } else if (data.swarm.isLiveRepoView) {
+    const wt = data.worktrees || { active: 0, safeToRemove: 0, dirty: 0 };
+    const readyMerge = data.swarm.readyToMergeCount || 0;
+    const readySuffix = readyMerge > 0 ? ` · 🚀 ${readyMerge} READY TO MERGE` : '';
+    sub.textContent = `Live repository · ${data.tickets.length} open ${
+      data.tickets.length === 1 ? 'PR' : 'PRs'
+    } · No active swarm · ${wt.active} active clones (${wt.safeToRemove} orphan)${readySuffix}`;
+    rerevBtn.classList.add('hidden');
+    drainBtn?.classList.toggle('hidden', Boolean(data.demo) || readyMerge === 0);
   } else {
     const wt = data.worktrees || { active: 0, safeToRemove: 0, dirty: 0 };
     const bounced = data.swarm.bouncedCount || 0;

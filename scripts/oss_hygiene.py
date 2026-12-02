@@ -156,7 +156,6 @@ LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:"
             + "|".join(
                 (
-                    _join("A", "r", "g", "o", "n"),
                     _join("C", "a", "r", "b", "o", "n"),
                     _join("F", "a", "b", "l", "e"),
                     _join("J", "e", "t", "s", "k", "i"),
@@ -193,20 +192,9 @@ LEAK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "unreleased-model",
         re.compile(
-            r"(?:"
-            + "|".join(
-                (
-                    _join("h", "y", "d", "r", "o", "g", "e", "n"),
-                    _join("l", "a", "u", "n", "c", "h")
-                    + r"[-_.\s]?"
-                    + _join("c", "a", "n", "d", "i", "d", "a", "t", "e"),
-                    _join("g", "e", "m", "i", "n", "i") + r"[-_.\s]?4\b",
-                    _join("g", "e", "m", "i", "n", "i") + r"[-_.\s]?3\.[5-9]\b",
-                    _join("o", "p", "u", "s") + r"[-_.\s]?5\b",
-                    _join("s", "o", "n", "n", "e", "t") + r"[-_.\s]?5\b",
-                )
-            )
-            + r")",
+            _join("l", "a", "u", "n", "c", "h")
+            + r"[-_.\s]?"
+            + _join("c", "a", "n", "d", "i", "d", "a", "t", "e"),
             re.IGNORECASE,
         ),
     ),

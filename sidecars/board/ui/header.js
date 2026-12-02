@@ -176,10 +176,14 @@ function renderDataWarnings(data) {
   const notices = warnings.filter(
     (w) => w.level === 'info' && !ui.closedNoticeIds.has(String(w.id || ''))
   );
-  const auditLine =
+  const auditObj =
     !ui.demoMode && !data?.demo && data?.projectDataAudit?.hasFindings && data?.projectDataAudit?.line
-      ? String(data.projectDataAudit.line)
-      : '';
+      ? data.projectDataAudit
+      : null;
+  const auditId = auditObj?.noticeId ? String(auditObj.noticeId) : '';
+  const auditDismissed =
+    Boolean(auditObj?.dismissed) || (Boolean(auditId) && ui.closedNoticeIds.has(auditId));
+  const auditLine = auditObj && !auditDismissed ? String(auditObj.line) : '';
   if (notices.length === 0 && !auditLine) {
     noticeBox.classList.add('hidden');
     noticeBox.innerHTML = '';
@@ -190,13 +194,14 @@ function renderDataWarnings(data) {
   const shown = JSON.stringify({
     notices: notices.map((w) => [w.id, w.message, w.details || '']),
     auditLine,
+    auditId,
   });
   noticeBox.classList.remove('hidden');
   if (shown === ui.noticesShown) return;
   ui.noticesShown = shown;
   const auditCmd =
-    !ui.demoMode && !data?.demo && data?.projectDataAudit?.hasFindings && data?.projectDataAudit?.command
-      ? String(data.projectDataAudit.command)
+    auditLine && auditObj?.command
+      ? String(auditObj.command)
       : '';
   const auditHtml = auditLine
     ? `
@@ -204,6 +209,13 @@ function renderDataWarnings(data) {
       <span class="pill">Notice</span>
       <span class="data-notice-text">${esc(auditLine)}</span>
       <button type="button" class="btn btn-secondary btn-xs data-notice-action" data-open-audit-cleanup="1">Review &amp; clean up…</button>
+      ${
+        auditId
+          ? `<button type="button" class="data-notice-close" data-close-notice="${esc(
+              auditId
+            )}" aria-label="Close this notice" title="Close">×</button>`
+          : ''
+      }
       ${
         auditCmd
           ? `<details class="data-notice-details"><summary>Details</summary><div>CLI: ${esc(
@@ -392,6 +404,7 @@ async function submitAuditCleanupRemoval() {
       method: 'POST',
       body: JSON.stringify({
         reportFingerprint: rep.reportFingerprint,
+        expectedFindingsFingerprint: rep.findingsFingerprint || '',
         removeMarks: [...auditModalState.selectedMarks],
         removeLanes: [...auditModalState.selectedLanes],
         workspaceUri: ctx.workspaceUri,
@@ -517,6 +530,8 @@ function renderAuditCleanupModal() {
     ? `<div class="audit-modal-banner" data-audit-live-warning="1">${esc(
         rep.liveSwarmError || 'A live swarm is running on this project; try again after the swarm has ended.'
       )}</div>`
+    : rep?.liveSwarmNote
+    ? `<div class="audit-modal-note" data-audit-live-note="1">${esc(rep.liveSwarmNote)}</div>`
     : '';
   const errorHtml = auditModalState.error
     ? `<div class="audit-modal-error" data-audit-error="1">

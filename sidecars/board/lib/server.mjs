@@ -29,13 +29,16 @@ import {
   ID_RE,
   closeDataNotice,
   demoOperatorState,
+  getAuditNoticeMeta,
   getDataWarnings,
   getOldStateCarryOverOn,
   getPluginVersion,
   ledgerStores,
   loadOperatorState,
   noteDataWarning,
+  runtimeStateDir,
   safeRealpath,
+  saveOperatorState,
   setOldStateCarryOverOn,
   syncOperatorStateCacheAfterRemoval,
   withProjectStoreLock,
@@ -486,15 +489,21 @@ export async function boardAuditProjectData(params = {}, opts = {}) {
       ? opts.auditOpts.swarms
       : listSwarms('', realRoot, listOpts);
     const report = auditProjectData(realRoot, { swarms });
-    const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms });
+    const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, {
+      swarms,
+      allowNonOverlappingLiveSwarm: true,
+      auditReport: report.ok ? report : null,
+    });
     const liveSwarmActive = !liveCheck.ok;
     const liveSwarmError = liveSwarmActive ? formatBoardLiveSwarmMessage(liveCheck) : '';
+    const liveSwarmNote = !liveSwarmActive ? String(liveCheck.liveSwarmNote || '') : '';
     return {
       status: report.ok ? 200 : 422,
       body: {
         ...report,
         liveSwarmActive,
         liveSwarmError,
+        liveSwarmNote,
         ...(report.ok ? {} : { error: report.errors?.[0]?.message || 'Could not audit project data.' }),
       },
     };
@@ -537,7 +546,13 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
     const swarms = Array.isArray(auditOpts?.swarms)
       ? auditOpts.swarms
       : listSwarms('', realRoot, listOpts);
-    const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, { swarms });
+    const preAudit = auditProjectData(realRoot, { swarms });
+    const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, {
+      swarms,
+      allowNonOverlappingLiveSwarm: true,
+      auditReport: preAudit.ok ? preAudit : null,
+      removeLanes,
+    });
     if (!liveCheck.ok) {
       const msg = formatBoardLiveSwarmMessage(liveCheck);
       return {
@@ -556,12 +571,15 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
 
     const res = removeProjectData(realRoot, {
       reportFingerprint: params?.reportFingerprint,
+      expectedFindingsFingerprint: params?.expectedFindingsFingerprint ?? params?.findingsFingerprint ?? '',
       removeMarks,
       removeLanes,
       swarms,
       processProbe: auditOpts.processProbe || null,
       ioHooks: auditOpts.ioHooks || null,
       now: auditOpts.now || (() => new Date()),
+      allowNonOverlappingLiveSwarm: true,
+      acquireOperatorStateLock: true,
     });
 
     if (res.removed) {
@@ -577,7 +595,9 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
     if (!res.ok) {
       const errMsg = res.errors?.[0]?.message || 'Removal refused.';
       const isConflict =
-        /changed|fingerprint|live swarm|local board|verify-gate|between check and write/i.test(errMsg);
+        /changed|fingerprint|live swarm|local board|verify-gate|between check and write|overlap|held by another writer|runtime\.lock|operator_state\.json\.lock/i.test(
+          errMsg
+        );
       const isBadInput = /pass --report-fingerprint|--remove-mark|--remove-lane|not in the audit list|check-by-hand/i.test(
         errMsg
       );
@@ -672,8 +692,24 @@ export function createBoardApiHandlers({
         refreshAudit: true,
       });
     },
-    closeNotice(body = {}) {
-      return closeDataNotice(body?.id);
+    async closeNotice(body = {}) {
+      const wanted = String(body?.id || '');
+      const res = closeDataNotice(wanted);
+      if (!res?.ok) return res;
+      const meta = getAuditNoticeMeta(wanted);
+      if (meta && meta.repoRoot && meta.findingsFingerprint && runtimeStateDir(meta.repoRoot)) {
+        const realRoot = safeRealpath(meta.repoRoot);
+        await withProjectStoreLock(realRoot, () => {
+          const st = loadOperatorState(realRoot, { carryOver: false });
+          if (st.dismissedAuditFingerprint !== meta.findingsFingerprint) {
+            st.dismissedAuditFingerprint = meta.findingsFingerprint;
+            saveOperatorState(realRoot, st);
+          }
+          projectDataAuditCache.delete(realRoot);
+          invalidateStateSnapshotCache();
+        });
+      }
+      return res;
     },
     postAction(body = {}) {
       return executeOperatorAction(body, {
@@ -892,8 +928,8 @@ export async function startSidecarServer() {
 
   app.api('/api/state', (query) => handlers.getState(query), 'GET');
   app.api('/api/scorecard', (query) => handlers.getScorecard(query), 'GET');
-  // Closing a notice. It is remembered in this process only and writes no file.
-  app.api('/api/notice/close', (body) => handlers.closeNotice(body), 'POST');
+  // Closing a notice. Audit notice dismissal also persists per-repo fingerprint if initialized.
+  app.api('/api/notice/close', async (body) => handlers.closeNotice(body), 'POST');
   app.api('/api/action', (body) => handlers.postAction(body), 'POST');
   app.api(
     '/api/audit-project-data',

@@ -24,9 +24,11 @@ import {
   OLD_STATE_RECORD_FILE_NAME,
   OPERATOR_STATE_FILE_NAME,
   emptyOperatorState,
+  isAuditNoticeClosed,
   legacyDataDirs,
   normalizeOperatorState,
   readJsonLinesSync,
+  registerAuditNotice,
   safeRealpath,
   statOf,
 } from './runtime.mjs';
@@ -41,6 +43,8 @@ import {
   extractMergedPrIssues,
   parseWorkerNameIssues,
 } from './gates.mjs';
+
+export { parseWorkerNameIssues };
 
 // Named workstreams: worker handles with a slug instead of an issue number, e.g.
 // `dev-nit-analyst`, `test-rev-nit-analyst`, `adv-rev-nit-analyst-r2`. Nit-cleanup and
@@ -105,6 +109,9 @@ export function emptyProjectDataAudit() {
     hasFindings: false,
     command: PROJECT_DATA_AUDIT_COMMAND,
     line: '',
+    findingsFingerprint: '',
+    noticeId: '',
+    dismissed: false,
   };
 }
 
@@ -499,6 +506,7 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
         ok: false,
         hasFindings: false,
         reportFingerprint: '',
+        findingsFingerprint: '',
         repo: { repoRoot: resolvedInput, repoSlug: '', localBoardId: '' },
         oldSharedFile: { found: false, path: '', searchedPaths: [], carriedOverPath: '', carriedOverFound: false, hadStateFile: null, carriedOverRecord: null },
         evidenceSources: { read: [], absent: [] },
@@ -1003,6 +1011,8 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
     files: [...fileInputs.entries()],
     ticketsMdListing,
     swarms: swarmInputs,
+    dismissedAuditFingerprint:
+      typeof opState.dismissedAuditFingerprint === 'string' ? opState.dismissedAuditFingerprint : '',
   };
 
   // On any whole-file read error, return ok: false with empty finding lists so callers never act
@@ -1013,6 +1023,7 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
         ok: false,
         hasFindings: false,
         reportFingerprint: '',
+        findingsFingerprint: '',
         repo: { repoRoot: realRoot, repoSlug: rowOwnSlug, localBoardId },
         oldSharedFile: oldSharedRes.info,
         evidenceSources: { read: readSources, absent: absentSources },
@@ -1214,6 +1225,20 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
       return `err:${err?.code || 'err'}`;
     }
   };
+  const findingsFingerprint = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: 1,
+        repoRoot: realRoot,
+        historyRows,
+        nameDiffersWithEvidence,
+        dismissedBanners,
+        scorecardMarks,
+        skippedLines,
+      })
+    )
+    .digest('hex');
+
   const reportFingerprint = createHash('sha256')
     .update(
       JSON.stringify({
@@ -1241,6 +1266,7 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
       ok: true,
       hasFindings: counts.total > 0,
       reportFingerprint,
+      findingsFingerprint,
       repo: { repoRoot: realRoot, repoSlug: rowOwnSlug, localBoardId },
       oldSharedFile: oldSharedRes.info,
       evidenceSources: { read: readSources, absent: absentSources },
@@ -1316,23 +1342,38 @@ export function buildProjectDataAuditSummary(repoRoot, { swarms = null } = {}) {
   const realRoot = safeRealpath(resolveMainGitRoot(repoRoot) || repoRoot);
   const activeSwarms = Array.isArray(swarms) ? swarms : listSwarms('', realRoot, { skipEnvRepo: true });
   const hit = projectDataAuditCache.get(realRoot);
-  const result =
+  const cachedEntry =
     hit && areAuditInputsValid(hit.inputs, activeSwarms)
-      ? hit.result
+      ? hit
       : (() => {
           const { report, inputs } = runProjectDataAudit(realRoot, { swarms: activeSwarms });
+          const entry = { inputs, result: report };
           if (inputs) {
-            projectDataAuditCache.set(realRoot, { inputs, result: report });
+            projectDataAuditCache.set(realRoot, entry);
           }
-          return report;
+          return entry;
         })();
+  const result = cachedEntry.result;
   if (!result.ok || !result.hasFindings) {
     return emptyProjectDataAudit();
   }
+  const findingsFingerprint = String(result.findingsFingerprint || '');
+  const noticeId = createHash('sha256')
+    .update(`project_data_audit\u0000${realRoot}\u0000${findingsFingerprint}`)
+    .digest('hex')
+    .slice(0, 16);
+  registerAuditNotice(noticeId, realRoot, findingsFingerprint);
+  const persistedFp = String(cachedEntry.inputs?.dismissedAuditFingerprint || '');
+  const dismissed =
+    isAuditNoticeClosed(noticeId) ||
+    (Boolean(findingsFingerprint) && persistedFp === findingsFingerprint);
   return {
     hasFindings: true,
     command: PROJECT_DATA_AUDIT_COMMAND,
     line: 'Found saved history entries that do not match this repository (nothing is broken). Click Review & clean up… to preview them; backups are created before anything is removed.',
     counts: result.counts,
+    findingsFingerprint,
+    noticeId,
+    dismissed,
   };
 }

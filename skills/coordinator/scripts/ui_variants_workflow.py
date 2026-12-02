@@ -162,17 +162,11 @@ BUILD_SCHEMA = {
 
 def _build_designer_prompt(v: tuple[str, str, str]) -> str:
     coord_cli_path = Path(__file__).resolve().with_name("coord_cli.py")
-    backlog_source = str(meta.get("backlog_source") or "github")
     ticket_cmd = f"python3 {coord_cli_path} --repo-dir {repo_root} ticket {issue_num} --json"
-    if backlog_source == "github":
-        read_step = (
-            f"2. Read ticket #{issue_num} via `{ticket_cmd}` (or "
-            f"`{gh_cli} issue view {issue_num} -R {gh_repo_arg} --json title,body,comments`).\n"
-        )
-    else:
-        read_step = f"2. Read ticket #{issue_num} via `{ticket_cmd}`.\n"
+    read_step = f"2. Read ticket #{issue_num} and trusted discussion via `{ticket_cmd}`.\n"
     return (
-        f"READ-ONLY UI Variant Designer ({v[0]}: {v[1]}) for issue #{issue_num} on {repo_slug}.\n"
+        f"READ-ONLY UI Variant Designer ({v[0]}: {v[1]}) "
+        f"for issue #{issue_num} on {gh_repo_arg}.\n"
         f"DO NOT edit files yet.\n"
         f"1. If `.agents/skills/prototype/UI.md` exists in the repo, read it first.\n"
         f"{read_step}"

@@ -134,17 +134,9 @@ JUDGE_SCHEMA = {
 def build_candidate_prompt(lens_name: str, lens_guidance: str) -> str:
     locked_str = ", ".join(locked_files) if locked_files else "(none)"
     coord_cli_path = Path(__file__).resolve().with_name("coord_cli.py")
-    backlog_source = str(meta.get("backlog_source") or "github")
     repo_dir_arg = str(args.get("repo_dir") or meta.get("repo_root") or ".")
     ticket_cmd = f"python3 {coord_cli_path} --repo-dir {repo_dir_arg} ticket {issue_num} --json"
-    if backlog_source == "github":
-        read_step = (
-            f"1. Read ticket #{issue_num} (`{ticket_cmd}`, plus "
-            f"`{gh_cli} issue view {issue_num} -R {gh_repo_arg} --json comments` "
-            f"if thread context is needed).\n"
-        )
-    else:
-        read_step = f"1. Read ticket #{issue_num} (`{ticket_cmd}`).\n"
+    read_step = f"1. Read ticket #{issue_num} and trusted discussion (`{ticket_cmd}`).\n"
     return (
         f"READ-ONLY Gate 1 Architecture Proposal for issue #{issue_num} on {repo_slug}.\n"
         f"DO NOT edit, write, or commit any files.\n\n"

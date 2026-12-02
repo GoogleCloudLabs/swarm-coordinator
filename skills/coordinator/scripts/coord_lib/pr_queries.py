@@ -132,6 +132,19 @@ def _normalize_rest_issue_to_gql_node(
         if isinstance(a, dict) and a.get("login")
     ]
     milestone_obj = raw.get("milestone")
+    user_obj = raw.get("user")
+    author_node = (
+        {"login": str(user_obj.get("login"))}
+        if isinstance(user_obj, dict) and user_obj.get("login")
+        else None
+    )
+    raw_comments_count = raw.get("comments")
+    comments_meta = (
+        {"totalCount": int(raw_comments_count)}
+        if isinstance(raw_comments_count, int) and not isinstance(raw_comments_count, bool)
+        else None
+    )
+    raw_assoc = raw.get("author_association") or raw.get("authorAssociation") or ""
     return {
         "id": str(raw.get("node_id") or f"rest-issue-{num}"),
         "number": num,
@@ -139,6 +152,11 @@ def _normalize_rest_issue_to_gql_node(
         "body": body,
         "state": str(raw.get("state") or "open").upper(),
         "url": str(raw.get("html_url") or f"{remote.web_base_url}/issues/{num}"),
+        "author": author_node,
+        "authorAssociation": str(raw_assoc).strip().upper(),
+        "locked": bool(raw.get("locked", False)),
+        "updatedAt": str(raw.get("updated_at") or raw.get("updatedAt") or ""),
+        "comments": comments_meta,
         "milestone": (
             {"title": str(milestone_obj.get("title"))}
             if isinstance(milestone_obj, dict) and milestone_obj.get("title")

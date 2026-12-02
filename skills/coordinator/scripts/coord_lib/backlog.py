@@ -22,6 +22,8 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ from coord_lib import cli_attr
 from coord_lib.config import (
     DEFAULT_CONFIG,
     GraphQLRateLimitError,
+    RemoteRepoInfo,
     _ci_required,
     _configured_base_branch,
     _format_graphql_fallback_warning,
@@ -51,6 +54,7 @@ from coord_lib.config import (
     normalized_label_names,
     normalized_ready_labels,
     not_ready_note,
+    parse_iso_timestamp,
     ready_labels_warning,
     repo_visibility,
     resolve_backlog_source,
@@ -59,6 +63,11 @@ from coord_lib.config import (
     update_gh_meta_cache,
 )
 from coord_lib.path_policy import is_effective_sensitive_path
+from coord_lib.verdicts import (
+    configured_trusted_logins,
+    is_trusted_author,
+    resolve_viewer_login,
+)
 
 
 def _coerce_ticket_int(val: Any) -> int | None:
@@ -357,6 +366,310 @@ def collect_local_worktree_locks(
     return wt_related, wt_files
 
 
+def _parse_iso_dt(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return parse_iso_timestamp(raw.strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def _make_viewer_resolver(
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+) -> Callable[[], str]:
+    viewer_cache: dict[tuple[str, str], str] = {}
+
+    def _viewer_login() -> str:
+        return cli_attr("resolve_viewer_login", resolve_viewer_login)(
+            remote, gh_cli, cache=viewer_cache
+        )
+
+    return _viewer_login
+
+
+def _filter_issue_comments(
+    raw_comments: list[dict[str, Any]],
+    *,
+    trusted_logins: set[str],
+    viewer_resolver: Callable[[], str],
+) -> tuple[list[dict[str, Any]], int]:
+    """Filter GitHub issue comments via is_trusted_author, omitting untrusted bodies."""
+    trusted: list[dict[str, Any]] = []
+    hidden = 0
+    for item in raw_comments:
+        if not isinstance(item, dict):
+            hidden += 1
+            continue
+        if not is_trusted_author(
+            item, trusted_logins=trusted_logins, viewer_resolver=viewer_resolver
+        ):
+            hidden += 1
+            continue
+        author_obj = item.get("author") or item.get("user") or {}
+        login = str(author_obj.get("login") or "").strip() if isinstance(author_obj, dict) else ""
+        assoc = (
+            str(item.get("authorAssociation") or item.get("author_association") or "")
+            .strip()
+            .upper()
+        )
+        created_at = str(item.get("createdAt") or item.get("created_at") or "")
+        body = str(item.get("body") or "")
+        trusted.append(
+            {
+                "author": login,
+                "author_association": assoc,
+                "created_at": created_at,
+                "body": body,
+                "trusted": True,
+            }
+        )
+    return trusted, hidden
+
+
+def _fetch_ticket_comments_gql(
+    remote: RemoteRepoInfo,
+    issue_num: int,
+    *,
+    repo_root: Path,
+    cfg: dict[str, Any],
+    gh_cli: str,
+    initial_conn: dict[str, Any] | None = None,
+) -> list[dict[str, Any]] | None:
+    """Fetch issue comments via GraphQL (continuing pagination if initial_conn is truncated)."""
+    nodes: list[dict[str, Any]] = []
+    cursor: str | None = None
+    if initial_conn is not None:
+        nodes.extend(n for n in (initial_conn.get("nodes") or []) if isinstance(n, dict))
+        page_info = initial_conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            return nodes
+        cursor = page_info.get("endCursor")
+        if not cursor:
+            return None
+
+    min_remaining = _resolve_graphql_min_remaining(cfg)
+    budget_state = _probe_graphql_budget_if_needed(
+        repo_root,
+        remote,
+        gh_cli=gh_cli,
+        min_remaining=min_remaining,
+    )
+    if budget_state["active"]:
+        return None
+
+    try:
+        while True:
+            resp = cli_attr("gql", gql)(
+                """
+                query($o:String!, $r:String!, $i:Int!, $after:String) {
+                  rateLimit { limit remaining resetAt }
+                  repository(owner: $o, name: $r) {
+                    issue(number: $i) {
+                      comments(first: 100, after: $after) {
+                        totalCount
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          author { login }
+                          authorAssociation
+                          createdAt
+                          body
+                        }
+                      }
+                    }
+                  }
+                }
+                """,
+                gh_cli=gh_cli,
+                host=remote.host,
+                o=remote.owner,
+                r=remote.name,
+                i=issue_num,
+                after=cursor,
+            )
+            _observe_graphql_rate_limit(
+                resp,
+                host=remote.host,
+                repo_root=repo_root,
+                min_remaining=min_remaining,
+            )
+            issue_obj = ((resp.get("data") or {}).get("repository") or {}).get("issue")
+            if not isinstance(issue_obj, dict):
+                return None
+            conn = issue_obj.get("comments") or {}
+            nodes.extend(n for n in (conn.get("nodes") or []) if isinstance(n, dict))
+            page_info = conn.get("pageInfo") or {}
+            if not page_info.get("hasNextPage"):
+                return nodes
+            cursor = page_info.get("endCursor")
+            if not cursor:
+                return None
+    except RuntimeError as exc:
+        if isinstance(exc, GraphQLRateLimitError) or _is_graphql_rate_limit_error(str(exc)):
+            _record_graphql_cooldown(repo_root, remote, gh_cli=gh_cli)
+            return None
+        return None
+    except Exception:
+        return None
+
+
+def _event_actor_item(ev: dict[str, Any]) -> dict[str, Any]:
+    actor_obj = ev.get("actor")
+    assoc = (
+        ev.get("author_association")
+        or ev.get("authorAssociation")
+        or (actor_obj.get("author_association") if isinstance(actor_obj, dict) else None)
+        or (actor_obj.get("authorAssociation") if isinstance(actor_obj, dict) else None)
+        or ""
+    )
+    return {
+        "author": actor_obj if isinstance(actor_obj, dict) else None,
+        "authorAssociation": assoc,
+    }
+
+
+def _verify_locked_untrusted_issue_events(
+    remote: RemoteRepoInfo,
+    issue_num: int,
+    *,
+    updated_at_raw: Any,
+    ready_label_set: set[str],
+    trusted_logins: set[str],
+    viewer_resolver: Callable[[], str],
+    gh_cli: str,
+) -> tuple[bool, str, str]:
+    """Fail-closed check on a locked untrusted issue for trusted labeling and no later edits."""
+    clone_hint = "Review and clone into a maintainer-authored issue."
+
+    def _fail(reason: str, detail: str) -> tuple[bool, str, str]:
+        return False, reason, f"{detail} {clone_hint}"
+
+    events, complete_ok = cli_attr("_rest_list_all_pages")(
+        gh_cli,
+        remote,
+        f"repos/{remote.owner}/{remote.name}/issues/{issue_num}/events",
+    )
+    if not complete_ok:
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "Events unreadable or truncated.")
+
+    updated_at_dt = _parse_iso_dt(updated_at_raw)
+    if updated_at_dt is None:
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "Missing or invalid updatedAt.")
+
+    labeled_candidates: list[tuple[datetime, int, dict[str, Any]]] = []
+    unlabeled_ready_times: list[datetime] = []
+    locked_times: list[datetime] = []
+    unlocked_times: list[datetime] = []
+    edited_events: list[tuple[datetime, dict[str, Any]]] = []
+
+    for idx, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            continue
+        ev_name = str(ev.get("event") or "").strip().lower()
+        if ev_name in {"labeled", "unlabeled"}:
+            lbl_obj = ev.get("label")
+            lbl_name = (
+                str(lbl_obj.get("name") or "").strip().lower() if isinstance(lbl_obj, dict) else ""
+            )
+            if lbl_name not in ready_label_set:
+                continue
+            ev_dt = _parse_iso_dt(ev.get("created_at"))
+            if ev_dt is None:
+                return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "Bad label event time.")
+            if ev_name == "labeled":
+                labeled_candidates.append((ev_dt, idx, ev))
+            else:
+                unlabeled_ready_times.append(ev_dt)
+        elif ev_name in {"locked", "unlocked", "edited"}:
+            ev_dt = _parse_iso_dt(ev.get("created_at"))
+            if ev_dt is None:
+                return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", f"Bad {ev_name} time.")
+            if ev_name == "locked":
+                locked_times.append(ev_dt)
+            elif ev_name == "unlocked":
+                unlocked_times.append(ev_dt)
+            else:
+                edited_events.append((ev_dt, ev))
+
+    if not labeled_candidates:
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "No ready-label event found.")
+
+    labeled_at, _, labeled_ev = max(labeled_candidates, key=lambda item: (item[0], item[1]))
+    if any(u_dt > labeled_at for u_dt in unlabeled_ready_times):
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "Ready-label history mismatch.")
+
+    if not is_trusted_author(
+        _event_actor_item(labeled_ev),
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+    ):
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNTRUSTED_LABELER", "Ready labeler is not trusted.")
+
+    if not locked_times:
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "No lock event found.")
+    latest_locked_at = max(locked_times)
+    if any(u_dt >= latest_locked_at for u_dt in unlocked_times):
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_UNVERIFIED_EVENTS", "Issue unlocked after lock.")
+    if latest_locked_at > labeled_at:
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_POST_LABEL_EDIT", "Locked after ready label.")
+    if updated_at_dt > labeled_at:
+        return _fail("UNTRUSTED_ISSUE_AUTHOR_POST_LABEL_EDIT", "Updated after ready label.")
+    for edit_dt, edit_ev in edited_events:
+        if edit_dt > labeled_at and not is_trusted_author(
+            _event_actor_item(edit_ev),
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+        ):
+            return _fail("UNTRUSTED_ISSUE_AUTHOR_POST_LABEL_EDIT", "Untrusted post-label edit.")
+    return True, "", ""
+
+
+def _evaluate_ready_issue_author_trust(
+    iss: dict[str, Any],
+    record: dict[str, Any],
+    *,
+    remote: RemoteRepoInfo,
+    gh_cli: str,
+    ready_label_set: set[str],
+    trusted_logins: set[str],
+    viewer_resolver: Callable[[], str],
+) -> dict[str, Any] | None:
+    """Return an untrusted_author holding record if a ready-labeled issue fails trust checks."""
+    if is_trusted_author(iss, trusted_logins=trusted_logins, viewer_resolver=viewer_resolver):
+        return None
+    locked = bool(iss.get("locked", False))
+    if not locked:
+        return {
+            **record,
+            "author_trusted": False,
+            "locked": False,
+            "reason": "UNTRUSTED_ISSUE_AUTHOR_UNLOCKED",
+            "operator_action": (
+                "External author can still edit this issue body. Lock the issue after vetting "
+                "(before adding a ready label) or clone it into a maintainer-authored issue."
+            ),
+        }
+    ok, reason, op_action = _verify_locked_untrusted_issue_events(
+        remote,
+        int(iss["number"]),
+        updated_at_raw=iss.get("updatedAt"),
+        ready_label_set=ready_label_set,
+        trusted_logins=trusted_logins,
+        viewer_resolver=viewer_resolver,
+        gh_cli=gh_cli,
+    )
+    if ok:
+        return None
+    return {
+        **record,
+        "author_trusted": False,
+        "locked": True,
+        "reason": reason,
+        "operator_action": op_action,
+    }
+
+
 def cmd_backlog(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, project_id = _runtime_context(args)
     backlog_source = resolve_backlog_source(repo_root, cfg)
@@ -366,11 +679,14 @@ def cmd_backlog(args: argparse.Namespace) -> int:
     human_labels = set(normalized_label_names(cfg, "human_only_labels"))
     teammate_logins = {str(x) for x in (cfg.get("teammate_logins") or [])}
     owner_login = str(cfg.get("owner_login") or "").strip()
+    trusted_logins = configured_trusted_logins(cfg)
+    viewer_resolver = _make_viewer_resolver(remote, gh_cli)
     # Only issues from the code host are tested for a ready label. Local ticket files and
     # the command source are sorted as they always were.
     ready_labels = normalized_ready_labels(cfg) if backlog_source == "github" else []
     ready_label_set = set(ready_labels)
     not_ready: list[dict[str, Any]] = []
+    untrusted_author: list[dict[str, Any]] = []
 
     board_warning: str | None = None
     board_by_num: dict[int, dict[str, Any]] = {}
@@ -560,6 +876,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                         "orderBy:{field:CREATED_AT,direction:ASC}){"
                         " pageInfo{hasNextPage endCursor}"
                         " nodes{ id number title body milestone{title}"
+                        " author{login} authorAssociation locked updatedAt"
                         " assignees(first:10){nodes{login}}"
                         " labels(first:20){nodes{name}}"
                         " parent{number title} blockedBy(first:20){nodes{number state}} } } } }",
@@ -611,6 +928,10 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                     "number": num,
                     "title": iss["title"],
                     "body": iss.get("body") or "",
+                    "author": iss.get("author"),
+                    "authorAssociation": iss.get("authorAssociation") or "",
+                    "locked": bool(iss.get("locked", False)),
+                    "updatedAt": iss.get("updatedAt") or "",
                     "board_status": (board_by_num.get(num) or {}).get("status"),
                     "milestone": (iss.get("milestone") or {}).get("title"),
                     "epic": parent["number"] if parent else None,
@@ -714,6 +1035,22 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         elif ready_label_set and not (lower_labels & ready_label_set):
             # No ready label: not dispatched, not bundled, and not listed as blocked either.
             not_ready.append(record)
+        elif (
+            ready_label_set
+            and (
+                untrusted_entry := _evaluate_ready_issue_author_trust(
+                    iss,
+                    record,
+                    remote=remote,
+                    gh_cli=gh_cli,
+                    ready_label_set=ready_label_set,
+                    trusted_logins=trusted_logins,
+                    viewer_resolver=viewer_resolver,
+                )
+            )
+            is not None
+        ):
+            untrusted_author.append(untrusted_entry)
         elif board_status == "Blocked" and not open_blockers:
             classified["blocked"].append(record)
         elif not open_blockers:
@@ -784,6 +1121,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
     if ready_labels:
         classified["ready_labels"] = ready_labels
         classified["not_ready"] = not_ready
+        classified["untrusted_author"] = untrusted_author
         if not_ready:
             classified["not_ready_note"] = not_ready_note(len(not_ready), ready_labels)
     elif backlog_source == "github":
@@ -828,6 +1166,15 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             area = ",".join(lbl for lbl in r["labels"] if lbl.startswith("area:"))
             print(f"  #{r['number']:<4} ({area or '-'}): {r['title']}")
         print(f"  {classified['not_ready_note']}")
+
+    if untrusted_author:
+        print(f"\n=== UNTRUSTED_AUTHOR ({len(untrusted_author)}) ===")
+        for r in untrusted_author:
+            area = ",".join(lbl for lbl in r["labels"] if lbl.startswith("area:"))
+            print(
+                f"  #{r['number']:<4} [{r['reason']}] ({area or '-'}): "
+                f"{r['title']} — {r['operator_action']}"
+            )
 
     if classified["bundle_candidates"]:
         print(f"\n=== BUNDLE_CANDIDATES ({len(classified['bundle_candidates'])}) ===")
@@ -919,6 +1266,7 @@ def cmd_ticket(args: argparse.Namespace) -> int:
                 pass
         iss: dict[str, Any] | None = None
         rest_err: Exception | None = None
+        used_rest_issue = False
         try:
             rest_iss = cli_attr("gh_rest_json", gh_rest_json)(
                 gh_cli,
@@ -934,6 +1282,7 @@ def cmd_ticket(args: argparse.Namespace) -> int:
                 iss = cli_attr("_normalize_rest_issue_to_gql_node")(
                     rest_iss, remote, blocked_by_nodes=blocked_by_nodes
                 )
+                used_rest_issue = True
         except Exception as exc:
             rest_err = exc
 
@@ -958,11 +1307,25 @@ def cmd_ticket(args: argparse.Namespace) -> int:
                               body
                               state
                               url
+                              author { login }
+                              authorAssociation
+                              locked
+                              updatedAt
                               milestone { title }
                               parent { number }
                               assignees(first: 10) { nodes { login } }
                               labels(first: 25) { nodes { name } }
                               blockedBy(first: 20) { nodes { number state } }
+                              comments(first: 100) {
+                                totalCount
+                                pageInfo { hasNextPage endCursor }
+                                nodes {
+                                  author { login }
+                                  authorAssociation
+                                  createdAt
+                                  body
+                                }
+                              }
                             }
                           }
                         }
@@ -990,6 +1353,70 @@ def cmd_ticket(args: argparse.Namespace) -> int:
         if not iss:
             print(f"Ticket #{issue_num} not found in {remote.repo_slug}.", file=sys.stderr)
             return 1
+        trusted_logins = configured_trusted_logins(cfg)
+        viewer_resolver = _make_viewer_resolver(remote, gh_cli)
+        comments_conn = iss.get("comments") if isinstance(iss.get("comments"), dict) else None
+        raw_comments: list[dict[str, Any]] = []
+        if used_rest_issue:
+            total_comments = comments_conn.get("totalCount") if comments_conn is not None else None
+            if total_comments is not None and int(total_comments) > 0:
+                rest_comments, comments_ok = cli_attr("_rest_list_all_pages")(
+                    gh_cli,
+                    remote,
+                    f"repos/{remote.owner}/{remote.name}/issues/{issue_num}/comments",
+                )
+                if comments_ok:
+                    raw_comments = [cli_attr("_rest_comment_to_node")(c) for c in rest_comments]
+                else:
+                    gql_comments = _fetch_ticket_comments_gql(
+                        remote,
+                        issue_num,
+                        repo_root=repo_root,
+                        cfg=cfg,
+                        gh_cli=gh_cli,
+                    )
+                    if gql_comments is None:
+                        print(
+                            f"Error: failed to read comments for #{issue_num}.",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    raw_comments = gql_comments
+        elif comments_conn is not None:
+            gql_comments = _fetch_ticket_comments_gql(
+                remote,
+                issue_num,
+                repo_root=repo_root,
+                cfg=cfg,
+                gh_cli=gh_cli,
+                initial_conn=comments_conn,
+            )
+            if gql_comments is None:
+                print(
+                    f"Error: failed to read comments for issue #{issue_num} in {remote.repo_slug}.",
+                    file=sys.stderr,
+                )
+                return 1
+            raw_comments = gql_comments
+
+        trusted_comments, untrusted_hidden = _filter_issue_comments(
+            raw_comments,
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+        )
+        author_trusted = is_trusted_author(
+            iss,
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+        )
+        locked = bool(iss.get("locked", False))
+        if not author_trusted and not locked:
+            print(
+                f"WARNING: Issue #{issue_num} has an untrusted author and is unlocked; "
+                "external post-labeling edits are possible. Lock the issue after vetting or "
+                "clone into a maintainer-authored issue.",
+                file=sys.stderr,
+            )
         native_blk = {
             b["number"]
             for b in ((iss.get("blockedBy") or {}).get("nodes") or [])
@@ -1002,11 +1429,15 @@ def cmd_ticket(args: argparse.Namespace) -> int:
             "title": iss["title"],
             "body": iss.get("body") or "",
             "state": iss.get("state") or "OPEN",
+            "author_trusted": author_trusted,
+            "locked": locked,
             "labels": [n["name"] for n in ((iss.get("labels") or {}).get("nodes") or [])],
             "assignees": [n["login"] for n in ((iss.get("assignees") or {}).get("nodes") or [])],
             "epic": (iss.get("parent") or {}).get("number"),
             "milestone": (iss.get("milestone") or {}).get("title"),
             "blocked_by": sorted((native_blk | text_blk) - {iss["number"]}),
+            "comments": trusted_comments,
+            "untrusted_comments_hidden": untrusted_hidden,
             "url": iss.get("url") or f"{remote.web_base_url}/issues/{iss['number']}",
         }
 
@@ -1014,6 +1445,8 @@ def cmd_ticket(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         print(f"# #{payload['number']}: {payload['title']} [{payload['state']}]")
+        if "author_trusted" in payload:
+            print(f"Author trusted: {payload['author_trusted']} (locked: {payload['locked']})")
         if payload.get("labels"):
             print(f"Labels: {', '.join(payload['labels'])}")
         if payload.get("blocked_by"):
@@ -1021,6 +1454,15 @@ def cmd_ticket(args: argparse.Namespace) -> int:
         if payload.get("url"):
             print(f"URL: {payload['url']}")
         print(f"\n{payload.get('body') or ''}".rstrip())
+        if payload.get("untrusted_comments_hidden"):
+            print(f"\nUntrusted comments hidden: {payload['untrusted_comments_hidden']}")
+        if payload.get("comments"):
+            print("\nComments:")
+            for c in payload["comments"]:
+                print(
+                    f"- @{c['author']} [{c['author_association']}] ({c['created_at']}):\n"
+                    f"  {c['body']}"
+                )
     return 0
 
 

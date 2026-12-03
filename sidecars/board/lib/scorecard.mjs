@@ -48,6 +48,7 @@ import {
   humanEscapeClass,
   inferSingleSubsystemPrefix,
   isCopyNumberOnlyRow,
+  isPhantomBriefRow,
   medianP90,
   normalizeGateReceiptRow,
   normalizeTokenCounts,
@@ -145,6 +146,7 @@ export function computeScorecard(
   const fullList = (Array.isArray(records) ? records : [])
     .filter((r) => !repoSlug || r.repoSlug === repoSlug)
     .filter((r) => !isCopyNumberOnlyRow(r, issuesWithTransitions))
+    .filter((r) => issuesWithTransitions.size === 0 || !isPhantomBriefRow(r, issuesWithTransitions))
     .slice()
     .sort((a, b) => {
       const ta = Number(a.updatedAtMs || 0);

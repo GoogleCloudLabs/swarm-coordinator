@@ -682,9 +682,10 @@ const BRIEF_LEADING_MENTION_RE = /^@([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*)\b/;
 const LEADING_MSG_TAG_BLOCK_RE = /^(?:\s*(?:@[a-zA-Z0-9._-]+|\[\s*#\d{1,6}\s*\]))+/;
 const DEPENDENCY_PROSE_PREFIX_RE =
   /\b(?:Blocked\s+by|Part\s+of|Related(?:\s+to)?|fixture)\s*(?:[:\-–—(]\s*)?(?:["'`]\s*)?$/i;
+const REVIEW_COMMENT_PROSE_PREFIX_RE =
+  /\b(?:review|comments?|bot|addressing|checking|resolving|threads?)\s*(?:[:\-–—(]\s*)?$/i;
 const BRIEF_BUNDLE_PHRASE_RE =
   /\b(?:issues?|tickets?|slices?|bundle(?:\s+[a-z0-9-]+)?)\s*(?:\([^)\n]{0,140}\)|[:\s]+)?(?:for\s+)?[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?)+/gi;
-const BRIEF_BULLET_ISSUE_RE = /^\s*[-*]\s+[`'"]?#(\d{1,6})[`'"]?\s*:/gm;
 const PR_ANNOT_CLOSES_RE =
   /`?\bPR\s*`?#(\d{1,6})`?\s*\(([^)\n]{1,600})\)/gi;
 
@@ -714,37 +715,107 @@ function hasDependencyProsePrefix(source, matchIndex) {
   return DEPENDENCY_PROSE_PREFIX_RE.test(slice);
 }
 
-function extractBriefBundleIssues(txt) {
-  const seen = new Set();
-  const addNum = (raw) => {
-    const n = Number(raw);
-    if (Number.isInteger(n) && n > 0) seen.add(n);
-  };
-
-  const firstLine = txt.split('\n', 1)[0] || '';
+export function extractBriefIssueRefs(txt) {
+  const source = String(txt || '');
+  const explicitSet = new Set();
+  const firstLine = source.split('\n', 1)[0] || '';
+  const firstLineTags = [];
   for (const m of firstLine.matchAll(TAG_ISSUE_RE)) {
-    addNum(m[1]);
-  }
-  for (const span of txt.matchAll(BOARD_CLOSES_GROUP_RE)) {
-    for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
-      addNum(hm[1]);
+    const n = Number(m[1]);
+    if (Number.isInteger(n) && n > 0) {
+      if (!firstLineTags.includes(n)) firstLineTags.push(n);
+      explicitSet.add(n);
     }
   }
-  const headSlice = txt.slice(0, 480);
+  const closesIssues = [];
+  for (const span of source.matchAll(BOARD_CLOSES_GROUP_RE)) {
+    for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
+      const n = Number(hm[1]);
+      if (Number.isInteger(n) && n > 0) {
+        if (!closesIssues.includes(n)) closesIssues.push(n);
+        explicitSet.add(n);
+      }
+    }
+  }
+  const phraseSet = new Set();
+  const headSlice = source.slice(0, 480);
+  const restrictToBundle = firstLineTags.length === 1 && closesIssues.length < 2;
   for (const span of headSlice.matchAll(BRIEF_BUNDLE_PHRASE_RE)) {
+    const idx = span.index ?? 0;
+    const prefixSlice = idx > 0 ? headSlice.slice(Math.max(0, idx - 40), idx) : '';
+    if (
+      hasDependencyProsePrefix(headSlice, idx) ||
+      REVIEW_COMMENT_PROSE_PREFIX_RE.test(prefixSlice)
+    ) {
+      continue;
+    }
+    if (
+      restrictToBundle &&
+      !/^\s*bundle\b/i.test(span[0]) &&
+      !/\bbundle\s*[:-]?\s*$/i.test(headSlice.slice(Math.max(0, idx - 24), idx))
+    ) {
+      continue;
+    }
     for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
-      addNum(hm[1]);
+      const n = Number(hm[1]);
+      if (Number.isInteger(n) && n > 0) phraseSet.add(n);
     }
   }
-  const bulletNums = [];
-  for (const bm of txt.matchAll(BRIEF_BULLET_ISSUE_RE)) {
-    const n = Number(bm[1]);
-    if (n > 0 && !bulletNums.includes(n)) bulletNums.push(n);
+  return {
+    explicitIssues: [...explicitSet],
+    phraseIssues: [...phraseSet],
+  };
+}
+
+export function extractBriefBundleIssues(txt) {
+  const { explicitIssues, phraseIssues } = extractBriefIssueRefs(txt);
+  return [...new Set([...explicitIssues, ...phraseIssues])];
+}
+
+export function resolveBriefEntryIssues(
+  entry,
+  {
+    issuesMap = {},
+    tombstonesMap = null,
+    transitionIssues = null,
+    skipTrackerIssues = null,
+    isKnownPrNotIssue = null,
+  } = {}
+) {
+  if (!entry || entry.kind !== 'brief') return [];
+  const isExcluded = (n) =>
+    Boolean(skipTrackerIssues?.has(n)) || Boolean(isKnownPrNotIssue && isKnownPrNotIssue(n));
+  const explicit = Array.isArray(entry.briefExplicitIssues)
+    ? entry.briefExplicitIssues
+    : entry.briefBundleIssues || [];
+  const phrase = Array.isArray(entry.briefPhraseIssues) ? entry.briefPhraseIssues : [];
+  const out = [];
+  const seen = new Set();
+  for (const n of explicit) {
+    if (n > 0 && !isExcluded(n) && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
   }
-  if (bulletNums.length >= 2) {
-    for (const n of bulletNums) seen.add(n);
+  if (phrase.length === 0) return out;
+  const hasIssueCatalog =
+    Object.keys(issuesMap || {}).length > 0 || Object.keys(tombstonesMap || {}).length > 0;
+  const targetNums = entry.briefTargetWorker
+    ? parseWorkerNameNumbers(entry.briefTargetWorker)?.numbers || []
+    : [];
+  const hasBacking = (n) =>
+    !hasIssueCatalog ||
+    Boolean(issuesMap?.[n]) ||
+    Boolean(tombstonesMap?.[n]) ||
+    Boolean(transitionIssues?.has(n)) ||
+    targetNums.includes(n);
+  for (const n of phrase) {
+    if (n > 0 && !isExcluded(n) && hasBacking(n) && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
   }
-  return [...seen];
+  return out;
 }
 
 function indexTicketBoardMessages(ticketBoardMsgs) {
@@ -809,11 +880,16 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       kind !== 'brief' && (issueField > 0 || leadingBlock.tags.length > 0);
 
     let briefTargetWorker = '';
+    let briefExplicitIssues = [];
+    let briefPhraseIssues = [];
     let briefBundleIssues = [];
     if (kind === 'brief') {
       const lead = BRIEF_LEADING_MENTION_RE.exec(trimmedTxt);
       if (lead?.[1]) briefTargetWorker = lead[1];
-      briefBundleIssues = extractBriefBundleIssues(txt);
+      const refs = extractBriefIssueRefs(txt);
+      briefExplicitIssues = refs.explicitIssues;
+      briefPhraseIssues = refs.phraseIssues;
+      briefBundleIssues = [...new Set([...briefExplicitIssues, ...briefPhraseIssues])];
     }
 
     const tagIssues = [];
@@ -955,6 +1031,8 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       tagIssues,
       prRefs,
       briefTargetWorker,
+      briefExplicitIssues,
+      briefPhraseIssues,
       briefBundleIssues,
     };
     entries[idx] = entry;

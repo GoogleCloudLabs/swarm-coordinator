@@ -15,10 +15,11 @@
 // Persistent outcome ledger store (board_ledger.jsonl) and legacy migration.
 
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, linkSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import {
+  HOME,
   ensureStateDir,
   fileStamp,
   formatBytes,
@@ -41,11 +42,14 @@ import {
   ORIGIN_BUCKETS,
   chooseAreaFromLabels,
   explicitAreaLabels,
+  extractIssuesFromPr,
+  extractMergedPrIssues,
   isRealTicketTitle,
   recordAreaLabels,
 } from './gates.mjs';
 import {
   isCopyNumberOnlyRow,
+  isPhantomBriefRow,
   mergeDaemonTokensForSlug,
   mergeWorkerTokenEntry,
   normalizeTokenCounts,
@@ -62,6 +66,123 @@ import { LEGACY_GATE5_ACTIVE_CAP_MS, isTicketWaitingOnHuman } from './workstream
 
 export const LEDGER_FORMAT = 2;
 const LEDGER_VOLATILE_FLUSH_MS = 60_000;
+
+function readStrictJsonFile(filePath) {
+  const st = statOf(filePath);
+  if (st.size < 0) return { ok: Boolean(st.missing), data: null };
+  if (st.size === 0) return { ok: true, data: null };
+  const raw = readCached(filePath).text;
+  if (raw === null) return { ok: false, data: null };
+  if (!raw.trim()) return { ok: true, data: null };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, data: null };
+    return { ok: true, data: parsed };
+  } catch {
+    return { ok: false, data: null };
+  }
+}
+
+function readStrictJsonLines(filePath, onObject) {
+  const st = statOf(filePath);
+  if (st.size < 0) return Boolean(st.missing);
+  if (st.size === 0) return true;
+  const raw = readCached(filePath).text;
+  if (raw === null) return false;
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let obj;
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    onObject(obj);
+  }
+  return true;
+}
+
+function resolveTicketsDirForPrune(repoRoot) {
+  let raw = '.agents/coordinator/tickets';
+  const cfgPaths = [
+    (process.env.COORDINATOR_CONFIG_PATH || '').trim() ||
+      join(repoRoot, '.agents', 'coordinator', 'coordinator.json'),
+    (process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim() ||
+      join(repoRoot, '.agents', 'coordinator', 'coordinator.local.json'),
+  ];
+  for (const cp of cfgPaths) {
+    if (!cp) continue;
+    const res = readStrictJsonFile(cp);
+    if (!res.ok) return { ok: false, dir: '' };
+    if (typeof res.data?.tickets_dir === 'string' && res.data.tickets_dir.trim()) {
+      raw = res.data.tickets_dir.trim();
+    }
+  }
+  const expanded = raw.startsWith('~/') ? join(HOME, raw.slice(2)) : raw === '~' ? HOME : raw;
+  return { ok: true, dir: isAbsolute(expanded) ? resolve(expanded) : resolve(repoRoot, expanded) };
+}
+
+function collectRepoEvidenceForPhantomPrune(repoRoot, repoSlug = '') {
+  const onRecord = new Set();
+  if (!repoRoot) return { whole: false, onRecord };
+  const addNum = (raw) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) onRecord.add(n);
+  };
+  const runtimeDir = join(repoRoot, '.agents', 'coordinator', 'runtime');
+  for (const name of ['transitions.jsonl', 'archive.jsonl', 'gate_receipts.jsonl']) {
+    if (!readStrictJsonLines(join(runtimeDir, name), (obj) => addNum(obj.issue))) {
+      return { whole: false, onRecord };
+    }
+  }
+  if (
+    !readStrictJsonLines(join(runtimeDir, 'human_escapes.jsonl'), (obj) => {
+      if (!repoSlug || !obj.repo_slug || obj.repo_slug === repoSlug) addNum(obj.issue);
+    })
+  ) {
+    return { whole: false, onRecord };
+  }
+  const metaRes = readStrictJsonFile(join(runtimeDir, 'gh_meta_cache.json'));
+  if (!metaRes.ok) return { whole: false, onRecord };
+  if (metaRes.data) {
+    for (const [k, v] of Object.entries(metaRes.data.issues || {})) addNum(v?.number || k);
+    for (const k of Object.keys(metaRes.data.tombstones || {})) addNum(k);
+    const openPrs = Array.isArray(metaRes.data.open_prs)
+      ? metaRes.data.open_prs
+      : Array.isArray(metaRes.data.openPrs)
+      ? metaRes.data.openPrs
+      : [];
+    for (const pr of openPrs) {
+      for (const n of extractIssuesFromPr(pr)) addNum(n);
+      for (const n of Array.isArray(pr?.related_issues) ? pr.related_issues : []) addNum(n);
+    }
+    const mergedPrs = metaRes.data.merged_prs || metaRes.data.mergedPrs || {};
+    for (const [k, mp] of Object.entries(mergedPrs)) {
+      for (const n of extractMergedPrIssues({ ...(mp || {}), number: Number(mp?.number || k || 0) })) {
+        addNum(n);
+      }
+    }
+  }
+  const tdRes = resolveTicketsDirForPrune(repoRoot);
+  if (!tdRes.ok) return { whole: false, onRecord };
+  const tst = statOf(tdRes.dir);
+  if (tst.size < 0) {
+    if (!tst.missing) return { whole: false, onRecord };
+  } else {
+    try {
+      for (const fname of readdirSync(tdRes.dir)) {
+        if (!/\.md$/i.test(fname)) continue;
+        const m = /^0*(\d+)(?:[-_.]|$)/.exec(fname.replace(/\.md$/i, ''));
+        if (m) addNum(m[1]);
+      }
+    } catch {
+      return { whole: false, onRecord };
+    }
+  }
+  return { whole: true, onRecord };
+}
 
 // The board history: one row per ticket, kept in memory and saved as one file.
 //
@@ -515,6 +636,36 @@ export class LedgerStore {
       this._flush(Date.now());
     }
     this._marked = false;
+    return dropped;
+  }
+
+  // Drops rows created only from non-issue `#N` numbers in another ticket's brief. Unlike
+  // copy-number pruning, phantom brief rows were saved with `seenOnBoard: true`, so that
+  // flag does not exempt them; instead, every present runtime evidence source is checked
+  // fail-closed and `_flush()` never invokes this method.
+  dropPhantomBriefRows(boardEvidence = null, repoSlug = '', { knownPrOwners = null } = {}) {
+    if (!this._canWrite) return 0;
+    const candidates = [...this.byKey.values()].filter(
+      (r) => (!repoSlug || r.repoSlug === repoSlug) && isPhantomBriefRow(r, null, { knownPrOwners })
+    );
+    if (candidates.length === 0) return 0;
+    const ask = typeof boardEvidence === 'function' ? boardEvidence : null;
+    const { whole, onRecord } = this.repoRoot
+      ? collectRepoEvidenceForPhantomPrune(this.repoRoot, repoSlug)
+      : { whole: false, onRecord: new Set() };
+    if (this.repoRoot && !whole) return 0;
+    if (!ask && onRecord.size === 0) return 0;
+    let dropped = 0;
+    for (const row of candidates) {
+      const key = String(row.key);
+      const issue = Number(row.issue);
+      if (onRecord.has(issue) || (ask && ask(issue))) continue;
+      if (this.byKey.delete(key)) dropped += 1;
+    }
+    if (dropped > 0) {
+      this._dirty = true;
+      this._flush(Date.now());
+    }
     return dropped;
   }
 

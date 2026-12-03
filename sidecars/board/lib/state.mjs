@@ -107,6 +107,7 @@ import {
   isBoardMessageOperatorEscalation,
   parseEscalationContent,
   parseGateQueue,
+  resolveBriefEntryIssues,
   workstreamSlugById,
   workstreamTicketId,
 } from './workstreams.mjs';
@@ -914,8 +915,11 @@ function buildFullStateWithoutVersion(
   }
   // A dispatch record lists it: a brief that names its tickets, a typed board post for the
   // issue, or a tagged post that carries a dispatch or gate signal.
+  const transitionIssueNums = new Set(transitions.map((tr) => Number(tr?.issue)).filter((n) => n > 0));
   for (const entry of boardIndex.entries) {
-    if (entry.kind === 'brief') for (const n of entry.briefBundleIssues) addIssueEvidence(n);
+    if (entry.kind === 'brief') {
+      for (const n of resolveBriefEntryIssues(entry, { issuesMap, tombstonesMap, transitionIssues: transitionIssueNums, skipTrackerIssues })) addIssueEvidence(n);
+    }
     if (entry.issueField > 0) addIssueEvidence(entry.issueField);
     if (entry.hasDispatchSignal) for (const n of entry.tagIssues) addIssueEvidence(n);
   }
@@ -1086,10 +1090,8 @@ function buildFullStateWithoutVersion(
   // multi-issue worktree branch names (`feat/461-462-...`).
   const workerBriefBundles = new Map();
   for (const entry of boardIndex.entries) {
-    if (entry.kind !== 'brief' || entry.briefBundleIssues.length === 0) continue;
-    const cleanBundle = entry.briefBundleIssues.filter(
-      (n) => !skipTrackerIssues.has(n) && !isKnownPrNotIssue(n)
-    );
+    if (entry.kind !== 'brief') continue;
+    const cleanBundle = resolveBriefEntryIssues(entry, { issuesMap, tombstonesMap, transitionIssues: transitionsByIssue, skipTrackerIssues, isKnownPrNotIssue });
     if (cleanBundle.length >= 2) {
       if (entry.briefTargetWorker) {
         workerBriefBundles.set(entry.briefTargetWorker, {
@@ -1954,10 +1956,14 @@ function buildFullStateWithoutVersion(
     const shownIssues = new Set(tickets.map((t) => Number(t.issue)));
     const bundleBriefIssues = new Set();
     for (const info of workerBriefBundles.values()) for (const n of info.issues) bundleBriefIssues.add(n);
+    const hasBoardEvidence = (n) =>
+      shownIssues.has(n) || hasPipelineEvidence(n) || bundleBriefIssues.has(n) || prByIssue.has(n);
     activeLedgerStore.syncForRepo(repoInfo.repoSlug);
-    activeLedgerStore.dropCopyNumberRows(
-      (n) => shownIssues.has(n) || hasPipelineEvidence(n) || bundleBriefIssues.has(n) || prByIssue.has(n),
-      repoInfo.repoSlug
+    activeLedgerStore.dropCopyNumberRows(hasBoardEvidence, repoInfo.repoSlug);
+    activeLedgerStore.dropPhantomBriefRows?.(
+      (n) => hasBoardEvidence(n) || Boolean(issuesMap[n]) || Boolean(tombstonesMap?.[n]),
+      repoInfo.repoSlug,
+      { knownPrOwners: prNonTrackerIssues }
     );
   }
 

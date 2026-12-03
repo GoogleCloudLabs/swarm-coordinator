@@ -688,3 +688,541 @@ test('AC4: computeScorecard filters phantom brief rows when transitions exist', 
   const withoutTransitions = computeScorecard(records, { repoSlug: SLUG, transitions: [] });
   assert.equal(withoutTransitions.kpis.trackedTickets, 4);
 });
+
+test('AC5.1 (#151): body bullets, checklists, numbered items, second paragraphs, and fenced blocks with Closes never create phantom cards or ledger rows', async () => {
+  const { buildFullState, LedgerStore } = await import(BOARD_MAIN);
+  const { extractBriefIssueRefs, extractBriefBundleIssues } = await import(WORKSTREAMS_MOD);
+
+  const checklistBrief = [
+    '@test-rev-149 [#149] Audit regression tests for PR #910',
+    '',
+    'Acceptance checklist:',
+    '- [ ] Verify fixture Closes #461, #462 stays ignored',
+    '- [x] Confirm Closes #463 in checklist does not leak',
+  ].join('\n');
+
+  const bodyVariants = [
+    ['bullet -', '@test-rev-149 [#149] Review PR #910\n- Closes #461, #462'],
+    ['bullet *', '@test-rev-149 [#149] Review PR #910\n* Closes #464'],
+    ['bullet •', '@test-rev-149 [#149] Review PR #910\n• Closes #475'],
+    ['numbered dot', '@test-rev-149 [#149] Review PR #910\n1. Check Closes #465, #466'],
+    ['numbered paren', '@test-rev-149 [#149] Review PR #910\n2) Verify Closes #467'],
+    ['second paragraph', '@dev-149 [#149] Implement fix\n\nSecond paragraph mentions Closes #468, #469.'],
+    ['heading', '@dev-149 [#149] Implement fix\n### Notes\nCloses #470'],
+    ['blockquote', '@dev-149 [#149] Implement fix\n> Quoted: Closes #471'],
+    ['backtick fence', '@dev-149 [#149] Implement fix\n```\nCloses #472, #473\n```'],
+    ['tilde fence', '@dev-149 [#149] Implement fix\n~~~\nCloses #474\n~~~'],
+    ['CRLF checklist', '@test-rev-149 [#149] Review PR #910\r\n- [ ] Closes #461, #462'],
+    ['CR second paragraph', '@test-rev-149 [#149] Review PR #910\r\rCloses #461, #462'],
+  ];
+
+  assert.deepEqual(extractBriefIssueRefs(checklistBrief), {
+    explicitIssues: [149],
+    phraseIssues: [],
+  });
+  assert.deepEqual(extractBriefBundleIssues(checklistBrief), [149]);
+
+  for (const [label, text] of bodyVariants) {
+    assert.deepEqual(
+      extractBriefIssueRefs(text),
+      { explicitIssues: [149], phraseIssues: [] },
+      `${label}: body Closes must not enter explicitIssues`
+    );
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phantom-closes-body-'));
+  try {
+    const store = new LedgerStore({ ledgerPath: path.join(tmpDir, 'ledger.jsonl') });
+    const snap = buildFullState(
+      {},
+      makeFixture({
+        members: { 'test-rev-149': makeMember(11, { role: 'test-rev' }) },
+        boardMsgs: [
+          {
+            seq: 1,
+            time: '2026-12-01 11:00:00 UTC',
+            agent: 'coordinator',
+            kind: 'brief',
+            text: checklistBrief,
+          },
+        ],
+        issues: {
+          149: { number: 149, title: 'Restrict brief Closes scanning', state: 'OPEN', labels: [] },
+        },
+      }),
+      { ledgerStore: store }
+    );
+
+    assert.deepEqual(
+      snap.tickets.map((t) => t.issue),
+      [149],
+      'checklist Closes #461, #462 must not create phantom cards'
+    );
+    assert.deepEqual(
+      store.getTicketRecords({ repoSlug: SLUG }).map((r) => r.issue),
+      [149],
+      'checklist Closes #461, #462 must not write phantom ledger rows'
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AC5.2 (#151): valid header Closes briefs stay intact across backticked, two-line, long line-1, 6-digit, and unmatched-quote headers', async () => {
+  const { buildFullState } = await import(BOARD_MAIN);
+  const { extractBriefIssueRefs } = await import(WORKSTREAMS_MOD);
+
+  // Line-1 backticked bundle clause (both standalone and with Bundle label)
+  assert.deepEqual(
+    extractBriefIssueRefs('@dev-462 Implement sibling fix (`Closes #461, Closes #462`).'),
+    { explicitIssues: [461, 462], phraseIssues: [] }
+  );
+  assert.deepEqual(
+    extractBriefIssueRefs('@dev-462 Own Bundle 4B (`Closes #461, Closes #462`): implement glossary.')
+      .explicitIssues,
+    [461, 462]
+  );
+
+  // Two-line continuation header under 480 chars total
+  const twoLine = '@dev-461 [#461] Implement paired fix\nCloses #461, #462.';
+  assert.deepEqual(extractBriefIssueRefs(twoLine), {
+    explicitIssues: [461, 462],
+    phraseIssues: [],
+  });
+
+  // Continuation boundary at 480 chars must never split a #<digits> token (#461234 straddles 480)
+  const pad480 = 'b'.repeat(480 - '@dev-461 [#461] \nCloses '.length - 3);
+  const split480 = `@dev-461 [#461] ${pad480}\nCloses #461234`;
+  assert.deepEqual(extractBriefIssueRefs(split480), {
+    explicitIssues: [461],
+    phraseIssues: [],
+  });
+
+  // When line 0 is already >= 480 chars, continuation lines must not be appended
+  const line0At485 = `@dev-461 [#461] ${'b'.repeat(485 - '@dev-461 [#461] '.length)}\nCloses #462, #463.`;
+  assert.deepEqual(extractBriefIssueRefs(line0At485), {
+    explicitIssues: [461],
+    phraseIssues: [],
+  });
+
+  // Long line 1 between 480 and 1,000 chars stays active, while >1,000 chars is trimmed safely
+  const long700 = `@dev-461 [#461] ${'x'.repeat(680)} Closes #461, #462.`;
+  assert.deepEqual(extractBriefIssueRefs(long700), {
+    explicitIssues: [461, 462],
+    phraseIssues: [],
+  });
+  const past1000 = `@dev-461 [#461] ${'x'.repeat(1005)} Closes #462, #463.`;
+  assert.deepEqual(extractBriefIssueRefs(past1000), {
+    explicitIssues: [461],
+    phraseIssues: [],
+  });
+  // #462999 straddles index 1000 (16 + 973 + 8 = 997 -> '#46' before 1000, '2999' at >= 1000)
+  const split1000 = `@dev-461 [#461] ${'x'.repeat(973)} Closes #462999`;
+  assert.deepEqual(extractBriefIssueRefs(split1000), {
+    explicitIssues: [461],
+    phraseIssues: [],
+  });
+
+  // 6-digit Closes
+  assert.deepEqual(
+    extractBriefIssueRefs('@dev-123456 Implement shared config. Closes #123456, #123457.'),
+    { explicitIssues: [123456, 123457], phraseIssues: [] }
+  );
+
+  // Unmatched double quotes ahead of Closes and Closes "#461"
+  assert.deepEqual(
+    extractBriefIssueRefs('@dev-461 [#461] Fix 5" screen layout. Closes #461, #462.'),
+    { explicitIssues: [461, 462], phraseIssues: [] }
+  );
+  assert.deepEqual(
+    extractBriefIssueRefs('@dev-461 [#461] Fix layout. Closes "#461", "#462".'),
+    { explicitIssues: [461, 462], phraseIssues: [] }
+  );
+
+  // End-to-end card creation for two-line continuation bundle
+  const snap = buildFullState(
+    {},
+    makeFixture({
+      members: { 'dev-461': makeMember(12, { role: 'dev' }) },
+      boardMsgs: [
+        {
+          seq: 1,
+          time: '2026-12-01 11:00:00 UTC',
+          agent: 'coordinator',
+          kind: 'brief',
+          text: twoLine,
+        },
+      ],
+      issues: {
+        461: { number: 461, title: 'Bundle part 1', state: 'OPEN', labels: [] },
+      },
+    })
+  );
+  assert.deepEqual(
+    snap.tickets.map((t) => t.issue).sort((a, b) => a - b),
+    [461, 462]
+  );
+});
+
+test('AC5.3 (#151): header skips negated, example/dependency, and double-quoted Closes while preserving unrelated line-1 negation', async () => {
+  const { buildFullState } = await import(BOARD_MAIN);
+  const { extractBriefIssueRefs } = await import(WORKSTREAMS_MOD);
+
+  for (const [label, text] of [
+    ['do NOT use', '@dev-151 [#151] do NOT use Closes #461, #462 in commit messages'],
+    ['NEVER write', '@dev-151 [#151] NEVER write Closes #461 in PR title'],
+    ["don't emit", "@dev-151 [#151] don't emit Closes #461 here"],
+    ['chained do NOT use', '@dev-151 [#151] do NOT use Closes #461 or Closes #462'],
+    ['chained backticked', '@dev-151 [#151] do NOT use `Closes #461` or `Closes #462`'],
+    ['fixture prefix', '@dev-151 [#151] fixture Closes #461, #462'],
+    ['example: prefix', '@dev-151 [#151] example: Closes #461, #462'],
+    ['e.g. prefix', '@dev-151 [#151] e.g. Closes #461, #462'],
+    ['like prefix', '@dev-151 [#151] like "Closes #461, #462"'],
+    ['matched double quotes', '@dev-151 [#151] Fix "non-header Closes #461, #462 clauses" in briefs'],
+  ]) {
+    assert.deepEqual(
+      extractBriefIssueRefs(text),
+      { explicitIssues: [151], phraseIssues: [] },
+      `${label} must skip phantom header Closes`
+    );
+  }
+
+  // Unrelated negation elsewhere on line 1 still creates all bundle cards
+  const unrelatedNegation =
+    '@dev-461 [#461] Avoid touching prod config. Closes #461, #462.';
+  assert.deepEqual(extractBriefIssueRefs(unrelatedNegation), {
+    explicitIssues: [461, 462],
+    phraseIssues: [],
+  });
+  const snap = buildFullState(
+    {},
+    makeFixture({
+      members: { 'dev-461': makeMember(13, { role: 'dev' }) },
+      boardMsgs: [
+        {
+          seq: 1,
+          time: '2026-12-01 11:00:00 UTC',
+          agent: 'coordinator',
+          kind: 'brief',
+          text: unrelatedNegation,
+        },
+      ],
+      issues: {
+        461: { number: 461, title: 'Bundle part 1', state: 'OPEN', labels: [] },
+      },
+    })
+  );
+  assert.deepEqual(
+    snap.tickets.map((t) => t.issue).sort((a, b) => a - b),
+    [461, 462]
+  );
+});
+
+test('AC5.4 (#151): resolveBriefEntryIssues gates unbacked foreign Closes on numbered workers while retaining bundles, backed reviewers, empty catalogs, and unnumbered workers', async () => {
+  const { buildFullState, LedgerStore } = await import(BOARD_MAIN);
+  const { resolveBriefEntryIssues } = await import(WORKSTREAMS_MOD);
+
+  const catalogIssues = {
+    151: { number: 151, title: 'Brief Closes guard', state: 'OPEN', labels: [] },
+    452: { number: 452, title: 'Diagnostics', state: 'CLOSED', labels: [] },
+    462: { number: 462, title: 'Bundle 462', state: 'OPEN', labels: [] },
+  };
+  const catalogTombstones = {
+    453: { issue: 453, closedAt: '2026-12-01T10:00:00Z' },
+  };
+
+  // Overlapping single-named bundle worker retains uncached sibling #461
+  const dev462Entry = {
+    kind: 'brief',
+    briefTargetWorker: 'dev-462',
+    briefTagIssues: [462],
+    briefClosesIssues: [461, 462],
+    briefExplicitIssues: [462, 461],
+    briefPhraseIssues: [],
+  };
+  assert.deepEqual(
+    resolveBriefEntryIssues(dev462Entry, {
+      issuesMap: catalogIssues,
+      tombstonesMap: catalogTombstones,
+    }),
+    [462, 461]
+  );
+
+  // Non-excluded enforcement on new-shape entries (skipTrackerIssues and isKnownPrNotIssue)
+  assert.deepEqual(
+    resolveBriefEntryIssues(dev462Entry, {
+      issuesMap: catalogIssues,
+      tombstonesMap: catalogTombstones,
+      skipTrackerIssues: new Set([461]),
+    }),
+    [462]
+  );
+  assert.deepEqual(
+    resolveBriefEntryIssues(dev462Entry, {
+      issuesMap: catalogIssues,
+      tombstonesMap: catalogTombstones,
+      isKnownPrNotIssue: (n) => n === 461,
+    }),
+    [462]
+  );
+
+  // briefTagIssues overlap leg without targetNums overlap retains uncached sibling #463
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'adv-rev-900',
+        briefTagIssues: [461],
+        briefClosesIssues: [461, 463],
+        briefExplicitIssues: [461, 463],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: catalogIssues, tombstonesMap: catalogTombstones }
+    ),
+    [461, 463]
+  );
+
+  // Backed PR-numbered reviewer retains catalog/tombstone/transition-backed Closes refs
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'adv-rev-472-r3',
+        briefTagIssues: [],
+        briefClosesIssues: [452, 453, 454],
+        briefExplicitIssues: [452, 453, 454],
+        briefPhraseIssues: [],
+      },
+      {
+        issuesMap: catalogIssues,
+        tombstonesMap: catalogTombstones,
+        transitionIssues: new Set([454]),
+      }
+    ),
+    [452, 453, 454]
+  );
+
+  // Numbered worker with non-empty catalog drops unbacked foreign line-1 Closes refs
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'dev-151',
+        briefTagIssues: [151],
+        briefClosesIssues: [999151],
+        briefExplicitIssues: [151, 999151],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: catalogIssues, tombstonesMap: catalogTombstones }
+    ),
+    [151]
+  );
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'adv-rev-472',
+        briefTagIssues: [],
+        briefClosesIssues: [999472],
+        briefExplicitIssues: [999472],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: catalogIssues, tombstonesMap: catalogTombstones }
+    ),
+    []
+  );
+  // Per-number backing filter retains backed #452 while dropping unbacked #999472
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'adv-rev-472',
+        briefTagIssues: [],
+        briefClosesIssues: [452, 999472],
+        briefExplicitIssues: [452, 999472],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: catalogIssues, tombstonesMap: catalogTombstones }
+    ),
+    [452]
+  );
+
+  // Empty catalog retains Closes refs even on numbered worker
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'dev-151',
+        briefTagIssues: [151],
+        briefClosesIssues: [999151],
+        briefExplicitIssues: [151, 999151],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: {}, tombstonesMap: {} }
+    ),
+    [151, 999151]
+  );
+
+  // Unnumbered workstream worker retains Closes refs even with loaded catalog
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'dev-nit-analyst',
+        briefTagIssues: [],
+        briefClosesIssues: [999151],
+        briefExplicitIssues: [999151],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: catalogIssues, tombstonesMap: catalogTombstones }
+    ),
+    [999151]
+  );
+
+  // Fallback for legacy entries supplying only briefExplicitIssues / briefBundleIssues
+  assert.deepEqual(
+    resolveBriefEntryIssues(
+      {
+        kind: 'brief',
+        briefTargetWorker: 'dev-151',
+        briefExplicitIssues: [151, 999151],
+        briefPhraseIssues: [],
+      },
+      { issuesMap: catalogIssues, tombstonesMap: catalogTombstones }
+    ),
+    [151, 999151]
+  );
+
+  // End-to-end AC3 storage verification via buildFullState + LedgerStore
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phantom-ac3-e2e-'));
+  try {
+    const store = new LedgerStore({ ledgerPath: path.join(tmpDir, 'ledger.jsonl') });
+    const snap = buildFullState(
+      {},
+      makeFixture({
+        members: { 'dev-151': makeMember(14, { role: 'dev' }) },
+        boardMsgs: [
+          {
+            seq: 1,
+            time: '2026-12-01 11:00:00 UTC',
+            agent: 'coordinator',
+            kind: 'brief',
+            text: '@dev-151 [#151] Implement guard. Closes #999151.',
+          },
+        ],
+        issues: {
+          151: { number: 151, title: 'Brief Closes guard', state: 'OPEN', labels: [] },
+        },
+      }),
+      { ledgerStore: store }
+    );
+    assert.deepEqual(
+      snap.tickets.map((t) => t.issue),
+      [151]
+    );
+    assert.deepEqual(
+      store.getTicketRecords({ repoSlug: SLUG }).map((r) => r.issue),
+      [151]
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AC5.5 (#151): archived-swarm buildFullState + LedgerStore startup cleanup drops checklist-sourced seenOnBoard phantom rows while keeping primary and live bundle sibling rows', async (t) => {
+  const { buildFullState, LedgerStore } = await import(BOARD_MAIN);
+  const { repoDir, runtimeDir, ledgerPath } = makeRepo(t);
+
+  fs.writeFileSync(
+    path.join(runtimeDir, 'transitions.jsonl'),
+    JSON.stringify({ seq: 1, ts: '2026-12-01T09:00:00Z', issue: 149, event: 'PLAN_APPROVED' }) + '\n'
+  );
+  fs.writeFileSync(
+    path.join(runtimeDir, 'gh_meta_cache.json'),
+    JSON.stringify({
+      issues: {
+        149: { number: 149, title: 'Catalog gate for brief refs', state: 'OPEN', labels: [] },
+        712: { number: 712, title: 'Live bundle primary', state: 'OPEN', labels: [] },
+      },
+      tombstones: {},
+      open_prs: [],
+      merged_prs: {},
+    }) + '\n'
+  );
+
+  writeLedger(ledgerPath, [
+    makeRow(149, { workerMaxSteps: { 'dev-149': 10, 'test-rev-149': 8 } }),
+    makeRow(461, { workerMaxSteps: { 'test-rev-149': 8 } }),
+    makeRow(462, { workerMaxSteps: { 'test-rev-149': 8 } }),
+    makeRow(711, { workerMaxSteps: { 'dev-712': 6 } }),
+    makeRow(712, { workerMaxSteps: { 'dev-712': 6 } }),
+  ]);
+
+  const store = new LedgerStore({ repoRoot: repoDir });
+  const nowMs = Date.parse('2026-12-01T12:00:00Z');
+  const snap = buildFullState(
+    {},
+    {
+      nowMs,
+      swarm: {
+        id: 'swarm-archived-phantom-151',
+        isLocalBoard: false,
+        isArchived: true,
+        isLive: false,
+        title: 'Archived 151 Cleanup',
+        members: {
+          'dev-149': makeMember(1, { role: 'dev', killed: true }),
+          'test-rev-149': makeMember(2, { role: 'test-rev', killed: true }),
+          'dev-712': makeMember(3, { role: 'dev', killed: true }),
+        },
+      },
+      repo: REPO_INFO,
+      transitions: [{ seq: 1, ts: '2026-12-01T09:00:00Z', issue: 149, event: 'PLAN_APPROVED' }],
+      boardMsgs: [
+        {
+          seq: 1,
+          time: '2026-12-01 09:00:00 UTC',
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@dev-149 [#149] Fix phantom brief cards.',
+        },
+        {
+          seq: 2,
+          time: '2026-12-01 09:30:00 UTC',
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@test-rev-149 [#149] Audit tests for PR #910\n- [ ] Verify fixture Closes #461, #462',
+        },
+        {
+          seq: 3,
+          time: '2026-12-01 10:00:00 UTC',
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@dev-712 [#712] Own bundle (`Closes #711, #712`).',
+        },
+      ],
+      issues: {
+        149: { number: 149, title: 'Catalog gate for brief refs', state: 'OPEN', labels: [] },
+        712: { number: 712, title: 'Live bundle primary', state: 'OPEN', labels: [] },
+      },
+      tombstones: {},
+      prs: [],
+      prsUpdatedAt: nowMs,
+    },
+    { nowMs, ledgerStore: store }
+  );
+
+  assert.deepEqual(
+    snap.tickets.map((ticket) => ticket.issue).sort((a, b) => a - b),
+    [149, 711, 712]
+  );
+
+  const onDiskRecords = new LedgerStore({ ledgerPath, readOnly: true }).getTicketRecords({
+    repoSlug: SLUG,
+  });
+  assert.deepEqual(
+    onDiskRecords.map((r) => r.issue).sort((a, b) => a - b),
+    [149, 711, 712]
+  );
+  assert.equal(onDiskRecords.find((r) => r.issue === 711)?.workerMaxSteps?.['dev-712'], 6);
+});

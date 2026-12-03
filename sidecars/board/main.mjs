@@ -169,6 +169,7 @@ export {
   escapesWereSwept,
   inferSingleSubsystemPrefix,
   isCopyNumberOnlyRow,
+  isPhantomBriefRow,
   medianP90,
   normalizeGateReceiptRow,
   parseArchiveRecords,

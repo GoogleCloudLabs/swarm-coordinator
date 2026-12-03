@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { dataWarnings, noteDataWarning, parseBoardTimeMs } from './runtime.mjs';
 import { coarseModelFamily } from './models.mjs';
 import { readCached } from './discovery.mjs';
-import { hasIssueEvidence, parseWorkerNameNumbers } from './gates.mjs';
+import { hasIssueEvidence, isRealTicketTitle, parseWorkerNameNumbers } from './gates.mjs';
 
 // True for a history row that exists only because a worker's copy number was once read
 // as an issue number: the ticket is not merged, has no pull request, and every worker on
@@ -39,6 +39,42 @@ export function isCopyNumberOnlyRow(row, hasOwnEvidence = null) {
     const parsed = parseWorkerNameNumbers(name);
     if (!parsed) return false;
     if (parsed.numbers[0] === issue || !parsed.numbers.slice(1).includes(issue)) return false;
+  }
+  return !hasIssueEvidence(hasOwnEvidence, issue);
+}
+
+// True for a board-recorded (`seenOnBoard: true`) ledger row that exists only because
+// non-issue `#N` numbers in another ticket's brief were read as bundle issues:
+// non-workstream issue id, not merged/Gate 6, no owning PR, placeholder title, every
+// recorded worker parses to numbers excluding `issue`, and no independent evidence.
+export function isPhantomBriefRow(
+  row,
+  hasOwnEvidence = null,
+  { knownPrOwners = null, workstreamIdBase = 9_000_000 } = {}
+) {
+  if (!row || typeof row !== 'object') return false;
+  if (!row.seenOnBoard) return false;
+  const issue = Number(row.issue);
+  if (!(issue > 0 && issue < workstreamIdBase)) return false;
+  if (row.merged || Number(row.gate) === 6) return false;
+  const prNum = Number(row.prNumber || 0);
+  if (prNum > 0) {
+    const owners = knownPrOwners instanceof Map ? knownPrOwners.get(prNum) : null;
+    if (!owners || owners.size === 0 || owners.has(issue)) return false;
+  }
+  if (isRealTicketTitle(row.title, issue)) return false;
+  const rawNames = [
+    ...Object.keys(row.workerMaxSteps && typeof row.workerMaxSteps === 'object' ? row.workerMaxSteps : {}),
+    ...Object.keys(row.workerQuota429 && typeof row.workerQuota429 === 'object' ? row.workerQuota429 : {}),
+    ...(row.workerTokenUsage && typeof row.workerTokenUsage === 'object'
+      ? Object.values(row.workerTokenUsage).map((e) => e?.name)
+      : []),
+  ];
+  const names = [...new Set(rawNames.map((n) => String(n || '').trim()).filter(Boolean))];
+  if (names.length === 0) return false;
+  for (const name of names) {
+    const parsed = parseWorkerNameNumbers(name);
+    if (!parsed || parsed.numbers.includes(issue)) return false;
   }
   return !hasIssueEvidence(hasOwnEvidence, issue);
 }

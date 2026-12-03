@@ -688,6 +688,13 @@ const BRIEF_BUNDLE_PHRASE_RE =
   /\b(?:issues?|tickets?|slices?|bundle(?:\s+[a-z0-9-]+)?)\s*(?:\([^)\n]{0,140}\)|[:\s]+)?(?:for\s+)?[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*[`'"]?(?:Closes\s+)?#\d{1,6}[`'"]?)+/gi;
 const PR_ANNOT_CLOSES_RE =
   /`?\bPR\s*`?#(\d{1,6})`?\s*\(([^)\n]{1,600})\)/gi;
+const BRIEF_FIRST_LINE_MAX_CHARS = 1000;
+const BRIEF_HEADER_MAX_CHARS = 480;
+const BRIEF_HEADER_STOP_LINE_RE = /^\s*(?:$|#{1,6}\s|[-*•]\s|\d+[.)]\s|>\s?|```|~~~)/;
+const NEGATED_CLOSES_PREFIX_RE =
+  /\b(?:do\s+not|don['’]t|never|avoid|without|not)\s+(?:(?:use|write|put|include|emit|add|say)\s+)?(?:[`'"]?Closes\s+[`'"]?#\d{1,6}[`'"]?\s*(?:,|or|and)\s*)*[`'"]?$/i;
+const EXAMPLE_CLOSES_PREFIX_RE =
+  /\b(?:e\.g\.|for\s+example|example|sample|like|such\s+as|quoted|literal|prose|string)\s*(?:[:\-–—(]\s*)?(?:[`'"]\s*)?$/i;
 
 function extractLeadingMsgBlock(txt) {
   const m = LEADING_MSG_TAG_BLOCK_RE.exec(txt);
@@ -715,20 +722,76 @@ function hasDependencyProsePrefix(source, matchIndex) {
   return DEPENDENCY_PROSE_PREFIX_RE.test(slice);
 }
 
-export function extractBriefIssueRefs(txt) {
-  const source = String(txt || '');
+function sliceToSafeIssueBoundary(str, maxChars) {
+  if (str.length <= maxChars) return str;
+  let cut = maxChars;
+  if (cut > 0 && /\d/.test(str[cut])) {
+    let j = cut;
+    while (j > 0 && /\d/.test(str[j - 1])) j--;
+    if (j > 0 && str[j - 1] === '#') {
+      cut = j - 1;
+    }
+  }
+  return str.slice(0, cut);
+}
+
+export function extractBriefHeaderSlice(source) {
+  const normalized = String(source || '').replace(/\r\n?/g, '\n');
+  const lines = normalized.split('\n');
+  const line0 = lines[0] || '';
+  if (line0.length >= BRIEF_HEADER_MAX_CHARS) {
+    return sliceToSafeIssueBoundary(line0, BRIEF_FIRST_LINE_MAX_CHARS);
+  }
+  let acc = line0;
+  for (let i = 1; i < lines.length; i++) {
+    const nextLine = lines[i];
+    if (BRIEF_HEADER_STOP_LINE_RE.test(nextLine)) break;
+    const candidate = `${acc}\n${nextLine}`;
+    if (candidate.length <= BRIEF_HEADER_MAX_CHARS) {
+      acc = candidate;
+    } else {
+      acc = sliceToSafeIssueBoundary(candidate, BRIEF_HEADER_MAX_CHARS);
+      break;
+    }
+  }
+  return acc;
+}
+
+function isInsideMatchedDoubleQuotes(text, idx, matchLen) {
+  if (idx <= 0) return false;
+  let quoteCount = 0;
+  for (let i = 0; i < idx; i++) {
+    if (text[i] === '"') quoteCount++;
+  }
+  if (quoteCount % 2 === 0) return false;
+  return text.indexOf('"', idx + matchLen) !== -1;
+}
+
+function extractBriefIssueRefParts(txt) {
+  const source = String(txt || '').replace(/\r\n?/g, '\n');
   const explicitSet = new Set();
   const firstLine = source.split('\n', 1)[0] || '';
-  const firstLineTags = [];
+  const tagIssues = [];
   for (const m of firstLine.matchAll(TAG_ISSUE_RE)) {
     const n = Number(m[1]);
     if (Number.isInteger(n) && n > 0) {
-      if (!firstLineTags.includes(n)) firstLineTags.push(n);
+      if (!tagIssues.includes(n)) tagIssues.push(n);
       explicitSet.add(n);
     }
   }
+  const headerSlice = extractBriefHeaderSlice(source);
   const closesIssues = [];
-  for (const span of source.matchAll(BOARD_CLOSES_GROUP_RE)) {
+  for (const span of headerSlice.matchAll(BOARD_CLOSES_GROUP_RE)) {
+    const idx = span.index ?? 0;
+    const matchLen = span[0].length;
+    if (hasDependencyProsePrefix(headerSlice, idx)) continue;
+    if (idx > 0 && NEGATED_CLOSES_PREFIX_RE.test(headerSlice.slice(Math.max(0, idx - 80), idx))) {
+      continue;
+    }
+    if (idx > 0 && EXAMPLE_CLOSES_PREFIX_RE.test(headerSlice.slice(Math.max(0, idx - 40), idx))) {
+      continue;
+    }
+    if (isInsideMatchedDoubleQuotes(headerSlice, idx, matchLen)) continue;
     for (const hm of span[0].matchAll(BOARD_HASH_NUM_RE)) {
       const n = Number(hm[1]);
       if (Number.isInteger(n) && n > 0) {
@@ -739,7 +802,7 @@ export function extractBriefIssueRefs(txt) {
   }
   const phraseSet = new Set();
   const headSlice = source.slice(0, 480);
-  const restrictToBundle = firstLineTags.length === 1 && closesIssues.length < 2;
+  const restrictToBundle = tagIssues.length === 1 && closesIssues.length < 2;
   for (const span of headSlice.matchAll(BRIEF_BUNDLE_PHRASE_RE)) {
     const idx = span.index ?? 0;
     const prefixSlice = idx > 0 ? headSlice.slice(Math.max(0, idx - 40), idx) : '';
@@ -762,9 +825,16 @@ export function extractBriefIssueRefs(txt) {
     }
   }
   return {
+    tagIssues,
+    closesIssues,
     explicitIssues: [...explicitSet],
     phraseIssues: [...phraseSet],
   };
+}
+
+export function extractBriefIssueRefs(txt) {
+  const { explicitIssues, phraseIssues } = extractBriefIssueRefParts(txt);
+  return { explicitIssues, phraseIssues };
 }
 
 export function extractBriefBundleIssues(txt) {
@@ -785,19 +855,7 @@ export function resolveBriefEntryIssues(
   if (!entry || entry.kind !== 'brief') return [];
   const isExcluded = (n) =>
     Boolean(skipTrackerIssues?.has(n)) || Boolean(isKnownPrNotIssue && isKnownPrNotIssue(n));
-  const explicit = Array.isArray(entry.briefExplicitIssues)
-    ? entry.briefExplicitIssues
-    : entry.briefBundleIssues || [];
   const phrase = Array.isArray(entry.briefPhraseIssues) ? entry.briefPhraseIssues : [];
-  const out = [];
-  const seen = new Set();
-  for (const n of explicit) {
-    if (n > 0 && !isExcluded(n) && !seen.has(n)) {
-      seen.add(n);
-      out.push(n);
-    }
-  }
-  if (phrase.length === 0) return out;
   const hasIssueCatalog =
     Object.keys(issuesMap || {}).length > 0 || Object.keys(tombstonesMap || {}).length > 0;
   const targetNums = entry.briefTargetWorker
@@ -809,6 +867,42 @@ export function resolveBriefEntryIssues(
     Boolean(tombstonesMap?.[n]) ||
     Boolean(transitionIssues?.has(n)) ||
     targetNums.includes(n);
+
+  const out = [];
+  const seen = new Set();
+  if (Array.isArray(entry.briefTagIssues) && Array.isArray(entry.briefClosesIssues)) {
+    const tagSet = new Set();
+    for (const n of entry.briefTagIssues) {
+      if (n > 0 && !isExcluded(n)) {
+        tagSet.add(n);
+        if (!seen.has(n)) {
+          seen.add(n);
+          out.push(n);
+        }
+      }
+    }
+    const overlapsWorkerOrTag = entry.briefClosesIssues.some(
+      (n) => n > 0 && !isExcluded(n) && (targetNums.includes(n) || tagSet.has(n))
+    );
+    const retainAllCloses = !hasIssueCatalog || targetNums.length === 0 || overlapsWorkerOrTag;
+    for (const n of entry.briefClosesIssues) {
+      if (n > 0 && !isExcluded(n) && (retainAllCloses || hasBacking(n)) && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+  } else {
+    const explicit = Array.isArray(entry.briefExplicitIssues)
+      ? entry.briefExplicitIssues
+      : entry.briefBundleIssues || [];
+    for (const n of explicit) {
+      if (n > 0 && !isExcluded(n) && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+  }
+  if (phrase.length === 0) return out;
   for (const n of phrase) {
     if (n > 0 && !isExcluded(n) && hasBacking(n) && !seen.has(n)) {
       seen.add(n);
@@ -880,13 +974,17 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       kind !== 'brief' && (issueField > 0 || leadingBlock.tags.length > 0);
 
     let briefTargetWorker = '';
+    let briefTagIssues = [];
+    let briefClosesIssues = [];
     let briefExplicitIssues = [];
     let briefPhraseIssues = [];
     let briefBundleIssues = [];
     if (kind === 'brief') {
       const lead = BRIEF_LEADING_MENTION_RE.exec(trimmedTxt);
       if (lead?.[1]) briefTargetWorker = lead[1];
-      const refs = extractBriefIssueRefs(txt);
+      const refs = extractBriefIssueRefParts(txt);
+      briefTagIssues = refs.tagIssues;
+      briefClosesIssues = refs.closesIssues;
       briefExplicitIssues = refs.explicitIssues;
       briefPhraseIssues = refs.phraseIssues;
       briefBundleIssues = [...new Set([...briefExplicitIssues, ...briefPhraseIssues])];
@@ -1031,6 +1129,8 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
       tagIssues,
       prRefs,
       briefTargetWorker,
+      briefTagIssues,
+      briefClosesIssues,
       briefExplicitIssues,
       briefPhraseIssues,
       briefBundleIssues,

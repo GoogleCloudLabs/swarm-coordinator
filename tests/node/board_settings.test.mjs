@@ -139,6 +139,7 @@ async function flushMicrotasks(rounds = 12) {
 // without stubbing querySelector/querySelectorAll to empty results.
 function createSettingsDomHarness(ElementProto) {
   const elements = new Map();
+  let activeDoc = null;
 
   function decodeHtmlEntities(str) {
     return String(str || '')
@@ -298,7 +299,9 @@ function createSettingsDomHarness(ElementProto) {
           await cb({ currentTarget: node, target: node, preventDefault() {}, stopPropagation() {}, ...evObj });
         }
       },
-      focus() {},
+      focus() {
+        if (activeDoc) activeDoc.activeElement = node;
+      },
       closest: () => null,
       querySelectorAll(selector) {
         return virtualChildren.filter((c) => matchesSelector(c, selector));
@@ -310,6 +313,9 @@ function createSettingsDomHarness(ElementProto) {
     Object.defineProperty(node, 'innerHTML', {
       get: () => htmlText,
       set: (val) => {
+        if (activeDoc && activeDoc.activeElement && virtualChildren.includes(activeDoc.activeElement)) {
+          activeDoc.activeElement = activeDoc.body || null;
+        }
         htmlText = String(val ?? '');
         virtualChildren = buildVirtualChildren(htmlText);
         for (const child of virtualChildren) {
@@ -322,7 +328,13 @@ function createSettingsDomHarness(ElementProto) {
     return node;
   }
 
-  return { elements, makeNode };
+  return {
+    elements,
+    makeNode,
+    attachDocument: (doc) => {
+      activeDoc = doc;
+    },
+  };
 }
 
 test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (37 keys, 5 groups, Apache headers)', async () => {
@@ -1070,7 +1082,7 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
   const appSrc = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
 
   class MockElement {}
-  const { elements, makeNode } = createSettingsDomHarness(MockElement);
+  const { elements, makeNode, attachDocument } = createSettingsDomHarness(MockElement);
 
   for (const id of [
     'toast',
@@ -1207,6 +1219,8 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
     },
     document: {
       documentElement: makeNode('html', 'HTML'),
+      body: makeNode('body', 'BODY'),
+      activeElement: null,
       getElementById: (id) => elements.get(id) || null,
       querySelector: () => null,
       querySelectorAll: () => [],
@@ -1232,6 +1246,8 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
     renderDrawer: () => {},
     renderPluginVersion: () => {},
   };
+  sandbox.document.activeElement = sandbox.document.body;
+  attachDocument(sandbox.document);
   vm.createContext(sandbox);
   vm.runInContext(`${helpersSrc}\n${headerSrc}\n${settingsUiSrc}\n${appSrc}`, sandbox);
   const uiState = vm.runInContext('ui', sandbox);
@@ -1310,4 +1326,219 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
   assert.match(uninitHtml, /coord_cli\.py init/i);
   assert.match(uninitHtml, /read-only/i);
   assert.equal(settingsRoot.querySelector('[data-settings-save="1"]')?.disabled, true);
+});
+
+test('11. Background polls and Cross-Model sync patch Settings in place without detaching or blurring the focused control', async () => {
+  const settingsMod = await import(pathToFileURL(SETTINGS_MJS).href);
+  const repoDir = initGitProject('settings-ui-focus', { initialized: true });
+  fs.writeFileSync(
+    path.join(repoDir, '.agents', 'coordinator', 'coordinator.json'),
+    JSON.stringify({ base_branch: 'main', settle_seconds: 240 })
+  );
+  let liveSettingsPayload = settingsMod.getProjectSettings(repoDir);
+  let mockCrossFamily = true;
+
+  const helpersSrc = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'helpers.js'), 'utf-8');
+  const headerSrc = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'header.js'), 'utf-8');
+  const settingsUiSrc = fs.readFileSync(SETTINGS_UI_JS, 'utf-8');
+  const appSrc = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+
+  class MockElement {}
+  const { elements, makeNode, attachDocument } = createSettingsDomHarness(MockElement);
+  for (const id of [
+    'toast',
+    'floating-tooltip',
+    'live-dot',
+    'repo-badge',
+    'gh-sync-pill',
+    'swarm-select',
+    'tab-pipeline',
+    'tab-scorecard',
+    'tab-settings',
+    'header-subtitle',
+    'btn-demo-toggle',
+    'hide-empty-wrap',
+    'hide-empty-gates',
+    'btn-cross-model-toggle',
+    'btn-drain-ready',
+    'btn-rereview-bounced',
+    'btn-revive',
+    'btn-sync-board',
+    'btn-refresh',
+    'telemetry-strip',
+    'global-directive-form',
+    'global-directive-input',
+    'escalation-container',
+    'archived-swarm-banner',
+    'plugin-update-banner',
+    'data-warnings-banner',
+    'data-notices-banner',
+    'pipeline-view',
+    'up-next-bar',
+    'review-queue-bar',
+    'kanban-root',
+    'scorecard-view',
+    'scorecard-root',
+    'settings-view',
+    'settings-root',
+    'drawer-backdrop',
+    'peek-drawer',
+    'drawer-header',
+    'drawer-controls',
+    'drawer-live-body',
+    'audit-cleanup-modal-backdrop',
+    'audit-cleanup-modal',
+    'plugin-version',
+  ]) {
+    makeNode(id);
+  }
+  elements.get('scorecard-view').classList.add('hidden');
+  elements.get('settings-view').classList.add('hidden');
+
+  const sandbox = {
+    Element: MockElement,
+    window: {
+      location: { href: 'http://127.0.0.1:8080/', search: '' },
+      innerWidth: 1280,
+      history: { replaceState() {} },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    document: {
+      documentElement: makeNode('html', 'HTML'),
+      body: makeNode('body', 'BODY'),
+      activeElement: null,
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      elementFromPoint: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    fetch: async (url, opts = {}) => {
+      if (url.startsWith('/api/state')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            demo: false,
+            repo: {
+              repoSlug: 'acme-org/settings-ui-focus',
+              webBaseUrl: 'https://github.com/acme-org/settings-ui-focus',
+              crossFamilyReview: mockCrossFamily,
+              minCrossFamilyQuotaPct: 15,
+              settleSeconds: 240,
+            },
+            swarms: [],
+            swarm: { id: '', mode: 'live-repo', workingCount: 0, waitingCount: 0, reapedCount: 0 },
+            quotaPools: [],
+            daemons: [],
+            tickets: [],
+            reviewQueue: [],
+            upNext: { items: [] },
+          }),
+        };
+      }
+      if (url.startsWith('/api/settings') && (!opts.method || opts.method === 'GET')) {
+        return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(liveSettingsPayload)) };
+      }
+      if (url.startsWith('/api/action') && opts.method === 'POST') {
+        const parsed = JSON.parse(opts.body || '{}');
+        if (parsed.action === 'set_cross_family') {
+          mockCrossFamily = Boolean(parsed.enabled);
+          const cfField = liveSettingsPayload.fields.find((f) => f.key === 'cross_family_review');
+          if (cfField) cfField.value = mockCrossFamily;
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, enabled: mockCrossFamily, message: 'Updated' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+    Headers,
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    console,
+    renderUpNextBar: () => {},
+    renderReviewQueueBar: () => {},
+    renderKanban: () => {},
+    renderScorecard: () => {},
+    openDrawer: () => {},
+    closeDrawer: () => {},
+    renderDrawer: () => {},
+    renderPluginVersion: () => {},
+  };
+  sandbox.document.activeElement = sandbox.document.body;
+  attachDocument(sandbox.document);
+  vm.createContext(sandbox);
+  vm.runInContext(`${helpersSrc}\n${headerSrc}\n${settingsUiSrc}\n${appSrc}`, sandbox);
+
+  await elements.get('tab-settings').dispatch('click');
+  await flushMicrotasks();
+
+  const settingsRoot = elements.get('settings-root');
+  const gateInput = settingsRoot.querySelector('[data-setting-input="gate_command"]');
+  assert.ok(gateInput, 'Missing gate_command input');
+
+  // Focus text input and type partial text, then simulate 2.5s poll tick.
+  gateInput.focus();
+  gateInput.value = 'pytest -q';
+  await gateInput.dispatch('input', { target: gateInput });
+  assert.equal(sandbox.document.activeElement, gateInput);
+
+  // Update an unrelated non-dirty field in the backend payload before polling.
+  const settleField = liveSettingsPayload.fields.find((f) => f.key === 'settle_seconds');
+  settleField.value = 180;
+  settleField.source = 'local';
+  settleField.hasLocalOverride = true;
+
+  await sandbox.pollAll();
+  await flushMicrotasks();
+
+  assert.equal(
+    settingsRoot.querySelector('[data-setting-input="gate_command"]'),
+    gateInput,
+    'Focused gate_command node must remain attached across background polls'
+  );
+  assert.equal(
+    sandbox.document.activeElement,
+    gateInput,
+    'Focused gate_command node must remain document.activeElement across background polls'
+  );
+  assert.equal(gateInput.value, 'pytest -q');
+  assert.equal(
+    settingsRoot.querySelector('[data-setting-input="settle_seconds"]')?.value,
+    '180',
+    'Unfocused non-dirty fields must still update in place during background polls'
+  );
+  assert.equal(
+    settingsRoot.querySelector('[data-setting-badge="settle_seconds"]')?.getAttribute('data-setting-source'),
+    'local'
+  );
+
+  // Focus an unmodified textarea (dirtyKeys does not contain scoped_gates) and run poll + Cross-Model sync.
+  const scopedTextarea = settingsRoot.querySelector('[data-setting-input="scoped_gates"]');
+  assert.ok(scopedTextarea, 'Missing scoped_gates textarea');
+  scopedTextarea.focus();
+  assert.equal(sandbox.document.activeElement, scopedTextarea);
+
+  mockCrossFamily = false;
+  const cfField = liveSettingsPayload.fields.find((f) => f.key === 'cross_family_review');
+  if (cfField) cfField.value = false;
+  await sandbox.pollAll();
+  await flushMicrotasks();
+
+  assert.equal(
+    settingsRoot.querySelector('[data-setting-input="scoped_gates"]'),
+    scopedTextarea,
+    'Focused unmodified textarea must remain attached across background polls and Cross-Model sync'
+  );
+  assert.equal(
+    sandbox.document.activeElement,
+    scopedTextarea,
+    'Focused unmodified textarea must keep focus across background polls and Cross-Model sync'
+  );
+  assert.equal(settingsRoot.querySelector('[data-setting-input="cross_family_review"]')?.checked, false);
 });

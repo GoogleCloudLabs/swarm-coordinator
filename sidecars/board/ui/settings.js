@@ -155,7 +155,7 @@ function renderSettingControlHtml(field, draftVal, disabled) {
     return `
       <label class="setting-toggle-label">
         <input type="checkbox" data-setting-input="${esc(key)}"${checked ? ' checked' : ''}${disAttr} />
-        <span>${checked ? 'Enabled (true)' : 'Disabled (false)'}</span>
+        <span data-setting-toggle-text="${esc(key)}">${checked ? 'Enabled (true)' : 'Disabled (false)'}</span>
       </label>
     `;
   }
@@ -187,15 +187,146 @@ function renderSettingControlHtml(field, draftVal, disabled) {
   )}" value="${esc(String(draftVal ?? ''))}" placeholder="${esc(placeholder)}"${disAttr} />`;
 }
 
+function settingsTargetNoteInnerHtml(saveTarget) {
+  return saveTarget === 'repo'
+    ? '⚠ Repo config edits tracked <span class="mono">.agents/coordinator/coordinator.json</span> (shared via git).'
+    : 'Saves to gitignored <span class="mono">.agents/coordinator/coordinator.local.json</span> (keeps git clean).';
+}
+
+function settingsWarningsInnerHtml(warnings) {
+  return (Array.isArray(warnings) ? warnings : [])
+    .map((w) => `<div>⚠ ${esc(w.message || '')}</div>`)
+    .join('');
+}
+
+function syncSettingsToolbarAndAlerts(
+  root,
+  data,
+  draft,
+  { controlsDisabled, localOverrideCount, dirtyCount, saveTarget }
+) {
+  root.querySelectorAll('[data-setting-target-opt]').forEach((optEl) => {
+    const t = optEl.getAttribute('data-setting-target-opt');
+    optEl.classList.toggle('is-active', t === saveTarget);
+  });
+  root.querySelectorAll('[data-setting-target]').forEach((radio) => {
+    const t = radio.getAttribute('data-setting-target');
+    radio.checked = t === saveTarget;
+    radio.disabled = controlsDisabled;
+  });
+
+  const targetNoteEl = root.querySelector('[data-settings-target-note="1"]');
+  if (targetNoteEl && targetNoteEl.getAttribute('data-settings-target-note-mode') !== saveTarget) {
+    targetNoteEl.setAttribute('data-settings-target-note-mode', saveTarget);
+    targetNoteEl.classList.toggle('is-repo', saveTarget === 'repo');
+    targetNoteEl.innerHTML = settingsTargetNoteInnerHtml(saveTarget);
+  }
+
+  const resetAllBtn = root.querySelector('[data-settings-reset-all="1"]');
+  if (resetAllBtn) {
+    resetAllBtn.disabled = controlsDisabled || localOverrideCount === 0;
+    resetAllBtn.textContent = `Reset all local (${localOverrideCount})`;
+  }
+
+  const saveBtn = root.querySelector('[data-settings-save="1"]');
+  if (saveBtn) {
+    saveBtn.disabled = controlsDisabled;
+    saveBtn.textContent = draft.saving
+      ? 'Saving…'
+      : dirtyCount > 0
+      ? `Save (${dirtyCount})`
+      : 'Save Changes';
+  }
+
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  const warningsEl = root.querySelector('[data-settings-warnings="1"]');
+  if (warningsEl) {
+    const sig = JSON.stringify(warnings.map((w) => w?.message || ''));
+    warningsEl.classList.toggle('hidden', warnings.length === 0);
+    if (warningsEl.dataset?.warningsSig !== sig) {
+      warningsEl.innerHTML = settingsWarningsInnerHtml(warnings);
+      if (warningsEl.dataset) warningsEl.dataset.warningsSig = sig;
+    }
+  }
+
+  const globalErrEl = root.querySelector('[data-settings-global-error="1"]');
+  if (globalErrEl) {
+    globalErrEl.classList.toggle('hidden', !draft.globalError);
+    globalErrEl.textContent = draft.globalError || '';
+  }
+}
+
+function patchSettingsView(root, data, draft, fields, { controlsDisabled, localOverrideCount, dirtyCount, saveTarget }) {
+  syncSettingsToolbarAndAlerts(root, data, draft, {
+    controlsDisabled,
+    localOverrideCount,
+    dirtyCount,
+    saveTarget,
+  });
+
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  for (const field of fields) {
+    const key = field.key;
+    const isDirty = draft.dirtyKeys.has(key);
+    const errMsg = draft.errors?.[key] || '';
+
+    const rowEl = root.querySelector(`[data-setting-row="${key}"]`);
+    if (rowEl) {
+      rowEl.classList.toggle('is-dirty', isDirty);
+      rowEl.classList.toggle('has-error', Boolean(errMsg));
+    }
+
+    const badgeEl = root.querySelector(`[data-setting-badge="${key}"]`);
+    if (badgeEl) {
+      badgeEl.className = `pill setting-source-badge is-${field.source}`;
+      badgeEl.setAttribute('data-setting-source', field.source);
+      badgeEl.textContent = field.source;
+    }
+
+    const inputEl = root.querySelector(`[data-setting-input="${key}"]`);
+    if (inputEl) {
+      inputEl.disabled = controlsDisabled;
+      if (!isDirty && activeEl !== inputEl) {
+        const val = Object.hasOwn(draft.values, key)
+          ? draft.values[key]
+          : formatSettingDraftValue(field);
+        if (field.type === 'boolean') {
+          const checked = Boolean(val);
+          inputEl.checked = checked;
+          const toggleTextEl = root.querySelector(`[data-setting-toggle-text="${key}"]`);
+          if (toggleTextEl) {
+            toggleTextEl.textContent = checked ? 'Enabled (true)' : 'Disabled (false)';
+          }
+        } else {
+          inputEl.value = String(val ?? '');
+        }
+      }
+    }
+
+    const resetEl = root.querySelector(`[data-setting-reset="${key}"]`);
+    if (resetEl) {
+      resetEl.disabled = controlsDisabled || !field.hasLocalOverride;
+    }
+
+    const errEl = root.querySelector(`[data-setting-error="${key}"]`);
+    if (errEl) {
+      errEl.classList.toggle('hidden', !errMsg);
+      errEl.textContent = errMsg;
+    }
+  }
+}
+
 function renderSettings() {
   const root = document.getElementById('settings-root');
   if (!root || ui.activeView !== 'settings') return;
   const data = ui.lastSettings;
   if (!data) {
+    if (root.dataset) root.dataset.settingsScopeKey = '';
     root.innerHTML = `<div class="empty-gate">Loading project configuration…</div>`;
     return;
   }
   if (data.ok === false && data.projectUnknown) {
+    if (root.dataset) root.dataset.settingsScopeKey = '';
     root.innerHTML = `
       <div class="score-panel">
         <h2>Project Unknown</h2>
@@ -243,13 +374,34 @@ function renderSettings() {
   const localOverrideCount = fields.filter((f) => f.hasLocalOverride).length;
   const dirtyCount = draft.dirtyKeys.size;
   const controlsDisabled = !initialized || Boolean(draft.saving);
+  const scopeKey = JSON.stringify([
+    currentScopeKey,
+    currentDemo,
+    initialized,
+    String(data.paths?.repoConfig || ''),
+    String(data.paths?.localConfig || ''),
+    fields.map((f) => f.key),
+  ]);
 
-  const warningsHtml =
-    Array.isArray(data.warnings) && data.warnings.length > 0
-      ? `<div class="settings-alert is-warn">
-          ${data.warnings.map((w) => `<div>⚠ ${esc(w.message || '')}</div>`).join('')}
-        </div>`
-      : '';
+  const hasMountedForm = Boolean(
+    root.querySelector && root.querySelector('[data-settings-sections="1"]')
+  );
+  if (hasMountedForm && root.dataset?.settingsScopeKey === scopeKey) {
+    patchSettingsView(root, data, draft, fields, {
+      controlsDisabled,
+      localOverrideCount,
+      dirtyCount,
+      saveTarget,
+    });
+    syncTooltipAtPointer();
+    return;
+  }
+
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  const warningsSig = JSON.stringify(warnings.map((w) => w?.message || ''));
+  const warningsHtml = `<div class="settings-alert is-warn${
+    warnings.length > 0 ? '' : ' hidden'
+  }" data-settings-warnings="1">${settingsWarningsInnerHtml(warnings)}</div>`;
 
   const uninitBannerHtml = !initialized
     ? `<div class="settings-alert is-readonly">
@@ -260,14 +412,15 @@ function renderSettings() {
       </div>`
     : '';
 
-  const globalErrHtml = draft.globalError
-    ? `<div class="settings-alert is-error">${esc(draft.globalError)}</div>`
-    : '';
+  const globalErrHtml = `<div class="settings-alert is-error${
+    draft.globalError ? '' : ' hidden'
+  }" data-settings-global-error="1">${esc(draft.globalError || '')}</div>`;
 
-  const targetWarningHtml =
-    saveTarget === 'repo'
-      ? `<div class="settings-target-note is-repo">⚠ Repo config edits tracked <span class="mono">.agents/coordinator/coordinator.json</span> (shared via git).</div>`
-      : `<div class="settings-target-note">Saves to gitignored <span class="mono">.agents/coordinator/coordinator.local.json</span> (keeps git clean).</div>`;
+  const targetWarningHtml = `<div class="settings-target-note${
+    saveTarget === 'repo' ? ' is-repo' : ''
+  }" data-settings-target-note="1" data-settings-target-note-mode="${esc(
+    saveTarget
+  )}">${settingsTargetNoteInnerHtml(saveTarget)}</div>`;
 
   const sectionsHtml = (data.sections || [])
     .map((section) => {
@@ -334,13 +487,13 @@ function renderSettings() {
       </div>
       <div class="settings-toolbar">
         <div class="settings-target-group" role="radiogroup" aria-label="Save target">
-          <label class="settings-target-opt${saveTarget === 'local' ? ' is-active' : ''}">
+          <label class="settings-target-opt${saveTarget === 'local' ? ' is-active' : ''}" data-setting-target-opt="local">
             <input type="radio" name="settings-save-target" value="local" data-setting-target="local"${
               saveTarget === 'local' ? ' checked' : ''
             }${controlsDisabled ? ' disabled' : ''} />
             <span>Local override</span>
           </label>
-          <label class="settings-target-opt${saveTarget === 'repo' ? ' is-active' : ''}">
+          <label class="settings-target-opt${saveTarget === 'repo' ? ' is-active' : ''}" data-setting-target-opt="repo">
             <input type="radio" name="settings-save-target" value="repo" data-setting-target="repo"${
               saveTarget === 'repo' ? ' checked' : ''
             }${controlsDisabled ? ' disabled' : ''} />
@@ -363,8 +516,12 @@ function renderSettings() {
     ${uninitBannerHtml}
     ${warningsHtml}
     ${globalErrHtml}
-    <div class="settings-sections">${sectionsHtml}</div>
+    <div class="settings-sections" data-settings-sections="1">${sectionsHtml}</div>
   `;
+
+  if (root.dataset) root.dataset.settingsScopeKey = scopeKey;
+  const mountedWarningsEl = root.querySelector('[data-settings-warnings="1"]');
+  if (mountedWarningsEl?.dataset) mountedWarningsEl.dataset.warningsSig = warningsSig;
 
   root.querySelectorAll('[data-setting-target]').forEach((radio) => {
     radio.addEventListener('change', (ev) => {
@@ -388,6 +545,30 @@ function renderSettings() {
         delete draft.errors[key];
       }
       draft.globalError = '';
+      if (field.type === 'boolean') {
+        const toggleTextEl = root.querySelector(`[data-setting-toggle-text="${key}"]`);
+        if (toggleTextEl) {
+          toggleTextEl.textContent = nextVal ? 'Enabled (true)' : 'Disabled (false)';
+        }
+      }
+      const rowEl = root.querySelector(`[data-setting-row="${key}"]`);
+      if (rowEl) {
+        rowEl.classList.add('is-dirty');
+        rowEl.classList.remove('has-error');
+      }
+      const errEl = root.querySelector(`[data-setting-error="${key}"]`);
+      if (errEl) {
+        errEl.classList.add('hidden');
+        errEl.textContent = '';
+      }
+      const latestData = ui.lastSettings || data;
+      const latestFields = Array.isArray(latestData.fields) ? latestData.fields : fields;
+      syncSettingsToolbarAndAlerts(root, latestData, draft, {
+        controlsDisabled: !Boolean(latestData.initialized) || Boolean(draft.saving),
+        localOverrideCount: latestFields.filter((f) => f.hasLocalOverride).length,
+        dirtyCount: draft.dirtyKeys.size,
+        saveTarget: draft.target === 'repo' ? 'repo' : 'local',
+      });
     };
     inputEl.addEventListener('input', onEdit);
     inputEl.addEventListener('change', onEdit);

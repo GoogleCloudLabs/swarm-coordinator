@@ -14,7 +14,7 @@
 
 // Project configuration inspection, validation, layered merge, atomic writes, and Demo Mode settings.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { DEMO_REPO_INFO } from '../demo_fixtures.mjs';
@@ -24,6 +24,7 @@ import {
   ensureCoordinatorGitignore,
   resetDemoOperatorState,
   runtimeStateDir,
+  safeRealpath,
   withProjectStoreLock,
   writeFileAtomicSync,
 } from './runtime.mjs';
@@ -32,6 +33,7 @@ import {
   listSwarms,
   readLocalRepoMetadataSync,
   selectSwarm,
+  swarmMatchesRepo,
 } from './discovery.mjs';
 import { refreshRepoInfoFromDisk } from './pollers.mjs';
 import { invalidateStateSnapshotCache } from './state.mjs';
@@ -472,7 +474,15 @@ function hasParentTraversal(pathStr) {
 
 export function resolveConfigLayerPaths(repoRoot) {
   const root = String(repoRoot || '').trim();
-  const envRepo = (process.env.COORDINATOR_CONFIG_PATH || '').trim();
+  const rawEnvRepo = (process.env.COORDINATOR_CONFIG_PATH || '').trim();
+  let envRepo = '';
+  if (rawEnvRepo && existsSync(rawEnvRepo)) {
+    try {
+      if (statSync(rawEnvRepo).isFile()) envRepo = rawEnvRepo;
+    } catch {
+      envRepo = '';
+    }
+  }
   const envLocal = (process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim();
   return {
     repoConfig: envRepo || (root ? join(root, '.agents', 'coordinator', 'coordinator.json') : ''),
@@ -542,7 +552,7 @@ export function mergeConfigLayer(base, layer) {
 }
 
 function validateSingleField(key, rawVal) {
-  const def = SCHEMA_FIELDS[key];
+  const def = Object.hasOwn(SCHEMA_FIELDS, key) ? SCHEMA_FIELDS[key] : null;
   if (!def) {
     return { ok: false, error: `Unknown configuration key "${key}".` };
   }
@@ -722,7 +732,7 @@ export function validateSettingsPayload(updates) {
       normalized: {},
     };
   }
-  const errors = {};
+  const errors = Object.create(null);
   const normalized = {};
   for (const [key, rawVal] of Object.entries(updates)) {
     const res = validateSingleField(key, rawVal);
@@ -803,8 +813,15 @@ export function getProjectSettings(repoRoot = '', { demo = false } = {}) {
   const root = String(repoRoot || '').trim();
   const initialized = Boolean(root && runtimeStateDir(root));
   const paths = resolveConfigLayerPaths(root);
+  const sameLayerPath = Boolean(
+    paths.localConfig &&
+      paths.repoConfig &&
+      safeRealpath(paths.localConfig) === safeRealpath(paths.repoConfig)
+  );
   const repoRead = readJsonLayerSafe(paths.repoConfig, 'coordinator.json');
-  const localRead = readJsonLayerSafe(paths.localConfig, 'coordinator.local.json');
+  const localRead = sameLayerPath
+    ? { exists: false, valid: true, data: {}, warning: null }
+    : readJsonLayerSafe(paths.localConfig, 'coordinator.local.json');
   const warnings = [repoRead.warning, localRead.warning].filter(Boolean);
   const repoMeta = root ? readLocalRepoMetadataSync(root) : readLocalRepoMetadataSync('');
 
@@ -831,15 +848,26 @@ async function notifyCoordinatorPolicyChange(
     appDataDirs = null,
   } = {}
 ) {
+  const realRoot = safeRealpath(repoRoot);
+  const repoSlug = realRoot ? readLocalRepoMetadataSync(realRoot).repoSlug || '' : '';
   const fileLabel = target === 'repo' ? 'coordinator.json' : 'coordinator.local.json';
   const summary = `Updated ${changedKeys.join(', ')} in ${fileLabel}.`;
   const listOpts = Array.isArray(appDataDirs) ? { appDataDirs } : {};
-  const swarms = listSwarms(conversationId, repoRoot, listOpts);
-  const activeSwarm = selectSwarm(swarms, swarmId, conversationId, repoRoot, listOpts);
-  if (!activeSwarm || activeSwarm.isArchived || activeSwarm.isLive === false) return;
+  const swarms = listSwarms(conversationId, realRoot, listOpts).filter((s) =>
+    swarmMatchesRepo(s, realRoot, repoSlug)
+  );
+  const activeSwarm = selectSwarm(swarms, swarmId, conversationId, realRoot, listOpts);
+  if (
+    !activeSwarm ||
+    activeSwarm.isArchived ||
+    activeSwarm.isLive === false ||
+    !swarmMatchesRepo(activeSwarm, realRoot, repoSlug)
+  ) {
+    return;
+  }
 
   if (activeSwarm.isLocalBoard) {
-    await appendLocalBoardDirective(repoRoot, {
+    await appendLocalBoardDirective(realRoot, {
       text: `@coordinator [POLICY] ${summary}`,
       kind: 'directive',
     });
@@ -874,18 +902,42 @@ export async function saveProjectSettings(
     appDataDirs = null,
   } = {}
 ) {
-  const cleanTarget = target === undefined || target === null || target === '' ? 'local' : String(target);
-  if (cleanTarget !== 'local' && cleanTarget !== 'repo') {
+  if (
+    target !== undefined &&
+    target !== null &&
+    (typeof target !== 'string' || (target !== '' && target !== 'local' && target !== 'repo'))
+  ) {
     return {
       ok: false,
       status: 400,
-      error: `Invalid save target "${cleanTarget}". Expected "local" or "repo".`,
+      error: 'Invalid save target. Expected "local" or "repo".',
       errors: { target: 'Expected "local" or "repo".' },
     };
   }
+  const cleanTarget = target === undefined || target === null || target === '' ? 'local' : target;
 
-  const resetList = Array.isArray(resetKeys) ? resetKeys.map((k) => String(k || '').trim()).filter(Boolean) : [];
-  if (resetAllLocal && cleanTarget !== 'local') {
+  if (resetAllLocal !== undefined && typeof resetAllLocal !== 'boolean') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'resetAllLocal must be a boolean.',
+      errors: { resetAllLocal: 'Expected true or false.' },
+    };
+  }
+  const doResetAllLocal = resetAllLocal === true;
+
+  if (resetKeys !== undefined && !Array.isArray(resetKeys)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'resetKeys must be an array of configuration keys.',
+      errors: { resetKeys: 'Expected an array of keys.' },
+    };
+  }
+  const resetList = Array.isArray(resetKeys)
+    ? resetKeys.map((k) => String(k || '').trim()).filter(Boolean)
+    : [];
+  if (doResetAllLocal && cleanTarget !== 'local') {
     return {
       ok: false,
       status: 400,
@@ -901,11 +953,13 @@ export async function saveProjectSettings(
   }
   for (const rk of resetList) {
     if (!Object.hasOwn(DEFAULT_COORDINATOR_CONFIG, rk)) {
+      const resetErrors = Object.create(null);
+      resetErrors[rk] = 'Unknown configuration key.';
       return {
         ok: false,
         status: 400,
         error: `Unknown key in resetKeys: "${rk}".`,
-        errors: { [rk]: 'Unknown configuration key.' },
+        errors: resetErrors,
       };
     }
   }
@@ -924,13 +978,13 @@ export async function saveProjectSettings(
     ...new Set([...Object.keys(validation.normalized), ...resetList]),
   ];
   const policyChanged =
-    resetAllLocal || changedKeys.some((k) => POLICY_SETTING_KEYS.has(k));
+    doResetAllLocal || changedKeys.some((k) => POLICY_SETTING_KEYS.has(k));
 
   if (demo) {
     if (cleanTarget === 'repo') {
       Object.assign(demoSettingsState.repo, cloneJson(validation.normalized));
     } else {
-      if (resetAllLocal) {
+      if (doResetAllLocal) {
         demoSettingsState.local = {};
       }
       for (const rk of resetList) {
@@ -946,7 +1000,7 @@ export async function saveProjectSettings(
       target: cleanTarget,
       policyChanged,
       changedKeys,
-      message: resetAllLocal
+      message: doResetAllLocal
         ? '[Demo Mode] Simulated resetting all local overrides.'
         : resetList.length > 0
         ? `[Demo Mode] Simulated resetting ${resetList.join(', ')}.`
@@ -965,13 +1019,29 @@ export async function saveProjectSettings(
     };
   }
 
+  if (
+    !doResetAllLocal &&
+    resetList.length === 0 &&
+    Object.keys(validation.normalized).length === 0
+  ) {
+    return {
+      ...getProjectSettings(root),
+      ok: true,
+      status: 200,
+      target: cleanTarget,
+      policyChanged: false,
+      changedKeys: [],
+      message: 'No settings changes to save.',
+    };
+  }
+
   return await withProjectStoreLock(root, async () => {
     const paths = resolveConfigLayerPaths(root);
     const targetPath = cleanTarget === 'repo' ? paths.repoConfig : paths.localConfig;
     const layerLabel = cleanTarget === 'repo' ? 'coordinator.json' : 'coordinator.local.json';
     const currentLayer = readJsonLayerSafe(targetPath, layerLabel);
 
-    if (currentLayer.exists && !currentLayer.valid && !resetAllLocal) {
+    if (currentLayer.exists && !currentLayer.valid && !doResetAllLocal) {
       return {
         ok: false,
         status: 409,
@@ -979,7 +1049,7 @@ export async function saveProjectSettings(
       };
     }
 
-    let nextObj = resetAllLocal && cleanTarget === 'local' ? {} : { ...currentLayer.data };
+    let nextObj = doResetAllLocal && cleanTarget === 'local' ? {} : { ...currentLayer.data };
     if (cleanTarget === 'local') {
       for (const rk of resetList) {
         delete nextObj[rk];
@@ -998,7 +1068,7 @@ export async function saveProjectSettings(
     invalidateStateSnapshotCache();
 
     if (policyChanged) {
-      const notifyKeys = resetAllLocal
+      const notifyKeys = doResetAllLocal
         ? Object.keys(currentLayer.data).filter((k) => POLICY_SETTING_KEYS.has(k))
         : changedKeys.filter((k) => POLICY_SETTING_KEYS.has(k));
       if (notifyKeys.length > 0) {
@@ -1020,7 +1090,7 @@ export async function saveProjectSettings(
       target: cleanTarget,
       policyChanged,
       changedKeys,
-      message: resetAllLocal
+      message: doResetAllLocal
         ? 'Reset all local overrides in .agents/coordinator/coordinator.local.json.'
         : resetList.length > 0
         ? `Reset ${resetList.join(', ')} in coordinator.local.json.`

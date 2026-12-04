@@ -167,6 +167,8 @@ function mountHeaderBannerHarness() {
     'btn-toggle-esc-full': makeEl('btn-toggle-esc-full'),
     'btn-esc-followup': makeEl('btn-esc-followup'),
     'btn-esc-pros-cons': makeEl('btn-esc-pros-cons'),
+    'btn-esc-confirm-yes': makeEl('btn-esc-confirm-yes'),
+    'btn-esc-confirm-no': makeEl('btn-esc-confirm-no'),
     'esc-followup-thread': makeEl('esc-followup-thread'),
     'esc-submit-btn': makeEl('esc-submit-btn'),
   };
@@ -1233,4 +1235,344 @@ test('154-AC5: SKILL.md, review-loops-and-red-flags.md, demo_fixtures.mjs, and s
   assert.match(stylesCss, /\.esc-context-text/);
   assert.match(stylesCss, /\.esc-option-tradeoffs/);
   assert.match(stylesCss, /\.esc-followup-thread/);
+});
+
+test('164-AC1: unstructured report with indented numbered list and trailing Yes/No confirmation yields confirm mode, empty options, question-first summary, and report in context', () => {
+  const reportEsc = [
+    'Headline findings from the report:',
+    '  1. Wave 3 landed 4 PRs cleanly.',
+    '  2. Two docs tickets remain open.',
+    '  3. Issue #42 is ready to close.',
+    '  4. One follow-up nit was logged.',
+    '',
+    'Would you like me to:',
+    '1. Close #42, and',
+    '2. File a follow-up ticket?',
+  ].join('\n');
+
+  const parsed = parseEscalationContent(reportEsc, { issue: 42 });
+  assert.equal(parsed.decisionType, 'confirm');
+  assert.deepEqual(parsed.options, []);
+  assert.match(parsed.summary, /^Would you like me to:/);
+  assert.match(parsed.summary, /Close #42/);
+  assert.match(parsed.summary, /File a follow-up ticket\?/);
+  assert.doesNotMatch(parsed.summary, /Headline findings|Wave 3 landed/);
+  assert.match(parsed.context, /Headline findings from the report:/);
+  assert.match(parsed.context, /1\. Wave 3 landed 4 PRs cleanly\./);
+  assert.match(parsed.context, /4\. One follow-up nit was logged\./);
+
+  // Also check both planner transcript escalation and @operator board post via buildFullState
+  const nowMs = Date.parse('2026-11-15T10:00:00Z');
+  const appData = path.join(work, 'appdata-164-ac1');
+  const plannerRepo = initRepo('ac1-planner-repo');
+  const plannerSwarmId = makeUuid(601);
+  writeSwarm(appData, plannerSwarmId, {
+    members: {
+      coordinator: { conversation_id: plannerSwarmId, role: 'coordinator', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-15 09:58:00', agent: 'coordinator', kind: 'brief', text: `[#42] @dev-42 WORKSPACE_PATH: ${plannerRepo}` },
+    ],
+    transcripts: {
+      [plannerSwarmId]: [
+        {
+          step_index: 3,
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-11-15T09:59:00Z',
+          content: reportEsc,
+        },
+      ],
+    },
+  });
+  const plannerSnap = buildFullState(
+    { requestedSwarmId: plannerSwarmId, explicitRepoDir: plannerRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs }
+  );
+  assert.ok(plannerSnap.escalation, 'Expected planner report escalation to surface');
+  assert.equal(plannerSnap.escalation.decisionType, 'confirm');
+  assert.deepEqual(plannerSnap.escalation.options, []);
+  assert.match(plannerSnap.escalation.summary, /^Would you like me to:/);
+  assert.match(plannerSnap.escalation.context, /Wave 3 landed 4 PRs cleanly/);
+
+  // Direct board post with @operator also propagates decisionType and options via buildFullState
+  const boardSwarmId = makeUuid(602);
+  const boardSnap = buildFullState(
+    {},
+    {
+      nowMs,
+      swarm: {
+        id: boardSwarmId,
+        isLocalBoard: false,
+        title: 'Confirm Escalation Board Test',
+        members: {
+          coordinator: { conversation_id: boardSwarmId, role: 'coordinator', killed: false },
+        },
+      },
+      repo: {
+        repoSlug: 'acme-org/widget-api',
+        webBaseUrl: 'https://github.com/acme-org/widget-api',
+        mergedRetentionHours: 24,
+        settleSeconds: 300,
+      },
+      transitions: [],
+      prs: [],
+      issues: { 42: { number: 42, title: 'Cleanup audit', state: 'OPEN', labels: [] } },
+      boardMsgs: [
+        {
+          seq: 2,
+          time: '2026-11-15 09:59:00',
+          agent: 'coordinator',
+          kind: 'post',
+          text: `@operator [#42]\n${reportEsc}`,
+        },
+      ],
+    },
+    { nowMs }
+  );
+  assert.ok(boardSnap.escalation, 'Expected @operator report escalation to surface');
+  assert.equal(boardSnap.escalation.decisionType, 'confirm');
+  assert.deepEqual(boardSnap.escalation.options, []);
+  assert.match(boardSnap.escalation.summary, /^Would you like me to:/);
+  assert.match(boardSnap.escalation.context, /Wave 3 landed 4 PRs cleanly/);
+
+  for (const prompt of [
+    'All checks passed.\n\nShould I merge PR #77 now?',
+    'Branch is clean.\n\nDo you want me to delete the merged worktree?',
+    'Tests are green.\n\nOK to promote PR #88 to Ready?',
+    'Staging is verified.\n\nProceed with tagging v0.7.0?',
+  ]) {
+    const p = parseEscalationContent(prompt);
+    assert.equal(p.decisionType, 'confirm', `Expected confirm for: ${prompt}`);
+    assert.deepEqual(p.options, []);
+    assert.doesNotMatch(p.summary, /^(?:All checks passed|Branch is clean|Tests are green|Staging is verified)/);
+    assert.ok(p.context.length > 0, `Expected preceding text moved to context for: ${prompt}`);
+  }
+});
+
+test('164-AC2: structured choice keeps choice mode with deduplicated IDs, Question + Confirm: Yes / No yields confirm mode, and open questions yield open mode', () => {
+  const structuredChoice = [
+    '[NEEDS_DECISION] #188 — Runner digest policy',
+    'Summary: Choose how to handle mismatched digests.',
+    'Options:',
+    '- A) Pin task digests',
+    '  Pros: Deterministic builds',
+    '  Cons: Manifest updates needed',
+    '- B) Override at runtime',
+    '  Pros: Zero manifest edits',
+    '  Cons: Masks drift',
+    '- C) Layer per-task images',
+    'Recommendation: Option A',
+  ].join('\n');
+  const parsedChoice = parseEscalationContent(structuredChoice);
+  assert.equal(parsedChoice.decisionType, 'choice');
+  assert.deepEqual(
+    parsedChoice.options.map((o) => o.id),
+    ['A', 'B', 'C']
+  );
+
+  const structuredConfirm = [
+    '[NEEDS_DECISION] #164 — Close stale ticket',
+    'Question: Close #42 and open a follow-up cleanup issue?',
+    'Confirm: Yes / No',
+    'Context:',
+    '- #42 has all acceptance checks merged in PR #51.',
+  ].join('\n');
+  const parsedConfirm = parseEscalationContent(structuredConfirm);
+  assert.equal(parsedConfirm.decisionType, 'confirm');
+  assert.deepEqual(parsedConfirm.options, []);
+  assert.equal(parsedConfirm.summary, 'Close #42 and open a follow-up cleanup issue?');
+  assert.match(parsedConfirm.context, /#42 has all acceptance checks merged/);
+
+  const openEsc = parseEscalationContent(
+    '[NEEDS_DECISION] #165 — Retry timeout\nSummary: What timeout value should the client use?'
+  );
+  assert.equal(openEsc.decisionType, 'open');
+  assert.deepEqual(openEsc.options, []);
+});
+
+test('164-AC3: fallback choice extraction keeps top-level lettered options and inline (a)/(b) while deduplicating IDs and ignoring indented/conjunctive lists', () => {
+  const topOptionPrefix = parseEscalationContent(
+    [
+      'Select a storage backend:',
+      'Option A: SQLite WAL',
+      'Option B: JSONL append log',
+    ].join('\n')
+  );
+  assert.equal(topOptionPrefix.decisionType, 'choice');
+  assert.deepEqual(
+    topOptionPrefix.options.map((o) => o.id),
+    ['A', 'B']
+  );
+
+  const topLetteredWithDup = parseEscalationContent(
+    [
+      'Pick a retry strategy:',
+      'A) Exponential backoff',
+      'B) Fixed 2s delay',
+      'A) Duplicate label',
+    ].join('\n')
+  );
+  assert.equal(topLetteredWithDup.decisionType, 'choice');
+  assert.deepEqual(
+    topLetteredWithDup.options.map((o) => o.id),
+    ['A', 'B']
+  );
+
+  const inlineChoice = parseEscalationContent(
+    'Which transport should we use: (a) Unix socket, or (b) localhost TCP?'
+  );
+  assert.equal(inlineChoice.decisionType, 'choice');
+  assert.deepEqual(
+    inlineChoice.options.map((o) => o.id),
+    ['A', 'B']
+  );
+
+  const indentedSubList = parseEscalationContent(
+    [
+      'Audit findings:',
+      '  A) Indented sub-item one',
+      '  B) Indented sub-item two',
+      '  1. Indented numbered step',
+      '  2. Another numbered step',
+      '',
+      'Should I continue?',
+    ].join('\n')
+  );
+  assert.equal(indentedSubList.decisionType, 'confirm');
+  assert.deepEqual(indentedSubList.options, []);
+
+  const conjunctiveList = parseEscalationContent(
+    [
+      'Do you want me to:',
+      '1. Merge PR #90, and',
+      '2. Prune the worktree?',
+    ].join('\n')
+  );
+  assert.equal(conjunctiveList.decisionType, 'confirm');
+  assert.deepEqual(conjunctiveList.options, []);
+
+  const conjunctiveLettered = parseEscalationContent(
+    [
+      'Would you like me to:',
+      'A) Close #90, and',
+      'B) File a follow-up ticket?',
+    ].join('\n')
+  );
+  assert.equal(conjunctiveLettered.decisionType, 'confirm');
+  assert.deepEqual(conjunctiveLettered.options, []);
+});
+
+test('164-AC4: header UI renders Yes, proceed / No buttons in confirm mode, hides Request pros & cons when < 2 options, and preserves choice UI', async () => {
+  const harness = mountHeaderBannerHarness();
+
+  const confirmHtml = harness.render(
+    {
+      key: 'sw:board:confirm1',
+      kind: 'decision',
+      decisionType: 'confirm',
+      issue: 164,
+      source: 'Coordinator',
+      headline: '#164 — Close #42',
+      summary: 'Would you like me to close #42 and file a follow-up ticket?',
+      context: 'Report summary line 1.',
+      options: [],
+      recommendation: '',
+      recommendedOptionId: '',
+      fullText: 'full confirm text',
+    },
+    [{ issue: 164 }]
+  );
+  assert.match(confirmHtml, /id="btn-esc-confirm-yes"/);
+  assert.match(confirmHtml, /Yes, proceed/);
+  assert.match(confirmHtml, /id="btn-esc-confirm-no"/);
+  assert.match(confirmHtml, />No</);
+  assert.doesNotMatch(confirmHtml, /esc-option-btn/);
+  assert.doesNotMatch(confirmHtml, /id="btn-esc-pros-cons"|Request pros &amp; cons/);
+
+  await harness.listeners.get('btn-esc-confirm-yes:click')();
+  assert.equal(harness.actionCalls.length, 1);
+  assert.equal(harness.actionCalls[0].action, 'directive');
+  assert.equal(harness.actionCalls[0].escalationKey, 'sw:board:confirm1');
+  assert.match(harness.actionCalls[0].text, /yes/i);
+  assert.equal(harness.ui.locallyDismissedKeys.has('sw:board:confirm1'), true);
+  assert.equal(harness.byId['escalation-container'].classList.contains('hidden'), true);
+
+  const confirmNoHtml = harness.render(
+    {
+      key: 'sw:board:confirm2',
+      kind: 'decision',
+      decisionType: 'confirm',
+      issue: 164,
+      source: 'Coordinator',
+      summary: 'Should I merge PR #55?',
+      context: '',
+      options: [],
+      recommendation: '',
+      recommendedOptionId: '',
+      fullText: 'full confirm 2',
+    },
+    [{ issue: 164 }]
+  );
+  assert.match(confirmNoHtml, /id="btn-esc-confirm-no"/);
+  await harness.listeners.get('btn-esc-confirm-no:click')();
+  assert.equal(harness.actionCalls.length, 2);
+  assert.equal(harness.actionCalls[1].action, 'directive');
+  assert.equal(harness.actionCalls[1].escalationKey, 'sw:board:confirm2');
+  assert.match(harness.actionCalls[1].text, /\bno\b/i);
+  assert.equal(harness.ui.locallyDismissedKeys.has('sw:board:confirm2'), true);
+
+  const openHtml = harness.render(
+    {
+      key: 'sw:board:open1',
+      kind: 'decision',
+      decisionType: 'open',
+      issue: 164,
+      source: 'Coordinator',
+      summary: 'What timeout threshold should we use?',
+      context: '',
+      options: [],
+      recommendation: '',
+      recommendedOptionId: '',
+      fullText: 'full open text',
+    },
+    [{ issue: 164 }]
+  );
+  assert.doesNotMatch(openHtml, /id="btn-esc-pros-cons"|Request pros &amp; cons/);
+  assert.doesNotMatch(openHtml, /id="btn-esc-confirm-yes"/);
+
+  const choiceHtml = harness.render(
+    {
+      key: 'sw:board:choice1',
+      kind: 'decision',
+      decisionType: 'choice',
+      issue: 164,
+      source: 'Coordinator',
+      summary: 'Pick SQLite or JSONL.',
+      context: '',
+      options: [
+        { id: 'A', label: 'A) SQLite', replyText: 'Option A: SQLite', pros: [], cons: [] },
+        { id: 'B', label: 'B) JSONL', replyText: 'Option B: JSONL', pros: [], cons: [] },
+      ],
+      recommendation: '',
+      recommendedOptionId: '',
+      fullText: 'full choice text',
+    },
+    [{ issue: 164 }]
+  );
+  assert.match(choiceHtml, /esc-option-btn/);
+  assert.match(choiceHtml, /id="btn-esc-pros-cons"/);
+  assert.doesNotMatch(choiceHtml, /id="btn-esc-confirm-yes"/);
+});
+
+test('164-AC5: SKILL.md documents Question + Confirm: Yes / No format within byte budget', () => {
+  const skillMd = fs.readFileSync(path.join(REPO_ROOT, 'skills', 'coordinator', 'SKILL.md'), 'utf-8');
+  assert.match(skillMd, /Question:/);
+  assert.match(skillMd, /Confirm:\s*Yes\s*\/\s*No/);
+  const totalBytes = Buffer.byteLength(skillMd, 'utf8');
+  assert.ok(totalBytes < 24_000, `SKILL.md total bytes (${totalBytes}) must be < 24000`);
+  const body = skillMd.replace(/^---\n[\s\S]*?\n---\n/, '');
+  const bodyBytes = Buffer.byteLength(body, 'utf8');
+  assert.ok(bodyBytes <= 20_000, `SKILL.md body bytes (${bodyBytes}) must be <= 20000`);
 });

@@ -67,7 +67,12 @@ const ui = {
     (initialParams.get('demo') === '1' || initialParams.get('demo') === 'true') &&
     initialParams.get('walk') === '1',
   demoStep: 0,
-  activeView: initialParams.get('view') === 'scorecard' ? 'scorecard' : 'pipeline',
+  activeView:
+    initialParams.get('view') === 'scorecard'
+      ? 'scorecard'
+      : initialParams.get('view') === 'settings'
+      ? 'settings'
+      : 'pipeline',
   scorecardWindow: initialParams.get('window') === 'last20' ? 'last20' : 'all',
   workspaceUri: '',
   workspaceUris: [],
@@ -93,6 +98,17 @@ const ui = {
   controlsRenderedForKey: '',
   lastData: null,
   lastScorecard: null,
+  lastSettings: null,
+  settingsDraft: {
+    target: 'local',
+    values: {},
+    dirtyKeys: new Set(),
+    errors: {},
+    saving: false,
+    globalError: '',
+    repoRoot: '',
+    demoMode: false,
+  },
   lastEscalationKey: '',
   expandedEscalationKey: '',
   locallyDismissedKeys: new Set(),
@@ -196,6 +212,7 @@ function syncUrlQuery() {
     if (ui.demoMode && ui.demoWalk) url.searchParams.set('walk', '1');
     else url.searchParams.delete('walk');
     if (ui.activeView === 'scorecard') url.searchParams.set('view', 'scorecard');
+    else if (ui.activeView === 'settings') url.searchParams.set('view', 'settings');
     else url.searchParams.delete('view');
     if (ui.scorecardWindow === 'last20') url.searchParams.set('window', 'last20');
     else url.searchParams.delete('window');
@@ -790,20 +807,29 @@ async function postOperatorAction(payload, triggerEl = null) {
 
 function applyActiveView() {
   const isScorecard = ui.activeView === 'scorecard';
-  document.getElementById('pipeline-view').classList.toggle('hidden', isScorecard);
-  document.getElementById('scorecard-view').classList.toggle('hidden', !isScorecard);
-  document.getElementById('hide-empty-wrap').classList.toggle('hidden', isScorecard);
+  const isSettings = ui.activeView === 'settings';
+  const isPipeline = !isScorecard && !isSettings;
+  document.getElementById('pipeline-view')?.classList.toggle('hidden', !isPipeline);
+  document.getElementById('scorecard-view')?.classList.toggle('hidden', !isScorecard);
+  document.getElementById('settings-view')?.classList.toggle('hidden', !isSettings);
+  document.getElementById('hide-empty-wrap')?.classList.toggle('hidden', !isPipeline);
 
   const tabPipe = document.getElementById('tab-pipeline');
   const tabScore = document.getElementById('tab-scorecard');
-  tabPipe.classList.toggle('active', !isScorecard);
-  tabPipe.setAttribute('aria-selected', String(!isScorecard));
-  tabScore.classList.toggle('active', isScorecard);
-  tabScore.setAttribute('aria-selected', String(isScorecard));
+  const tabSettings = document.getElementById('tab-settings');
+  tabPipe?.classList.toggle('active', isPipeline);
+  tabPipe?.setAttribute('aria-selected', String(isPipeline));
+  tabScore?.classList.toggle('active', isScorecard);
+  tabScore?.setAttribute('aria-selected', String(isScorecard));
+  tabSettings?.classList.toggle('active', isSettings);
+  tabSettings?.setAttribute('aria-selected', String(isSettings));
 
   syncUrlQuery();
   if (isScorecard) {
     void pollScorecard();
+  } else if (isSettings) {
+    if (typeof renderSettings === 'function') renderSettings();
+    if (typeof pollSettings === 'function') void pollSettings();
   } else {
     renderUpNextBar();
     renderReviewQueueBar();

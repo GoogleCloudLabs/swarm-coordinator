@@ -238,7 +238,18 @@ export {
   summarizeRiskBandCalibration,
 } from './lib/risk_band.mjs';
 export {
+  DEFAULT_COORDINATOR_CONFIG,
+  SETTINGS_SCHEMA,
+  getProjectSettings,
+  resetDemoSettingsState,
+  resetProjectSettings,
+  saveProjectSettings,
+  validateSettingsPayload,
+} from './lib/settings.mjs';
+export {
   boardAuditProjectData,
+  boardGetSettings,
+  boardPostSettings,
   boardRemoveProjectData,
   buildBoardHtml,
   buildScorecardAnswer,

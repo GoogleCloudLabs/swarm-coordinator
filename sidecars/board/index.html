@@ -80,6 +80,15 @@
                 data-tip-title="Continuous-Improvement Scorecard"
                 data-tip="Outcome ledger analytics: 1st-pass clean &amp; human-escape rates by model family and area:*, gate cycle times, 5-bucket bounce origins, and 2+ repeat-pitfall promotion."
               >Scorecard</button>
+              <button
+                type="button"
+                id="tab-settings"
+                class="view-tab"
+                role="tab"
+                aria-selected="false"
+                data-tip-title="Project Settings"
+                data-tip="View and update merged project configuration (defaults, shared coordinator.json, and local overrides in coordinator.local.json)."
+              >Settings</button>
             </div>
           </div>
           <div
@@ -203,6 +212,11 @@
     <main id="scorecard-root" class="scorecard-container"></main>
   </div>
 
+  <!-- View 3: Project Settings -->
+  <div id="settings-view" class="hidden">
+    <main id="settings-root" class="settings-container"></main>
+  </div>
+
   <!-- Slide-Over Ticket Peek & Operator Control Drawer -->
   <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
   <aside id="peek-drawer" class="peek-drawer hidden" aria-label="Ticket Inspector">
@@ -232,6 +246,7 @@
   <script src="/ui/header.js"></script>
   <script src="/ui/pipeline.js"></script>
   <script src="/ui/scorecard.js"></script>
+  <script src="/ui/settings.js"></script>
   <script src="/ui/drawer.js"></script>
   <script src="/app.js"></script>
 </body>

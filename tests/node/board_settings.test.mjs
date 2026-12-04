@@ -67,6 +67,7 @@ function makeSwarm(id, repoDir, { title = 'Settings Test Wave' } = {}) {
       title,
       members: {
         coordinator: { conversation_id: id, role: 'coordinator', killed: false, wake_mode: 'waiting' },
+        'dev-1': { conversation_id: makeUuid(999), role: 'developer', killed: false, wake_mode: 'waiting' },
       },
     })
   );
@@ -1233,11 +1234,12 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
   };
   vm.createContext(sandbox);
   vm.runInContext(`${helpersSrc}\n${headerSrc}\n${settingsUiSrc}\n${appSrc}`, sandbox);
+  const uiState = vm.runInContext('ui', sandbox);
 
   // Switch to Settings tab cleanly without fixed sleep timers.
   await elements.get('tab-settings').dispatch('click');
   await flushMicrotasks();
-  assert.equal(sandbox.ui.activeView, 'settings');
+  assert.equal(uiState.activeView, 'settings');
   assert.equal(elements.get('settings-view').classList.contains('hidden'), false);
   assert.equal(elements.get('pipeline-view').classList.contains('hidden'), true);
   assert.equal(elements.get('scorecard-view').classList.contains('hidden'), true);
@@ -1288,7 +1290,7 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
   await flushMicrotasks();
   assert.equal(elements.get('btn-cross-model-toggle').dataset.crossModelState, 'off');
   assert.equal(
-    sandbox.ui.lastSettings.fields.find((f) => f.key === 'cross_family_review').value,
+    uiState.lastSettings.fields.find((f) => f.key === 'cross_family_review').value,
     false
   );
 
@@ -1302,7 +1304,7 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
   assert.equal(elements.get('btn-cross-model-toggle').dataset.crossModelState, 'on');
 
   // Uninitialized project renders read-only notice with coord_cli.py init instructions and disables Save.
-  sandbox.ui.lastSettings = uninitSettingsPayload;
+  uiState.lastSettings = uninitSettingsPayload;
   sandbox.renderSettings();
   const uninitHtml = settingsRoot.innerHTML;
   assert.match(uninitHtml, /coord_cli\.py init/i);

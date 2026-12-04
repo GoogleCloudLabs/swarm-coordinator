@@ -108,7 +108,17 @@ function parseSettingDraftValue(field, rawDraft) {
 }
 
 function syncSettingsCrossFamilyFromState(data = ui.lastData) {
-  if (!ui.lastSettings || !Array.isArray(ui.lastSettings.fields)) return;
+  if (!ui.lastSettings || ui.lastSettings.ok === false || !Array.isArray(ui.lastSettings.fields)) {
+    return;
+  }
+  if (
+    !ui.demoMode &&
+    data?.activeRepoRoot &&
+    ui.lastSettings.repoRoot &&
+    data.activeRepoRoot !== ui.lastSettings.repoRoot
+  ) {
+    return;
+  }
   if (ui.settingsDraft?.dirtyKeys?.has('cross_family_review')) return;
   const enabled = ui.demoMode
     ? Boolean(ui.demoCrossFamily)
@@ -325,13 +335,19 @@ function renderSettings() {
     root.innerHTML = `<div class="empty-gate">Loading project configuration…</div>`;
     return;
   }
-  if (data.ok === false && data.projectUnknown) {
+  if (data.ok === false) {
     if (root.dataset) root.dataset.settingsScopeKey = '';
+    const heading = data.projectUnknown
+      ? 'Project Unknown'
+      : 'Settings Unavailable for Active Scope';
+    const fallbackMsg = data.projectUnknown
+      ? 'Open the board from a workspace folder or active swarm to view settings.'
+      : 'The active board swarm and open workspace resolve to different projects, so settings are read-only.';
     root.innerHTML = `
-      <div class="score-panel">
-        <h2>Project Unknown</h2>
+      <div class="score-panel" data-settings-refusal="1">
+        <h2>${esc(heading)}</h2>
         <p style="margin:0; color:var(--muted-foreground,#94a3b8)">${esc(
-          data.error || 'Open the board from a workspace folder or active swarm to view settings.'
+          data.error || fallbackMsg
         )}</p>
       </div>
     `;

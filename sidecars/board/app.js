@@ -224,21 +224,36 @@ async function pollScorecard() {
 async function pollSettings() {
   try {
     const qs = new URLSearchParams();
-    if (ui.demoMode) qs.set('demo', '1');
-    else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
+    if (ui.demoMode) {
+      qs.set('demo', '1');
+    } else {
+      const swarmId = ui.selectedSwarmId || ui.lastData?.swarm?.id || '';
+      if (swarmId) qs.set('swarmId', swarmId);
+    }
     if (window.sidecar?.conversationId) qs.set('conversationId', window.sidecar.conversationId);
     if (ui.workspaceUri) qs.set('workspaceUri', ui.workspaceUri);
     if (ui.workspaceUris.length > 1) qs.set('workspaceUris', JSON.stringify(ui.workspaceUris));
 
     const res = await apiFetch(`/api/settings?${qs.toString()}`);
     const payload = await res.json();
-    if (!res.ok && !payload?.projectUnknown) {
-      throw new Error(payload?.error || `HTTP ${res.status}`);
+    ui.settingsPollErrorShown = false;
+    if (!res.ok) {
+      ui.lastSettings = {
+        ok: false,
+        projectUnknown: Boolean(payload?.projectUnknown),
+        scopeConflict: Boolean(payload?.scopeConflict) || res.status === 403,
+        status: res.status,
+        error: payload?.error || `HTTP ${res.status}`,
+      };
+    } else {
+      ui.lastSettings = payload;
     }
-    ui.lastSettings = payload;
     if (typeof renderSettings === 'function') renderSettings();
   } catch (err) {
-    showToast(`Settings poll error: ${err.message}`, true);
+    if (!ui.settingsPollErrorShown) {
+      ui.settingsPollErrorShown = true;
+      showToast(`Settings poll error: ${err.message}`, true);
+    }
   }
 }
 

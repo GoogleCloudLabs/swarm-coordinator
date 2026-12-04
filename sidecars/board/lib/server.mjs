@@ -626,19 +626,72 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
   });
 }
 
+function resolveSettingsScope(input = {}, opts = {}) {
+  const scope = resolveScopedBoardProject(input, opts);
+  if (!scope.ok) {
+    return {
+      ok: false,
+      status: scope.status || 403,
+      projectUnknown: Boolean(scope.projectUnknown),
+      scopeConflict: scope.status === 403 && !scope.projectUnknown,
+      error: scope.error,
+    };
+  }
+  const requestedSwarmId = typeof input.swarmId === 'string' ? input.swarmId.trim() : '';
+  const currentConvId =
+    typeof input.conversationId === 'string' && input.conversationId.trim()
+      ? input.conversationId.trim()
+      : String(opts?.appConfig?.conversationId || '');
+  const { dir: explicitRepoDir, multiProject: explicitMultiProject } = workspaceOfRequest(input);
+  if (explicitRepoDir || currentConvId || requestedSwarmId) {
+    const snapOpts = {
+      ...(opts?.stateOpts && typeof opts.stateOpts === 'object' ? opts.stateOpts : {}),
+      noRefresh: true,
+    };
+    const snap = buildFullState(
+      {
+        requestedSwarmId,
+        currentConvId,
+        explicitRepoDir,
+        explicitMultiProject,
+        demo: false,
+      },
+      null,
+      snapOpts
+    );
+    const activeSnapRoot = snap?.activeRepoRoot ? safeRealpath(snap.activeRepoRoot) : '';
+    if (activeSnapRoot && activeSnapRoot !== scope.realRoot) {
+      return {
+        ok: false,
+        status: 403,
+        scopeConflict: true,
+        error:
+          'Refusing request: the board active swarm belongs to a different project than the requested workspace.',
+      };
+    }
+  }
+  return {
+    ok: true,
+    realRoot: scope.realRoot,
+    conversationId: currentConvId,
+    swarmId: requestedSwarmId,
+  };
+}
+
 export async function boardGetSettings(params = {}, opts = {}) {
   const input = params && typeof params === 'object' ? params : {};
   const isDemo = input.demo === '1' || input.demo === 'true' || input.demo === true;
   if (isDemo) {
     return { status: 200, body: getProjectSettings('', { demo: true }) };
   }
-  const scope = resolveScopedBoardProject(input, opts);
+  const scope = resolveSettingsScope(input, opts);
   if (!scope.ok) {
     return {
       status: scope.status || 403,
       body: {
         ok: false,
         ...(scope.projectUnknown ? { projectUnknown: true } : {}),
+        ...(scope.scopeConflict ? { scopeConflict: true } : {}),
         error: scope.error,
       },
     };
@@ -654,34 +707,31 @@ export async function boardPostSettings(params = {}, opts = {}) {
       target: input.target,
       updates: input.updates,
       resetKeys: input.resetKeys,
-      resetAllLocal: Boolean(input.resetAllLocal),
+      resetAllLocal: input.resetAllLocal,
       demo: true,
     });
     return { status: res.status || (res.ok ? 200 : 400), body: res };
   }
-  const scope = resolveScopedBoardProject(input, opts);
+  const scope = resolveSettingsScope(input, opts);
   if (!scope.ok) {
     return {
       status: scope.status || 403,
       body: {
         ok: false,
         ...(scope.projectUnknown ? { projectUnknown: true } : {}),
+        ...(scope.scopeConflict ? { scopeConflict: true } : {}),
         error: scope.error,
       },
     };
   }
-  const conversationId =
-    typeof input.conversationId === 'string' && input.conversationId.trim()
-      ? input.conversationId.trim()
-      : String(opts?.appConfig?.conversationId || '');
   const res = await saveProjectSettings(scope.realRoot, {
     target: input.target,
     updates: input.updates,
     resetKeys: input.resetKeys,
-    resetAllLocal: Boolean(input.resetAllLocal),
+    resetAllLocal: input.resetAllLocal,
     demo: false,
-    swarmId: typeof input.swarmId === 'string' ? input.swarmId.trim() : '',
-    conversationId,
+    swarmId: scope.swarmId,
+    conversationId: scope.conversationId,
     sendToConversation: opts?.sendToConversation || null,
     appDataDirs: Array.isArray(opts?.stateOpts?.appDataDirs) ? opts.stateOpts.appDataDirs : null,
   });

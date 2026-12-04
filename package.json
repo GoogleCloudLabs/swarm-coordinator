@@ -1,6 +1,6 @@
 {
   "name": "swarm-coordinator",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "description": "Portable 6-Gate multi-agent backlog coordinator and live pipeline sidecar.",

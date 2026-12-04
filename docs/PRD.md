@@ -114,11 +114,11 @@ The exact commands, settings and file names behind each gate are in the [design 
 
 ### 5.4 Watch the board
 
-The board opens in a side pane. It opens in the sidebar too. A single line at the top says how much quota each model family has left; click it to see reset times, plus the helper agents.
+The board opens in a side pane. It opens in the sidebar too. A single line at the top says how much quota each model family has left; click it to see reset times, plus the helper agents. When no swarm is running, the board still shows a live repository view with open pull requests, the Up Next queue, and worktrees.
 
-The toolbar has two switches. One turns review by a second family on or off. The other is demo mode.
+The toolbar switches between the **Pipeline**, **Scorecard**, and **Settings** views, plus Cross-Model review and demo mode. The Settings view reads and saves both `coordinator.json` and `coordinator.local.json` with validation.
 
-A drawer opens for each ticket. In it: the transcript, the acceptance criteria, where the time went. On each card a clock runs for the current step. The card says if it is waiting for a check slot. It says if it is staged behind another pull request. Does the Coordinator need a decision from you? A banner tells you.
+A drawer opens for each ticket. In it: the transcript, the acceptance criteria, where the time went. On each card a clock runs for the current step. The card says if it is waiting for a check slot. It says if it is staged behind another pull request. Does the Coordinator need a decision from you? An escalation panel shows the full context, option trade-offs, and recommendation, with one-click option buttons and an in-panel follow-up box.
 
 ### 5.5 Learn from past tickets
 
@@ -195,7 +195,7 @@ Seven measures, all taken from the project's own history files.
 
 - **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 31 commands and no outside packages. They cover setup, tickets, pull requests, reviewer reading guides with risk bands, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
 - **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, stuck-wait guards, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
-- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, risk-band pills and drawer reasons, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use, gate-order checks, and risk-band calibration), and demo mode.
+- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the live repository view, rich escalation panels with option trade-offs and in-panel follow-up, a Settings panel for `coordinator.json` and `coordinator.local.json`, risk-band pills and drawer reasons, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use, gate-order checks, and risk-band calibration), and demo mode.
 
 One script, `./scripts/check.sh`, runs the hygiene check and every test.
 

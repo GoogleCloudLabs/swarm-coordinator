@@ -140,7 +140,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 ```
 swarm-coordinator/
-├── plugin.json                # Antigravity plugin manifest (v0.6.1)
+├── plugin.json                # Antigravity plugin manifest (v0.6.2)
 ├── CHANGELOG.md               # What changed in each release
 ├── .github/                   # Issue forms, pull request template and workflows
 ├── assets/logo.svg            # Plugin icon
@@ -149,6 +149,7 @@ swarm-coordinator/
 ├── docs/code-map.md           # Where each area starts in the CLI and board
 ├── docs/architecture.html     # Offline interactive 6-Gate pipeline diagram
 ├── docs/triage.md             # How maintainers label and sort issues
+├── docs/technical-report/     # Technical report on pipeline behavior and outcomes
 ├── docs/images/               # Screenshots and demo GIF of the board in demo mode
 ├── scripts/oss_hygiene.py     # License header and leak verification gate
 ├── scripts/check.sh           # One-command offline test runner
@@ -223,7 +224,7 @@ This adds a folder named `.agents/coordinator/` to your repo. It holds a setting
 
 An open issue without that label is listed as `not_ready` and is never dispatched. `init` writes this line for a new project, unless the code host says the repository is private. A project that was set up earlier is left as it is. While its setting is empty and the repository is public, `init` and `backlog` print a warning.
 
-The footer of the board shows which version is running, for example `Swarm Coordinator 0.6.1 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
+The footer of the board shows which version is running, for example `Swarm Coordinator 0.6.2 (abc1234)`. `python3 skills/coordinator/scripts/coord_cli.py --version` prints the same line.
 
 With the default settings, `"auto_merge"` is `false`, so a clean pull request waits for you to merge it even on a repo that requires no reviews. Set `"dry_run": true` in `coordinator.local.json` to also hold reviewer requests while you try things out. Once you trust your checks, set `"auto_merge": true` in `coordinator.json` (for the project) or `coordinator.local.json` (for your machine) to let clean pull requests merge on their own.
 
@@ -249,7 +250,7 @@ Start those tickets.
 
 You can also name them: "Take issues 12, 15 and 18 through the gates." Each ticket gets its own developer and reviewers and moves through the six gates. Two tickets make a good first wave.
 
-**Answer when you are asked.** The Coordinator pauses a ticket and asks you in the chat when a spec is unclear, when the work would touch production, or when a review does not settle. A banner on the board tells you a decision is waiting.
+**Answer when you are asked.** The Coordinator pauses a ticket and asks you in the chat when a spec is unclear, when the work would touch production, or when a review does not settle. A panel on the board shows the full context, option trade-offs, and recommendation, with one-click option buttons and an in-panel follow-up box.
 
 **Steer the work.** Say what you want changed. Some examples:
 
@@ -290,7 +291,7 @@ The [changelog](CHANGELOG.md) has the upgrade notes for each release.
 
 ### Settings You Are Most Likely to Change
 
-All of these go in `coordinator.json`, or in `coordinator.local.json` for one machine only.
+You can view and edit these settings in the board's **Settings** tab (saving to `coordinator.json` for the project or `coordinator.local.json` for one machine only), or edit the JSON files directly.
 
 | Setting | What it does |
 | :--- | :--- |

@@ -52,6 +52,14 @@ Options:
 Recommendation: Option <A|B> — <1-2 sentence rationale.>
 ````
 
+For Yes/No confirmations, use `Question:` + `Confirm: Yes / No`:
+````markdown
+[NEEDS_DECISION] #<issue> — <short title>
+Question: <Yes/No call needed.>
+Confirm: Yes / No
+Context: <Optional background.>
+````
+
 ## 3. Backlog Triage, File Locks & Dynamic Model Routing
 
 Before every wave (`--repo-dir <path>` selects the target repository, before or after the subcommand):

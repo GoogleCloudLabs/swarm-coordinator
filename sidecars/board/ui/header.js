@@ -1013,6 +1013,9 @@ function renderHeader(data) {
     const roundHistory = Array.isArray(escData.roundHistory) ? escData.roundHistory : [];
     const fullText = escData.fullText || summaryText;
     const options = Array.isArray(escData.options) ? escData.options : [];
+    const decisionType = escData.decisionType || (options.length >= 2 ? 'choice' : 'open');
+    const isConfirmMode = !isRuntimeErr && decisionType === 'confirm' && options.length === 0;
+    const showProsConsBtn = !isRuntimeErr && options.length >= 2;
     const followups = Array.isArray(escData.followups) ? escData.followups : [];
     const recommendation = String(escData.recommendation || '').trim();
     const recOptId = escData.recommendedOptionId || '';
@@ -1053,8 +1056,26 @@ function renderHeader(data) {
         `
         : '';
 
+    const confirmHtml = isConfirmMode
+      ? `
+          <div class="esc-section">
+            <div class="esc-field-label">Confirm</div>
+            <div class="esc-confirm-actions">
+              <button type="button" id="btn-esc-confirm-yes" class="btn btn-primary btn-xs esc-confirm-btn" ${tipAttr(
+                'Confirm Yes',
+                'Send "Yes, proceed." to the Coordinator and clear this decision card.'
+              )}>Yes, proceed</button>
+              <button type="button" id="btn-esc-confirm-no" class="btn btn-secondary btn-xs esc-confirm-btn" ${tipAttr(
+                'Decline',
+                'Send "No, do not proceed." to the Coordinator and clear this decision card.'
+              )}>No</button>
+            </div>
+          </div>
+        `
+      : '';
+
     const optionsHtml =
-      options.length > 0
+      !isConfirmMode && options.length > 0
         ? `
           <div class="esc-section">
             <div class="esc-field-label">Options <span class="esc-field-hint">(click to pre-fill reply)</span></div>
@@ -1137,10 +1158,14 @@ function renderHeader(data) {
             'Ask Follow-up Question',
             'Send the text in the input box as a clarifying question without dismissing this escalation card.'
           )}>Ask Follow-up</button>
-          <button type="button" id="btn-esc-pros-cons" class="btn btn-secondary btn-xs" ${tipAttr(
-            'Request Pros & Cons',
-            'Ask the Coordinator for an option-by-option pros and cons breakdown without dismissing this card.'
-          )}>Request pros &amp; cons</button>
+          ${
+            showProsConsBtn
+              ? `<button type="button" id="btn-esc-pros-cons" class="btn btn-secondary btn-xs" ${tipAttr(
+                  'Request Pros & Cons',
+                  'Ask the Coordinator for an option-by-option pros and cons breakdown without dismissing this card.'
+                )}>Request pros &amp; cons</button>`
+              : ''
+          }
         `
       : '';
 
@@ -1185,6 +1210,7 @@ function renderHeader(data) {
           ${contextHtml}
           ${blockerHtml}
           ${roundHistoryHtml}
+          ${confirmHtml}
           ${optionsHtml}
           ${recommendationHtml}
           ${followupThreadHtml}
@@ -1197,7 +1223,11 @@ function renderHeader(data) {
           <input id="esc-reply-input" type="text" class="input-text" placeholder="${
             isRuntimeErr
               ? 'Optional recovery note (or click Wake Coordinator to resume)…'
-              : 'Click an option above, type a decision, or ask a follow-up question…'
+              : isConfirmMode
+              ? 'Type custom instructions, or ask a follow-up question…'
+              : options.length > 0
+              ? 'Click an option above, type a decision, or ask a follow-up question…'
+              : 'Type a decision, or ask a follow-up question…'
           }" autocomplete="off" />
           <button type="submit" class="btn btn-primary btn-xs" ${tipAttr(
             isRuntimeErr ? 'Wake Coordinator' : 'Send Decision',
@@ -1238,6 +1268,8 @@ function renderHeader(data) {
     const bannerControls = () =>
       [
         document.getElementById('btn-approve-rec'),
+        document.getElementById('btn-esc-confirm-yes'),
+        document.getElementById('btn-esc-confirm-no'),
         document.getElementById('btn-dismiss-esc'),
         document.getElementById('btn-esc-followup'),
         document.getElementById('btn-esc-pros-cons'),
@@ -1301,17 +1333,45 @@ function renderHeader(data) {
         inputEl.value = '';
       }
     });
-    document.getElementById('btn-esc-pros-cons')?.addEventListener('click', async () => {
-      await postOperatorAction(
-        {
-          action: 'escalation_followup',
-          issue: bannerIssue,
-          preset: 'pros_cons',
-          escalationKey: escKey,
-        },
-        bannerControls()
-      );
-    });
+    if (isConfirmMode) {
+      document.getElementById('btn-esc-confirm-yes')?.addEventListener('click', async () => {
+        const ok = await postOperatorAction(
+          {
+            action: 'directive',
+            issue: bannerIssue,
+            text: 'Yes, proceed.',
+            escalationKey: escKey,
+          },
+          bannerControls()
+        );
+        if (ok) clearEscalationAfterSuccess();
+      });
+      document.getElementById('btn-esc-confirm-no')?.addEventListener('click', async () => {
+        const ok = await postOperatorAction(
+          {
+            action: 'directive',
+            issue: bannerIssue,
+            text: 'No, do not proceed.',
+            escalationKey: escKey,
+          },
+          bannerControls()
+        );
+        if (ok) clearEscalationAfterSuccess();
+      });
+    }
+    if (showProsConsBtn) {
+      document.getElementById('btn-esc-pros-cons')?.addEventListener('click', async () => {
+        await postOperatorAction(
+          {
+            action: 'escalation_followup',
+            issue: bannerIssue,
+            preset: 'pros_cons',
+            escalationKey: escKey,
+          },
+          bannerControls()
+        );
+      });
+    }
     const replyFormEl = document.getElementById('esc-reply-form');
     replyFormEl?.addEventListener('submit', async (ev) => {
       ev?.preventDefault?.();

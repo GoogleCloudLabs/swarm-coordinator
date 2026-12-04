@@ -181,18 +181,47 @@ function createSettingsDomHarness(ElementProto) {
 
   function buildVirtualChildren(html) {
     const out = [];
-    const tagRe = /<(input|select|textarea|button|span|div|label|p)\b([^>]*?)(?:\s*\/>|>([\s\S]*?)<\/\1>)?/gi;
+    const VOID_TAGS = new Set(['input', 'br', 'hr', 'img', 'meta', 'link']);
+    const tagTokenRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+    const stack = [];
+    const entries = [];
     let m;
-    while ((m = tagRe.exec(html)) !== null) {
-      const tag = m[1].toLowerCase();
-      const attrRaw = m[2] || '';
-      const inner = m[3] || '';
+    while ((m = tagTokenRe.exec(html)) !== null) {
+      const isClose = m[1] === '/';
+      const tag = m[2].toLowerCase();
+      const rawBody = m[3] || '';
+      const tokenStart = m.index;
+      const tokenEnd = tagTokenRe.lastIndex;
+      if (isClose) {
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          if (stack[i].tag === tag) {
+            const opened = stack.splice(i, 1)[0];
+            opened.closeStart = tokenStart;
+            break;
+          }
+        }
+        continue;
+      }
+      const selfClosing = VOID_TAGS.has(tag) || /\/\s*$/.test(rawBody);
+      const attrRaw = selfClosing ? rawBody.replace(/\/\s*$/, '') : rawBody;
+      const entry = {
+        tag,
+        attrRaw,
+        openEnd: tokenEnd,
+        closeStart: tokenEnd,
+      };
+      entries.push(entry);
+      if (!selfClosing) stack.push(entry);
+    }
+
+    for (const entry of entries) {
+      const { tag, attrRaw, openEnd, closeStart } = entry;
       const attrs = parseAttrs(attrRaw);
-      // Skip purely structural wrapper tags that lack data-setting-* or name/id attributes.
       const hasSettingAttr = [...attrs.keys()].some(
         (k) => k.startsWith('data-setting') || k === 'name' || k === 'id'
       );
       if (!hasSettingAttr) continue;
+      const inner = closeStart > openEnd ? html.slice(openEnd, closeStart) : '';
       const node = makeNode(attrs.get('id') || '', tag.toUpperCase(), attrs);
       node._innerHtml = inner;
       node.textContent = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
@@ -625,8 +654,9 @@ test('5. Reset single local override and reset all local overrides clean coordin
 
     const { createBoardRequestHandler } = await import(pathToFileURL(MAIN_MJS).href);
     const srv = await startTestServer(createBoardRequestHandler({ boundRepoRoot: repoDir }));
+    const wsQuery = `workspaceUri=${encodeURIComponent(`file://${repoDir}`)}`;
     try {
-      const stateInitial = await (await fetch(`${srv.baseUrl}/api/state`)).json();
+      const stateInitial = await (await fetch(`${srv.baseUrl}/api/state?${wsQuery}`)).json();
       assert.equal(stateInitial.repo.settleSeconds, 30);
       assert.equal(stateInitial.repo.crossFamilyReview, false);
 
@@ -645,7 +675,7 @@ test('5. Reset single local override and reset all local overrides clean coordin
       assert.equal(map1.get('base_branch').source, 'local');
       assert.equal(map1.get('dry_run').source, 'local');
 
-      const stateAfterSingle = await (await fetch(`${srv.baseUrl}/api/state`)).json();
+      const stateAfterSingle = await (await fetch(`${srv.baseUrl}/api/state?${wsQuery}`)).json();
       assert.equal(stateAfterSingle.repo.settleSeconds, 180);
 
       const localAfterSingle = JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
@@ -668,7 +698,7 @@ test('5. Reset single local override and reset all local overrides clean coordin
       assert.equal(map2.get('dry_run').source, 'default');
       assert.deepEqual(JSON.parse(fs.readFileSync(localCfgPath, 'utf-8')), {});
 
-      const stateAfterAll = await (await fetch(`${srv.baseUrl}/api/state`)).json();
+      const stateAfterAll = await (await fetch(`${srv.baseUrl}/api/state?${wsQuery}`)).json();
       assert.equal(stateAfterAll.repo.baseBranch, 'trunk');
       assert.equal(stateAfterAll.repo.crossFamilyReview, true);
       assert.equal(stateAfterAll.repo.dryRun, false);
@@ -1177,6 +1207,7 @@ test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, L
     document: {
       documentElement: makeNode('html', 'HTML'),
       getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
       querySelectorAll: () => [],
       elementFromPoint: () => null,
       addEventListener() {},

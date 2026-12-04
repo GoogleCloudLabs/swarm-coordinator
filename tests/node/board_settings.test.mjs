@@ -1541,4 +1541,361 @@ test('11. Background polls and Cross-Model sync patch Settings in place without 
     'Focused unmodified textarea must keep focus across background polls and Cross-Model sync'
   );
   assert.equal(settingsRoot.querySelector('[data-setting-input="cross_family_review"]')?.checked, false);
+
+  // Focus a <select> control and simulate another poll tick updating an unrelated field.
+  const deliverySelect = settingsRoot.querySelector('[data-setting-input="delivery_mode"]');
+  assert.ok(deliverySelect, 'Missing delivery_mode select');
+  deliverySelect.focus();
+  assert.equal(sandbox.document.activeElement, deliverySelect);
+
+  settleField.value = 300;
+  await sandbox.pollAll();
+  await flushMicrotasks();
+
+  assert.equal(
+    settingsRoot.querySelector('[data-setting-input="delivery_mode"]'),
+    deliverySelect,
+    'Focused select must remain attached across background polls'
+  );
+  assert.equal(
+    sandbox.document.activeElement,
+    deliverySelect,
+    'Focused select must remain document.activeElement across background polls'
+  );
+  assert.equal(settingsRoot.querySelector('[data-setting-input="settle_seconds"]')?.value, '300');
+});
+
+test('12. Project divergence refusal: live swarm on project B + workspaceUri on project A refuses GET/POST, blocks cross-project policy notify, and UI shows non-spammy read-only notice', async () => {
+  await withCleanConfigEnv(async () => {
+    const projectA = initGitProject('settings-diverge-a', { initialized: true });
+    const projectB = initGitProject('settings-diverge-b', { initialized: true });
+    fs.writeFileSync(
+      path.join(projectA, '.agents', 'coordinator', 'coordinator.json'),
+      `${JSON.stringify({ cross_family_review: true, base_branch: 'main' }, null, 2)}\n`
+    );
+    fs.writeFileSync(
+      path.join(projectB, '.agents', 'coordinator', 'coordinator.json'),
+      `${JSON.stringify({ cross_family_review: false, base_branch: 'main' }, null, 2)}\n`
+    );
+
+    const convB = makeUuid(301);
+    makeSwarm(convB, projectB, { title: 'Project B Live Swarm' });
+    const sentMessages = [];
+
+    const { createBoardRequestHandler, createConversationLookup } = await import(
+      pathToFileURL(MAIN_MJS).href
+    );
+    const { getProjectSettings, saveProjectSettings } = await import(pathToFileURL(SETTINGS_MJS).href);
+
+    const lookup = createConversationLookup({
+      fetchMetadata: async (id) => {
+        if (id === convB) {
+          return {
+            response: {
+              conversationMetadata: {
+                metadata: {
+                  workspaces: [{ workspaceFolderAbsoluteUri: `file://${projectA}` }],
+                },
+              },
+            },
+          };
+        }
+        throw new Error('unknown');
+      },
+    });
+    lookup.get(convB);
+    await lookup.settled();
+
+    const srv = await startTestServer(
+      createBoardRequestHandler({
+        token: 'diverge-tok',
+        stateOpts: { convLookup: lookup },
+        sendToConversation: async (convId, text) => {
+          sentMessages.push({ convId, text });
+        },
+      })
+    );
+
+    try {
+      const wsQuery = `workspaceUri=${encodeURIComponent(`file://${projectA}`)}&conversationId=${encodeURIComponent(convB)}`;
+      const stateResp = await fetch(`${srv.baseUrl}/api/state?${wsQuery}`);
+      assert.equal(stateResp.status, 200);
+      const stateBody = await stateResp.json();
+      assert.equal(stateBody.activeRepoRoot, projectB);
+      assert.equal(stateBody.swarm?.id, convB);
+
+      // GET without swarmId and GET with swarmId must both refuse rather than returning A's values under B.
+      for (const extra of ['', `&swarmId=${encodeURIComponent(convB)}`]) {
+        const getResp = await fetch(`${srv.baseUrl}/api/settings?${wsQuery}${extra}`);
+        assert.equal(getResp.status, 403);
+        const getBody = await getResp.json();
+        assert.equal(getBody.ok, false);
+        assert.equal(getBody.scopeConflict, true);
+      }
+
+      // POST with and without swarmId must both refuse and send zero messages to convB.
+      for (const extraBody of [{}, { swarmId: convB }]) {
+        const postResp = await fetch(`${srv.baseUrl}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-sidecar-token': 'diverge-tok' },
+          body: JSON.stringify({
+            workspaceUri: `file://${projectA}`,
+            conversationId: convB,
+            ...extraBody,
+            target: 'local',
+            updates: { cross_family_review: false },
+          }),
+        });
+        assert.equal(postResp.status, 403);
+        const postBody = await postResp.json();
+        assert.equal(postBody.ok, false);
+        assert.equal(postBody.scopeConflict, true);
+      }
+      assert.equal(
+        fs.existsSync(path.join(projectA, '.agents', 'coordinator', 'coordinator.local.json')),
+        false
+      );
+      assert.equal(sentMessages.length, 0);
+
+      // Direct backend save on projectA with conversationId belonging to projectB must NOT notify projectB.
+      const directRes = await saveProjectSettings(projectA, {
+        target: 'local',
+        updates: { cross_family_review: false },
+        conversationId: convB,
+        sendToConversation: async (convId, text) => {
+          sentMessages.push({ convId, text });
+        },
+      });
+      assert.equal(directRes.ok, true);
+      assert.equal(
+        sentMessages.length,
+        0,
+        'Must never route projectA policy notification to projectB Coordinator'
+      );
+    } finally {
+      await srv.close();
+    }
+
+    // Frontend harness: consistent swarmId in GET /api/settings, read-only refusal panel, no toast spam,
+    // and syncSettingsCrossFamilyFromState skips cross-project state payloads.
+    const helpersSrc = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'helpers.js'), 'utf-8');
+    const headerSrc = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'header.js'), 'utf-8');
+    const settingsUiSrc = fs.readFileSync(SETTINGS_UI_JS, 'utf-8');
+    const appSrc = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
+
+    class MockElement {}
+    const { elements, makeNode, attachDocument } = createSettingsDomHarness(MockElement);
+    for (const id of [
+      'toast', 'floating-tooltip', 'live-dot', 'repo-badge', 'gh-sync-pill', 'swarm-select',
+      'tab-pipeline', 'tab-scorecard', 'tab-settings', 'header-subtitle', 'btn-demo-toggle',
+      'hide-empty-wrap', 'hide-empty-gates', 'btn-cross-model-toggle', 'btn-drain-ready',
+      'btn-rereview-bounced', 'btn-revive', 'btn-sync-board', 'btn-refresh', 'telemetry-strip',
+      'global-directive-form', 'global-directive-input', 'escalation-container',
+      'archived-swarm-banner', 'plugin-update-banner', 'data-warnings-banner', 'data-notices-banner',
+      'pipeline-view', 'up-next-bar', 'review-queue-bar', 'kanban-root', 'scorecard-view',
+      'scorecard-root', 'settings-view', 'settings-root', 'drawer-backdrop', 'peek-drawer',
+      'drawer-header', 'drawer-controls', 'drawer-live-body', 'audit-cleanup-modal-backdrop',
+      'audit-cleanup-modal', 'plugin-version',
+    ]) {
+      makeNode(id);
+    }
+    elements.get('scorecard-view').classList.add('hidden');
+    elements.get('settings-view').classList.add('hidden');
+
+    const settingsGetUrls = [];
+    const toasts = [];
+    const projectASettings = getProjectSettings(projectA);
+    // Reset projectASettings's local override effect by verifying against opposite value below.
+    const cfInitial = projectASettings.fields.find((f) => f.key === 'cross_family_review')?.value;
+
+    const sandbox = {
+      Element: MockElement,
+      window: {
+        location: { href: `http://127.0.0.1:8080/?workspaceUri=${encodeURIComponent(`file://${projectA}`)}`, search: `?workspaceUri=${encodeURIComponent(`file://${projectA}`)}` },
+        innerWidth: 1280,
+        history: { replaceState() {} },
+        addEventListener() {},
+        removeEventListener() {},
+        sidecar: { conversationId: convB },
+      },
+      document: {
+        documentElement: makeNode('html', 'HTML'),
+        body: makeNode('body', 'BODY'),
+        activeElement: null,
+        getElementById: (id) => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        elementFromPoint: () => null,
+        addEventListener() {},
+        removeEventListener() {},
+      },
+      fetch: async (url) => {
+        if (url.startsWith('/api/state')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              demo: false,
+              activeRepoRoot: projectB,
+              repo: {
+                repoSlug: 'acme-org/settings-diverge-b',
+                webBaseUrl: 'https://github.com/acme-org/settings-diverge-b',
+                crossFamilyReview: false,
+                minCrossFamilyQuotaPct: 15,
+                settleSeconds: 300,
+              },
+              swarms: [{ id: convB, title: 'Project B Live Swarm', repoRoot: projectB, isLive: true }],
+              swarm: { id: convB, mode: 'swarm', workingCount: 1, waitingCount: 0, reapedCount: 0 },
+              quotaPools: [],
+              daemons: [],
+              tickets: [],
+              reviewQueue: [],
+              upNext: { items: [] },
+            }),
+          };
+        }
+        if (url.startsWith('/api/settings')) {
+          settingsGetUrls.push(url);
+          return {
+            ok: false,
+            status: 403,
+            json: async () => ({
+              ok: false,
+              scopeConflict: true,
+              error: 'Refusing request: the board active swarm belongs to a different project than the requested workspace.',
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      },
+      Headers,
+      URL,
+      URLSearchParams,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+      console,
+      renderUpNextBar: () => {},
+      renderReviewQueueBar: () => {},
+      renderKanban: () => {},
+      renderScorecard: () => {},
+      openDrawer: () => {},
+      closeDrawer: () => {},
+      renderDrawer: () => {},
+      renderPluginVersion: () => {},
+    };
+    sandbox.document.activeElement = sandbox.document.body;
+    attachDocument(sandbox.document);
+    vm.createContext(sandbox);
+    vm.runInContext(`${helpersSrc}\n${headerSrc}\n${settingsUiSrc}\n${appSrc}`, sandbox);
+    sandbox.showToast = (msg, isErr) => {
+      toasts.push({ msg, isErr: Boolean(isErr) });
+    };
+
+    await sandbox.pollAll();
+    await elements.get('tab-settings').dispatch('click');
+    await flushMicrotasks();
+    await sandbox.pollAll();
+    await flushMicrotasks();
+
+    assert.ok(settingsGetUrls.length >= 2);
+    for (const u of settingsGetUrls) {
+      const qs = new URLSearchParams(u.split('?')[1] || '');
+      assert.equal(qs.get('swarmId'), convB, 'pollSettings must send active swarmId matching settingsRequestScope');
+    }
+    assert.match(elements.get('settings-root').innerHTML, /Settings Unavailable for Active Scope/);
+    assert.match(elements.get('settings-root').innerHTML, /different project/);
+    assert.equal(toasts.filter((t) => t.isErr).length, 0, '403 scope refusal must not spam error toasts');
+
+    // Cross-project guard in syncSettingsCrossFamilyFromState: if lastSettings holds projectA
+    // and state reports projectB with the opposite crossFamilyReview, projectA's field must not change.
+    const uiObj = vm.runInContext('ui', sandbox);
+    uiObj.lastSettings = projectASettings;
+    sandbox.syncSettingsCrossFamilyFromState({
+      activeRepoRoot: projectB,
+      repo: { crossFamilyReview: !cfInitial },
+    });
+    const cfAfterMismatch = uiObj.lastSettings.fields.find((f) => f.key === 'cross_family_review');
+    assert.equal(cfAfterMismatch?.value, cfInitial);
+  });
+});
+
+test('13. Strict POST payload validation, no-op POST zero-write, and env config layer parity', async () => {
+  await withCleanConfigEnv(async () => {
+    const repoDir = initGitProject('settings-strict-validation', { initialized: true });
+    const coordDir = path.join(repoDir, '.agents', 'coordinator');
+    const repoCfgPath = path.join(coordDir, 'coordinator.json');
+    const localCfgPath = path.join(coordDir, 'coordinator.local.json');
+    const gitignorePath = path.join(coordDir, '.gitignore');
+
+    const { createBoardRequestHandler } = await import(pathToFileURL(MAIN_MJS).href);
+    const { getProjectSettings, resolveConfigLayerPaths } = await import(pathToFileURL(SETTINGS_MJS).href);
+    const srv = await startTestServer(createBoardRequestHandler({ boundRepoRoot: repoDir }));
+
+    try {
+      // No-op empty POST on initialized repo must succeed 200 without creating localCfgPath or .gitignore.
+      const noopResp = await fetch(`${srv.baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(noopResp.status, 200);
+      const noopBody = await noopResp.json();
+      assert.equal(noopBody.ok, true);
+      assert.deepEqual(noopBody.changedKeys, []);
+      assert.equal(fs.existsSync(localCfgPath), false, 'No-op POST must not create coordinator.local.json');
+      assert.equal(fs.existsSync(gitignorePath), false, 'No-op POST must not create .gitignore');
+
+      // Seed a local override so we can verify resetAllLocal: "false" fails 400 without wiping it.
+      const seedResp = await fetch(`${srv.baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'local', updates: { dry_run: true } }),
+      });
+      assert.equal(seedResp.status, 200);
+
+      for (const [label, rawBody] of [
+        ['resetAllLocal string "false"', JSON.stringify({ resetAllLocal: 'false' })],
+        ['array target', JSON.stringify({ target: ['repo'], updates: { dry_run: false } })],
+        ['non-string target', JSON.stringify({ target: 42, updates: { dry_run: false } })],
+        ['non-array resetKeys', JSON.stringify({ resetKeys: 'dry_run' })],
+        ['__proto__ key', '{"updates":{"__proto__":1}}'],
+      ]) {
+        const resp = await fetch(`${srv.baseUrl}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: rawBody,
+        });
+        assert.equal(resp.status, 400, `Expected HTTP 400 for ${label}`);
+        const body = await resp.json();
+        assert.equal(body.ok, false);
+      }
+
+      // dry_run override must still be intact.
+      const localData = JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
+      assert.equal(localData.dry_run, true);
+    } finally {
+      await srv.close();
+    }
+
+    // COORDINATOR_CONFIG_PATH parity with Python coord_lib/config.py:
+    // 1) Nonexistent COORDINATOR_CONFIG_PATH falls back to <repo>/.agents/coordinator/coordinator.json.
+    fs.writeFileSync(repoCfgPath, `${JSON.stringify({ base_branch: 'fallback-branch' }, null, 2)}\n`);
+    process.env.COORDINATOR_CONFIG_PATH = path.join(work, 'does-not-exist.json');
+    assert.equal(resolveConfigLayerPaths(repoDir).repoConfig, repoCfgPath);
+    const fallbackSettings = getProjectSettings(repoDir);
+    const fallbackBranch = fallbackSettings.fields.find((f) => f.key === 'base_branch');
+    assert.equal(fallbackBranch?.value, 'fallback-branch');
+    assert.equal(fallbackBranch?.source, 'repo');
+
+    // 2) Same file for COORDINATOR_CONFIG_PATH and COORDINATOR_LOCAL_CONFIG_PATH skips duplicate local layer.
+    process.env.COORDINATOR_CONFIG_PATH = repoCfgPath;
+    process.env.COORDINATOR_LOCAL_CONFIG_PATH = repoCfgPath;
+    const dedupSettings = getProjectSettings(repoDir);
+    const dedupBranch = dedupSettings.fields.find((f) => f.key === 'base_branch');
+    assert.equal(dedupBranch?.value, 'fallback-branch');
+    assert.equal(dedupBranch?.source, 'repo');
+    assert.equal(dedupBranch?.hasLocalOverride, false);
+  });
 });

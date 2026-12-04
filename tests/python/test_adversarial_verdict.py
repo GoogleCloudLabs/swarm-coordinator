@@ -1302,12 +1302,50 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 self.assertFalse(row_summary["adv_lgtm_on_head"], name)
                 self.assertFalse(row_summary["effective_adv_lgtm"], name)
 
-        # Non-review comments with fix-round summaries or <code>Blocking Issues</code> stay None.
+        # Real HTML wrapper <code>Blocking Issues</code> inside <summary> still fails closed.
+        html_code_summary = (
+            f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+            "<details><summary><code>Blocking Issues</code></summary>\n\n"
+            "- **B1:** missing guard.\n\n</details>\n"
+        )
+        parsed_html_code = self.cli.parse_adversarial_verdict(html_code_summary)
+        assert parsed_html_code is not None
+        self.assertEqual(parsed_html_code["verdict"], "CHANGES_NEEDED")
+
+        # Round 3 B1: Valid LGTM comments quoting <summary>Blocking Issues</summary> mid-sentence
+        # (with or without inline backticks) stay LGTM.
+        for label, bullet in (
+            ("backtick_quoted", "- Confirmed `<summary>Blocking Issues</summary>` fails closed."),
+            (
+                "unquoted_mid_sentence",
+                "- Confirmed <summary>Blocking Issues</summary> fails closed.",
+            ),
+        ):
+            with self.subTest(verified_mention=label):
+                lgtm_mention = (
+                    f"### Adversarial Review — Round 2 (`{self.short}`) — LGTM\n\n"
+                    f"Verified on `{self.short}`.\n\n"
+                    "<details>\n<summary>Verified (2 checks)</summary>\n\n"
+                    "**Verified**\n"
+                    f"{bullet}\n\n"
+                    "</details>\n"
+                )
+                parsed_mention = self.cli.parse_adversarial_verdict(lgtm_mention)
+                assert parsed_mention is not None, label
+                self.assertEqual(parsed_mention["verdict"], "LGTM", label)
+                row_mention = self._row([review_comment(lgtm_mention, at="2026-11-07T12:00:00Z")])
+                self.assertTrue(row_mention["adv_lgtm_on_head"], label)
+
+        # Non-review comments with fix-round summaries, <code> tags, or backticked tags stay None.
         for non_review in (
             f"### Fix Round 1 ({self.short})\n"
             "Fixed all items from Round 1.\n\n"
             "<details>\n<summary>Blocking issues fixed (2 items)</summary>\n\n"
             "- B1 fixed.\n\n</details>\n",
+            f"### Fix Round 2 ({self.short})\n"
+            "- Fixed `<details><summary>Blocking Issues</summary>1. broken</details>` "
+            "regression.\n",
+            "`<summary>Blocking Issues</summary>` is handled.\n",
             "<code>Blocking Issues</code> is checked by the parser.\n",
         ):
             self.assertIsNone(self.cli.parse_adversarial_verdict(non_review))

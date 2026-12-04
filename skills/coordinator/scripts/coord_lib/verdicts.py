@@ -310,8 +310,11 @@ _DETAILS_OR_SUMMARY_TAG_RE = re.compile(r"</?(?:details|summary)\b", re.IGNORECA
 _DETAILS_WRAPPER_TAG_RE = re.compile(
     r"</?(?:details|summary|b|strong|i|em|code|h[1-6])\b[^>]*>", re.IGNORECASE
 )
-_SUMMARY_TAG_RE = re.compile(r"<summary\b[^>]*>", re.IGNORECASE)
-_SUMMARY_BLOCK_RE = re.compile(r"<summary\b[^>]*>(.*?)</summary\s*>", re.IGNORECASE)
+_INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+_SUMMARY_TAG_RE = re.compile(r"^\s*(?:</?details\b[^>]*>\s*)*<summary\b[^>]*>", re.IGNORECASE)
+_SUMMARY_BLOCK_RE = re.compile(
+    r"^\s*(?:</?details\b[^>]*>\s*)*<summary\b[^>]*>(.*?)</summary\s*>", re.IGNORECASE
+)
 _SUMMARY_BLOCKER_LABEL_RE = re.compile(
     r"^[^A-Za-z0-9]*(?:Blocking|Blockers?)(?:\s+(?:issues|findings|items))?"
     r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
@@ -324,11 +327,34 @@ _BOT_SUMMARY_BLOCKER_RE = re.compile(
 )
 
 
+def _mask_inline_code_spans(line: str) -> tuple[str, str, list[str]]:
+    """Mask CommonMark inline code spans so tags inside backticks stay untouched."""
+    spans: list[str] = []
+    marker = "\x00CODESPAN"
+    while marker in line:
+        marker += "_"
+
+    def _repl(match: re.Match[str]) -> str:
+        idx = len(spans)
+        spans.append(match.group(0))
+        return f"{marker}{idx}\x00"
+
+    return _INLINE_CODE_SPAN_RE.sub(_repl, line), marker, spans
+
+
+def _unmask_inline_code_spans(line: str, marker: str, spans: list[str]) -> str:
+    for idx, raw in enumerate(spans):
+        line = line.replace(f"{marker}{idx}\x00", raw)
+    return line
+
+
 def _strip_details_tags_for_rejection(line: str) -> str:
     """Strip `<details>`/`<summary>` and inline HTML formatting on details/summary lines only."""
-    if not _DETAILS_OR_SUMMARY_TAG_RE.search(line):
+    masked, marker, spans = _mask_inline_code_spans(line)
+    if not _DETAILS_OR_SUMMARY_TAG_RE.search(masked):
         return line
-    return " ".join(_DETAILS_WRAPPER_TAG_RE.sub(" ", line).split())
+    stripped = _DETAILS_WRAPPER_TAG_RE.sub(" ", masked)
+    return " ".join(_unmask_inline_code_spans(stripped, marker, spans).split())
 
 
 def _is_blocking_section_line(line: str, next_line: str, rules: dict[str, re.Pattern[str]]) -> bool:
@@ -338,8 +364,8 @@ def _is_blocking_section_line(line: str, next_line: str, rules: dict[str, re.Pat
         return False
     label = rules.get("section_label")
     clean_next = _strip_details_tags_for_rejection(next_line) if next_line else ""
-    if _SUMMARY_TAG_RE.search(line):
-        summary_match = _SUMMARY_BLOCK_RE.search(line)
+    if _SUMMARY_TAG_RE.match(line):
+        summary_match = _SUMMARY_BLOCK_RE.match(line)
         if summary_match is not None:
             summary_label = " ".join(
                 _DETAILS_WRAPPER_TAG_RE.sub(" ", summary_match.group(1)).split()

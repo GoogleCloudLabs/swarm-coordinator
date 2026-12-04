@@ -837,8 +837,366 @@ test('154-AC3 & 154-AC4: escalation_followup sends without dismissing, validates
   assert.equal(demoFollow.demo, true);
   assert.ok((demoFollow.followup?.question || '').length > 0, 'Demo follow-up must return followup payload');
   assert.equal(Boolean(demoOperatorState.dismissedEscalations['demo:loopcap:415']), false);
-  assert.equal(buildDemoState().escalation?.key, 'demo:loopcap:415');
+  const demoAfterFollow = buildFullState({ demo: true });
+  assert.equal(demoAfterFollow.escalation?.key, 'demo:loopcap:415');
+  assert.equal(
+    demoAfterFollow.escalation?.followups?.length,
+    2,
+    'Demo follow-up must append to static fixture followups rather than replacing them'
+  );
   resetDemoOperatorState();
+});
+
+test('154-R1-regressions: pins multi-turn board/planner answers, prevents stale planner resurrection, keeps worker-raised escalations open, and parses tab/1-space tradeoffs', async () => {
+  // 1. Parser: single-tab, 1-space sub-bullets, and wrapped continuation lines under Pros/Cons
+  const tabbed = parseEscalationContent(
+    [
+      '[NEEDS_DECISION] #310 — Tabbed pros/cons',
+      'Summary: Check indentation handling.',
+      'Options:',
+      '- A) Keep cache',
+      ' Pros:',
+      '\t- Fast hit path',
+      '   with low GC pressure',
+      ' Cons:',
+      ' - Stale window',
+      '- B) Bypass cache',
+    ].join('\n')
+  );
+  assert.equal(tabbed.options.length, 2, 'Single-tab/1-space bullets under Pros/Cons must not spawn option C');
+  assert.deepEqual(tabbed.options[0].pros, ['Fast hit path with low GC pressure']);
+  assert.deepEqual(tabbed.options[0].cons, ['Stale window']);
+
+  // 2. Non-active escalationKey is rejected
+  const repoReject = initRepo('r1-reject-repo');
+  const appData = path.join(work, 'appdata-r1');
+  const rejectSwarm = makeUuid(400);
+  writeSwarm(appData, rejectSwarm, {
+    members: {
+      coordinator: { conversation_id: rejectSwarm, role: 'coordinator', killed: false },
+      'dev-400': { conversation_id: makeUuid(4001), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T09:57:00Z', agent: 'coordinator', kind: 'brief', text: `[#400] @dev-400 WORKSPACE_PATH: ${repoReject}` },
+    ],
+  });
+  const staleKeyRes = await executeOperatorAction(
+    {
+      action: 'escalation_followup',
+      swarmId: rejectSwarm,
+      escalationKey: `${rejectSwarm}:board:999`,
+      text: 'Any context?',
+      workspaceUri: repoReject,
+    },
+    { appDataDirs: [appData], noRefresh: true, sendToConversation: async () => {} }
+  );
+  assert.equal(staleKeyRes.ok, false);
+  assert.equal(loadOperatorState(repoReject).escalationFollowups, undefined);
+
+  // 3. Blocker 1a: Board path, two follow-ups + untagged worker dispatch must keep answers pinned and isolated
+  const boardRepo = initRepo('r1-board-pin');
+  const boardSwarm = makeUuid(401);
+  const t0 = Date.parse('2026-11-12T12:00:00Z');
+  const boardDecision = '[NEEDS_DECISION] #401 — Retry mode\nSummary: Pick mode?\nOptions:\n- A) Linear\n- B) Exponential';
+  writeSwarm(appData, boardSwarm, {
+    members: {
+      coordinator: { conversation_id: boardSwarm, role: 'coordinator', killed: false },
+      'dev-401': { conversation_id: makeUuid(4011), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#401] @dev-401 WORKSPACE_PATH: ${boardRepo}` },
+      { seq: 2, time: '2026-11-12T11:56:00Z', agent: 'coordinator', kind: 'post', text: boardDecision },
+    ],
+  });
+  const bKey = `${boardSwarm}:board:2`;
+  await executeOperatorAction(
+    { action: 'escalation_followup', swarmId: boardSwarm, escalationKey: bKey, text: 'First question?', issue: 401, workspaceUri: boardRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0, sendToConversation: async () => {} }
+  );
+  writeSwarm(appData, boardSwarm, {
+    members: {
+      coordinator: { conversation_id: boardSwarm, role: 'coordinator', killed: false },
+      'dev-401': { conversation_id: makeUuid(4011), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#401] @dev-401 WORKSPACE_PATH: ${boardRepo}` },
+      { seq: 2, time: '2026-11-12T11:56:00Z', agent: 'coordinator', kind: 'post', text: boardDecision },
+      { seq: 3, time: '2026-11-12T12:01:00Z', agent: 'coordinator', kind: 'post', text: '[#401] Answer one: linear is simpler.' },
+      { seq: 4, time: '2026-11-12T12:02:00Z', agent: 'coordinator', kind: 'post', text: '@dev-777 start Gate 1 on another ticket' },
+    ],
+  });
+  const bSnap1 = buildFullState(
+    { requestedSwarmId: boardSwarm, explicitRepoDir: boardRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 180_000 }
+  );
+  assert.equal(bSnap1.escalation?.followups?.[0]?.answer, '[#401] Answer one: linear is simpler.');
+
+  await executeOperatorAction(
+    { action: 'escalation_followup', swarmId: boardSwarm, escalationKey: bKey, text: 'Second question?', issue: 401, workspaceUri: boardRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 240_000, sendToConversation: async () => {} }
+  );
+  writeSwarm(appData, boardSwarm, {
+    members: {
+      coordinator: { conversation_id: boardSwarm, role: 'coordinator', killed: false },
+      'dev-401': { conversation_id: makeUuid(4011), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#401] @dev-401 WORKSPACE_PATH: ${boardRepo}` },
+      { seq: 2, time: '2026-11-12T11:56:00Z', agent: 'coordinator', kind: 'post', text: boardDecision },
+      { seq: 3, time: '2026-11-12T12:01:00Z', agent: 'coordinator', kind: 'post', text: '[#401] Answer one: linear is simpler.' },
+      { seq: 4, time: '2026-11-12T12:02:00Z', agent: 'coordinator', kind: 'post', text: '@dev-777 start Gate 1 on another ticket' },
+      { seq: 5, time: '2026-11-12T12:05:00Z', agent: 'coordinator', kind: 'post', text: '[#401] Answer two: exponential avoids thundering herds.' },
+    ],
+  });
+  const bSnap2 = buildFullState(
+    { requestedSwarmId: boardSwarm, explicitRepoDir: boardRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 360_000 }
+  );
+  assert.equal(bSnap2.escalation?.followups?.length, 2);
+  assert.equal(bSnap2.escalation?.followups?.[0]?.answer, '[#401] Answer one: linear is simpler.');
+  assert.equal(bSnap2.escalation?.followups?.[1]?.answer, '[#401] Answer two: exponential avoids thundering herds.');
+
+  // 4. Blocker 1b: Planner path, two follow-ups, working state in between, plus unrelated later turn
+  const planPinRepo = initRepo('r1-planner-pin');
+  const planPinSwarm = makeUuid(402);
+  writeSwarm(appData, planPinSwarm, {
+    members: {
+      coordinator: { conversation_id: planPinSwarm, role: 'coordinator', killed: false },
+      'dev-402': { conversation_id: makeUuid(4021), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#402] @dev-402 WORKSPACE_PATH: ${planPinRepo}` },
+    ],
+    transcripts: {
+      [planPinSwarm]: [
+        { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T11:56:00Z', content: '[NEEDS_DECISION] #402 — Cache TTL\nSummary: Pick TTL?\nOptions:\n- A) 30s\n- B) 5m' },
+      ],
+    },
+  });
+  const pKey = `${planPinSwarm}:planner:4`;
+  await executeOperatorAction(
+    { action: 'escalation_followup', swarmId: planPinSwarm, escalationKey: pKey, text: 'Q1 memory impact?', workspaceUri: planPinRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0, sendToConversation: async () => {} }
+  );
+  assert.equal(
+    loadOperatorState(planPinRepo).escalationFollowups?.[pKey]?.baselinePlannerStepIdx,
+    4,
+    'baselinePlannerStepIdx must capture daemon plannerStepIdx instead of -1'
+  );
+  writeSwarm(appData, planPinSwarm, {
+    members: {
+      coordinator: { conversation_id: planPinSwarm, role: 'coordinator', killed: false },
+      'dev-402': { conversation_id: makeUuid(4021), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#402] @dev-402 WORKSPACE_PATH: ${planPinRepo}` },
+    ],
+    transcripts: {
+      [planPinSwarm]: [
+        { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T11:56:00Z', content: '[NEEDS_DECISION] #402 — Cache TTL\nSummary: Pick TTL?\nOptions:\n- A) 30s\n- B) 5m' },
+        { step_index: 5, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-11-12T12:00:01Z', content: 'Q1 memory impact?' },
+        { step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T12:01:00Z', content: 'A1: 5m adds ~12 MB RAM.' },
+      ],
+    },
+  });
+  const pSnap1 = buildFullState(
+    { requestedSwarmId: planPinSwarm, explicitRepoDir: planPinRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 120_000 }
+  );
+  assert.equal(pSnap1.escalation?.followups?.[0]?.answer, 'A1: 5m adds ~12 MB RAM.');
+
+  // Ask Q2, then Coordinator is working on Q2 -> Q1 must stay pinned and NOT flip back to pending
+  await executeOperatorAction(
+    { action: 'escalation_followup', swarmId: planPinSwarm, escalationKey: pKey, text: 'Q2 invalidation latency?', workspaceUri: planPinRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 180_000, sendToConversation: async () => {} }
+  );
+  writeSwarm(appData, planPinSwarm, {
+    members: {
+      coordinator: { conversation_id: planPinSwarm, role: 'coordinator', killed: false },
+      'dev-402': { conversation_id: makeUuid(4021), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#402] @dev-402 WORKSPACE_PATH: ${planPinRepo}` },
+    ],
+    transcripts: {
+      [planPinSwarm]: [
+        { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T11:56:00Z', content: '[NEEDS_DECISION] #402 — Cache TTL\nSummary: Pick TTL?\nOptions:\n- A) 30s\n- B) 5m' },
+        { step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T12:01:00Z', content: 'A1: 5m adds ~12 MB RAM.' },
+        { step_index: 7, type: 'SYSTEM_MESSAGE', status: 'DONE', created_at: '2026-11-12T12:03:00Z', content: 'Q2 invalidation latency?' },
+      ],
+    },
+  });
+  const pSnapWorking = buildFullState(
+    { requestedSwarmId: planPinSwarm, explicitRepoDir: planPinRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 190_000 }
+  );
+  assert.equal(pSnapWorking.escalation?.followups?.length, 2);
+  assert.equal(pSnapWorking.escalation?.followups?.[0]?.pending, false);
+  assert.equal(pSnapWorking.escalation?.followups?.[0]?.answer, 'A1: 5m adds ~12 MB RAM.');
+  assert.equal(pSnapWorking.escalation?.followups?.[1]?.pending, true);
+
+  // Answer Q2 at step 8, then add unrelated planner turn at step 10 -> both answers must stay pinned
+  writeSwarm(appData, planPinSwarm, {
+    members: {
+      coordinator: { conversation_id: planPinSwarm, role: 'coordinator', killed: false },
+      'dev-402': { conversation_id: makeUuid(4021), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#402] @dev-402 WORKSPACE_PATH: ${planPinRepo}` },
+    ],
+    transcripts: {
+      [planPinSwarm]: [
+        { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T11:56:00Z', content: '[NEEDS_DECISION] #402 — Cache TTL\nSummary: Pick TTL?\nOptions:\n- A) 30s\n- B) 5m' },
+        { step_index: 8, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T12:04:00Z', content: 'A2: Broadcast clears in <100ms.' },
+      ],
+    },
+  });
+  const pSnap2 = buildFullState(
+    { requestedSwarmId: planPinSwarm, explicitRepoDir: planPinRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 250_000 }
+  );
+  assert.equal(pSnap2.escalation?.followups?.[0]?.answer, 'A1: 5m adds ~12 MB RAM.');
+  assert.equal(pSnap2.escalation?.followups?.[1]?.answer, 'A2: Broadcast clears in <100ms.');
+
+  writeSwarm(appData, planPinSwarm, {
+    members: {
+      coordinator: { conversation_id: planPinSwarm, role: 'coordinator', killed: false },
+      'dev-402': { conversation_id: makeUuid(4021), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#402] @dev-402 WORKSPACE_PATH: ${planPinRepo}` },
+    ],
+    transcripts: {
+      [planPinSwarm]: [
+        { step_index: 10, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T12:06:00Z', content: 'Proceeding with Option B. Dispatching dev-401.' },
+      ],
+    },
+  });
+  const pSnapLater = buildFullState(
+    { requestedSwarmId: planPinSwarm, explicitRepoDir: planPinRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 370_000 }
+  );
+  assert.equal(pSnapLater.escalation?.followups?.[0]?.answer, 'A1: 5m adds ~12 MB RAM.');
+  assert.equal(pSnapLater.escalation?.followups?.[1]?.answer, 'A2: Broadcast clears in <100ms.');
+
+  // 5. Blocker 2: Coordinator re-posing [NEEDS_DECISION] on planner:6 supersedes planner:4 and never resurrects stale planner:4
+  const repRepo = initRepo('r1-repose-repo');
+  const repSwarm = makeUuid(403);
+  writeSwarm(appData, repSwarm, {
+    members: {
+      coordinator: { conversation_id: repSwarm, role: 'coordinator', killed: false },
+      'dev-403': { conversation_id: makeUuid(4031), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#403] @dev-403 WORKSPACE_PATH: ${repRepo}` },
+    ],
+    transcripts: {
+      [repSwarm]: [
+        { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T11:56:00Z', content: '[NEEDS_DECISION] #403 — API style\nSummary: REST or GraphQL?\nOptions:\n- A) REST\n- B) GraphQL' },
+      ],
+    },
+  });
+  await executeOperatorAction(
+    { action: 'escalation_followup', swarmId: repSwarm, escalationKey: `${repSwarm}:planner:4`, preset: 'pros_cons', workspaceUri: repRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0, sendToConversation: async () => {} }
+  );
+  const reposedText = [
+    '[NEEDS_DECISION] #403 — API style',
+    'Summary: REST vs GraphQL pros and cons.',
+    'Options:',
+    '- A) REST',
+    '  Pros: Simple HTTP caching',
+    '  Cons: Multiple round-trips',
+    '- B) GraphQL',
+    '  Pros: Single query',
+    '  Cons: Schema complexity',
+    'Recommendation: Option A — matches existing endpoints.',
+  ].join('\n');
+  writeSwarm(appData, repSwarm, {
+    members: {
+      coordinator: { conversation_id: repSwarm, role: 'coordinator', killed: false },
+      'dev-403': { conversation_id: makeUuid(4031), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#403] @dev-403 WORKSPACE_PATH: ${repRepo}` },
+    ],
+    transcripts: {
+      [repSwarm]: [
+        { step_index: 6, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-11-12T12:01:00Z', content: reposedText },
+      ],
+    },
+  });
+  const repSnap = buildFullState(
+    { requestedSwarmId: repSwarm, explicitRepoDir: repRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 120_000 }
+  );
+  assert.equal(repSnap.escalation?.key, `${repSwarm}:planner:6`);
+  assert.equal(repSnap.escalation?.followups?.length, 1);
+  assert.equal(repSnap.escalation?.followups?.[0]?.pending, false);
+  assert.match(repSnap.escalation?.followups?.[0]?.answer || '', /Simple HTTP caching/);
+
+  await executeOperatorAction(
+    { action: 'directive', swarmId: repSwarm, escalationKey: `${repSwarm}:planner:6`, issue: 403, text: 'Option A: REST', workspaceUri: repRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 180_000, sendToConversation: async () => {} }
+  );
+  const repAfter = buildFullState(
+    { requestedSwarmId: repSwarm, explicitRepoDir: repRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 240_000 }
+  );
+  assert.equal(repAfter.escalation, null, 'Stale planner:4 must never resurrect after directive on planner:6');
+  assert.equal(loadOperatorState(repRepo).escalationFollowups, undefined);
+
+  // 6. Blocker 3: Worker-raised [#N] [NEEDS_DECISION] stays open across Coordinator [#N] reply until operator directive/dismiss
+  const workerRepo = initRepo('r1-worker-esc');
+  const workerSwarm = makeUuid(404);
+  writeSwarm(appData, workerSwarm, {
+    members: {
+      coordinator: { conversation_id: workerSwarm, role: 'coordinator', killed: false },
+      'dev-404': { conversation_id: makeUuid(4041), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#404] @dev-404 WORKSPACE_PATH: ${workerRepo}` },
+      { seq: 2, time: '2026-11-12T11:56:00Z', agent: 'dev-404', kind: 'post', text: '[#404] [NEEDS_DECISION] Schema lock\nSummary: Add column online or offline?\nOptions:\n- A) Online\n- B) Offline' },
+    ],
+  });
+  const wKey = `${workerSwarm}:board:2`;
+  await executeOperatorAction(
+    { action: 'escalation_followup', swarmId: workerSwarm, escalationKey: wKey, preset: 'pros_cons', issue: 404, workspaceUri: workerRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0, sendToConversation: async () => {} }
+  );
+  writeSwarm(appData, workerSwarm, {
+    members: {
+      coordinator: { conversation_id: workerSwarm, role: 'coordinator', killed: false },
+      'dev-404': { conversation_id: makeUuid(4041), role: 'dev', killed: false },
+    },
+    msgs: [
+      { seq: 1, time: '2026-11-12T11:55:00Z', agent: 'coordinator', kind: 'brief', text: `[#404] @dev-404 WORKSPACE_PATH: ${workerRepo}` },
+      { seq: 2, time: '2026-11-12T11:56:00Z', agent: 'dev-404', kind: 'post', text: '[#404] [NEEDS_DECISION] Schema lock\nSummary: Add column online or offline?\nOptions:\n- A) Online\n- B) Offline' },
+      { seq: 3, time: '2026-11-12T12:01:00Z', agent: 'coordinator', kind: 'post', text: '[#404] Online avoids table locks on large tables.' },
+    ],
+  });
+  const wAnswered = buildFullState(
+    { requestedSwarmId: workerSwarm, explicitRepoDir: workerRepo },
+    null,
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 120_000 }
+  );
+  assert.equal(wAnswered.escalation?.key, wKey, 'Worker-raised escalation must stay open across Coordinator follow-up reply');
+  assert.equal(wAnswered.escalation?.followupPending, false);
+  assert.equal(wAnswered.escalation?.followups?.[0]?.answer, '[#404] Online avoids table locks on large tables.');
+
+  await executeOperatorAction(
+    { action: 'directive', swarmId: workerSwarm, escalationKey: wKey, issue: 404, text: 'Option A: Online', workspaceUri: workerRepo },
+    { appDataDirs: [appData], noRefresh: true, nowMs: t0 + 180_000, sendToConversation: async () => {} }
+  );
+  assert.equal(loadOperatorState(workerRepo).escalationFollowups, undefined);
 });
 
 test('154-AC5: SKILL.md, review-loops-and-red-flags.md, demo_fixtures.mjs, and styles.css cover structured pros/cons, context, and follow-up UI', () => {

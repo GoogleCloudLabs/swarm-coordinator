@@ -31,6 +31,7 @@ import {
   parseBoardTimeMs,
   registerStateInvalidator,
   safeRealpath,
+  saveOperatorState,
   shapeDataWarnings,
 } from './runtime.mjs';
 import { computeCrossFamilyStatus, resolveModelFamily } from './models.mjs';
@@ -2077,6 +2078,7 @@ function buildFullStateWithoutVersion(
             model: mem.model,
             state: mem.state,
             steps: mem.steps,
+            plannerStepIdx: mem.plannerStepIdx ?? -1,
             errorStepIdx: mem.errorStepIdx ?? -1,
             activity: mem.activity,
             retryingError: Boolean(mem.retryingError),
@@ -2186,9 +2188,12 @@ function buildFullStateWithoutVersion(
     }
   }
   if (!escalation) {
+    const activeFollowupKeys = new Set(
+      Object.keys(operatorState?.escalationFollowups || {}).filter((k) => !dismissedEscalations[k])
+    );
     for (let i = boardMsgs.length - 1; i >= Math.max(0, boardMsgs.length - 16); i--) {
       const m = boardMsgs[i];
-      if (isBoardMessageOperatorEscalation(m, i, boardMsgs)) {
+      if (isBoardMessageOperatorEscalation(m, i, boardMsgs, { activeFollowupKeys, swarmId })) {
         const escKey = `${swarmId}:board:${m.seq}`;
         if (!dismissedEscalations[escKey]) {
           const senderMem = m.agent ? enrichedMembers[m.agent] : null;
@@ -2207,12 +2212,26 @@ function buildFullStateWithoutVersion(
   }
 
   if (!escalation && !isArchivedSwarm && !isLiveRepoView) {
-    escalation = restorePendingPlannerEscalation({ operatorState, dismissedEscalations, swarmId });
+    escalation = restorePendingPlannerEscalation({
+      operatorState,
+      dismissedEscalations,
+      swarmId,
+      coord,
+    });
   }
   if (isArchivedSwarm || isLiveRepoView) {
     escalation = null;
   } else if (escalation) {
-    escalation = attachEscalationFollowups(escalation, { operatorState, boardMsgs, coord, swarmId });
+    escalation = attachEscalationFollowups(escalation, {
+      operatorState,
+      boardMsgs,
+      coord,
+      swarmId,
+      dismissedEscalations,
+      onPin: () => {
+        if (repoRoot && !fixture) saveOperatorState(repoRoot, operatorState);
+      },
+    });
   }
 
   const workingCount = nonSys.filter((m) => !m.killed && m.state === 'working').length;

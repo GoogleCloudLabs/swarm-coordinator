@@ -538,9 +538,21 @@ export function parseEscalationContent(rawText, meta = {}) {
           currentOption = opt;
           currentOptionSub = '';
         }
-      } else if (currentOption && currentOptionSub && /^\s{2,}[-*•]\s+/.test(rawLine)) {
+      } else if (currentOption && currentOptionSub && /^\s+[-*•]\s+/.test(rawLine)) {
         const item = stripSimpleMd(trimmed).trim();
         if (item) currentOption[currentOptionSub].push(item);
+      } else if (
+        currentOption &&
+        currentOptionSub &&
+        /^\s+\S/.test(rawLine) &&
+        !/^[-*•]\s+/.test(trimmed)
+      ) {
+        const cont = stripSimpleMd(trimmed).trim();
+        if (cont) {
+          const arr = currentOption[currentOptionSub];
+          if (arr.length > 0) arr[arr.length - 1] = `${arr[arr.length - 1]} ${cont}`;
+          else arr.push(cont);
+        }
       } else if (/^[-*•]\s+/.test(trimmed)) {
         const id = String.fromCharCode(65 + options.length);
         const body = stripSimpleMd(trimmed).trim();
@@ -778,8 +790,8 @@ export function buildLoopCapEscalation(
   }
   const remainingBlocker = latestRoundReason || String(reasonLine).trim();
   const recommendation = isGate2Loop
-    ? `Review the remaining blocker above: choose a targeted test-fix pass if the missing check is clear, pause #${trippedTicket.issue} for manual inspection, or request pros & cons before overriding.`
-    : `Review the remaining blocker above: allow one focused fix + delta review if solvable, pause #${trippedTicket.issue} if the spec is ambiguous, or request pros & cons first (never defer CODE_BUG, SPEC, or security blockers as nits).`;
+    ? `Default path: allow 1 targeted Gate 2 test-fix pass for #${trippedTicket.issue} if the remaining blocker is a clear missing check, or pause #${trippedTicket.issue} if requirements are ambiguous.`
+    : `Default path: allow 1 targeted dev fix + delta review pass for #${trippedTicket.issue} if the remaining blocker is clear, or pause #${trippedTicket.issue} if it reflects an open spec trade-off (never defer CODE_BUG, SPEC, or security blockers as nits).`;
   const summaryText = cleanTruncateSentence(reasonLine, 280);
 
   return {
@@ -804,15 +816,23 @@ export function restorePendingPlannerEscalation({
   operatorState,
   dismissedEscalations = {},
   swarmId = '',
+  coord = null,
 }) {
   const followupsMap = operatorState?.escalationFollowups;
   if (!followupsMap || typeof followupsMap !== 'object' || Array.isArray(followupsMap)) {
     return null;
   }
   const prefix = `${swarmId}:planner:`;
+  const curStep =
+    coord?.tr && typeof coord.tr.lastPlannerStepIdx === 'number'
+      ? coord.tr.lastPlannerStepIdx
+      : -1;
+  const curDismissed = curStep >= 0 && Boolean(dismissedEscalations[`${prefix}${curStep}`]);
   for (const key of Object.keys(followupsMap)) {
     if (!key.startsWith(prefix)) continue;
     if (Object.hasOwn(dismissedEscalations, key) && dismissedEscalations[key]) continue;
+    const oldIdx = Number(key.slice(prefix.length) || -1);
+    if (curDismissed && oldIdx >= 0 && oldIdx < curStep) continue;
     const entry = followupsMap[key];
     if (
       entry &&
@@ -830,33 +850,23 @@ export function restorePendingPlannerEscalation({
 
 export function attachEscalationFollowups(
   escalation,
-  { operatorState, boardMsgs = [], coord = null, swarmId = '' } = {}
+  {
+    operatorState,
+    boardMsgs = [],
+    coord = null,
+    swarmId = '',
+    dismissedEscalations = {},
+    onPin = null,
+  } = {}
 ) {
   if (!escalation || !escalation.key) return escalation;
   const followupsMap = operatorState?.escalationFollowups;
-  if (
-    !followupsMap ||
-    typeof followupsMap !== 'object' ||
-    Array.isArray(followupsMap) ||
-    !Object.hasOwn(followupsMap, escalation.key)
-  ) {
+  if (!followupsMap || typeof followupsMap !== 'object' || Array.isArray(followupsMap)) {
     return escalation;
   }
-  const rawEntry = followupsMap[escalation.key];
-  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return escalation;
 
-  const items = [
-    ...(Array.isArray(rawEntry.history) ? rawEntry.history : []),
-    rawEntry,
-  ].filter((it) => it && typeof it === 'object' && String(it.question || '').trim());
-  if (items.length === 0) return escalation;
-
-  const escIssue = Number(escalation.issue || 0);
-  const escBoardPrefix = `${swarmId}:board:`;
-  const escBoardSeq = escalation.key.startsWith(escBoardPrefix)
-    ? Number(escalation.key.slice(escBoardPrefix.length) || 0)
-    : 0;
-
+  let mutatedState = false;
+  const plannerPrefix = `${swarmId}:planner:`;
   const plannerContent =
     coord?.tr && coord.state !== 'working' ? String(coord.tr.lastPlannerContent || '').trim() : '';
   const plannerStep =
@@ -868,7 +878,94 @@ export function attachEscalationFollowups(
     ? [...coord.tr.tail].reverse().find((t) => t?.tool === 'reply' && Number(t?.step) === plannerStep)
     : null;
 
-  const resolved = items.map((item) => {
+  // If a newer planner turn re-posed the decision (e.g. planner:6 superseding planner:4),
+  // migrate the pending follow-up thread onto the active escalation key and clear the stale key.
+  if (swarmId && escalation.key.startsWith(plannerPrefix)) {
+    const curIdx = Number(escalation.key.slice(plannerPrefix.length) || -1);
+    const oldKeys = Object.keys(followupsMap)
+      .filter((k) => {
+        if (!k.startsWith(plannerPrefix) || k === escalation.key) return false;
+        const idx = Number(k.slice(plannerPrefix.length) || -1);
+        return idx >= 0 && curIdx >= 0 && idx < curIdx;
+      })
+      .sort((a, b) => Number(a.slice(plannerPrefix.length)) - Number(b.slice(plannerPrefix.length)));
+    if (oldKeys.length > 0) {
+      const migratedItems = [];
+      for (const oldKey of oldKeys) {
+        const oldEntry = followupsMap[oldKey];
+        if (
+          oldEntry &&
+          typeof oldEntry === 'object' &&
+          !Array.isArray(oldEntry) &&
+          !(Object.hasOwn(dismissedEscalations, oldKey) && dismissedEscalations[oldKey])
+        ) {
+          const hist = Array.isArray(oldEntry.history) ? oldEntry.history : [];
+          const { history: _h, baseEscalation: _b, ...tail } = oldEntry;
+          for (const hItem of hist) {
+            if (hItem && typeof hItem === 'object' && String(hItem.question || '').trim()) {
+              migratedItems.push(hItem);
+            }
+          }
+          if (String(tail.question || '').trim()) {
+            if (!String(tail.answer || '').trim() && plannerContent) {
+              tail.answer = plannerContent;
+              tail.answeredAt = String(plannerTailReply?.time || '');
+              tail.source = 'Coordinator';
+            }
+            migratedItems.push(tail);
+          }
+        }
+        delete followupsMap[oldKey];
+        mutatedState = true;
+      }
+      if (migratedItems.length > 0) {
+        const existingCur = Object.hasOwn(followupsMap, escalation.key)
+          ? followupsMap[escalation.key]
+          : null;
+        if (existingCur && typeof existingCur === 'object' && !Array.isArray(existingCur)) {
+          existingCur.history = [
+            ...migratedItems,
+            ...(Array.isArray(existingCur.history) ? existingCur.history : []),
+          ];
+        } else {
+          const lastMig = migratedItems[migratedItems.length - 1];
+          followupsMap[escalation.key] = {
+            ...lastMig,
+            ...(migratedItems.length > 1 ? { history: migratedItems.slice(0, -1) } : {}),
+          };
+        }
+      } else if (Object.keys(followupsMap).length === 0) {
+        delete operatorState.escalationFollowups;
+      }
+    }
+  }
+
+  if (!Object.hasOwn(followupsMap, escalation.key)) {
+    if (mutatedState && typeof onPin === 'function') onPin();
+    return escalation;
+  }
+  const rawEntry = followupsMap[escalation.key];
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+    if (mutatedState && typeof onPin === 'function') onPin();
+    return escalation;
+  }
+
+  const items = [
+    ...(Array.isArray(rawEntry.history) ? rawEntry.history : []),
+    rawEntry,
+  ].filter((it) => it && typeof it === 'object' && String(it.question || '').trim());
+  if (items.length === 0) {
+    if (mutatedState && typeof onPin === 'function') onPin();
+    return escalation;
+  }
+
+  const escIssue = Number(escalation.issue || 0);
+  const escBoardPrefix = `${swarmId}:board:`;
+  const escBoardSeq = escalation.key.startsWith(escBoardPrefix)
+    ? Number(escalation.key.slice(escBoardPrefix.length) || 0)
+    : 0;
+
+  const resolved = items.map((item, itemIdx) => {
     const question = String(item.question || '').trim();
     const requestedAt = String(item.requestedAt || '');
     const requestedAtMs = Number(item.requestedAtMs || 0);
@@ -884,8 +981,11 @@ export function attachEscalationFollowups(
       };
     }
 
+    const nextItem = itemIdx + 1 < items.length ? items[itemIdx + 1] : null;
     const baseSeq = Number(item.baselineBoardSeq || 0);
-    const matchedMsgs = [];
+    const nextSeq = nextItem ? Number(nextItem.baselineBoardSeq || 0) : 0;
+    const nextReqMs = nextItem ? Number(nextItem.requestedAtMs || 0) : 0;
+    let firstBoardReply = null;
     for (let idx = 0; idx < boardMsgs.length; idx++) {
       const m = boardMsgs[idx];
       if (!m || m.kind === 'brief') continue;
@@ -900,6 +1000,15 @@ export function attachEscalationFollowups(
           ? mMs > requestedAtMs
           : false;
       if (!isAfter) continue;
+      if (nextItem) {
+        const withinUpper =
+          nextSeq > 0
+            ? mSeq <= nextSeq
+            : nextReqMs > 0
+            ? mMs <= nextReqMs
+            : true;
+        if (!withinUpper) continue;
+      }
       const txt = String(m.text || '').trim();
       if (!txt) continue;
       if (isBoardMessageOperatorEscalation(m, idx, boardMsgs)) continue;
@@ -907,18 +1016,32 @@ export function attachEscalationFollowups(
         const tagMatch = /\[#(\d+)\]/.exec(txt);
         if (tagMatch && Number(tagMatch[1]) !== escIssue) continue;
       }
-      matchedMsgs.push(m);
+      // Skip untagged Coordinator worker dispatches (e.g. "@dev-777 start Gate 1...").
+      if (
+        /^@(?!user\b|operator\b|all\b)[a-z0-9_-]+\b/i.test(txt) &&
+        !(escIssue > 0 && txt.includes(`[#${escIssue}]`))
+      ) {
+        continue;
+      }
+      firstBoardReply = m;
+      break;
     }
 
-    if (matchedMsgs.length > 0) {
-      const last = matchedMsgs[matchedMsgs.length - 1];
+    if (firstBoardReply) {
+      const ans = String(firstBoardReply.text || '').trim();
+      const ansAt = String(firstBoardReply.time || firstBoardReply.ts || '');
+      const ansSrc = String(firstBoardReply.agent || 'Coordinator');
+      item.answer = ans;
+      item.answeredAt = ansAt;
+      item.source = ansSrc;
+      mutatedState = true;
       return {
         question,
         requestedAt,
         requestedAtMs,
-        answer: matchedMsgs.map((m) => String(m.text || '').trim()).join('\n\n'),
-        answeredAt: String(last.time || last.ts || ''),
-        source: String(last.agent || 'Coordinator'),
+        answer: ans,
+        answeredAt: ansAt,
+        source: ansSrc,
         pending: false,
       };
     }
@@ -930,16 +1053,22 @@ export function attachEscalationFollowups(
         ? plannerStep > baseStep
         : requestedAtMs > 0 && plannerMtime > requestedAtMs;
     if (
+      !nextItem &&
       plannerContent &&
       stepAdvanced &&
       plannerContent !== String(escalation.fullText || '').trim()
     ) {
+      const ansAt = String(plannerTailReply?.time || '');
+      item.answer = plannerContent;
+      item.answeredAt = ansAt;
+      item.source = 'Coordinator';
+      mutatedState = true;
       return {
         question,
         requestedAt,
         requestedAtMs,
         answer: plannerContent,
-        answeredAt: String(plannerTailReply?.time || ''),
+        answeredAt: ansAt,
         source: 'Coordinator',
         pending: false,
       };
@@ -956,14 +1085,19 @@ export function attachEscalationFollowups(
     };
   });
 
+  if (mutatedState && typeof onPin === 'function') onPin();
+
+  const existingStatic = Array.isArray(escalation.followups) ? escalation.followups : [];
+  const combined = existingStatic.length > 0 ? [...existingStatic, ...resolved] : resolved;
+
   return {
     ...escalation,
-    followups: resolved,
-    followupPending: resolved.some((f) => f.pending),
+    followups: combined,
+    followupPending: combined.some((f) => f.pending),
   };
 }
 
-export function isBoardMessageOperatorEscalation(m, idx, boardMsgs = []) {
+export function isBoardMessageOperatorEscalation(m, idx, boardMsgs = [], opts = {}) {
   if (!m || m.kind === 'brief') return false;
   const txt = String(m.text || '').trim();
   if (!txt) return false;
@@ -981,6 +1115,17 @@ export function isBoardMessageOperatorEscalation(m, idx, boardMsgs = []) {
 
   const hasWorkflowBlocker = /\bOAuth\b.*\bworkflow\b|\bworkflow`?\s+scope\b/i.test(txt);
   if (!hasExplicitDecisionTag && !hasWorkflowBlocker) return false;
+
+  const activeFollowupKeys = opts?.activeFollowupKeys;
+  const swarmId = String(opts?.swarmId || '');
+  if (
+    activeFollowupKeys &&
+    swarmId &&
+    typeof m.seq === 'number' &&
+    activeFollowupKeys.has(`${swarmId}:board:${m.seq}`)
+  ) {
+    return true;
+  }
 
   const issueMatch = /\[#(\d+)\]/.exec(txt);
   const msgIssueTag = issueMatch ? `[#${issueMatch[1]}]` : '';

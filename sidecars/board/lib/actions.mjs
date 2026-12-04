@@ -601,19 +601,35 @@ function clearEscalationFollowup(stateObj, key) {
   if (
     !key ||
     !stateObj?.escalationFollowups ||
-    typeof stateObj.escalationFollowups !== 'object' ||
-    !Object.hasOwn(stateObj.escalationFollowups, key)
+    typeof stateObj.escalationFollowups !== 'object'
   ) {
     return false;
   }
-  delete stateObj.escalationFollowups[key];
+  let removed = false;
+  if (Object.hasOwn(stateObj.escalationFollowups, key)) {
+    delete stateObj.escalationFollowups[key];
+    removed = true;
+  }
+  const plannerMatch = /^(.*:planner:)(\d+)$/.exec(key);
+  if (plannerMatch) {
+    const [, prefix, idxStr] = plannerMatch;
+    const curIdx = Number(idxStr);
+    for (const k of Object.keys(stateObj.escalationFollowups)) {
+      if (!k.startsWith(prefix)) continue;
+      const kIdx = Number(k.slice(prefix.length) || -1);
+      if (kIdx >= 0 && kIdx <= curIdx) {
+        delete stateObj.escalationFollowups[k];
+        removed = true;
+      }
+    }
+  }
   if (Object.keys(stateObj.escalationFollowups).length === 0) {
     delete stateObj.escalationFollowups;
   }
-  return true;
+  return removed;
 }
 
-function appendEscalationFollowupEntry(stateObj, escKey, nextEntry) {
+function appendEscalationFollowupEntry(stateObj, escKey, nextEntry, resolvedFollowups = null) {
   if (!stateObj.escalationFollowups || typeof stateObj.escalationFollowups !== 'object') {
     stateObj.escalationFollowups = {};
   }
@@ -623,9 +639,18 @@ function appendEscalationFollowupEntry(stateObj, escKey, nextEntry) {
   if (prev && typeof prev === 'object' && !Array.isArray(prev) && prev.question) {
     const prevHistory = Array.isArray(prev.history) ? prev.history : [];
     const { history: _ignored, ...prevWithoutHistory } = prev;
+    const allPrev = [...prevHistory, prevWithoutHistory].map((item) => {
+      if (!item || item.answer || !Array.isArray(resolvedFollowups)) return item;
+      const match = resolvedFollowups.find(
+        (r) => r && r.answer && r.question === item.question && r.requestedAtMs === item.requestedAtMs
+      );
+      return match
+        ? { ...item, answer: match.answer, answeredAt: match.answeredAt || '', source: match.source || 'Coordinator' }
+        : item;
+    });
     stateObj.escalationFollowups[escKey] = {
       ...nextEntry,
-      history: [...prevHistory, prevWithoutHistory],
+      history: allPrev,
     };
   } else {
     stateObj.escalationFollowups[escKey] = nextEntry;
@@ -1370,6 +1395,9 @@ async function executeOperatorActionInner(
     if (!escKey || !question) {
       return { ok: false, error: 'Follow-up question and escalationKey are required' };
     }
+    if (!snap.escalation || snap.escalation.key !== escKey) {
+      return { ok: false, error: 'Escalation is no longer active' };
+    }
     const escIssue = issue > 0 ? issue : Number(snap.escalation?.issue || 0) || 0;
     const directiveIssue = escIssue > 0 && ticketCardSet.has(escIssue) ? escIssue : 0;
     const prefix = directiveIssue
@@ -1406,7 +1434,7 @@ async function executeOperatorActionInner(
         text: snap.escalation.text || '',
       };
     }
-    appendEscalationFollowupEntry(operatorState, escKey, entry);
+    appendEscalationFollowupEntry(operatorState, escKey, entry, snap.escalation?.followups);
     saveOperatorState(repoRoot, operatorState);
     invalidateStateSnapshotCache();
     return {

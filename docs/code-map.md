@@ -307,10 +307,10 @@ Checks running board processes and live swarms, creates verified backup copies, 
 
 ### Workstreams, Gate Queues, Escalations, and Board Indexing
 
-Maps workstream lanes, finds worktrees, parses gate queues, extracts operator escalations, and indexes board messages by ticket.
+Maps workstream lanes, finds worktrees, parses gate queues, extracts structured operator escalations and follow-ups (`parseEscalationContent`, `buildLoopCapEscalation`, `restorePendingPlannerEscalation`, `attachEscalationFollowups`), and indexes board messages by ticket.
 
 - Starts at: `escapeHtmlText`
-- Tests: `tests/node/board.test.mjs`, `tests/node/board_message_bleed.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/board.test.mjs`, `tests/node/board_message_bleed.test.mjs`, `tests/node/rich_board_escalations.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/lib/ledger.mjs`
 
@@ -337,7 +337,7 @@ Builds and caches the full board snapshot, validates state invariants, and refre
 Delivers operator directives and button actions to the active swarm or local board, and records Scorecard improvement actions with deduplication.
 
 - Starts at: `appendLocalBoardDirective`
-- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/operator_commands.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/rich_board_escalations.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/lib/server.mjs`
 
@@ -364,7 +364,7 @@ Holds shared page state, HTML escaping, link formatting, tooltips, host bridge c
 Draws the repository header, swarm picker, archived-swarm banner, data warnings and closable notices, and the project data cleanup modal.
 
 - Starts at: `formatSwarmOptionLabel`
-- Tests: `tests/node/data_notices.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/project_isolation.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/data_notices.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/project_isolation.test.mjs`, `tests/node/rich_board_escalations.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/ui/pipeline.js`
 

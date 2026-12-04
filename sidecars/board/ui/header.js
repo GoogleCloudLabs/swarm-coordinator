@@ -888,15 +888,103 @@ function renderHeader(data) {
   renderTelemetryStrip(data);
 
   // Escalation Banner (only re-render when escalation key changes so reply input & expansion state are never wiped)
+  const escFollowupSig = (items) =>
+    Array.isArray(items) && items.length > 0
+      ? items
+          .map(
+            (f) =>
+              `${f?.question || ''}\u0000${f?.pending ? '1' : '0'}\u0000${f?.answer || ''}\u0000${f?.answeredAt || ''}`
+          )
+          .join('\u0001')
+      : '';
+  const formatEscalationLines = (text) =>
+    String(text || '')
+      .split(/\r?\n/)
+      .map((line) => linkifyRepoRefs(line))
+      .join('<br>');
+  const renderEscalationContextHtml = (rawCtx) => {
+    const ctx = String(rawCtx || '').trim();
+    if (!ctx) return '';
+    const ctxLines = ctx.split(/\r?\n/);
+    const bodyHtml = `<div class="esc-context-text">${formatEscalationLines(ctx)}</div>`;
+    if (ctx.length <= 280 && ctxLines.length <= 4) {
+      return `
+        <div class="esc-section">
+          <div class="esc-field-label">Context</div>
+          ${bodyHtml}
+        </div>
+      `;
+    }
+    return `
+      <div class="esc-section">
+        <details class="esc-context-details">
+          <summary class="esc-context-summary">Context (${ctxLines.length} lines — click to expand)</summary>
+          ${bodyHtml}
+        </details>
+      </div>
+    `;
+  };
+  const renderEscalationFollowupThreadHtml = (items) => {
+    const list = Array.isArray(items) ? items : [];
+    if (list.length === 0) return '';
+    return `
+      <div class="esc-field-label">Follow-up Q&amp;A</div>
+      <div class="esc-followup-list">
+        ${list
+          .map((item) => {
+            const q = String(item?.question || '').trim();
+            const ans = String(item?.answer || '').trim();
+            const isPending = Boolean(item?.pending) || !ans;
+            const reqTime = item?.requestedAt ? esc(String(item.requestedAt)) : '';
+            const ansTime = item?.answeredAt ? esc(String(item.answeredAt)) : '';
+            const srcLabel = esc(String(item?.source || 'Coordinator'));
+            return `
+              <div class="esc-followup-item">
+                <div class="esc-followup-q">
+                  <span class="esc-followup-role">You</span>
+                  ${reqTime ? `<span class="esc-followup-time">${reqTime}</span>` : ''}
+                  <div class="esc-followup-text">${linkifyRepoRefs(q)}</div>
+                </div>
+                ${
+                  isPending
+                    ? `<div class="esc-followup-pending">⏳ Waiting for Coordinator reply…</div>`
+                    : `<div class="esc-followup-a">
+                        <span class="esc-followup-role is-coord">${srcLabel}</span>
+                        ${ansTime ? `<span class="esc-followup-time">${ansTime}</span>` : ''}
+                        <div class="esc-followup-text">${formatEscalationLines(ans)}</div>
+                      </div>`
+                }
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  };
+
   const escBox = document.getElementById('escalation-container');
   const rawEscKey = data.escalation?.key || '';
   const escKey = rawEscKey && !ui.locallyDismissedKeys.has(rawEscKey) ? rawEscKey : '';
+  const followupSig = escKey ? escFollowupSig(data.escalation?.followups) : '';
   if (!escKey) {
     escBox.classList.add('hidden');
     escBox.innerHTML = '';
     ui.lastEscalationKey = '';
-  } else if (ui.lastEscalationKey !== escKey) {
+    ui.lastEscalationFollowupSig = '';
+  } else if (ui.lastEscalationKey === escKey) {
+    if (ui.lastEscalationFollowupSig !== followupSig) {
+      ui.lastEscalationFollowupSig = followupSig;
+      const threadEl = document.getElementById('esc-followup-thread');
+      if (threadEl) {
+        const hasFollowups =
+          Array.isArray(data.escalation?.followups) && data.escalation.followups.length > 0;
+        threadEl.innerHTML = renderEscalationFollowupThreadHtml(data.escalation?.followups);
+        threadEl.classList.toggle('hidden', !hasFollowups);
+      }
+    }
+  } else {
     ui.lastEscalationKey = escKey;
+    ui.lastEscalationFollowupSig = followupSig;
     escBox.classList.remove('hidden');
     const escData = data.escalation;
     const isRuntimeErr = escData.kind === 'runtime_error';
@@ -917,11 +1005,13 @@ function renderHeader(data) {
       : 'Surfaced when a ticket hits a real product/architecture fork, protected-resource guardrail, or review loop cap.';
 
     const summaryText = escData.summary || escData.text || '';
+    const contextHtml = renderEscalationContextHtml(escData.context || '');
     const remainingBlocker = String(escData.remainingBlocker || '').trim();
     const roundHistory = Array.isArray(escData.roundHistory) ? escData.roundHistory : [];
     const fullText = escData.fullText || summaryText;
     const options = Array.isArray(escData.options) ? escData.options : [];
-    const recommendation = escData.recommendation || '';
+    const followups = Array.isArray(escData.followups) ? escData.followups : [];
+    const recommendation = String(escData.recommendation || '').trim();
     const recOptId = escData.recommendedOptionId || '';
     const recOpt = recOptId ? options.find((o) => o.id === recOptId) || null : null;
     const isExpanded = ui.expandedEscalationKey === escKey;
@@ -969,12 +1059,38 @@ function renderHeader(data) {
               ${options
                 .map((opt, idx) => {
                   const isRec = recOptId && opt.id === recOptId;
+                  const pros = Array.isArray(opt.pros) ? opt.pros.filter(Boolean) : [];
+                  const cons = Array.isArray(opt.cons) ? opt.cons.filter(Boolean) : [];
+                  const tradeoffsHtml =
+                    pros.length > 0 || cons.length > 0
+                      ? `
+                        <div class="esc-option-tradeoffs">
+                          ${
+                            pros.length > 0
+                              ? `<div class="esc-option-pros"><span class="esc-tradeoff-tag is-pro">Pros</span> ${pros
+                                  .map((p) => linkifyRepoRefs(p))
+                                  .join(' · ')}</div>`
+                              : ''
+                          }
+                          ${
+                            cons.length > 0
+                              ? `<div class="esc-option-cons"><span class="esc-tradeoff-tag is-con">Cons</span> ${cons
+                                  .map((c) => linkifyRepoRefs(c))
+                                  .join(' · ')}</div>`
+                              : ''
+                          }
+                        </div>
+                      `
+                      : '';
                   return `
                     <button type="button" class="esc-option-btn${isRec ? ' is-recommended' : ''}" data-esc-opt-idx="${idx}" ${tipAttr(
                       `Select Option ${opt.id}`,
                       'Click to load this option into the decision input below (edit if needed, or press Send Decision).'
                     )}>
-                      <span class="esc-option-text">${linkifyRepoRefs(opt.label)}</span>
+                      <div class="esc-option-main">
+                        <span class="esc-option-text">${linkifyRepoRefs(opt.label)}</span>
+                        ${tradeoffsHtml}
+                      </div>
                       ${isRec ? `<span class="esc-rec-pill">★ Recommended</span>` : ''}
                     </button>
                   `;
@@ -987,21 +1103,43 @@ function renderHeader(data) {
 
     const recApproveReply = recOpt ? recOpt.replyText || recOpt.label || '' : '';
 
-    const recommendationHtml =
-      recommendation && recOpt
-        ? `
+    const recommendationHtml = recommendation
+      ? `
           <div class="esc-rec-box">
             <div class="esc-rec-copy">
               <span class="esc-field-label">★ Recommendation</span>
               <span class="esc-rec-text">${linkifyRepoRefs(recommendation)}</span>
             </div>
-            <button type="button" id="btn-approve-rec" class="btn btn-xs btn-primary" ${tipAttr(
-              'Approve Recommendation in 1 Click',
-              `Immediately send: "${recApproveReply}"`
-            )}>✓ Approve Recommended</button>
+            ${
+              recOpt
+                ? `<button type="button" id="btn-approve-rec" class="btn btn-xs btn-primary" ${tipAttr(
+                    'Approve Recommendation in 1 Click',
+                    `Immediately send: "${recApproveReply}"`
+                  )}>✓ Approve Recommended</button>`
+                : ''
+            }
           </div>
         `
-        : '';
+      : '';
+
+    const followupThreadHtml = `
+      <div id="esc-followup-thread" class="esc-followup-thread${followups.length ? '' : ' hidden'}">
+        ${renderEscalationFollowupThreadHtml(followups)}
+      </div>
+    `;
+
+    const followupControlsHtml = !isRuntimeErr
+      ? `
+          <button type="button" id="btn-esc-followup" class="btn btn-secondary btn-xs" ${tipAttr(
+            'Ask Follow-up Question',
+            'Send the text in the input box as a clarifying question without dismissing this escalation card.'
+          )}>Ask Follow-up</button>
+          <button type="button" id="btn-esc-pros-cons" class="btn btn-secondary btn-xs" ${tipAttr(
+            'Request Pros & Cons',
+            'Ask the Coordinator for an option-by-option pros and cons breakdown without dismissing this card.'
+          )}>Request pros &amp; cons</button>
+        `
+      : '';
 
     escBox.innerHTML = `
       <div class="escalation-card${isRuntimeErr ? ' runtime-error is-runtime-error' : ''}">
@@ -1041,10 +1179,12 @@ function renderHeader(data) {
             <div class="esc-field-label">Summary</div>
             <div class="esc-summary-text">${linkifyRepoRefs(summaryText)}</div>
           </div>
+          ${contextHtml}
           ${blockerHtml}
           ${roundHistoryHtml}
           ${optionsHtml}
           ${recommendationHtml}
+          ${followupThreadHtml}
           <div id="esc-fulltext-panel" class="esc-fulltext-panel${isExpanded ? '' : ' hidden'}">
             <div class="esc-field-label">Full Message</div>
             <pre class="esc-fulltext-pre">${linkifyRepoRefs(fullText)}</pre>
@@ -1054,7 +1194,7 @@ function renderHeader(data) {
           <input id="esc-reply-input" type="text" class="input-text" placeholder="${
             isRuntimeErr
               ? 'Optional recovery note (or click Wake Coordinator to resume)…'
-              : 'Click an option above or type your decision for Coordinator…'
+              : 'Click an option above, type a decision, or ask a follow-up question…'
           }" autocomplete="off" />
           <button type="submit" class="btn btn-primary btn-xs" ${tipAttr(
             isRuntimeErr ? 'Wake Coordinator' : 'Send Decision',
@@ -1062,6 +1202,7 @@ function renderHeader(data) {
               ? 'Wake the Coordinator to recover the halted turn or switch fallback model pools.'
               : 'Send your answer to the Coordinator and clear this escalation banner.'
           )}>${isRuntimeErr ? 'Wake Coordinator' : 'Send Decision'}</button>
+          ${followupControlsHtml}
         </form>
       </div>
     `;
@@ -1070,7 +1211,7 @@ function renderHeader(data) {
     });
     escBox.querySelectorAll('[data-esc-opt-idx]').forEach((btn) => {
       btn.addEventListener('click', (ev) => {
-        if (ev.target instanceof Element && ev.target.closest('a')) return;
+        if (ev?.target instanceof Element && ev.target.closest('a')) return;
         const idx = Number(btn.getAttribute('data-esc-opt-idx'));
         const chosen = options[idx];
         if (!chosen) return;
@@ -1088,12 +1229,15 @@ function renderHeader(data) {
       escBox.classList.add('hidden');
       escBox.innerHTML = '';
       ui.lastEscalationKey = '';
+      ui.lastEscalationFollowupSig = '';
     };
     const approveBtnEl = document.getElementById('btn-approve-rec');
     const bannerControls = () =>
       [
         document.getElementById('btn-approve-rec'),
         document.getElementById('btn-dismiss-esc'),
+        document.getElementById('btn-esc-followup'),
+        document.getElementById('btn-esc-pros-cons'),
         document.getElementById('esc-reply-form')?.querySelector?.('button[type="submit"], button'),
       ].filter(Boolean);
     const bannerIssue =
@@ -1119,24 +1263,57 @@ function renderHeader(data) {
       if (!panel) return;
       const nowHidden = panel.classList.toggle('hidden');
       ui.expandedEscalationKey = nowHidden ? '' : escKey;
-      ev.currentTarget.textContent = nowHidden ? '▾ Show full message' : '▴ Hide full message';
+      if (ev?.currentTarget) {
+        ev.currentTarget.textContent = nowHidden ? '▾ Show full message' : '▴ Hide full message';
+      }
     });
     document.getElementById('btn-open-esc-chat')?.addEventListener('click', () => {
       openConversationInHost(escConvId);
     });
     const dismissBtnEl = document.getElementById('btn-dismiss-esc');
-    dismissBtnEl.addEventListener('click', async () => {
+    dismissBtnEl?.addEventListener('click', async () => {
       const ok = await postOperatorAction(
         { action: 'dismiss_escalation', key: escKey },
         bannerControls()
       );
       if (ok) clearEscalationAfterSuccess();
     });
-    const replyFormEl = document.getElementById('esc-reply-form');
-    replyFormEl.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
+    document.getElementById('btn-esc-followup')?.addEventListener('click', async () => {
       const inputEl = document.getElementById('esc-reply-input');
-      const rawVal = inputEl.value.trim();
+      const val = String(inputEl?.value || '').trim();
+      if (!val) {
+        inputEl?.focus?.();
+        return;
+      }
+      const ok = await postOperatorAction(
+        {
+          action: 'escalation_followup',
+          issue: bannerIssue,
+          text: val,
+          escalationKey: escKey,
+        },
+        bannerControls()
+      );
+      if (ok && inputEl) {
+        inputEl.value = '';
+      }
+    });
+    document.getElementById('btn-esc-pros-cons')?.addEventListener('click', async () => {
+      await postOperatorAction(
+        {
+          action: 'escalation_followup',
+          issue: bannerIssue,
+          preset: 'pros_cons',
+          escalationKey: escKey,
+        },
+        bannerControls()
+      );
+    });
+    const replyFormEl = document.getElementById('esc-reply-form');
+    replyFormEl?.addEventListener('submit', async (ev) => {
+      ev?.preventDefault?.();
+      const inputEl = document.getElementById('esc-reply-input');
+      const rawVal = String(inputEl?.value || '').trim();
       const val =
         rawVal ||
         (isRuntimeErr
@@ -1153,7 +1330,7 @@ function renderHeader(data) {
         bannerControls()
       );
       if (ok) {
-        inputEl.value = '';
+        if (inputEl) inputEl.value = '';
         clearEscalationAfterSuccess();
       }
     });

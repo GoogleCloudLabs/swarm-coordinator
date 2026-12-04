@@ -714,13 +714,25 @@ export function emptyOperatorState() {
 
 export function normalizeOperatorState(parsed) {
   const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
-  return {
+  const out = {
     ...obj(parsed),
     pausedIssues: obj(parsed?.pausedIssues),
     dismissedEscalations: obj(parsed?.dismissedEscalations),
     promotedPitfalls: obj(parsed?.promotedPitfalls),
     scorecardActions: obj(parsed?.scorecardActions),
   };
+  const followups = parsed?.escalationFollowups;
+  if (
+    followups &&
+    typeof followups === 'object' &&
+    !Array.isArray(followups) &&
+    Object.keys(followups).length > 0
+  ) {
+    out.escalationFollowups = followups;
+  } else {
+    delete out.escalationFollowups;
+  }
+  return out;
 }
 
 export function fileStamp(p) {
@@ -973,6 +985,7 @@ export function resetDemoOperatorState() {
   demoOperatorState.dismissedEscalations = {};
   demoOperatorState.promotedPitfalls = {};
   demoOperatorState.scorecardActions = {};
+  delete demoOperatorState.escalationFollowups;
   // The demo's notice is open again as well.
   for (const w of DEMO_DATA_NOTICES) closedNotices.delete(dataWarningId(w));
   notifyStateInvalidated();
@@ -1157,6 +1170,7 @@ export function syncOperatorStateCacheAfterRemoval(repoRoot) {
       hit.state.promotedPitfalls = {};
       hit.state.scorecardActions = {};
       delete hit.state.dismissedAuditFingerprint;
+      delete hit.state.escalationFollowups;
       hit.stamp = 'missing';
       hit.unreadable = '';
     } else {
@@ -1175,6 +1189,16 @@ export function syncOperatorStateCacheAfterRemoval(repoRoot) {
         hit.state.dismissedAuditFingerprint = fresh.dismissedAuditFingerprint;
       } else {
         delete hit.state.dismissedAuditFingerprint;
+      }
+      if (
+        fresh.escalationFollowups &&
+        typeof fresh.escalationFollowups === 'object' &&
+        !Array.isArray(fresh.escalationFollowups) &&
+        Object.keys(fresh.escalationFollowups).length > 0
+      ) {
+        hit.state.escalationFollowups = fresh.escalationFollowups;
+      } else {
+        delete hit.state.escalationFollowups;
       }
       hit.stamp = stamp;
       hit.unreadable = '';

@@ -39,16 +39,17 @@ Stop and ask the user in chat **only** when:
 4. **Unconverged review loop (`LOOP_CAP_REACHED` or `REVIEW_CONFLICT`):** When a ticket hits its hard round cap and the remaining dispute is a genuine spec or architecture trade-off rather than a non-blocking nit you can defer with `coord_cli.py append-nits`.
 
 **Structured Decision Format (mandatory whenever pausing for user input):**
-Never dump a raw issue body or worker brief into an escalation. Format the top of every chat or `[NEEDS_DECISION]` board escalation with these exact fields so the Swarm Coordinator board renders 1-click options and a recommendation:
+Never dump a raw issue body or worker brief into an escalation. Format every chat or `[NEEDS_DECISION]` post with these fields for the board card:
 ````markdown
 [NEEDS_DECISION] #<issue> — <short title>
-Summary: <1-2 plain sentences explaining what is blocked and why a call is needed.>
+Summary: <Plain-English call needed and why.>
+Context: <Background, affected files/tickets, and impact.>
 Options:
-- A) <Concrete choice A + trade-off>
-- B) <Concrete choice B + trade-off>
-Recommendation: Option <A|B> — <1-sentence reason why.>
-
-Context: <Optional extra background, file paths, or links (expandable under "Show full message").>
+- A) <Choice A>
+  Pros: <Optional key upsides>
+  Cons: <Optional key trade-offs>
+- B) <Choice B>
+Recommendation: Option <A|B> — <1-2 sentence rationale.>
 ````
 
 ## 3. Backlog Triage, File Locks & Dynamic Model Routing

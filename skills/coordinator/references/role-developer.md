@@ -90,9 +90,44 @@ Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named
      --locked-files <LOCKED_FILES_IF_ANY>
    ```
    Fix any `gate_command` or `path_gates` failure, pre-push secret/high-entropy test literal finding (`secret_leak_findings`), unassigned file drift, locked-file collision, or accidental baseline test deletion (committing the fix forward and re-running `verify-gate` so `receipt_recorded == true` on the new `HEAD`) before pushing. Note that `.githooks/pre-commit` often checks only fast linters (`ruff`), NOT full strict typechecking or test suites (`mypy --strict`, `pytest`), so never rely on `git commit` hooks as a substitute for `verify-gate`. If CI later fails on an untouched module or test-ordering flake unrelated to your `ASSIGNED_FILES`, report it to `@coordinator` immediately instead of pushing speculative workarounds.
-4. When `delivery_mode == "github_pr"`, push the verified `HEAD` to `origin feat/<N>-<short-slug>`, write a clear plain-English PR description (`Closes #<N>` or `Part of #<N>`, mapping `AC1..ACk` to verified behavior), and open a **Draft PR with zero human reviewers**:
-   - Optionally include a `### Acceptance checks` section with `- Check 1: path/to/file, path/to/test` lines so `coord_cli.py reading-guide` renders the check-to-file mapping in the Ready hand-off comment (when omitted, it falls back to the ticket's numbered checks and changed test files).
-   - Optionally include a plain-English `### Review notes` block in the pull request body with 1–2 summary sentences, optional per-file review hints (`- \`path/to/file\`: short note`), and any `- Round 1 fix: ...` summary so `coord_cli.py reading-guide` surfaces them for human reviewers.
+4. When `delivery_mode == "github_pr"`, push the verified `HEAD` to `origin feat/<N>-<short-slug>`, write a scannable two-part PR description (visible plain-English top plus collapsible `<details>` sections with blank lines around `<details>`, `<summary>...</summary>`, and `</details>` tags so GitHub renders Markdown inside them), and open a **Draft PR with zero human reviewers**:
+   - Visible top: 2–4 plain-English sentences under `Summary` explaining what changed and why, `Closes #<N>` (or `Part of #<N>`), and `## Merge Danger` when post-merge operator steps apply (omit `## Merge Danger` when none).
+   - Folded underneath: `Acceptance checks & AC1..ACk trace` (keeping the `### Acceptance checks` heading and `- Check 1: path/to/file, path/to/test` lines intact so `coord_cli.py reading-guide` maps checks to files), `Verification & gate output`, and `Review notes` (keeping the `### Review notes` heading intact with 1–2 summary sentences, optional `- \`path/to/file\`: short note`, and any `- Round 1 fix: ...` summary so `coord_cli.py reading-guide` surfaces them).
+
+   ```markdown
+   Summary: Explain in 2-4 plain-English sentences what changed and why.
+
+   Closes #<N>
+
+   ## Merge Danger
+   Post-merge operator steps if any; omit this heading when none apply.
+
+   <details>
+   <summary>Acceptance checks & AC1..ACk trace</summary>
+
+   ### Acceptance checks
+   - Check 1: path/to/file, path/to/test
+
+   </details>
+
+   <details>
+   <summary>Verification & gate output</summary>
+
+   - Gate command: `./scripts/check.sh` — passed on `<head_sha[:7]>`.
+   - Targeted suite: `<command>` — passed (`<N>` tests).
+
+   </details>
+
+   <details>
+   <summary>Review notes</summary>
+
+   ### Review notes
+   Plain-English summary of what changed and where human eyes should focus.
+   - `path/to/file`: short note for reviewers
+   - Round 1 fix: summary of prior review fixes, if any
+
+   </details>
+   ```
    ```bash
    <gh_cli> pr create -R <gh_repo_arg> --draft --base <base_branch> --head feat/<N>-<short-slug> --title "<title> (#<N>)" --body-file <scratch_body.md>
    ```
@@ -116,7 +151,20 @@ When `@adv-rev-<N>` or `@coordinator` sends blocking review items (`B1..Bm`):
    - If a requested change **contradicts or undoes** an earlier review fix, conflicts with the verbatim issue spec or repo invariants, or would start a **4th Draft fix round** (or **3rd post-Ready bounce fix**), **STOP immediately without editing code**.
    - Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event REVIEW_CONFLICT --agent dev-<N> --reason "<concise summary>"` and post `@coordinator REVIEW_CONFLICT PR #<PR> — <concise summary of contradiction or cap>`, then wait for a single ruling.
 2. Pull latest branch refs (`git fetch origin && git merge --ff-only origin/<branch>`), apply the minimal focused fix + regression test for `B1..Bm` (no opportunistic refactors), commit forward, run `coord_cli.py verify-gate` on the committed `HEAD` SHA (`receipt_recorded == true`), and only then `git push`. Never skip `verify-gate` on Round 2+ fix commits.
-3. Post `### Fix Round <K> (<new_sha[:7]>)` on PR `#<PR>` mapping each `B1..Bm` item to its fix.
+3. Post `### Fix Round <K> (<new_sha[:7]>)` on PR `#<PR>` with a brief plain-English summary at the top and longer per-item fix evidence or command output folded into `<details>` (with blank lines around the tags):
+
+   ```markdown
+   ### Fix Round <K> (<new_sha[:7]>)
+   Fixed the blocking items from Round <K> and verified with `verify-gate` on `<new_sha[:7]>`.
+
+   <details>
+   <summary>Fix details & verification (<M> items)</summary>
+
+   - **B1:** <what changed in `path/to/file` and regression test added>
+   - Verification: `<targeted test command>` and `verify-gate` passed on `<new_sha[:7]>`.
+
+   </details>
+   ```
 4. During Draft Round 2+ fixes, ping `@adv-rev-<N> @coordinator PR_FIXES_PUSHED PR #<PR> head=<git rev-parse HEAD>`. During a post-Ready bounce fix, record `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event BOUNCE_FIXED --head "$(git rev-parse HEAD)" --agent dev-<N>` and ping `@adv-rev-<N> @coordinator` directly when `@adv-rev-<N>` already exists on the board (or `@coordinator` if no `@adv-rev-<N>` worker exists yet) so delta re-review starts immediately without relay wait — never ping `@pr-mgr` directly before `@coordinator` verifies `ADV_REVIEW_CLEAN`.
 
 ## Change Requests Say Why

@@ -227,6 +227,11 @@ _CHECK_HEADING_RE = re.compile(r"^(#{2,3})\s+Acceptance\s+checks\b", re.IGNORECA
 _REVIEW_NOTES_HEADING_RE = re.compile(r"^(#{1,6})\s+Review\s+notes\b", re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_DETAILS_OPEN_RE = re.compile(r"<details\b[^>]*>", re.IGNORECASE)
+_DETAILS_CLOSE_RE = re.compile(r"</details\s*>", re.IGNORECASE)
+_SUMMARY_LINE_RE = re.compile(r"<summary\b[^>]*>.*?</summary\s*>", re.IGNORECASE)
+_DETAILS_SUMMARY_TAG_RE = re.compile(r"</?(?:details|summary)\b[^>]*>", re.IGNORECASE)
+_INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _MAPPING_LINE_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+([^:\n]+?)\s*:\s*(.+?)\s*$")
 _TICKET_CHECK_HEADING_RE = re.compile(
     r"^(#{1,6})\s+Acceptance\s+(?:checks|criteria)\b", re.IGNORECASE
@@ -725,27 +730,82 @@ def _update_fence(fence: str | None, line: str) -> tuple[str | None, bool]:
     return None, False
 
 
-def _parse_pr_acceptance_mapping(pr_body: str) -> list[dict[str, Any]]:
-    lines = (pr_body or "").replace("\r\n", "\n").splitlines()
+def _mask_inline_code_spans(line: str) -> tuple[str, str, list[str]]:
+    """Mask CommonMark inline code spans so tags inside backticks stay untouched."""
+    spans: list[str] = []
+    marker = "\x00CODESPAN"
+    while marker in line:
+        marker += "_"
+
+    def _repl(match: re.Match[str]) -> str:
+        idx = len(spans)
+        spans.append(match.group(0))
+        return f"{marker}{idx}\x00"
+
+    return _INLINE_CODE_SPAN_RE.sub(_repl, line), marker, spans
+
+
+def _unmask_inline_code_spans(line: str, marker: str, spans: list[str]) -> str:
+    for idx, raw in enumerate(spans):
+        line = line.replace(f"{marker}{idx}\x00", raw)
+    return line
+
+
+def _strip_details_wrapper_tags(line: str) -> str:
+    """Remove `<details>` and `<summary>` wrapper markup while preserving inline code spans."""
+    masked, marker, spans = _mask_inline_code_spans(line)
+    cleaned = _SUMMARY_LINE_RE.sub("", masked)
+    cleaned = _DETAILS_SUMMARY_TAG_RE.sub("", cleaned)
+    return _unmask_inline_code_spans(cleaned, marker, spans)
+
+
+def _extract_markdown_section_lines(markdown_text: str, heading_re: re.Pattern[str]) -> list[str]:
+    """Extract lines under a Markdown heading at top level or inside `<details>` blocks."""
+    lines = (markdown_text or "").replace("\r\n", "\n").splitlines()
     in_section = False
     section_level = 0
+    section_details_depth = 0
+    details_depth = 0
     collected: list[str] = []
     fence: str | None = None
     for line in lines:
         fence, fenced = _update_fence(fence, line)
         if fenced:
             continue
-        heading = _ANY_HEADING_RE.match(line.strip())
+        masked, marker, spans = _mask_inline_code_spans(line)
+        opens = len(_DETAILS_OPEN_RE.findall(masked))
+        closes = len(_DETAILS_CLOSE_RE.findall(masked))
+        next_depth = max(0, details_depth + opens - closes)
+        stripped_line = line.strip()
+        heading = _ANY_HEADING_RE.match(stripped_line)
         if heading:
             level = len(heading.group(1))
-            if _CHECK_HEADING_RE.match(line.strip()):
+            if heading_re.match(stripped_line):
                 in_section = True
                 section_level = level
+                section_details_depth = details_depth + opens
+                details_depth = next_depth
+                if details_depth < section_details_depth:
+                    break
                 continue
             if in_section and level <= section_level:
                 break
         if in_section:
-            collected.append(line)
+            cleaned = _SUMMARY_LINE_RE.sub("", masked)
+            cleaned = _DETAILS_SUMMARY_TAG_RE.sub("", cleaned)
+            cleaned = _unmask_inline_code_spans(cleaned, marker, spans)
+            if cleaned.strip():
+                collected.append(cleaned)
+            elif not stripped_line:
+                collected.append("")
+            if next_depth < section_details_depth:
+                break
+        details_depth = next_depth
+    return collected
+
+
+def _parse_pr_acceptance_mapping(pr_body: str) -> list[dict[str, Any]]:
+    collected = _extract_markdown_section_lines(pr_body, _CHECK_HEADING_RE)
 
     items: list[dict[str, Any]] = []
     for line in collected:
@@ -813,27 +873,7 @@ def _fetch_ticket_body(
 
 
 def _extract_ticket_numbered_checks(ticket_body: str) -> list[str]:
-    lines = (ticket_body or "").replace("\r\n", "\n").splitlines()
-    in_section = False
-    section_level = 0
-    scoped: list[str] = []
-    fence: str | None = None
-    for line in lines:
-        fence, fenced = _update_fence(fence, line)
-        if fenced:
-            continue
-        heading = _ANY_HEADING_RE.match(line.strip())
-        if heading:
-            level = len(heading.group(1))
-            if _TICKET_CHECK_HEADING_RE.match(line.strip()):
-                in_section = True
-                section_level = level
-                continue
-            if in_section and level <= section_level:
-                break
-        if in_section:
-            scoped.append(line)
-
+    scoped = _extract_markdown_section_lines(ticket_body, _TICKET_CHECK_HEADING_RE)
     if not scoped:
         return []
     checks: list[str] = []
@@ -1442,26 +1482,7 @@ def _find_unmatched_candidates(
 
 def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     """Parse optional fence-aware `### Review notes` block from PR body or review comment."""
-    lines = (markdown_text or "").replace("\r\n", "\n").splitlines()
-    in_section = False
-    section_level = 0
-    collected: list[str] = []
-    fence: str | None = None
-    for line in lines:
-        fence, fenced = _update_fence(fence, line)
-        if fenced:
-            continue
-        heading = _ANY_HEADING_RE.match(line.strip())
-        if heading:
-            level = len(heading.group(1))
-            if _REVIEW_NOTES_HEADING_RE.match(line.strip()):
-                in_section = True
-                section_level = level
-                continue
-            if in_section and level <= section_level:
-                break
-        if in_section:
-            collected.append(line)
+    collected = _extract_markdown_section_lines(markdown_text, _REVIEW_NOTES_HEADING_RE)
 
     explicit_summary = ""
     prose_lines: list[str] = []
@@ -1949,8 +1970,13 @@ def build_reading_guide_data(
     return data
 
 
+def _format_count_unit(count: int, singular: str, plural: str | None = None) -> str:
+    word = singular if count == 1 else (plural or f"{singular}s")
+    return f"{count:,} {word}"
+
+
 def _format_file_unit(count: int) -> str:
-    return "1 file" if count == 1 else f"{count:,} files"
+    return _format_count_unit(count, "file")
 
 
 def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = "") -> str:
@@ -1975,17 +2001,39 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
     sb = data["size_breakdown"]
     test_pct = int(sb.get("test_pct") or 0)
 
+    def _format_group_file_lines(
+        group_items: list[dict[str, Any]], *, show_notes: bool = False
+    ) -> list[str]:
+        out: list[str] = []
+        for item in group_items:
+            code_path = format_markdown_code_span(item["path"], max_len=240)
+            note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
+            note_suffix = f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
+            out.append(f"- {code_path} (+{item['additions']}/-{item['deletions']}){note_suffix}")
+        return out
+
     def _append_group_section(
         heading: str, group_items: list[dict[str, Any]], *, show_notes: bool = False
     ) -> None:
         if not group_items:
             return
         lines.extend(["", f"### {heading}"])
-        for item in group_items:
-            code_path = format_markdown_code_span(item["path"], max_len=240)
-            note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
-            note_suffix = f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
-            lines.append(f"- {code_path} (+{item['additions']}/-{item['deletions']}){note_suffix}")
+        lines.extend(_format_group_file_lines(group_items, show_notes=show_notes))
+
+    def _append_details_section(summary: str, body_lines: list[str]) -> None:
+        if not body_lines:
+            return
+        lines.extend(
+            [
+                "",
+                "<details>",
+                f"<summary>{summary}</summary>",
+                "",
+                *body_lines,
+                "",
+                "</details>",
+            ]
+        )
 
     sensitive_items = [r for r in ro if r["group"] == "sensitive"]
     core_items = [r for r in ro if r["group"] == "core_logic"]
@@ -1998,15 +2046,21 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
         _append_group_section("Sensitive files (read first)", sensitive_items, show_notes=True)
     _append_group_section("Start here (core logic)", core_items, show_notes=True)
     _append_group_section("UI changes", ui_items, show_notes=True)
-    _append_group_section(
-        "Boilerplate, wiring, formatting and docs (safe to skim)", boilerplate_items
+    _append_details_section(
+        "Boilerplate, wiring, formatting and docs "
+        f"({_format_file_unit(len(boilerplate_items))}, safe to skim)",
+        _format_group_file_lines(boilerplate_items),
     )
     if test_items:
-        _append_group_section(
-            f"Tests ({test_pct}% of diff — safe to skip unless checking coverage)",
-            test_items,
+        _append_details_section(
+            f"Tests ({_format_file_unit(len(test_items))}, {test_pct}% of diff, "
+            "safe to skip unless checking coverage)",
+            _format_group_file_lines(test_items),
         )
-    _append_group_section("Lockfiles and generated files (safe to skip)", skip_items)
+    _append_details_section(
+        f"Lockfiles and generated files ({_format_file_unit(len(skip_items))}, safe to skip)",
+        _format_group_file_lines(skip_items),
+    )
     if not ro:
         lines.extend(["", "### Where to look"])
         if data.get("diff_readable", True):
@@ -2026,28 +2080,32 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
 
     ac = data["acceptance_checks"]
     if ac["items"] or (ac["source"] == "ticket_fallback" and ac["changed_test_files"]):
-        lines.extend(["", "### What the agents checked"])
+        check_lines: list[str] = []
         if ac["source"] == "pr_mapping":
             for item in ac["items"]:
                 desc = str(item.get("description") or "").strip()
                 chk = escape_markdown_text(item["check"], max_len=120)
                 label = f"{chk} ({escape_markdown_text(desc, max_len=220)})" if desc else chk
                 mapped = ", ".join(format_markdown_code_span(p, max_len=160) for p in item["files"])
-                lines.append(f"- **{label}:** {mapped}")
+                check_lines.append(f"- **{label}:** {mapped}")
         elif ac["source"] == "ticket_fallback":
             for idx, item in enumerate(ac["items"], 1):
                 chk = escape_markdown_text(item["check"], max_len=240)
-                lines.append(f"- Check {idx}: {chk}")
+                check_lines.append(f"- Check {idx}: {chk}")
             if ac["changed_test_files"]:
                 test_list = ", ".join(
                     format_markdown_code_span(p, max_len=160) for p in ac["changed_test_files"]
                 )
-                lines.append(f"- Changed test files: {test_list}")
+                check_lines.append(f"- Changed test files: {test_list}")
+        _append_details_section(
+            f"What the agents checked ({_format_count_unit(len(ac['items']), 'check')})",
+            check_lines,
+        )
 
     prior = data["prior_blocking_issues"]
     round1_fix_notes = (data.get("review_notes") or {}).get("round1_fix_notes") or []
     if prior or round1_fix_notes:
-        lines.extend(["", "### What the agent review caught and fixed"])
+        caught_lines: list[str] = []
         for finding in prior:
             r_tag = f"Round {finding['round']}" if finding.get("round") else "Prior round"
             files_part = (
@@ -2058,9 +2116,14 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
                 else ""
             )
             summary = escape_markdown_text(finding["summary"], max_len=240)
-            lines.append(f"- {r_tag}{files_part}: {summary}")
+            caught_lines.append(f"- {r_tag}{files_part}: {summary}")
         for note in round1_fix_notes:
-            lines.append(f"- Round 1 fix: {escape_markdown_text(note, max_len=240)}")
+            caught_lines.append(f"- Round 1 fix: {escape_markdown_text(note, max_len=240)}")
+        _append_details_section(
+            "What the agent review caught and fixed "
+            f"({_format_count_unit(len(caught_lines), 'item')})",
+            caught_lines,
+        )
 
     checks_status = data.get("checks_status") or {}
     caa = data["changes_after_approval"]

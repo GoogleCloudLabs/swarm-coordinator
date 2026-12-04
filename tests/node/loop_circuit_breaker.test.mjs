@@ -178,7 +178,7 @@ function renderEscalationBanner(escalationPayload, tickets = []) {
   };
 }
 
-test('107-AC1 & 107-AC6: synthesized Loop Circuit Breaker has no recommendation box or Approve button and no duplicate title', async () => {
+test('107-AC1 & 107-AC6: synthesized Loop Circuit Breaker has concrete remainingBlocker and text-only recommendation (no Approve button) and no duplicate title', async () => {
   const { buildFullState } = await import(MAIN_MJS);
   const nowMs = Date.parse('2026-11-10T04:00:00Z');
   const snap = buildFullState(
@@ -238,10 +238,13 @@ test('107-AC1 & 107-AC6: synthesized Loop Circuit Breaker has no recommendation 
   );
 
   assert.equal(snap.escalation?.kind, 'loop_cap');
-  assert.equal(
-    snap.escalation?.recommendation || '',
-    '',
-    'Synthesized loop_cap card must not invent a hardcoded defaultRecommendation'
+  assert.ok(
+    (snap.escalation?.remainingBlocker || '').trim().length > 0,
+    'Synthesized loop_cap card must populate remainingBlocker'
+  );
+  assert.ok(
+    (snap.escalation?.recommendation || '').trim().length > 0,
+    'Synthesized loop_cap card must populate a concrete default recommendation'
   );
   assert.equal(
     snap.escalation?.recommendedOptionId || '',
@@ -250,8 +253,8 @@ test('107-AC1 & 107-AC6: synthesized Loop Circuit Breaker has no recommendation 
   );
 
   const rendered = renderEscalationBanner(snap.escalation, snap.tickets);
-  assert.doesNotMatch(rendered.html, /★ Recommendation/, 'Synthesized card must not render Recommendation box');
-  assert.doesNotMatch(rendered.html, /esc-rec-box/, 'Synthesized card must not render .esc-rec-box');
+  assert.match(rendered.html, /★ Recommendation/, 'Synthesized card must render Recommendation box text');
+  assert.match(rendered.html, /esc-rec-box/, 'Synthesized card must render .esc-rec-box');
   assert.doesNotMatch(rendered.html, /✓ Approve Recommended/, 'Synthesized card must not render Approve Recommended');
   assert.doesNotMatch(rendered.html, /btn-approve-rec/);
   assert.match(rendered.html, /🛑 LOOP CIRCUIT BREAKER · (?:<[^>]+>)*#97\b/);
@@ -278,7 +281,7 @@ test('107-AC1 & 107-AC6: synthesized Loop Circuit Breaker has no recommendation 
   assert.doesNotMatch(directDupe.html, /LOOP CIRCUIT BREAKER\s*·\s*Loop Circuit Breaker/);
 });
 
-test('107-AC2: Coordinator escalation renders Recommendation box and Approve Recommended ONLY when recommendedOptionId matches options', async () => {
+test('107-AC2: Coordinator escalation renders Recommendation box whenever present and Approve Recommended ONLY when recommendedOptionId matches options', async () => {
   const { buildFullState } = await import(MAIN_MJS);
   const nowMs = Date.parse('2026-11-10T04:00:00Z');
   const coordConvId = '00000000-0000-4000-8000-000000000001';
@@ -324,11 +327,12 @@ test('107-AC2: Coordinator escalation renders Recommendation box and Approve Rec
   const mismatchedSnap = makeDecisionSnap('Recommendation: Option Z — nonexistent option.');
   assert.equal(mismatchedSnap.escalation?.recommendedOptionId, '');
   const mismatchedRender = renderEscalationBanner(mismatchedSnap.escalation, mismatchedSnap.tickets);
-  assert.doesNotMatch(
+  assert.match(
     mismatchedRender.html,
     /★ Recommendation/,
-    'Mismatched recommendation option id must not render Recommendation box'
+    'Mismatched recommendation option id still renders text-only Recommendation box'
   );
+  assert.match(mismatchedRender.html, /Option Z — nonexistent option/);
   assert.doesNotMatch(
     mismatchedRender.html,
     /✓ Approve Recommended/,
@@ -556,7 +560,22 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
   assert.equal(e2eSnap.escalation?.kind, 'loop_cap');
   assert.equal(e2eSnap.escalation?.options?.length, 3);
   assert.match(e2eSnap.escalation.options[0].label, /^A\) Allow 1 targeted test-fix pass for the remaining blocker/);
-  assert.equal(e2eSnap.escalation?.recommendation || '', '');
+  assert.equal(e2eSnap.escalation?.recommendedOptionId || '', '');
+  const benignG2Snap = buildFullState(
+    {},
+    makeFixture({
+      nowMs,
+      transitions: [
+        { seq: 1, ts: '2026-11-10T03:30:00Z', issue: 97, event: 'PLAN_APPROVED', agent: 'coordinator' },
+        { seq: 2, ts: '2026-11-10T03:32:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 1, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Missing integration test' },
+        { seq: 3, ts: '2026-11-10T03:34:00Z', issue: 97, event: 'TESTS_CHANGES_NEEDED', round: 2, origin: 'WEAK_TESTS', agent: 'test-rev-97', reason: 'Still mocked' },
+        { seq: 4, ts: '2026-11-10T03:36:00Z', issue: 97, event: 'LOOP_CAP_REACHED', agent: 'test-rev-97', reason: 'Gate 2 cap reached.' },
+      ],
+      issues: { 97: { number: 97, title: 'Integration test gap', state: 'OPEN', labels: [] } },
+    }),
+    { nowMs }
+  );
+  const benignG2Rec = benignG2Snap.escalation?.recommendation || '';
 
   // Round 1 B1 regression: non-Coordinator worker post with explicit Options: / Recommendation:
   // under Recent ticket events: must NEVER hijack options or synthesize recommendation/Approve button.
@@ -590,7 +609,11 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
     { nowMs }
   );
   assert.equal(workerStructuredSnap.escalation?.kind, 'loop_cap');
-  assert.equal(workerStructuredSnap.escalation?.recommendation || '', '');
+  assert.equal(
+    workerStructuredSnap.escalation?.recommendation || '',
+    e2eSnap.escalation?.recommendation || '',
+    'Worker board post must never alter synthesized loop_cap recommendation'
+  );
   assert.equal(workerStructuredSnap.escalation?.recommendedOptionId || '', '');
   assert.match(
     workerStructuredSnap.escalation?.options?.[0]?.label || '',
@@ -600,7 +623,7 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
     workerStructuredSnap.escalation,
     workerStructuredSnap.tickets
   );
-  assert.doesNotMatch(b1Render.html, /★ Recommendation/);
+  assert.doesNotMatch(b1Render.html, /✓ Approve Recommended/);
   assert.doesNotMatch(b1Render.html, /btn-approve-rec/);
 
   // Round 2 B1 regression: worker-written LOOP_CAP_REACHED --reason containing Options:/(a)/(b)/Recommendation:
@@ -625,7 +648,11 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
       { nowMs }
     );
     assert.equal(reasonHijackSnap.escalation?.kind, 'loop_cap');
-    assert.equal(reasonHijackSnap.escalation?.recommendation || '', '');
+    assert.equal(
+      reasonHijackSnap.escalation?.recommendation || '',
+      benignG2Rec,
+      'Worker-written LOOP_CAP_REACHED reason must never alter synthesized loop_cap recommendation'
+    );
     assert.equal(reasonHijackSnap.escalation?.recommendedOptionId || '', '');
     assert.equal(reasonHijackSnap.escalation?.options?.length, 3);
     assert.match(
@@ -636,7 +663,7 @@ test('107-AC4: parseEscalationContent stops inline scan before markers, keeps de
       reasonHijackSnap.escalation,
       reasonHijackSnap.tickets
     );
-    assert.doesNotMatch(reasonRender.html, /★ Recommendation/);
+    assert.doesNotMatch(reasonRender.html, /✓ Approve Recommended/);
     assert.doesNotMatch(reasonRender.html, /btn-approve-rec/);
   }
 

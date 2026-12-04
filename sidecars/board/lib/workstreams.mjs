@@ -355,6 +355,13 @@ function stripSimpleMd(s) {
     .trim();
 }
 
+function stripInlineMd(s) {
+  return String(s || '')
+    .replace(/\[([^\]]+)\]\(file:\/\/[^)]+\)/g, '`$1`')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .trim();
+}
+
 export function cleanTruncateSentence(s, maxLen = 260) {
   const flat = String(s || '').replace(/\s+/g, ' ').trim();
   if (flat.length <= maxLen) return flat;
@@ -377,11 +384,14 @@ export function parseEscalationContent(rawText, meta = {}) {
 
   let headline = String(meta.headline || '').trim();
   const summaryLines = [];
+  const contextLines = [];
   const blockerLines = [];
   const options = [];
   const recLines = [];
   let section = '';
   let sawStructuredHeader = false;
+  let currentOption = null;
+  let currentOptionSub = '';
   const pushOption = (opt) => {
     const idx = options.findIndex((o) => o.id === opt.id);
     if (idx >= 0) options[idx] = opt;
@@ -393,6 +403,13 @@ export function parseEscalationContent(rawText, meta = {}) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       if (section === 'summary' && summaryLines.length > 0) section = 'after_summary';
+      else if (
+        section === 'context' &&
+        contextLines.length > 0 &&
+        contextLines[contextLines.length - 1] !== ''
+      ) {
+        contextLines.push('');
+      }
       continue;
     }
 
@@ -420,6 +437,8 @@ export function parseEscalationContent(rawText, meta = {}) {
     if (sumHdr) {
       sawStructuredHeader = true;
       section = 'summary';
+      currentOption = null;
+      currentOptionSub = '';
       if (sumHdr[1].trim()) summaryLines.push(stripSimpleMd(sumHdr[1]));
       continue;
     }
@@ -431,6 +450,8 @@ export function parseEscalationContent(rawText, meta = {}) {
     if (blockerHdr) {
       sawStructuredHeader = true;
       section = 'blocker';
+      currentOption = null;
+      currentOptionSub = '';
       if (blockerHdr[1].trim()) blockerLines.push(stripSimpleMd(blockerHdr[1]));
       continue;
     }
@@ -440,14 +461,20 @@ export function parseEscalationContent(rawText, meta = {}) {
     if (optHdr) {
       sawStructuredHeader = true;
       section = 'options';
+      currentOption = null;
+      currentOptionSub = '';
       if (optHdr[1].trim()) {
         const body = stripSimpleMd(optHdr[1]).trim();
         if (body) {
-          pushOption({
+          const opt = {
             id: 'A',
             label: `A) ${body}`,
             replyText: `Option A: ${body}`,
-          });
+            pros: [],
+            cons: [],
+          };
+          pushOption(opt);
+          currentOption = opt;
         }
       }
       continue;
@@ -458,47 +485,76 @@ export function parseEscalationContent(rawText, meta = {}) {
     if (recHdr) {
       sawStructuredHeader = true;
       section = 'recommendation';
+      currentOption = null;
+      currentOptionSub = '';
       if (recHdr[1].trim()) recLines.push(stripSimpleMd(recHdr[1]));
       continue;
     }
 
-    if (
-      /^(?:#+\s*)?(?:\*\*|__)?(?:Context|Details?|Background|Notes?)(?:\*\*|__)?\s*:(?:\*\*|__)?/i.test(
+    const ctxHdr =
+      /^(?:#+\s*)?(?:\*\*|__)?(?:Context|Details?|Background|Notes?)(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(
         trimmed
-      )
-    ) {
+      );
+    if (ctxHdr) {
       section = 'context';
+      currentOption = null;
+      currentOptionSub = '';
+      if (ctxHdr[1].trim()) contextLines.push(stripInlineMd(ctxHdr[1]));
       continue;
     }
 
     if (section === 'summary') {
       summaryLines.push(stripSimpleMd(trimmed));
+    } else if (section === 'context') {
+      contextLines.push(stripInlineMd(trimmed));
     } else if (section === 'blocker') {
       blockerLines.push(stripSimpleMd(trimmed));
     } else if (section === 'options') {
+      const proConMatch =
+        currentOption &&
+        /^(?:[-*•]\s*)?(?:\*\*|__)?(Pros?|Cons?)(?:\*\*|__)?\s*:(?:\*\*|__)?\s*(.*)$/i.exec(trimmed);
+      if (proConMatch) {
+        currentOptionSub = /^pro/i.test(proConMatch[1]) ? 'pros' : 'cons';
+        const val = stripSimpleMd(proConMatch[2]).trim();
+        if (val) currentOption[currentOptionSub].push(val);
+        continue;
+      }
       const optMatch =
-        /^(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?([A-Za-z0-9]+)[).:\-](?:\*\*)?\s+(.+)$/i.exec(
+        /^(?:[-*•]\s*)?(?:\*\*)?(?:Option\s+)?([A-Za-z0-9]{1,2})[).:\-](?:\*\*)?\s+(.+)$/i.exec(
           trimmed
         );
       if (optMatch) {
         const id = optMatch[1].toUpperCase();
         const body = stripSimpleMd(optMatch[2]).trim();
         if (body) {
-          pushOption({
+          const opt = {
             id,
             label: `${id}) ${body}`,
             replyText: `Option ${id}: ${body}`,
-          });
+            pros: [],
+            cons: [],
+          };
+          pushOption(opt);
+          currentOption = opt;
+          currentOptionSub = '';
         }
+      } else if (currentOption && currentOptionSub && /^\s{2,}[-*•]\s+/.test(rawLine)) {
+        const item = stripSimpleMd(trimmed).trim();
+        if (item) currentOption[currentOptionSub].push(item);
       } else if (/^[-*•]\s+/.test(trimmed)) {
         const id = String.fromCharCode(65 + options.length);
         const body = stripSimpleMd(trimmed).trim();
         if (body) {
-          pushOption({
+          const opt = {
             id,
             label: `${id}) ${body}`,
             replyText: `Option ${id}: ${body}`,
-          });
+            pros: [],
+            cons: [],
+          };
+          pushOption(opt);
+          currentOption = opt;
+          currentOptionSub = '';
         }
       }
     } else if (section === 'recommendation') {
@@ -535,7 +591,13 @@ export function parseEscalationContent(rawText, meta = {}) {
           const id = m[1].toUpperCase();
           const body = stripSimpleMd(m[2]).trim();
           if (body) {
-            candidateLines.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+            candidateLines.push({
+              id,
+              label: `${id}) ${body}`,
+              replyText: `Option ${id}: ${body}`,
+              pros: [],
+              cons: [],
+            });
           }
         }
       }
@@ -561,7 +623,13 @@ export function parseEscalationContent(rawText, meta = {}) {
         seenIds.add(id);
         const body = stripSimpleMd(m[2]).replace(/,\s*$/, '').trim();
         if (!body) continue;
-        inlineCandidates.push({ id, label: `${id}) ${body}`, replyText: `Option ${id}: ${body}` });
+        inlineCandidates.push({
+          id,
+          label: `${id}) ${body}`,
+          replyText: `Option ${id}: ${body}`,
+          pros: [],
+          cons: [],
+        });
       }
       if (inlineCandidates.length >= 2) {
         for (const c of inlineCandidates) options.push(c);
@@ -587,7 +655,7 @@ export function parseEscalationContent(rawText, meta = {}) {
         .map((l) => l.trim())
         .find((l) => l.endsWith('?') && l.length <= 220);
       const baseSummary = beforeInlineOpts || questionLine || firstPara;
-      summaryLines.push(cleanTruncateSentence(baseSummary, 260));
+      summaryLines.push(cleanTruncateSentence(baseSummary, 1200));
     }
   }
 
@@ -599,11 +667,10 @@ export function parseEscalationContent(rawText, meta = {}) {
     recLines.push(String(meta.defaultRecommendation).trim());
   }
 
+  const context = contextLines.join('\n').trim();
   const remainingBlocker = blockerLines.join('\n').trim();
-  const summary = cleanTruncateSentence(
-    summaryLines.join(' ').trim() || remainingBlocker || fullText,
-    300
-  );
+  const rawSummary = summaryLines.join(' ').trim();
+  const summary = rawSummary || remainingBlocker || cleanTruncateSentence(fullText, 600);
   const recommendation = recLines.join(' ').trim();
   let recommendedOptionId = '';
   if (recommendation && options.length > 0) {
@@ -619,12 +686,280 @@ export function parseEscalationContent(rawText, meta = {}) {
     issue,
     headline,
     summary,
+    context,
     remainingBlocker,
     options,
     recommendation,
     recommendedOptionId,
     fullText,
     text: summary,
+  };
+}
+
+export function buildLoopCapEscalation(
+  trippedTicket,
+  { swarmId = '', coordConvId = '', roundHistory = [] } = {}
+) {
+  const escKey = `${swarmId}:loopcap:${trippedTicket.issue}:${trippedTicket.loopGuard.advTotalRounds}:${trippedTicket.loopGuard.bounceCycles}:${trippedTicket.loopGuard.testChangesRounds}`;
+  const reasonLine =
+    trippedTicket.loopGuard.reason ||
+    `Ticket #${trippedTicket.issue} reached the dev/review round cap — decide once or break the loop.`;
+  const recentEvLines = (trippedTicket.events || [])
+    .slice(-4)
+    .map((e) => `[#${e.seq} @${e.agent}] ${e.rawText || e.text}`)
+    .join('\n\n');
+  const fullLoopText = recentEvLines
+    ? `${reasonLine}\n\nRecent ticket events:\n${recentEvLines}`
+    : reasonLine;
+  const isGate2Loop =
+    trippedTicket.gate === 2 ||
+    (trippedTicket.loopGuard.testChangesRounds > 0 &&
+      trippedTicket.loopGuard.advTotalRounds === 0 &&
+      trippedTicket.loopGuard.bounceCycles === 0 &&
+      !trippedTicket.pr);
+  const loopDefaultOptions = isGate2Loop
+    ? [
+        {
+          id: 'A',
+          label: 'A) Allow 1 targeted test-fix pass for the remaining blocker',
+          replyText: `Allow 1 targeted Gate 2 test-fix pass on #${trippedTicket.issue} focused strictly on the remaining blocker, then re-run the test audit.`,
+          pros: [],
+          cons: [],
+        },
+        {
+          id: 'B',
+          label: `B) Pause #${trippedTicket.issue} for manual inspection while other tickets keep moving`,
+          replyText: `Pause #${trippedTicket.issue} for manual inspection and keep all other tickets moving.`,
+          pros: [],
+          cons: [],
+        },
+        {
+          id: 'C',
+          label: `C) Override and advance #${trippedTicket.issue} to Gate 3 implementation (only if the remaining item is non-blocking)`,
+          replyText: `Override Gate 2 on #${trippedTicket.issue} (confirming the remaining item is non-blocking), record TESTS_APPROVED, and advance #${trippedTicket.issue} to Gate 3 implementation.`,
+          pros: [],
+          cons: [],
+        },
+      ]
+    : [
+        {
+          id: 'A',
+          label: 'A) Allow 1 targeted fix + delta re-review pass',
+          replyText: `Allow 1 targeted dev fix + delta adversarial re-review pass on #${trippedTicket.issue} focused strictly on the remaining blocker.`,
+          pros: [],
+          cons: [],
+        },
+        {
+          id: 'B',
+          label: `B) Pause #${trippedTicket.issue} for manual inspection while other tickets keep moving`,
+          replyText: `Pause #${trippedTicket.issue} for manual inspection and keep all other tickets moving.`,
+          pros: [],
+          cons: [],
+        },
+        {
+          id: 'C',
+          label:
+            'C) Break loop — log non-P0 polish via append-nits and post the loop ruling (only if no CODE_BUG, SPEC or security blocker remains)',
+          replyText: `Break the review loop on #${trippedTicket.issue}: log any non-P0 polish via append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance cleanly (only if no CODE_BUG, SPEC, or security blocker remains).`,
+          pros: [],
+          cons: [],
+        },
+      ];
+
+  let latestRoundReason = '';
+  for (let i = roundHistory.length - 1; i >= 0; i--) {
+    const r = roundHistory[i];
+    const reason = String(r?.reason || '').trim();
+    if (reason) {
+      const origin = String(r?.origin || '').trim();
+      latestRoundReason = origin ? `${origin} — ${reason}` : reason;
+      break;
+    }
+  }
+  const remainingBlocker = latestRoundReason || String(reasonLine).trim();
+  const recommendation = isGate2Loop
+    ? `Review the remaining blocker above: choose a targeted test-fix pass if the missing check is clear, pause #${trippedTicket.issue} for manual inspection, or request pros & cons before overriding.`
+    : `Review the remaining blocker above: allow one focused fix + delta review if solvable, pause #${trippedTicket.issue} if the spec is ambiguous, or request pros & cons first (never defer CODE_BUG, SPEC, or security blockers as nits).`;
+  const summaryText = cleanTruncateSentence(reasonLine, 280);
+
+  return {
+    key: escKey,
+    kind: 'loop_cap',
+    issue: trippedTicket.issue,
+    headline: `#${trippedTicket.issue} — ${trippedTicket.title}`,
+    conversationId: trippedTicket.activeWorker?.conversationId || coordConvId,
+    source: `#${trippedTicket.issue}${trippedTicket.pr ? ` (PR #${trippedTicket.pr.number})` : ''}`,
+    roundHistory,
+    options: loopDefaultOptions,
+    recommendation,
+    recommendedOptionId: '',
+    remainingBlocker,
+    fullText: fullLoopText,
+    summary: summaryText,
+    text: summaryText,
+  };
+}
+
+export function restorePendingPlannerEscalation({
+  operatorState,
+  dismissedEscalations = {},
+  swarmId = '',
+}) {
+  const followupsMap = operatorState?.escalationFollowups;
+  if (!followupsMap || typeof followupsMap !== 'object' || Array.isArray(followupsMap)) {
+    return null;
+  }
+  const prefix = `${swarmId}:planner:`;
+  for (const key of Object.keys(followupsMap)) {
+    if (!key.startsWith(prefix)) continue;
+    if (Object.hasOwn(dismissedEscalations, key) && dismissedEscalations[key]) continue;
+    const entry = followupsMap[key];
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      !Array.isArray(entry) &&
+      entry.baseEscalation &&
+      typeof entry.baseEscalation === 'object' &&
+      String(entry.question || '').trim()
+    ) {
+      return { ...entry.baseEscalation, key };
+    }
+  }
+  return null;
+}
+
+export function attachEscalationFollowups(
+  escalation,
+  { operatorState, boardMsgs = [], coord = null, swarmId = '' } = {}
+) {
+  if (!escalation || !escalation.key) return escalation;
+  const followupsMap = operatorState?.escalationFollowups;
+  if (
+    !followupsMap ||
+    typeof followupsMap !== 'object' ||
+    Array.isArray(followupsMap) ||
+    !Object.hasOwn(followupsMap, escalation.key)
+  ) {
+    return escalation;
+  }
+  const rawEntry = followupsMap[escalation.key];
+  if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) return escalation;
+
+  const items = [
+    ...(Array.isArray(rawEntry.history) ? rawEntry.history : []),
+    rawEntry,
+  ].filter((it) => it && typeof it === 'object' && String(it.question || '').trim());
+  if (items.length === 0) return escalation;
+
+  const escIssue = Number(escalation.issue || 0);
+  const escBoardPrefix = `${swarmId}:board:`;
+  const escBoardSeq = escalation.key.startsWith(escBoardPrefix)
+    ? Number(escalation.key.slice(escBoardPrefix.length) || 0)
+    : 0;
+
+  const plannerContent =
+    coord?.tr && coord.state !== 'working' ? String(coord.tr.lastPlannerContent || '').trim() : '';
+  const plannerStep =
+    coord?.tr && typeof coord.tr.lastPlannerStepIdx === 'number'
+      ? coord.tr.lastPlannerStepIdx
+      : -1;
+  const plannerMtime = Number(coord?.tr?.mtime || 0);
+  const plannerTailReply = Array.isArray(coord?.tr?.tail)
+    ? [...coord.tr.tail].reverse().find((t) => t?.tool === 'reply' && Number(t?.step) === plannerStep)
+    : null;
+
+  const resolved = items.map((item) => {
+    const question = String(item.question || '').trim();
+    const requestedAt = String(item.requestedAt || '');
+    const requestedAtMs = Number(item.requestedAtMs || 0);
+    if (String(item.answer || '').trim()) {
+      return {
+        question,
+        requestedAt,
+        requestedAtMs,
+        answer: String(item.answer).trim(),
+        answeredAt: String(item.answeredAt || ''),
+        source: String(item.source || 'Coordinator'),
+        pending: false,
+      };
+    }
+
+    const baseSeq = Number(item.baselineBoardSeq || 0);
+    const matchedMsgs = [];
+    for (let idx = 0; idx < boardMsgs.length; idx++) {
+      const m = boardMsgs[idx];
+      if (!m || m.kind === 'brief') continue;
+      if (String(m.agent || '').trim().toLowerCase() !== 'coordinator') continue;
+      const mSeq = Number(m.seq || 0);
+      if (escBoardSeq > 0 && mSeq === escBoardSeq) continue;
+      const mMs = parseBoardTimeMs(m.time || m.ts || '');
+      const isAfter =
+        baseSeq > 0
+          ? mSeq > baseSeq
+          : requestedAtMs > 0
+          ? mMs > requestedAtMs
+          : false;
+      if (!isAfter) continue;
+      const txt = String(m.text || '').trim();
+      if (!txt) continue;
+      if (isBoardMessageOperatorEscalation(m, idx, boardMsgs)) continue;
+      if (escIssue > 0) {
+        const tagMatch = /\[#(\d+)\]/.exec(txt);
+        if (tagMatch && Number(tagMatch[1]) !== escIssue) continue;
+      }
+      matchedMsgs.push(m);
+    }
+
+    if (matchedMsgs.length > 0) {
+      const last = matchedMsgs[matchedMsgs.length - 1];
+      return {
+        question,
+        requestedAt,
+        requestedAtMs,
+        answer: matchedMsgs.map((m) => String(m.text || '').trim()).join('\n\n'),
+        answeredAt: String(last.time || last.ts || ''),
+        source: String(last.agent || 'Coordinator'),
+        pending: false,
+      };
+    }
+
+    const baseStep =
+      typeof item.baselinePlannerStepIdx === 'number' ? item.baselinePlannerStepIdx : -1;
+    const stepAdvanced =
+      baseStep >= 0
+        ? plannerStep > baseStep
+        : requestedAtMs > 0 && plannerMtime > requestedAtMs;
+    if (
+      plannerContent &&
+      stepAdvanced &&
+      plannerContent !== String(escalation.fullText || '').trim()
+    ) {
+      return {
+        question,
+        requestedAt,
+        requestedAtMs,
+        answer: plannerContent,
+        answeredAt: String(plannerTailReply?.time || ''),
+        source: 'Coordinator',
+        pending: false,
+      };
+    }
+
+    return {
+      question,
+      requestedAt,
+      requestedAtMs,
+      answer: '',
+      answeredAt: '',
+      source: 'Coordinator',
+      pending: true,
+    };
+  });
+
+  return {
+    ...escalation,
+    followups: resolved,
+    followupPending: resolved.some((f) => f.pending),
   };
 }
 

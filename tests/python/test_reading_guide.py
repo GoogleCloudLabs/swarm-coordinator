@@ -668,9 +668,15 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertIn("### Sensitive files", md)
         self.assertIn("### Start here (core logic)", md)
         self.assertIn("### UI changes", md)
-        self.assertIn("### Boilerplate, wiring, formatting and docs", md)
-        self.assertIn("### Tests", md)
-        self.assertIn("### Lockfiles and generated files", md)
+        self.assertIn(
+            "<summary>Boilerplate, wiring, formatting and docs (1 file, safe to skim)</summary>",
+            md,
+        )
+        self.assertIn("<summary>Tests (2 files,", md)
+        self.assertIn(
+            "<summary>Lockfiles and generated files (2 files, safe to skip)</summary>",
+            md,
+        )
         self.assertIn("safe to skip", md.lower())
         order_section = md[md.index("\n### ") :]
         positions = [order_section.index(path) for path in expected_order]
@@ -1568,7 +1574,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertIn("57%", md)
         self.assertNotIn("### Missing tests", md)
         self.assertNotIn("0 lockfile", md)
-        self.assertNotIn("### Lockfiles and generated files", md)
+        self.assertNotIn("Lockfiles and generated files", md)
 
     def test_ac1_ac2_ac4_ac11_pr76_focused_fix_with_large_test_shape(self) -> None:
         head = commit_file(
@@ -1673,10 +1679,10 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertIn("All clear", md)
         self.assertNotIn("### Missing tests", md)
         self.assertNotIn("### UI changes", md)
-        self.assertNotIn("### Boilerplate, wiring, formatting and docs", md)
-        self.assertNotIn("### Lockfiles and generated files", md)
+        self.assertNotIn("Boilerplate, wiring, formatting and docs", md)
+        self.assertNotIn("Lockfiles and generated files", md)
         self.assertNotIn("### Sensitive files", md)
-        tests_heading = next(ln for ln in md.splitlines() if ln.startswith("### Tests"))
+        tests_heading = next(ln for ln in md.splitlines() if ln.startswith("<summary>Tests ("))
         self.assertIn("86%", tests_heading)
         self.assertIn("Ticket-scoped worker posts stay under their owning ticket", md)
 
@@ -1772,7 +1778,7 @@ class AcceptanceCheckTests(ReadingGuideBase):
             or (summary_val.endswith("...") and (summary_val[:-3] + " ") in (long_text + " ")),
             summary_val,
         )
-        caught_sec = md[md.index("### What the agent review caught and fixed") :]
+        caught_sec = md[md.index("<summary>What the agent review caught and fixed") :]
         caught_line = next(
             ln for ln in caught_sec.splitlines() if ln.startswith("- ") and "transaction" in ln
         )
@@ -2061,7 +2067,7 @@ class Issue123NonPythonLeadingIndentTests(ReadingGuideBase):
         md = data["markdown"]
         self.assertIn("### Start here (core logic)", md)
         self.assertIn("### UI changes", md)
-        self.assertNotIn("### Boilerplate, wiring, formatting and docs", md)
+        self.assertNotIn("Boilerplate, wiring, formatting and docs", md)
         start_here = md[md.index("### Start here (core logic)") : md.index("### UI changes")]
         for path in ("src/banner.mjs", "src/prompt.ts", "src/query.go", "src/remote_tpl.js"):
             self.assertIn(path, start_here)
@@ -2119,7 +2125,7 @@ class Issue123NonPythonLeadingIndentTests(ReadingGuideBase):
             data["size_breakdown"]["product_code"],
             {"lines": len(all_specs) * 2, "files": len(all_specs)},
         )
-        self.assertNotIn("### Boilerplate, wiring, formatting and docs", data["markdown"])
+        self.assertNotIn("Boilerplate, wiring, formatting and docs", data["markdown"])
 
     def test_123_ac2_non_python_trailing_space_and_blank_lines_stay_boilerplate_docs(
         self,
@@ -2183,7 +2189,10 @@ class Issue123NonPythonLeadingIndentTests(ReadingGuideBase):
             self.assertEqual(groups[path], "boilerplate_docs", f"{path} must be boilerplate_docs")
         self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 0, "files": 0})
         md = data["markdown"]
-        self.assertIn("### Boilerplate, wiring, formatting and docs (safe to skim)", md)
+        self.assertIn(
+            "<summary>Boilerplate, wiring, formatting and docs (4 files, safe to skim)</summary>",
+            md,
+        )
         self.assertNotIn("### Start here (core logic)", md)
 
     def test_123_ac3_python_ast_equivalent_reformatting_remains_boilerplate_docs(
@@ -2236,6 +2245,373 @@ class Issue123NonPythonLeadingIndentTests(ReadingGuideBase):
         self.assertEqual(groups["src/semantic.py"], "core_logic")
         self.assertEqual(groups["src/template.mjs"], "core_logic")
         self.assertEqual(data["size_breakdown"]["product_code"], {"lines": 4, "files": 2})
+
+
+class Issue153CollapsibleReadingGuideTests(ReadingGuideBase):
+    """Tests for Issue #153: collapsible secondary sections and details-aware PR/note parsing."""
+
+    def test_153_ac1_priority_sections_visible_and_secondary_sections_folded_with_counts(
+        self,
+    ) -> None:
+        sha1 = commit_file(self.repo, "src/auth/login.py", "u = 1\n", "auth")
+        commit_file(self.repo, "src/core.py", "def run():\n    return 1\n", "core")
+        commit_file(self.repo, "src/untested.py", "x = 1\n", "untested")
+        commit_file(self.repo, "src/ui/panel.tsx", "export const P = () => null;\n", "ui")
+        commit_file(self.repo, "docs/guide.md", "# Guide\n", "docs")
+        commit_file(self.repo, "README.md", "# Repo\n", "readme")
+        commit_file(self.repo, "tests/test_core.py", "assert True\n", "core test")
+        commit_file(self.repo, "uv.lock", "pkg1\npkg2\n", "lock")
+        commit_file(self.repo, "web/app.min.js", "min1\n", "gen")
+
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        (rt / "human_escapes.jsonl").write_text(
+            json.dumps(
+                {
+                    "ts": "2026-11-09T10:00:00Z",
+                    "repo_slug": "acme-org/widget-api",
+                    "pr": 88,
+                    "cause": "code",
+                    "classification": "escape",
+                    "finding": "Missing empty check",
+                    "fix_files": ["src/core.py"],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        reject = {
+            "id": 10,
+            "author_association": "OWNER",
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T11:00:00Z",
+            "body": CHANGES_TMPL.format(
+                k=1,
+                sha=sha1[:7],
+                origin="CODE_BUG",
+                issues="- **B1 (`src/core.py`):** missing guard.",
+            ),
+        }
+        lgtm = {
+            "id": 11,
+            "author_association": "OWNER",
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=2, sha=sha1[:7])}\n\n"
+                "### Review notes\n"
+                "- Round 1 fix: Guard added.\n"
+            ),
+        }
+        pr_body = (
+            "Closes #1\n\n"
+            "### Acceptance checks\n"
+            "- Check 1: src/core.py, tests/test_core.py\n"
+            "- Check 2: src/ui/panel.tsx\n"
+        )
+        _, data, _, _ = self._run_reading_guide(
+            pr_body=pr_body,
+            issue_comments=[reject, lgtm],
+        )
+        md = data["markdown"]
+
+        # Priority sections stay visible at top level (never inside an open <details> block).
+        for visible in (
+            "**Bottom line:**",
+            "**Risk band:",
+            "### Sensitive files (read first)",
+            "### Start here (core logic)",
+            "### UI changes",
+            "### Missing tests",
+            "### Changes after last adversarial approval",
+            "### Past human-review misses on these files",
+        ):
+            self.assertIn(visible, md)
+            pos = md.index(visible)
+            self.assertEqual(
+                md[:pos].count("<details"),
+                md[:pos].count("</details>"),
+                f"{visible} must sit outside <details>",
+            )
+
+        # Secondary sections are folded into <details> with counts and blank lines around tags.
+        test_pct = data["size_breakdown"]["test_pct"]
+        expected_blocks = [
+            (
+                "<details>\n"
+                "<summary>Boilerplate, wiring, formatting and docs "
+                "(2 files, safe to skim)</summary>\n\n"
+                "- `README.md`",
+                "### Boilerplate, wiring, formatting and docs",
+            ),
+            (
+                "<details>\n"
+                f"<summary>Tests (1 file, {test_pct}% of diff, "
+                "safe to skip unless checking coverage)</summary>\n\n"
+                "- `tests/test_core.py`",
+                "### Tests",
+            ),
+            (
+                "<details>\n"
+                "<summary>Lockfiles and generated files (2 files, safe to skip)</summary>\n\n"
+                "- `uv.lock`",
+                "### Lockfiles and generated files",
+            ),
+            (
+                "<details>\n<summary>What the agents checked (2 checks)</summary>\n\n- **Check 1",
+                "### What the agents checked",
+            ),
+            (
+                "<details>\n"
+                "<summary>What the agent review caught and fixed (2 items)</summary>\n\n"
+                "- Round 1 (`src/core.py`): missing guard.",
+                "### What the agent review caught and fixed",
+            ),
+        ]
+        for expected_prefix, old_heading in expected_blocks:
+            self.assertIn(f"\n\n{expected_prefix}", md)
+            self.assertNotIn(old_heading, md)
+
+        # Every <details> block has blank lines before and after </details>.
+        self.assertEqual(md.count("<details>"), 5)
+        self.assertEqual(md.count("</details>"), 5)
+        self.assertEqual(md.count("\n\n</details>\n\n"), 5)
+
+        # Clean run keeps All clear visible at top level and uses singular labels for 1-item counts.
+        head_clean = git(self.repo, "rev-parse", "HEAD")
+        lgtm_clean = {
+            "id": 12,
+            "author_association": "OWNER",
+            "user": {"login": "leaddev"},
+            "created_at": "2026-11-07T13:00:00Z",
+            "body": LGTM_TMPL.format(k=3, sha=head_clean[:7]),
+        }
+        (rt / "human_escapes.jsonl").unlink()
+        _, clean_data, _, _ = self._run_reading_guide(
+            pr_body=(
+                "Closes #1\n\n### Acceptance checks\n- Check 1: src/core.py, tests/test_core.py\n"
+            ),
+            issue_comments=[reject, lgtm_clean],
+            pr_files=[
+                {"filename": "src/core.py", "additions": 2, "deletions": 0, "status": "modified"},
+                {
+                    "filename": "tests/test_core.py",
+                    "additions": 1,
+                    "deletions": 0,
+                    "status": "modified",
+                },
+            ],
+        )
+        clean_md = clean_data["markdown"]
+        self.assertIn("**All clear:**", clean_md)
+        all_clear_pos = clean_md.index("**All clear:**")
+        self.assertEqual(
+            clean_md[:all_clear_pos].count("<details"),
+            clean_md[:all_clear_pos].count("</details>"),
+        )
+        self.assertIn("<summary>What the agents checked (1 check)</summary>", clean_md)
+        self.assertIn(
+            "<summary>What the agent review caught and fixed (1 item)</summary>", clean_md
+        )
+
+    def test_153_ac2_parses_acceptance_checks_and_review_notes_inside_details_without_tag_leak(
+        self,
+    ) -> None:
+        sha = commit_file(self.repo, "src/engine.py", "def run():\n    return 1\n", "engine")
+        commit_file(self.repo, "tests/test_engine.py", "assert True\n", "engine test")
+
+        pr_body = (
+            "Summary: direct queue lookup replaces polling.\n\n"
+            "Closes #1\n\n"
+            "<details open>\n"
+            "<summary>Acceptance checks & AC1..AC2 trace</summary>\n\n"
+            "### Acceptance checks\n"
+            "- Check 1: src/engine.py, tests/test_engine.py\n"
+            "- Check 2: tests/test_engine.py</details>\n\n"
+            "<details>\n"
+            "<summary>Verification & gate output</summary>\n\n"
+            "- Command: pytest\n"
+            "- Result: 12 passed\n\n"
+            "</details>\n\n"
+            "<details>\n"
+            "<summary>Review notes</summary>\n\n"
+            "### Review notes\n"
+            "PR body queue summary.\n"
+            "- `src/engine.py`: PR file note.\n\n"
+            "<details>\n"
+            "<summary>Extra trace</summary>\n"
+            "Nested trace line.\n"
+            "</details>\n\n"
+            "</details>\n\n"
+            "<details>\n"
+            "<summary>Unrelated appendix</summary>\n\n"
+            "Must not leak into review notes summary.\n\n"
+            "</details>\n"
+        )
+        approving_lgtm = {
+            "id": 21,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2026-11-07T12:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=1, sha=sha[:7])}\n\n"
+                "<details>\n"
+                "<summary>Verified & Review notes</summary>\n\n"
+                "### Review notes\n"
+                "Verified queue lookup in folded review comment.\n"
+                "- `src/engine.py`: Double-check empty queue branch.\n"
+                "- Round 1 fix: Guarded empty queue.\n\n"
+                "</details>\n"
+            ),
+        }
+        _, data, _, _ = self._run_reading_guide(
+            pr_body=pr_body,
+            issue_comments=[approving_lgtm],
+        )
+
+        # Acceptance checks extracted cleanly without bleeding into next <details> or leaking tags.
+        ac = data["acceptance_checks"]
+        self.assertEqual(ac["source"], "pr_mapping")
+        self.assertEqual(len(ac["items"]), 2)
+        self.assertEqual(ac["items"][0]["check"], "Check 1")
+        self.assertEqual(ac["items"][0]["files"], ["src/engine.py", "tests/test_engine.py"])
+        self.assertEqual(ac["items"][1]["check"], "Check 2")
+        self.assertEqual(ac["items"][1]["files"], ["tests/test_engine.py"])
+
+        # Review notes extracted cleanly from approving comment & PR body without tag leakage.
+        notes = data["review_notes"]
+        self.assertEqual(notes["summary"], "Verified queue lookup in folded review comment.")
+        self.assertEqual(
+            notes["file_notes"],
+            {"src/engine.py": "Double-check empty queue branch."},
+        )
+        self.assertEqual(notes["round1_fix_notes"], ["Guarded empty queue."])
+
+        from coord_lib.reading_guide import _collect_review_notes, _parse_pr_acceptance_mapping
+
+        # Also test PR body review notes fallback alone via reading-guide and _collect_review_notes.
+        _, pr_only_data, _, _ = self._run_reading_guide(pr_body=pr_body, issue_comments=[])
+        pr_only_notes = pr_only_data["review_notes"]
+        self.assertEqual(pr_only_notes["summary"], "PR body queue summary. Nested trace line.")
+        self.assertEqual(pr_only_notes["file_notes"], {"src/engine.py": "PR file note."})
+        collected_pr_only = _collect_review_notes(pr_body, [])
+        self.assertEqual(collected_pr_only["summary"], pr_only_notes["summary"])
+        self.assertEqual(collected_pr_only["file_notes"], pr_only_notes["file_notes"])
+        for text_val in [
+            pr_only_notes["summary"],
+            *pr_only_notes["file_notes"].values(),
+            notes["summary"],
+            *notes["file_notes"].values(),
+            *notes["round1_fix_notes"],
+        ]:
+            self.assertNotIn("<details", text_val)
+            self.assertNotIn("<summary", text_val)
+            self.assertNotIn("</details", text_val)
+            self.assertNotIn("</summary", text_val)
+            self.assertNotIn("Must not leak", text_val)
+
+        # Fenced headings inside <details> are still ignored.
+        fenced_in_details = (
+            "<details>\n<summary>Template</summary>\n\n"
+            "```markdown\n### Acceptance checks\n- Check 1: src/fake.py\n\n"
+            "### Review notes\nIgnored.\n```\n\n</details>\n"
+        )
+        self.assertEqual(_parse_pr_acceptance_mapping(fenced_in_details), [])
+        self.assertEqual(_collect_review_notes(fenced_in_details, [])["summary"], "")
+
+    def test_153_ac4_playbook_templates_document_collapsible_details_format(self) -> None:
+        import textwrap
+
+        from coord_lib.reading_guide import _collect_review_notes, _parse_pr_acceptance_mapping
+
+        refs = REPO_ROOT / "skills" / "coordinator" / "references"
+        role_dev = (refs / "role-developer.md").read_text(encoding="utf-8")
+        role_adv = (refs / "role-adversarial-reviewer.md").read_text(encoding="utf-8")
+        gate5 = (refs / "gate-5-ready-and-merge.md").read_text(encoding="utf-8")
+
+        # role-developer.md documents two-part PR body + Fix Round collapsible templates.
+        dev_fenced_blocks = [
+            textwrap.dedent(b)
+            for b in re.findall(r"(?m)^[ \t]*```markdown\n(.*?)^[ \t]*```", role_dev, re.DOTALL)
+        ]
+        pr_tmpl = next(
+            (b for b in dev_fenced_blocks if "### Acceptance checks" in b),
+            "",
+        )
+        self.assertTrue(pr_tmpl, "role-developer.md must have a fenced markdown PR template")
+        self.assertIn("Summary", pr_tmpl)
+        self.assertIn("Closes #<N>", pr_tmpl)
+        self.assertIn("## Merge Danger", pr_tmpl)
+        self.assertLess(pr_tmpl.index("Closes #<N>"), pr_tmpl.index("<details>"))
+        self.assertLess(pr_tmpl.index("## Merge Danger"), pr_tmpl.index("<details>"))
+        self.assertIn("<summary>Acceptance checks", pr_tmpl)
+        self.assertIn("<summary>Verification & gate output", pr_tmpl)
+        self.assertIn("<summary>Review notes", pr_tmpl)
+        self.assertIn("### Acceptance checks", pr_tmpl)
+        self.assertIn("### Review notes", pr_tmpl)
+        self.assertGreater(pr_tmpl.index("### Acceptance checks"), pr_tmpl.index("<details>"))
+        self.assertGreater(pr_tmpl.index("### Review notes"), pr_tmpl.index("<details>"))
+
+        # Round-trip the PR template through reading_guide parsers.
+        filled_pr = (
+            pr_tmpl.replace("<N>", "153")
+            .replace("`path/to/file`", "`src/app.py`")
+            .replace("path/to/file, path/to/test", "src/app.py, tests/test_app.py")
+        )
+        parsed_checks = _parse_pr_acceptance_mapping(filled_pr)
+        self.assertTrue(parsed_checks, "PR template Acceptance checks must parse cleanly")
+        parsed_notes = _collect_review_notes(filled_pr, [])
+        self.assertTrue(parsed_notes["summary"], "PR template Review notes must parse cleanly")
+
+        # Gate D Fix Round template in role-developer.md also uses <details>.
+        fix_tmpl = next(
+            (b for b in dev_fenced_blocks if "### Fix Round <K>" in b),
+            "",
+        )
+        self.assertTrue(fix_tmpl, "role-developer.md must have a fenced Fix Round template")
+        self.assertIn("<details>", fix_tmpl)
+        self.assertIn("<summary>", fix_tmpl)
+        self.assertIn("</details>", fix_tmpl)
+
+        # role-adversarial-reviewer.md keeps verdict, ORIGIN, and Blocking Issues top-level,
+        # and folds Verified and Review notes into <details>.
+        adv_fenced_blocks = [
+            textwrap.dedent(b)
+            for b in re.findall(r"(?m)^[ \t]*```markdown\n(.*?)^[ \t]*```", role_adv, re.DOTALL)
+        ]
+        changes_tmpl = next((b for b in adv_fenced_blocks if "Changes Needed" in b), "")
+        lgtm_tmpl = next((b for b in adv_fenced_blocks if "— LGTM" in b), "")
+        self.assertTrue(
+            changes_tmpl, "role-adversarial-reviewer.md must have Changes Needed template"
+        )
+        self.assertTrue(lgtm_tmpl, "role-adversarial-reviewer.md must have LGTM template")
+        for tmpl in (changes_tmpl, lgtm_tmpl):
+            self.assertIn("<details>", tmpl)
+            self.assertIn("<summary>Verified", tmpl)
+            self.assertIn("</details>", tmpl)
+            self.assertLess(tmpl.index("### Adversarial Review"), tmpl.index("<details>"))
+            self.assertGreater(tmpl.index("**Verified**"), tmpl.index("<details>"))
+        self.assertLess(changes_tmpl.index("ORIGIN:"), changes_tmpl.index("<details>"))
+        self.assertLess(changes_tmpl.index("**Blocking Issues**"), changes_tmpl.index("<details>"))
+        self.assertIn("### Review notes", lgtm_tmpl)
+        self.assertGreater(lgtm_tmpl.index("### Review notes"), lgtm_tmpl.index("<details>"))
+
+        # Round-trip both reviewer templates through parse_adversarial_verdict.
+        filled_changes = changes_tmpl.replace("<K>", "1").replace("<head_sha[:7]>", "abc1234")
+        filled_changes = filled_changes.replace("<SPEC|PLAN|WEAK_TESTS|INFRA|CODE_BUG>", "CODE_BUG")
+        filled_lgtm = lgtm_tmpl.replace("<K>", "2").replace("<head_sha[:7]>", "abc1234")
+        parsed_changes = self.cli.parse_adversarial_verdict(filled_changes)
+        assert parsed_changes is not None, filled_changes
+        self.assertEqual(parsed_changes["verdict"], "CHANGES_NEEDED")
+        parsed_lgtm = self.cli.parse_adversarial_verdict(filled_lgtm)
+        assert parsed_lgtm is not None, filled_lgtm
+        self.assertEqual(parsed_lgtm["verdict"], "LGTM")
+        self.assertEqual(parsed_lgtm["shas"], ["abc1234"])
+
+        # gate-5-ready-and-merge.md notes collapsible reading guide.
+        self.assertIn("reading guide", gate5.lower())
+        self.assertIn("<details>", gate5)
 
 
 if __name__ == "__main__":

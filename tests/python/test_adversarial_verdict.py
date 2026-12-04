@@ -1048,5 +1048,144 @@ class MeasuredTitleTests(unittest.TestCase):
         self.assertEqual((ranged["verdict"], ranged["shas"]), ("LGTM", []))
 
 
+class CollapsibleDetailsVerdictTests(OnHeadBase):
+    """Tests for Issue #153 AC3: verdicts inside/around <details> collapsible blocks."""
+
+    def test_153_ac3_valid_lgtm_with_verified_and_review_notes_in_details_approves(self) -> None:
+        prior_reject = review_comment(
+            CHANGES.format(k=1, sha=self.short),
+            at="2026-11-07T12:00:00Z",
+        )
+        folded_lgtm = review_comment(
+            f"### Adversarial Review — Round 2 (`{self.short}`) — LGTM\n\n"
+            f"All blocking findings are verified fixed on `{self.short}`, "
+            "spec and repository invariants hold.\n\n"
+            "<details>\n"
+            "<summary>Verified (2 checks) & Review notes</summary>\n\n"
+            "**Verified**\n"
+            "- Check 1: boundary guard handles empty input.\n"
+            "- Repro command: `pytest tests/python/test_app.py` (pass).\n\n"
+            "### Review notes\n"
+            "Summary: Retry path preserves final item.\n"
+            "- `src/app.py`: Double-check boundary clamp.\n"
+            "- Round 1 fix: Preserved final item on retry.\n\n"
+            "</details>\n",
+            at="2026-11-07T12:30:00Z",
+        )
+        row = self._row([prior_reject, folded_lgtm])
+        self.assertTrue(row["adv_lgtm_on_head"])
+        self.assertTrue(row["effective_adv_lgtm"])
+        self.assertEqual(row["last_adv_review_verdict"], "LGTM")
+        self.assertEqual(row["adv_bounce_origins"], ["CODE_BUG"])
+
+        parsed = self.cli.parse_adversarial_verdict(folded_lgtm["body"])
+        assert parsed is not None
+        self.assertEqual(parsed["verdict"], "LGTM")
+        self.assertEqual(parsed["shas"], [self.short])
+
+    def test_153_ac3_blocking_issues_and_rejections_inside_details_fail_closed(self) -> None:
+        cases = [
+            (
+                "multiline_bold_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Findings</summary>\n\n"
+                "**Blocking Issues**\n"
+                "- **B1 (`src/app.py:L1`):** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "single_line_summary_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details><summary>Blocking Issues</summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "own_line_summary_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Blocking Issues</summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "details_open_summary_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details open><summary>Blocking Issues</summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "heading_blocking_issues_in_details",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Audit log</summary>\n\n"
+                "### Blocking Issues\n"
+                "- **B1:** broken edge case.\n\n"
+                "</details>\n",
+            ),
+            (
+                "verdict_changes_needed_in_details",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Verdict</summary>\n\n"
+                "Verdict: CHANGES_NEEDED\n\n"
+                "</details>\n",
+            ),
+            (
+                "own_line_summary_verdict_changes_needed",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Verdict: CHANGES_NEEDED</summary>\n\n"
+                "</details>\n",
+            ),
+            (
+                "inline_summary_verdict_changes_needed",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details><summary>Verdict: CHANGES_NEEDED</summary></details>\n",
+            ),
+            (
+                "full_rejection_review_inside_details",
+                "<details>\n<summary>Round 2 Audit</summary>\n\n"
+                f"### Adversarial Review — Round 2 (`{self.short}`) — Changes Needed\n"
+                "ORIGIN: CODE_BUG\n\n"
+                "**Blocking Issues**\n"
+                "- **B1:** regression on retry.\n\n"
+                "</details>\n",
+            ),
+        ]
+        for name, body in cases:
+            with self.subTest(case=name):
+                parsed = self.cli.parse_adversarial_verdict(body)
+                assert parsed is not None, name
+                self.assertEqual(parsed["verdict"], "CHANGES_NEEDED", name)
+                row = self._row([review_comment(body, at="2026-11-07T12:00:00Z")])
+                self.assertFalse(row["adv_lgtm_on_head"], name)
+                self.assertFalse(row["effective_adv_lgtm"], name)
+                self.assertEqual(row["last_adv_review_verdict"], "CHANGES_NEEDED", name)
+
+        # An LGTM title or Verdict: LGTM inside <summary> must never manufacture an approval.
+        spoof_cases = [
+            (
+                "inline_summary_heading_lgtm",
+                f"<details><summary>### Adversarial Review — Round 1 (`{self.short}`) — LGTM"
+                "</summary>\n\nStill reviewing.\n\n</details>\n",
+            ),
+            (
+                "own_line_summary_heading_lgtm",
+                f"<details>\n<summary>### Adversarial Review — Round 1 (`{self.short}`) — LGTM"
+                "</summary>\n\nStill reviewing.\n\n</details>\n",
+            ),
+            (
+                "own_line_summary_verdict_lgtm",
+                f"### Adversarial Review — Round 1 (`{self.short}`)\n\n"
+                "<details>\n<summary>Verdict: LGTM</summary>\n\nStill checking.\n\n</details>\n",
+            ),
+        ]
+        for name, spoof_body in spoof_cases:
+            with self.subTest(spoof=name):
+                parsed_summary = self.cli.parse_adversarial_verdict(spoof_body)
+                self.assertTrue(parsed_summary is None or parsed_summary["verdict"] != "LGTM", name)
+                row_summary = self._row([review_comment(spoof_body, at="2026-11-07T12:00:00Z")])
+                self.assertFalse(row_summary["adv_lgtm_on_head"], name)
+                self.assertFalse(row_summary["effective_adv_lgtm"], name)
+
+
 if __name__ == "__main__":
     unittest.main()

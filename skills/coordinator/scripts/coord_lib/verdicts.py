@@ -306,6 +306,29 @@ _COMMIT_STATEMENT_RE = re.compile(
     r"(?:(?:reviewed\s+)?(?:head\s+)?(?:commit|sha|head|revision|rev)|reviewed)\b",
     re.IGNORECASE,
 )
+_DETAILS_WRAPPER_TAG_RE = re.compile(r"</?(?:details|summary)\b[^>]*>", re.IGNORECASE)
+
+
+def _strip_details_tags_for_rejection(line: str) -> str:
+    """Strip `<details>`/`<summary>` tags for rejection scanning without enabling approvals."""
+    return " ".join(_DETAILS_WRAPPER_TAG_RE.sub(" ", line).split())
+
+
+def _is_blocking_section_line(line: str, next_line: str, rules: dict[str, re.Pattern[str]]) -> bool:
+    """True when `line` opens a non-negated blocker section (including inside `<details>`)."""
+    clean_line = _strip_details_tags_for_rejection(line)
+    if not clean_line:
+        return False
+    label = rules.get("section_label")
+    labelled_section = label.match(clean_line) if label is not None else None
+    if not (rules["section"].match(clean_line) or labelled_section):
+        return False
+    clean_next = _strip_details_tags_for_rejection(next_line) if next_line else ""
+    says_none = _VERDICT_NEGATED_FINDING_RE.search(f"{clean_line} {clean_next}")
+    if labelled_section and not says_none:
+        after_label = f"{clean_line[labelled_section.end() :]} {clean_next}"
+        says_none = _SECTION_NONE_RE.match(after_label)
+    return not says_none
 
 
 def strip_quotes_and_code(text: str) -> list[str]:
@@ -755,25 +778,24 @@ def _parse_review_section(
                 continue
             field_lines.append(line)
             continue
+        clean_line = _strip_details_tags_for_rejection(line)
+        if clean_line != line:
+            clean_field = _VERDICT_FIELD_RE.match(clean_line)
+            if clean_field:
+                clean_val = _VERDICT_NEGATED_FINDING_RE.sub(" ", clean_field.group(1))
+                if rules["reject"].search(clean_val):
+                    reject_line = reject_line or line
+            elif _review_title_kind(clean_line, 0, rules) is not None and _title_rejects(
+                clean_line, rules, first_title=True
+            ):
+                reject_line = reject_line or line
         if may_approve_here and (in_header or is_last) and approval(line) == "yes":
             approve_lines.append(line)
             late_approvals += 0 if in_header else 1
             continue
-        label = rules.get("section_label")
-        labelled_section = label.match(line) if label is not None else None
-        if rules["section"].match(line) or labelled_section:
-            following = rest[idx + 1] if idx + 1 < len(rest) else ""
-            # The heading line or the line under it says there are none: "none", "nil",
-            # "n/a" or "0" right after the heading, or "no blocking issues". Other
-            # wordings, such as "No issues found.", are not taken for it: a line that
-            # only opens that way may go on to list an issue.
-            says_none = _VERDICT_NEGATED_FINDING_RE.search(f"{line} {following}")
-            if labelled_section and not says_none:
-                # The same words for "none", right after the label.
-                after_label = f"{line[labelled_section.end() :]} {following}"
-                says_none = _SECTION_NONE_RE.match(after_label)
-            if not says_none:
-                reject_line = reject_line or line
+        following = rest[idx + 1] if idx + 1 < len(rest) else ""
+        if _is_blocking_section_line(line, following, rules):
+            reject_line = reject_line or line
 
     approve_line = approve_lines[0] if approve_lines else None
     prose = _VERDICT_NEGATED_FINDING_RE.sub(" ", "\n".join(header)[:400])
@@ -1152,15 +1174,25 @@ def _loose_rejection(
     if event_reject is None:
         return None
     for idx, line in enumerate(own_lines):
-        field = _LOOSE_VERDICT_LINE_RE.match(line)
+        clean_line = _strip_details_tags_for_rejection(line)
+        field = _LOOSE_VERDICT_LINE_RE.match(clean_line)
         rejects = False
         if field:
             value = field.group(1)
             if not re.search(r"\w", value) and idx + 1 < len(own_lines):
                 # "## Verdict" alone: the line after it is the verdict.
-                value = line = own_lines[idx + 1]
+                value = line = _strip_details_tags_for_rejection(own_lines[idx + 1])
             value = _VERDICT_NEGATED_FINDING_RE.sub(" ", value)
             rejects = bool(rules["reject"].search(value) or _LOOSE_NOT_CLEAN_RE.search(value))
+        following = own_lines[idx + 1] if idx + 1 < len(own_lines) else ""
+        if clean_line != line and (
+            _is_blocking_section_line(line, following, rules)
+            or (
+                _review_title_kind(clean_line, 0, rules) is not None
+                and _title_rejects(clean_line, rules, first_title=True)
+            )
+        ):
+            rejects = True
         if rejects or event_reject.search(line):
             return {
                 "verdict": VERDICT_CHANGES_NEEDED,

@@ -27,6 +27,7 @@ export const BOARD_UI_FILES = [
   'ui/header.js',
   'ui/pipeline.js',
   'ui/scorecard.js',
+  'ui/settings.js',
   'ui/drawer.js',
   'app.js',
 ];

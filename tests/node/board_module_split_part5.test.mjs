@@ -45,6 +45,7 @@ const NEW_UI_SCRIPTS = [
   'ui/header.js',
   'ui/pipeline.js',
   'ui/scorecard.js',
+  'ui/settings.js',
   'ui/drawer.js',
 ];
 
@@ -243,6 +244,7 @@ test('AC3: sidecars/board module DAG is acyclic, index.html loads split UI scrip
       './ledger.mjs',
       './state.mjs',
       './actions.mjs',
+      './settings.mjs',
     ]),
   };
 

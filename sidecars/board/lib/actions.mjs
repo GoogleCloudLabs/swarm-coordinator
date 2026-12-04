@@ -19,7 +19,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -27,10 +26,13 @@ import {
   ID_RE,
   OPERATOR_ACTION_DEDUP_MS,
   demoOperatorState,
+  demoSettingsState,
+  ensureCoordinatorGitignore,
   loadOperatorState,
   runtimeStateDir,
   saveOperatorState,
   withProjectStoreLock,
+  writeFileAtomicSync,
 } from './runtime.mjs';
 import { fileCache, oneLine, readLocalRepoMetadataSync } from './discovery.mjs';
 import {
@@ -42,6 +44,7 @@ import {
   refreshPrs,
   refreshQuota,
   refreshRepoInfo,
+  refreshRepoInfoFromDisk,
   refreshWorktrees,
 } from './pollers.mjs';
 import { normalizeAreaScope, resolveScorecardActionItemKey } from './scorecard_metrics.mjs';
@@ -783,6 +786,8 @@ async function executeOperatorActionInner(
     }
     if (action === 'set_cross_family') {
       const enabled = Boolean(body?.enabled);
+      demoSettingsState.local.cross_family_review = enabled;
+      invalidateStateSnapshotCache();
       return {
         ok: true,
         demo: true,
@@ -847,22 +852,7 @@ async function executeOperatorActionInner(
       };
     }
     const coordDir = join(repoRoot, '.agents', 'coordinator');
-    const gitignorePath = join(coordDir, '.gitignore');
-    const requiredIgnores = ['coordinator.local.json', 'runtime/', 'nit-backlog.md'];
-    let ignoreLines = [];
-    if (existsSync(gitignorePath)) {
-      ignoreLines = readFileSync(gitignorePath, 'utf-8').split('\n');
-    }
-    const existingSet = new Set(ignoreLines.map((l) => l.trim()));
-    const missing = requiredIgnores.filter((entry) => !existingSet.has(entry));
-    if (missing.length > 0) {
-      const baseTxt = ignoreLines.join('\n').replace(/\s+$/, '');
-      writeFileSync(
-        gitignorePath,
-        `${baseTxt ? `${baseTxt}\n` : ''}${missing.join('\n')}\n`,
-        'utf-8'
-      );
-    }
+    ensureCoordinatorGitignore(repoRoot);
 
     const localCfgPath =
       (process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim() ||
@@ -876,11 +866,9 @@ async function executeOperatorActionInner(
       }
     }
     localObj.cross_family_review = enabled;
-    writeFileSync(localCfgPath, `${JSON.stringify(localObj, null, 2)}\n`, 'utf-8');
+    writeFileAtomicSync(localCfgPath, `${JSON.stringify(localObj, null, 2)}\n`);
     fileCache.delete(localCfgPath);
-    const rc = getRepoCache(repoRoot);
-    rc.info.data = readLocalRepoMetadataSync(repoRoot);
-    rc.info.updatedAt = Date.now();
+    refreshRepoInfoFromDisk(repoRoot);
 
     const policyNote = enabled
       ? 'Cross-Model Review set to ON (cross_family_review: true in coordinator.local.json) — use opposite vendor families for Gate 2 and Gate 4 reviews when quota >= floor.'

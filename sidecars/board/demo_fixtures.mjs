@@ -37,6 +37,25 @@ export const DEMO_REPO_INFO = {
   mergedRetentionHours: 24,
 };
 
+export const DEMO_SETTINGS_REPO_LAYER = {
+  base_branch: 'main',
+  gate_command: 'pytest -q && npm run check',
+  default_reviewers: ['sramirez', 'mchen'],
+  ready_labels: ['ready-for-agent'],
+  settle_seconds: 300,
+  min_cross_family_quota_pct: 15,
+  merged_retention_hours: 24,
+  scoped_gates: {
+    'web/console/': 'npm --prefix web/console run check',
+    'server/': 'pytest -q server/tests',
+  },
+};
+
+export const DEMO_SETTINGS_LOCAL_LAYER = {
+  worktree_prune_min_age_minutes: 45,
+  auto_merge: false,
+};
+
 export const DEMO_TRANSITIONS = [
   { seq: 1, ts: '2026-11-07T14:05:00Z', issue: 403, pr: 503, event: 'TAKEOVER', head_oid: '98a1bc0', agent: 'coordinator', reason: '' },
   { seq: 2, ts: '2026-11-07T14:15:00Z', issue: 403, pr: 503, event: 'MERGED', head_oid: '98a1bc0', agent: 'pr-mgr', reason: 'Leaf fast-drain' },

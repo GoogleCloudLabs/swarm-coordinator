@@ -339,14 +339,23 @@ Delivers operator directives and button actions to the active swarm or local boa
 - Starts at: `appendLocalBoardDirective`
 - Tests: `tests/node/operator_commands.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/rich_board_escalations.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
+## `sidecars/board/lib/settings.mjs`
+
+### Project Settings Inspection, Validation, and Atomic Persistence
+
+Merges defaults, `coordinator.json`, and `coordinator.local.json` with source attribution, validates typed updates, writes atomically under project lock, refreshes repo metadata, notifies the Coordinator on policy changes, and supports Demo Mode.
+
+- Starts at: `resolveConfigLayerPaths`
+- Tests: `tests/node/board_settings.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
 ## `sidecars/board/lib/server.mjs`
 
 ### Scorecard Command Output and HTTP Sidecar Server
 
-Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the page scripts, serves the board HTTP and API routes, and binds project scope.
+Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the page scripts, serves the board HTTP and API routes (including `/api/settings`), and binds project scope.
 
 - Starts at: `summarizeScorecard`
-- Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/board_settings.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/ui/helpers.js`
 
@@ -384,6 +393,15 @@ Draws the Scorecard overview tiles, breakdown tables, bottleneck panels, action 
 - Starts at: `renderScorecard`
 - Tests: `tests/node/pattern_cards.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/step_times.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
+## `sidecars/board/ui/settings.js`
+
+### Project Settings View Rendering
+
+Draws the grouped Settings panel with source badges, Local vs Repo save target controls, per-field overrides and resets, inline validation errors, read-only uninitialized notices, and Cross-Model toggle sync.
+
+- Starts at: `renderSettings`
+- Tests: `tests/node/board_settings.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
 ## `sidecars/board/ui/drawer.js`
 
 ### Ticket Inspector Drawer and Version Footer
@@ -397,10 +415,10 @@ Opens, closes, and updates the slide-over ticket inspector drawer and writes the
 
 ### Board UI Wiring and Live Polling
 
-Wires top-bar controls, polls `/api/state` and `/api/scorecard`, runs the local one-second stage timers, and handles workspace change events.
+Wires top-bar controls, polls `/api/state`, `/api/scorecard`, and `/api/settings`, runs the local one-second stage timers, and handles workspace change events.
 
 - Starts at: `pollState`
-- Tests: `tests/node/demo_walk.test.mjs`, `tests/node/plugin_version.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/demo_walk.test.mjs`, `tests/node/plugin_version.test.mjs`, `tests/node/board_settings.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
 
 ## `sidecars/board/main.mjs`
 

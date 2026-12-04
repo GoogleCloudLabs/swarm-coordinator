@@ -2,6 +2,37 @@
 
 Newest release first. This file starts at 0.5.5.
 
+## 0.6.2
+
+Board Settings panel, rich escalations with in-panel follow-up, collapsible pull request details, streaming `board.jsonl` support past 8 MiB, and untrusted-issue gating.
+
+### Added
+
+- Board **Settings** panel (`#155`): view and edit `coordinator.json` (project) and `coordinator.local.json` (machine-local) settings directly in the board via `GET`/`POST /api/settings`, with field validation, dirty-draft and focus preservation across live poll refreshes, shared runtime locking, and Demo Mode isolation (`sidecars/board/lib/settings.mjs`, `sidecars/board/ui/settings.js`).
+- Rich board escalations (`#154`): structured `[NEEDS_DECISION]` panels show full escalation context, option trade-offs, recommendations, one-click option buttons, and an in-panel follow-up reply box.
+- Live repository view on the board when no active swarm is running (`#144`), plus dismissible project-data audit notices and safe local-only cleanup while live swarms are active (`#143`, `#147`).
+- Technical report under `docs/technical-report/` (`#148`).
+
+### Changed
+
+- Collapsible `<details>` sections for pull request descriptions, adversarial review comments, and reviewer reading guides to keep top-level summaries scannable (`#153`), with anchored `<summary>` and backticked code-span handling in `coord_lib/verdicts.py` and `coord_lib/reading_guide.py`.
+- `scripts/oss_hygiene.py` now allows released public model names (`#148`).
+
+### Fixed
+
+- Stream and incrementally read `board.jsonl` past 8 MiB (`#158`): `parseBoardJsonlFile` in `sidecars/board/lib/discovery.mjs` now reads incrementally from a single open file descriptor bounded by `fstat` size, caches parsed messages by file metadata without holding raw multi-megabyte strings in memory, resets cleanly on truncation or rotation, and avoids `too_large` warnings while keeping `readCached`'s 8 MiB cap intact for other files.
+- Untrusted GitHub issue and comment filtering (`#140`, `#141`): `coord_cli.py backlog` and `ticket` filter untrusted issue comments and gate untrusted `ready-for-agent` issues before dispatch.
+- Board brief parsing (`#149`, `#151`): non-issue bullet numbers no longer create phantom ticket cards, and brief `Closes #N` clauses are scoped to headers.
+
+### Upgrade notes
+
+- Pull with `git pull --ff-only` in your plugin folder (or unpack the 0.6.2 tarball) and restart the host to load the new Settings panel, rich escalations, and `board.jsonl` streaming reader.
+- No changes to `coordinator.json` are required.
+
+### Tests
+
+- Python suite: 970 tests. Node suite: 638 tests in each of three time zones (`UTC`, `America/Los_Angeles`, `Asia/Tokyo`).
+
 ## 0.6.1
 
 Hardened default merge safety, reviewer trust checks, local check gates, crash recovery, Git worktree setup and macOS support.

@@ -4,7 +4,7 @@ This page says how Swarm Coordinator is built. For what it is for, read the [pro
 
 ## 1. Overview and design rules
 
-Swarm Coordinator is an experimental plugin for Antigravity, version 0.6.1. It is not an officially supported Google product. The plugin is three things in one folder: a manifest (`plugin.json`), a skill (`skills/coordinator/`) and a board (`sidecars/board/`).
+Swarm Coordinator is an experimental plugin for Antigravity, version 0.6.2. It is not an officially supported Google product. The plugin is three things in one folder: a manifest (`plugin.json`), a skill (`skills/coordinator/`) and a board (`sidecars/board/`).
 
 It turns a list of tickets into GitHub pull requests, or into tested Git branches. Each ticket gets several agents of its own, so a wave spends far more tokens than one chat does.
 
@@ -57,7 +57,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 
 | Path | Responsibility |
 | :--- | :--- |
-| `plugin.json` | Antigravity plugin manifest (`version: "0.6.1"`, Apache-2.0 metadata, logo, and suggested prompts). |
+| `plugin.json` | Antigravity plugin manifest (`version: "0.6.2"`, Apache-2.0 metadata, logo, and suggested prompts). |
 | `skills/coordinator/SKILL.md` | Coordinator playbook: setup, the escalation contract, a short form of triage and model routing, all six gates with their entry and exit conditions, and the loop limits. Its body stays under 24,000 bytes, the most some hosts load; `oss_hygiene.py` fails the check when a skill or reference file is over. |
 | `skills/coordinator/references/*.md` (not `role-*`) | The long detail for one topic each: setup and backends, backlog and file locks, model routing, Gates 1 to 4, Gate 5, Gate 6, bot pull requests, and review loops. Each is linked from the place in `SKILL.md` where it is needed, with a line saying when to read it. |
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
@@ -81,7 +81,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/models.py` | Reads live model quota pools, selects cross-family reviewers, tracks local workers, and runs `models`, `register-worker`, and `spawn-reviewer`. |
 | `skills/coordinator/scripts/*_workflow.py` | Optional `run_workflow` scripts for Gate 1 Plan-of-3 and UI Prototype-of-3 exploration. |
 | `skills/coordinator/templates/` | Starter `coordinator.example.json` and `review-pitfalls.starter.md` used by `coord_cli.py init`. |
-| `sidecars/board/sidecar.json` | Sidecar manifest (`v0.6.1`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
+| `sidecars/board/sidecar.json` | Sidecar manifest (`v0.6.2`) registering AuxPane (`/`) and Sidebar (`/dashboard`) views with `restart_policy: "always"`. |
 | `sidecars/board/main.mjs` | Node.js entry point for the board: starts the server or runs the Scorecard, project-data check, and self-test commands, and re-exports the moved board modules for callers and tests. |
 | `sidecars/board/lib/runtime.mjs` | Reads the plugin version, checks for on-disk plugin updates, finds runtime folders, and loads or saves operator state and warnings. |
 | `sidecars/board/lib/models.mjs` | Groups model names by family, reads five-hour and weekly quota windows, and works out cross-family reserve status. |
@@ -99,12 +99,14 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/ledger.mjs` | Holds `LedgerStore` for `board_ledger.jsonl`, converts older history files, and keeps the highest recorded counts per ticket. |
 | `sidecars/board/lib/state.mjs` | Builds and caches the full board snapshot, checks state rules, and starts background scoped-gate checks. |
 | `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
+| `sidecars/board/lib/settings.mjs` | Reads, validates, and atomically writes `coordinator.json` and `coordinator.local.json` settings for the board Settings panel. |
 | `sidecars/board/lib/server.mjs` | Serves the board pages and JSON endpoints, puts the stylesheets and page scripts inside the HTML page, and runs the Scorecard and audit commands. |
 | `sidecars/board/{index.html,styles.css}` | Page layout and adaptive theme styles for the six-gate pipeline, Up Next strip, review queue, ticket drawer, cleanup modal, and Scorecard. |
 | `sidecars/board/ui/helpers.js` | Shared page state, text escaping, link helpers, tooltips, host bridge calls, action requests, and the compact quota and daemon strip. |
 | `sidecars/board/ui/header.js` | Swarm selector, update and data-warning banners, project-data cleanup modal, and header rendering. |
 | `sidecars/board/ui/pipeline.js` | Gate 0 Up Next strip, Gate 5 review queue, ticket cards, and the six-gate Kanban columns. |
 | `sidecars/board/ui/scorecard.js` | Scorecard summary tiles, breakdown tables, bottleneck panels, action brief, and action buttons. |
+| `sidecars/board/ui/settings.js` | Settings panel UI for viewing and editing project and machine-local settings in place without losing input focus on poll refreshes. |
 | `sidecars/board/ui/drawer.js` | Slide-over ticket inspector drawer and plugin version footer text. |
 | `sidecars/board/app.js` | Connects top-bar controls, polls `/api/state` and `/api/scorecard`, runs the one-second stage clocks, and listens for workspace changes. |
 | `sidecars/board/demo_fixtures.mjs` | Deterministic sample pipeline, ledger, and escape fixtures for `?demo=1` Showcase Mode. |
@@ -513,8 +515,9 @@ So the board sends one page with everything in it. `buildBoardHtml()` puts `styl
 | `/api/action` | `POST` | Executes 33 operator actions (`refresh`, `set_cross_family`, `dismiss_escalation`, `sync_board`, `revive`, `directive`, `nudge_worker`, `pause_ticket`, `resume_ticket`, `rerun_adversarial`, `rereview_all_bounced`, `bounce_to_dev`, `plan_of_3`, `ui_variants`, `break_loop`, `drain_ready_prs`, `swap_model`, `flip_ready`, `promote_pitfall`, `graduate_pitfall`, `distill_escape`, `distill_ci_failure`, `file_ci_issue`, `propose_scoped_gate`, `distill_latency_churn`, `dispatch_issue`, `dispatch_wave`, `dispatch_bundle`, `assess_bot_pr`, `approve_merge_bot_pr`, `apply_brief_card`, `analyze_item`, `compact_pitfalls`). |
 | `/api/audit-project-data` | `GET` | Runs the read-only audit strictly scoped to the board page's open project (`workspaceUri` / conversation project) and reports grouped findings, `reportFingerprint`, and live-swarm status. |
 | `/api/audit-project-data/remove` | `POST` | Synchronized single-writer removal strictly scoped to the board page's open project: flushes pending store state, verifies `reportFingerprint` and no live swarm, writes hash-checked `.bak` copies, atomically updates files keeping kept records byte-for-byte identical, and reloads `LedgerStore` and operator-state caches. |
+| `/api/settings` | `GET` / `POST` | Reads effective, project (`coordinator.json`), and local (`coordinator.local.json`) settings for the open project, and validates and saves updates under the shared runtime lock (returning deterministic demo fixtures with zero disk reads or writes in `?demo=1` mode). |
 
-A sixth route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
+Another route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
 
 To stay cheap, the board reads a file again only when its size or its time of change is different. For a worker's live activity and tail it reads only the last 128 KiB of its transcript (also flagging when a worker called `swarm_wait` while a background command was still active so the ticket card shows a one-click nudge button); for token counts (`input_tokens`, `output_tokens`, `cache_read_tokens`), it reads incrementally from byte 0 cached by byte offset (handling partial trailing lines and resetting on truncation or file replacement). Calls to the command-line tool run in the background, and each answer is kept for 15 to 60 seconds.
 

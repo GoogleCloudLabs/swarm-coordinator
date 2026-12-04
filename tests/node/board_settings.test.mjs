@@ -14,7 +14,7 @@
 
 // Gate 2 red-first behavioral tests for Issue #155:
 // Board Settings panel & /api/settings backend (merge, validation, atomic writes,
-// .gitignore preservation, reset, uninitialized guard, token/scope auth, Demo Mode, UI sync).
+// .gitignore preservation, reset, uninitialized guard, token/scope auth, concurrency, Demo Mode, UI sync).
 
 import { TEST_HOME } from './_isolate.mjs';
 import assert from 'node:assert/strict';
@@ -128,6 +128,173 @@ function withCleanConfigEnv(fn) {
   }
 }
 
+async function flushMicrotasks(rounds = 12) {
+  for (let i = 0; i < rounds; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+// Lightweight DOM + HTML-attribute indexer for exercising split UI scripts in node:vm
+// without stubbing querySelector/querySelectorAll to empty results.
+function createSettingsDomHarness(ElementProto) {
+  const elements = new Map();
+
+  function decodeHtmlEntities(str) {
+    return String(str || '')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  }
+
+  function parseAttrs(raw) {
+    const map = new Map();
+    const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const k = m[1];
+      const v = m[2] ?? m[3] ?? m[4] ?? '';
+      map.set(k, decodeHtmlEntities(v));
+    }
+    return map;
+  }
+
+  function matchesSelector(node, selector) {
+    const s = selector.trim();
+    if (s.startsWith('#')) return node.id === s.slice(1);
+    const attrEq = /^\[([a-zA-Z0-9_.:-]+)(?:=["']?([^"'\]]*)["']?)?\]$/.exec(s);
+    if (attrEq) {
+      const [, attr, expected] = attrEq;
+      if (!node._attrs.has(attr)) return false;
+      return expected === undefined ? true : node._attrs.get(attr) === expected;
+    }
+    const tagAttr = /^([a-z0-9]+)\[([a-zA-Z0-9_.:-]+)(?:=["']?([^"'\]]*)["']?)?\]$/i.exec(s);
+    if (tagAttr) {
+      const [, tag, attr, expected] = tagAttr;
+      if (node.tagName !== tag.toUpperCase()) return false;
+      if (!node._attrs.has(attr)) return false;
+      return expected === undefined ? true : node._attrs.get(attr) === expected;
+    }
+    return false;
+  }
+
+  function buildVirtualChildren(html) {
+    const out = [];
+    const tagRe = /<(input|select|textarea|button|span|div|label|p)\b([^>]*?)(?:\s*\/>|>([\s\S]*?)<\/\1>)?/gi;
+    let m;
+    while ((m = tagRe.exec(html)) !== null) {
+      const tag = m[1].toLowerCase();
+      const attrRaw = m[2] || '';
+      const inner = m[3] || '';
+      const attrs = parseAttrs(attrRaw);
+      // Skip purely structural wrapper tags that lack data-setting-* or name/id attributes.
+      const hasSettingAttr = [...attrs.keys()].some(
+        (k) => k.startsWith('data-setting') || k === 'name' || k === 'id'
+      );
+      if (!hasSettingAttr) continue;
+      const node = makeNode(attrs.get('id') || '', tag.toUpperCase(), attrs);
+      node._innerHtml = inner;
+      node.textContent = decodeHtmlEntities(inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      if (tag === 'input') {
+        const t = (attrs.get('type') || 'text').toLowerCase();
+        if (t === 'checkbox' || t === 'radio') {
+          node.checked = /(?:^|\s)checked(?:\s|=|$)/i.test(attrRaw);
+          node.value = attrs.get('value') || 'on';
+        } else {
+          node.value = attrs.get('value') || '';
+        }
+      } else if (tag === 'textarea') {
+        node.value = decodeHtmlEntities(inner);
+      } else if (tag === 'select') {
+        const selectedOpt =
+          /<option\b[^>]*\bvalue=["']([^"']*)["'][^>]*\bselected\b/i.exec(inner) ||
+          /<option\b[^>]*\bselected\b[^>]*\bvalue=["']([^"']*)["']/i.exec(inner) ||
+          /<option\b[^>]*\bvalue=["']([^"']*)["']/i.exec(inner);
+        node.value = selectedOpt ? decodeHtmlEntities(selectedOpt[1]) : '';
+      }
+      node.disabled = /(?:^|\s)disabled(?:\s|=|$)/i.test(attrRaw);
+      out.push(node);
+    }
+    return out;
+  }
+
+  function makeNode(id, tagName = 'DIV', initialAttrs = null) {
+    const classes = new Set();
+    const attrs = initialAttrs ? new Map(initialAttrs) : new Map();
+    const listeners = new Map();
+    let htmlText = '';
+    let virtualChildren = [];
+
+    const node = Object.create(ElementProto);
+    Object.assign(node, {
+      id,
+      tagName,
+      value: '',
+      checked: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      textContent: '',
+      _attrs: attrs,
+      _listeners: listeners,
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          if (force === true) classes.add(c);
+          else if (force === false) classes.delete(c);
+          else if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+          return classes.has(c);
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
+      addEventListener: (ev, cb) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(cb);
+      },
+      removeEventListener: (ev, cb) => {
+        const list = listeners.get(ev);
+        if (!list) return;
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatch: async (ev, evObj = {}) => {
+        for (const cb of listeners.get(ev) || []) {
+          await cb({ currentTarget: node, target: node, preventDefault() {}, stopPropagation() {}, ...evObj });
+        }
+      },
+      focus() {},
+      closest: () => null,
+      querySelectorAll(selector) {
+        return virtualChildren.filter((c) => matchesSelector(c, selector));
+      },
+      querySelector(selector) {
+        return virtualChildren.find((c) => matchesSelector(c, selector)) || null;
+      },
+    });
+    Object.defineProperty(node, 'innerHTML', {
+      get: () => htmlText,
+      set: (val) => {
+        htmlText = String(val ?? '');
+        virtualChildren = buildVirtualChildren(htmlText);
+        for (const child of virtualChildren) {
+          if (child.id) elements.set(child.id, child);
+        }
+      },
+      enumerable: true,
+    });
+    if (id) elements.set(id, node);
+    return node;
+  }
+
+  return { elements, makeNode };
+}
+
 test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (37 keys, 5 groups, Apache headers)', async () => {
   assert.ok(fs.existsSync(SETTINGS_MJS), 'Expected sidecars/board/lib/settings.mjs to exist');
   assert.ok(fs.existsSync(SETTINGS_UI_JS), 'Expected sidecars/board/ui/settings.js to exist');
@@ -169,7 +336,7 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (37 k
   }
 });
 
-test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json with accurate source badges and layer parity', async () => {
+test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (37 keys, source badges, layer parity, malformed JSON resilience)', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-merge', { initialized: true });
     const repoCfgPath = path.join(repoDir, '.agents', 'coordinator', 'coordinator.json');
@@ -184,7 +351,7 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
           default_reviewers: ['alice'],
           bot_logins: ['repo-bot[bot]'],
           scoped_gates: { 'web/': 'npm test', 'api/': 'pytest tests/api' },
-          path_gates: { 'docs/**': 'python3 scripts/check_docs.py' },
+          path_gates: { 'docs/**': 'python3 scripts/check_docs.py', 'web/**': 'npm run lint' },
         },
         null,
         2
@@ -197,7 +364,8 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
           settle_seconds: 60,
           auto_merge: true,
           bot_logins: ['local-bot[bot]'],
-          scoped_gates: { 'api/': 'pytest -q tests/api' },
+          scoped_gates: {},
+          path_gates: { 'web/**': 'npm run lint:strict' },
         },
         null,
         2
@@ -217,6 +385,7 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
       assert.equal(body.repoRoot, repoDir);
       assert.equal(body.paths.repoConfig, repoCfgPath);
       assert.equal(body.paths.localConfig, localCfgPath);
+      assert.equal(body.fields.length, 37);
 
       const byKey = new Map(body.fields.map((f) => [f.key, f]));
       assert.equal(byKey.get('dry_run').value, false);
@@ -236,7 +405,7 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
       assert.equal(byKey.get('auto_merge').source, 'local');
 
       // Parity with coord_lib/config.py _merge_config_layer:
-      // bot_logins is sorted union across default + repo + local; scoped_gates merges dicts.
+      // 1) bot_logins unions across default + repo + local sorted
       const bots = byKey.get('bot_logins').value;
       assert.ok(bots.includes('github-actions[bot]'));
       assert.ok(bots.includes('repo-bot[bot]'));
@@ -244,15 +413,40 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
       assert.deepEqual([...bots].sort(), bots);
       assert.equal(byKey.get('bot_logins').source, 'local');
 
-      assert.deepEqual(byKey.get('scoped_gates').value, {
-        'web/': 'npm test',
-        'api/': 'pytest -q tests/api',
-      });
+      // 2) empty dict `{}` in local clears prior repo scoped_gates
+      assert.deepEqual(byKey.get('scoped_gates').value, {});
       assert.equal(byKey.get('scoped_gates').source, 'local');
+
+      // 3) non-empty path_gates dict merges over repo dict
       assert.deepEqual(byKey.get('path_gates').value, {
         'docs/**': 'python3 scripts/check_docs.py',
+        'web/**': 'npm run lint:strict',
       });
-      assert.equal(byKey.get('path_gates').source, 'repo');
+      assert.equal(byKey.get('path_gates').source, 'local');
+
+      // Malformed JSON resilience: corrupt coordinator.local.json must still return HTTP 200
+      // with intact coordinator.json layer + warning, and POST must refuse to silently clobber it.
+      fs.writeFileSync(localCfgPath, '{ corrupt json !!!');
+      const localCorruptSha = sha256File(localCfgPath);
+      const corruptGet = await fetch(`${srv.baseUrl}/api/settings`);
+      assert.equal(corruptGet.status, 200);
+      const corruptBody = await corruptGet.json();
+      assert.equal(corruptBody.ok, true);
+      const corruptMap = new Map(corruptBody.fields.map((f) => [f.key, f]));
+      assert.equal(corruptMap.get('base_branch').value, 'develop');
+      assert.equal(corruptMap.get('base_branch').source, 'repo');
+      assert.ok(
+        Array.isArray(corruptBody.warnings) && corruptBody.warnings.length > 0,
+        'Expected parse warning when coordinator.local.json has malformed JSON'
+      );
+
+      const corruptPost = await fetch(`${srv.baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'local', updates: { dry_run: true } }),
+      });
+      assert.ok(corruptPost.status >= 400 && corruptPost.status < 500);
+      assert.equal(sha256File(localCfgPath), localCorruptSha, 'Must not silently clobber corrupt JSON');
     } finally {
       await srv.close();
     }
@@ -286,7 +480,6 @@ test('3. POST /api/settings local save preserves .gitignore, writes atomically, 
     });
     const srv = await startTestServer(handler);
     try {
-      // Prime state snapshot & file caches before save.
       const stateBefore = await (await fetch(`${srv.baseUrl}/api/state?swarmId=${swarmId}`)).json();
       assert.equal(stateBefore.repo.crossFamilyReview, true);
       assert.equal(stateBefore.repo.settleSeconds, 300);
@@ -314,7 +507,6 @@ test('3. POST /api/settings local save preserves .gitignore, writes atomically, 
       assert.equal(postBody.target, 'local');
       assert.equal(postBody.policyChanged, true);
 
-      // coordinator.json untouched; coordinator.local.json merged with existing owner_login.
       assert.equal(sha256File(repoCfgPath), repoShaBefore);
       const savedLocal = JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
       assert.equal(savedLocal.owner_login, 'existing-owner');
@@ -323,7 +515,6 @@ test('3. POST /api/settings local save preserves .gitignore, writes atomically, 
       assert.equal(savedLocal.cross_family_review, false);
       assert.deepEqual(savedLocal.ready_labels, ['ready-for-agent', 'p0']);
 
-      // .gitignore preserves custom entry and ensures coordinator.local.json is ignored.
       const giLines = fs
         .readFileSync(gitignorePath, 'utf-8')
         .split('\n')
@@ -332,13 +523,11 @@ test('3. POST /api/settings local save preserves .gitignore, writes atomically, 
       assert.ok(giLines.includes('custom-scratch.log'));
       assert.ok(giLines.includes('coordinator.local.json'));
 
-      // fileCache / rc.info / stateSnapshotCache refreshed immediately.
       const stateAfter = await (await fetch(`${srv.baseUrl}/api/state?swarmId=${swarmId}`)).json();
       assert.equal(stateAfter.repo.crossFamilyReview, false);
       assert.equal(stateAfter.repo.settleSeconds, 420);
       assert.equal(stateAfter.repo.autoMerge, true);
 
-      // Active Coordinator notified on policy change.
       assert.ok(sentMessages.length >= 1, 'Expected active Coordinator notification on policy change');
       assert.equal(sentMessages[0].convId, swarmId);
       assert.match(sentMessages[0].text, /Policy|coordinator\.local\.json|cross_family_review|settle_seconds/i);
@@ -348,7 +537,7 @@ test('3. POST /api/settings local save preserves .gitignore, writes atomically, 
   });
 });
 
-test('4. POST /api/settings repo save writes coordinator.json without mutating coordinator.local.json', async () => {
+test('4. POST /api/settings repo save writes coordinator.json without mutating coordinator.local.json and parallel local saves serialize cleanly under lock', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-repo-save', { initialized: true });
     const coordDir = path.join(repoDir, '.agents', 'coordinator');
@@ -388,29 +577,60 @@ test('4. POST /api/settings repo save writes coordinator.json without mutating c
       const byKey = new Map(body.fields.map((f) => [f.key, f]));
       assert.equal(byKey.get('base_branch').source, 'repo');
       assert.equal(byKey.get('dry_run').source, 'local');
+
+      // Concurrent writes to different keys serialize via withProjectStoreLock with zero lost updates or leftover .tmp files.
+      const [p1, p2] = await Promise.all([
+        fetch(`${srv.baseUrl}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'local', updates: { settle_seconds: 111 } }),
+        }),
+        fetch(`${srv.baseUrl}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target: 'local', updates: { merged_retention_hours: 48 } }),
+        }),
+      ]);
+      assert.equal(p1.status, 200);
+      assert.equal(p2.status, 200);
+
+      const finalLocal = JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
+      assert.equal(finalLocal.dry_run, true);
+      assert.equal(finalLocal.settle_seconds, 111);
+      assert.equal(finalLocal.merged_retention_hours, 48);
+
+      const tmpEntries = fs.readdirSync(coordDir).filter((f) => f.includes('.tmp.'));
+      assert.deepEqual(tmpEntries, [], 'Expected zero leftover temporary files after atomic writes');
     } finally {
       await srv.close();
     }
   });
 });
 
-test('5. Reset single local override and reset all local overrides clean coordinator.local.json and restore repo/default fallback', async () => {
+test('5. Reset single local override and reset all local overrides clean coordinator.local.json, restore repo/default fallback, and refresh /api/state', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-reset', { initialized: true });
     const coordDir = path.join(repoDir, '.agents', 'coordinator');
     const repoCfgPath = path.join(coordDir, 'coordinator.json');
     const localCfgPath = path.join(coordDir, 'coordinator.local.json');
 
-    fs.writeFileSync(repoCfgPath, `${JSON.stringify({ settle_seconds: 180, base_branch: 'trunk' }, null, 2)}\n`);
+    fs.writeFileSync(
+      repoCfgPath,
+      `${JSON.stringify({ settle_seconds: 180, base_branch: 'trunk', cross_family_review: true }, null, 2)}\n`
+    );
     fs.writeFileSync(
       localCfgPath,
-      `${JSON.stringify({ settle_seconds: 30, base_branch: 'local-tmp', dry_run: true }, null, 2)}\n`
+      `${JSON.stringify({ settle_seconds: 30, base_branch: 'local-tmp', cross_family_review: false, dry_run: true }, null, 2)}\n`
     );
 
     const { createBoardRequestHandler } = await import(pathToFileURL(MAIN_MJS).href);
     const srv = await startTestServer(createBoardRequestHandler({ boundRepoRoot: repoDir }));
     try {
-      // Single key reset -> falls back to repo value (180), leaves other local overrides intact.
+      const stateInitial = await (await fetch(`${srv.baseUrl}/api/state`)).json();
+      assert.equal(stateInitial.repo.settleSeconds, 30);
+      assert.equal(stateInitial.repo.crossFamilyReview, false);
+
+      // Single key reset -> falls back to repo value (180), leaves other local overrides intact, refreshes /api/state.
       const r1 = await fetch(`${srv.baseUrl}/api/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -425,11 +645,14 @@ test('5. Reset single local override and reset all local overrides clean coordin
       assert.equal(map1.get('base_branch').source, 'local');
       assert.equal(map1.get('dry_run').source, 'local');
 
+      const stateAfterSingle = await (await fetch(`${srv.baseUrl}/api/state`)).json();
+      assert.equal(stateAfterSingle.repo.settleSeconds, 180);
+
       const localAfterSingle = JSON.parse(fs.readFileSync(localCfgPath, 'utf-8'));
       assert.equal(Object.hasOwn(localAfterSingle, 'settle_seconds'), false);
       assert.equal(localAfterSingle.base_branch, 'local-tmp');
 
-      // Reset all local overrides -> writes clean `{}` and restores repo/default layers.
+      // Reset all local overrides -> writes clean `{}` and restores repo/default layers + /api/state.
       const r2 = await fetch(`${srv.baseUrl}/api/settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -440,16 +663,22 @@ test('5. Reset single local override and reset all local overrides clean coordin
       const map2 = new Map(b2.fields.map((f) => [f.key, f]));
       assert.equal(map2.get('base_branch').value, 'trunk');
       assert.equal(map2.get('base_branch').source, 'repo');
+      assert.equal(map2.get('cross_family_review').value, true);
       assert.equal(map2.get('dry_run').value, false);
       assert.equal(map2.get('dry_run').source, 'default');
       assert.deepEqual(JSON.parse(fs.readFileSync(localCfgPath, 'utf-8')), {});
+
+      const stateAfterAll = await (await fetch(`${srv.baseUrl}/api/state`)).json();
+      assert.equal(stateAfterAll.repo.baseBranch, 'trunk');
+      assert.equal(stateAfterAll.repo.crossFamilyReview, true);
+      assert.equal(stateAfterAll.repo.dryRun, false);
     } finally {
       await srv.close();
     }
   });
 });
 
-test('6. POST /api/settings returns HTTP 400 with per-field validation errors and leaves config files untouched', async () => {
+test('6. POST /api/settings returns HTTP 400 with per-field validation errors (including unknown keys and bad target) and leaves config files untouched', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-validation', { initialized: true });
     const coordDir = path.join(repoDir, '.agents', 'coordinator');
@@ -483,6 +712,7 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors an
             nit_collector_issues: { default: 'invalid' },
             tickets_dir: 'bad\u0000dir',
             worktree_root: '../escape',
+            unknown_mystery_key: 123,
           },
         }),
       });
@@ -505,12 +735,22 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors an
         'nit_collector_issues',
         'tickets_dir',
         'worktree_root',
+        'unknown_mystery_key',
       ]) {
         assert.ok(
           typeof body.errors[badKey] === 'string' && body.errors[badKey].length > 0,
           `Expected per-field validation message for ${badKey}`
         );
       }
+
+      const badTarget = await fetch(`${srv.baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'global', updates: { dry_run: true } }),
+      });
+      assert.equal(badTarget.status, 400);
+      const badTargetBody = await badTarget.json();
+      assert.equal(badTargetBody.ok, false);
 
       assert.equal(sha256File(repoCfgPath), repoShaBefore);
       assert.equal(sha256File(localCfgPath), localShaBefore);
@@ -520,7 +760,7 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors an
   });
 });
 
-test('7. Uninitialized projects return read-only state on GET and non-mutating HTTP 400 on POST', async () => {
+test('7. Uninitialized projects return read-only state on GET and non-mutating HTTP 400 on POST (updates and resets)', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-uninit', { initialized: false });
     const coordDir = path.join(repoDir, '.agents', 'coordinator');
@@ -536,16 +776,22 @@ test('7. Uninitialized projects return read-only state on GET and non-mutating H
       assert.equal(getBody.initialized, false);
       assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 37);
 
-      const postResp = await fetch(`${srv.baseUrl}/api/settings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: 'local', updates: { dry_run: true } }),
-      });
-      assert.equal(postResp.status, 400);
-      const postBody = await postResp.json();
-      assert.equal(postBody.ok, false);
-      assert.equal(postBody.initialized, false);
-      assert.match(postBody.error || '', /coord_cli\.py init/i);
+      for (const payload of [
+        { target: 'local', updates: { dry_run: true } },
+        { resetKeys: ['dry_run'] },
+        { resetAllLocal: true },
+      ]) {
+        const postResp = await fetch(`${srv.baseUrl}/api/settings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        assert.equal(postResp.status, 400);
+        const postBody = await postResp.json();
+        assert.equal(postBody.ok, false);
+        assert.equal(postBody.initialized, false);
+        assert.match(postBody.error || '', /coord_cli\.py init/i);
+      }
       assert.equal(fs.existsSync(coordDir), false, 'Must not create .agents/coordinator/ on uninitialized POST');
     } finally {
       await srv.close();
@@ -553,7 +799,7 @@ test('7. Uninitialized projects return read-only state on GET and non-mutating H
   });
 });
 
-test('8. Token authentication and workspace/conversation project scoping guard /api/settings', async () => {
+test('8. Token authentication, project scoping, sidecar routes, and docs/code-map.md wiring', async () => {
   await withCleanConfigEnv(async () => {
     const projectA = initGitProject('settings-scope-a', { initialized: true });
     const projectB = initGitProject('settings-scope-b', { initialized: true });
@@ -639,15 +885,47 @@ test('8. Token authentication and workspace/conversation project scoping guard /
     } finally {
       await srv.close();
     }
+
+    // Verify startSidecarServer + BOARD_UI_SCRIPTS + test/code-map wiring.
+    const serverMod = await import(pathToFileURL(path.join(BOARD_DIR, 'lib', 'server.mjs')).href);
+    assert.ok(
+      Array.isArray(serverMod.BOARD_UI_SCRIPTS) && serverMod.BOARD_UI_SCRIPTS.includes('ui/settings.js'),
+      'BOARD_UI_SCRIPTS must include ui/settings.js'
+    );
+    const serverSrc = fs.readFileSync(path.join(BOARD_DIR, 'lib', 'server.mjs'), 'utf-8');
+    const startIdx = serverSrc.indexOf('async function startSidecarServer(');
+    assert.ok(startIdx >= 0);
+    const startSrc = serverSrc.slice(startIdx);
+    assert.match(startSrc, /app\.api\(\s*['"]\/api\/settings['"]\s*,[\s\S]*['"]GET['"]/);
+    assert.match(startSrc, /app\.api\(\s*['"]\/api\/settings['"]\s*,[\s\S]*['"]POST['"]/);
+
+    const uiSrcHelper = fs.readFileSync(path.join(REPO_ROOT, 'tests', 'node', '_board_ui_src.mjs'), 'utf-8');
+    assert.match(uiSrcHelper, /['"]ui\/settings\.js['"]/);
+    const part5Test = fs.readFileSync(
+      path.join(REPO_ROOT, 'tests', 'node', 'board_module_split_part5.test.mjs'),
+      'utf-8'
+    );
+    assert.match(part5Test, /['"]ui\/settings\.js['"]/);
+    assert.match(part5Test, /['"]\.\/settings\.mjs['"]/);
+
+    const codeMap = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'code-map.md'), 'utf-8');
+    assert.ok(codeMap.includes('## `sidecars/board/lib/settings.mjs`'));
+    assert.ok(codeMap.includes('## `sidecars/board/ui/settings.js`'));
   });
 });
 
-test('9. Demo Mode serves synthetic settings and simulates save/reset with zero disk writes', async () => {
+test('9. Demo Mode serves synthetic settings (zero disk reads from repo files) and simulates save and reset with zero disk writes', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-demo-unused', { initialized: true });
     const repoCfgPath = path.join(repoDir, '.agents', 'coordinator', 'coordinator.json');
-    fs.writeFileSync(repoCfgPath, '{}\n');
+    const localCfgPath = path.join(repoDir, '.agents', 'coordinator', 'coordinator.local.json');
+    fs.writeFileSync(
+      repoCfgPath,
+      JSON.stringify({ base_branch: 'sentinel-should-never-appear', settle_seconds: 9876 })
+    );
+    fs.writeFileSync(localCfgPath, JSON.stringify({ owner_login: 'sentinel-local-user' }));
     const repoShaBefore = sha256File(repoCfgPath);
+    const localShaBefore = sha256File(localCfgPath);
 
     const { createBoardRequestHandler } = await import(pathToFileURL(MAIN_MJS).href);
     const settingsMod = await import(pathToFileURL(SETTINGS_MJS).href);
@@ -662,6 +940,12 @@ test('9. Demo Mode serves synthetic settings and simulates save/reset with zero 
       assert.equal(getBody.demo, true);
       assert.equal(getBody.initialized, true);
       assert.equal(getBody.repo?.repoSlug, 'acme-cloud/payment-router');
+
+      const byKeyInit = new Map(getBody.fields.map((f) => [f.key, f]));
+      assert.notEqual(byKeyInit.get('base_branch').value, 'sentinel-should-never-appear');
+      assert.notEqual(byKeyInit.get('settle_seconds').value, 9876);
+      assert.notEqual(byKeyInit.get('owner_login').value, 'sentinel-local-user');
+
       const sources = new Set(getBody.fields.map((f) => f.source));
       assert.ok(sources.has('default') && sources.has('repo') && sources.has('local'));
 
@@ -692,8 +976,29 @@ test('9. Demo Mode serves synthetic settings and simulates save/reset with zero 
       assert.equal(byKey.get('settle_seconds').source, 'local');
       assert.equal(byKey.get('cross_family_review').value, false);
 
+      // Demo Mode single-key reset and resetAllLocal work in memory only.
+      const resetOne = await fetch(`${srv.baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ demo: true, resetKeys: ['settle_seconds'] }),
+      });
+      assert.equal(resetOne.status, 200);
+      const afterResetOne = await (await fetch(`${srv.baseUrl}/api/settings?demo=1`)).json();
+      const mapAfterResetOne = new Map(afterResetOne.fields.map((f) => [f.key, f]));
+      assert.notEqual(mapAfterResetOne.get('settle_seconds').value, 120);
+      assert.equal(mapAfterResetOne.get('settle_seconds').hasLocalOverride, false);
+
+      const resetAll = await fetch(`${srv.baseUrl}/api/settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ demo: true, resetAllLocal: true }),
+      });
+      assert.equal(resetAll.status, 200);
+      const afterResetAll = await (await fetch(`${srv.baseUrl}/api/settings?demo=1`)).json();
+      assert.equal(afterResetAll.fields.some((f) => f.hasLocalOverride), false);
+
       assert.equal(sha256File(repoCfgPath), repoShaBefore);
-      assert.equal(fs.existsSync(path.join(repoDir, '.agents', 'coordinator', 'coordinator.local.json')), false);
+      assert.equal(sha256File(localCfgPath), localShaBefore);
     } finally {
       settingsMod.resetDemoSettingsState?.();
       await srv.close();
@@ -701,7 +1006,7 @@ test('9. Demo Mode serves synthetic settings and simulates save/reset with zero 
   });
 });
 
-test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo toggle, Reset controls, uninitialized read-only view, and bidirectional Cross-Model sync', async () => {
+test('10. UI HTML & ui/settings.js render 5 sections, per-field source badges, Local/Repo toggle, Reset controls, draft preservation, inline 400 errors, uninitialized notice, and bidirectional Cross-Model sync', async () => {
   const indexHtml = fs.readFileSync(path.join(BOARD_DIR, 'index.html'), 'utf-8');
   assert.match(indexHtml, /id=["']tab-settings["']/);
   assert.match(indexHtml, /id=["']settings-view["']/);
@@ -724,7 +1029,7 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
     path.join(repoDir, '.agents', 'coordinator', 'coordinator.local.json'),
     JSON.stringify({ settle_seconds: 90, cross_family_review: true })
   );
-  const liveSettingsPayload = settingsMod.getProjectSettings(repoDir);
+  let liveSettingsPayload = settingsMod.getProjectSettings(repoDir);
   const uninitDir = initGitProject('settings-ui-uninit', { initialized: false });
   const uninitSettingsPayload = settingsMod.getProjectSettings(uninitDir);
 
@@ -733,51 +1038,8 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
   const settingsUiSrc = fs.readFileSync(SETTINGS_UI_JS, 'utf-8');
   const appSrc = fs.readFileSync(path.join(BOARD_DIR, 'app.js'), 'utf-8');
 
-  const elements = new Map();
-  const makeEl = (id) => {
-    const classes = new Set();
-    const attrs = new Map();
-    const listeners = new Map();
-    const el = {
-      id,
-      innerHTML: '',
-      textContent: '',
-      value: '',
-      checked: false,
-      disabled: false,
-      dataset: {},
-      style: {},
-      classList: {
-        add: (...cs) => cs.forEach((c) => classes.add(c)),
-        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-        toggle: (c, force) => {
-          if (force === true) classes.add(c);
-          else if (force === false) classes.delete(c);
-          else if (classes.has(c)) classes.delete(c);
-          else classes.add(c);
-          return classes.has(c);
-        },
-        contains: (c) => classes.has(c),
-      },
-      setAttribute: (k, v) => attrs.set(k, String(v)),
-      getAttribute: (k) => attrs.get(k) ?? null,
-      removeAttribute: (k) => attrs.delete(k),
-      addEventListener: (ev, cb) => {
-        if (!listeners.has(ev)) listeners.set(ev, []);
-        listeners.get(ev).push(cb);
-      },
-      dispatch: async (ev, evObj = {}) => {
-        for (const cb of listeners.get(ev) || []) {
-          await cb({ currentTarget: el, target: el, preventDefault() {}, ...evObj });
-        }
-      },
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      closest: () => null,
-    };
-    elements.set(id, el);
-    return el;
-  };
+  class MockElement {}
+  const { elements, makeNode } = createSettingsDomHarness(MockElement);
 
   for (const id of [
     'toast',
@@ -824,15 +1086,16 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
     'audit-cleanup-modal',
     'plugin-version',
   ]) {
-    makeEl(id);
+    makeNode(id);
   }
   elements.get('scorecard-view').classList.add('hidden');
   elements.get('settings-view').classList.add('hidden');
 
-  const fetchCalls = [];
+  const windowListeners = new Map();
   let mockCrossFamily = true;
+  let forceNextSaveError = false;
+
   const mockFetch = async (url, opts = {}) => {
-    fetchCalls.push({ url, opts });
     if (url.startsWith('/api/state')) {
       return {
         ok: true,
@@ -857,16 +1120,29 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
       };
     }
     if (url.startsWith('/api/settings') && (!opts.method || opts.method === 'GET')) {
-      return { ok: true, status: 200, json: async () => liveSettingsPayload };
+      return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(liveSettingsPayload)) };
     }
     if (url.startsWith('/api/settings') && opts.method === 'POST') {
       const parsed = JSON.parse(opts.body || '{}');
+      if (forceNextSaveError) {
+        forceNextSaveError = false;
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            ok: false,
+            error: 'Validation failed',
+            errors: { settle_seconds: 'Must be a non-negative integer' },
+          }),
+        };
+      }
       if (parsed.updates && Object.hasOwn(parsed.updates, 'cross_family_review')) {
         mockCrossFamily = Boolean(parsed.updates.cross_family_review);
       }
       const nextPayload = JSON.parse(JSON.stringify(liveSettingsPayload));
       const cfField = nextPayload.fields.find((f) => f.key === 'cross_family_review');
       if (cfField) cfField.value = mockCrossFamily;
+      liveSettingsPayload = nextPayload;
       return { ok: true, status: 200, json: async () => ({ ...nextPayload, ok: true }) };
     }
     if (url.startsWith('/api/action') && opts.method === 'POST') {
@@ -882,17 +1158,29 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
   };
 
   const sandbox = {
+    Element: MockElement,
     window: {
       location: { href: 'http://127.0.0.1:8080/', search: '' },
       innerWidth: 1280,
       history: { replaceState() {} },
+      addEventListener: (ev, cb) => {
+        if (!windowListeners.has(ev)) windowListeners.set(ev, []);
+        windowListeners.get(ev).push(cb);
+      },
+      removeEventListener: (ev, cb) => {
+        const list = windowListeners.get(ev);
+        if (!list) return;
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+      },
     },
     document: {
-      documentElement: makeEl('html'),
+      documentElement: makeNode('html', 'HTML'),
       getElementById: (id) => elements.get(id) || null,
       querySelectorAll: () => [],
       elementFromPoint: () => null,
       addEventListener() {},
+      removeEventListener() {},
     },
     fetch: mockFetch,
     Headers,
@@ -915,15 +1203,16 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
   vm.createContext(sandbox);
   vm.runInContext(`${helpersSrc}\n${headerSrc}\n${settingsUiSrc}\n${appSrc}`, sandbox);
 
-  // Switch to Settings tab.
+  // Switch to Settings tab cleanly without fixed sleep timers.
   await elements.get('tab-settings').dispatch('click');
-  await new Promise((r) => setTimeout(r, 20));
+  await flushMicrotasks();
   assert.equal(sandbox.ui.activeView, 'settings');
   assert.equal(elements.get('settings-view').classList.contains('hidden'), false);
   assert.equal(elements.get('pipeline-view').classList.contains('hidden'), true);
   assert.equal(elements.get('scorecard-view').classList.contains('hidden'), true);
 
-  const settingsHtml = elements.get('settings-root').innerHTML;
+  const settingsRoot = elements.get('settings-root');
+  const settingsHtml = settingsRoot.innerHTML;
   for (const title of [
     'Merge &amp; Delivery Policy',
     'Backlog &amp; Labels',
@@ -933,27 +1222,59 @@ test('10. UI HTML & ui/settings.js render 5 sections, source badges, Local/Repo 
   ]) {
     assert.ok(settingsHtml.includes(title), `Settings UI missing section "${title}"`);
   }
-  assert.match(settingsHtml, /default/i);
-  assert.match(settingsHtml, /repo/i);
-  assert.match(settingsHtml, /local/i);
-  assert.match(settingsHtml, /Local override/i);
-  assert.match(settingsHtml, /Repo config/i);
-  assert.match(settingsHtml, /Reset/i);
 
-  // Bidirectional sync: top-bar Cross-Model toggle -> Settings & /api/settings refresh.
+  // Exact per-field source badges (no tautological regexes).
+  assert.equal(settingsRoot.querySelector('[data-setting-badge="dry_run"]')?.getAttribute('data-setting-source'), 'default');
+  assert.equal(settingsRoot.querySelector('[data-setting-badge="base_branch"]')?.getAttribute('data-setting-source'), 'repo');
+  assert.equal(settingsRoot.querySelector('[data-setting-badge="settle_seconds"]')?.getAttribute('data-setting-source'), 'local');
+  assert.ok(settingsRoot.querySelector('[data-setting-target="local"]'), 'Missing Local save target control');
+  assert.ok(settingsRoot.querySelector('[data-setting-target="repo"]'), 'Missing Repo save target control');
+  assert.ok(settingsRoot.querySelector('[data-setting-reset="settle_seconds"]'), 'Missing per-field Reset button');
+  assert.ok(settingsRoot.querySelector('[data-settings-reset-all="1"]'), 'Missing Reset all local overrides button');
+
+  // Draft preservation across background pollState() / pollAll().
+  const settleInput = settingsRoot.querySelector('[data-setting-input="settle_seconds"]');
+  assert.ok(settleInput, 'Missing settle_seconds input control');
+  settleInput.value = '777';
+  await settleInput.dispatch('input', { target: settleInput });
+  await sandbox.pollAll();
+  await flushMicrotasks();
+  const settleAfterPoll = settingsRoot.querySelector('[data-setting-input="settle_seconds"]');
+  assert.equal(settleAfterPoll.value, '777', 'Unsaved draft must be preserved across background polling');
+
+  // Inline HTTP 400 validation errors rendered against the offending field.
+  forceNextSaveError = true;
+  const saveBtn = settingsRoot.querySelector('[data-settings-save="1"]');
+  assert.ok(saveBtn, 'Missing Settings Save button');
+  await saveBtn.dispatch('click');
+  await flushMicrotasks();
+  const settleErr = settingsRoot.querySelector('[data-setting-error="settle_seconds"]');
+  assert.match(settleErr?.textContent || '', /non-negative integer/i);
+
+  // Bidirectional sync (Direction 1): top-bar Cross-Model toggle -> Settings cross_family_review.
   assert.equal(elements.get('btn-cross-model-toggle').dataset.crossModelState, 'on');
   await elements.get('btn-cross-model-toggle').dispatch('click');
-  await new Promise((r) => setTimeout(r, 20));
+  await flushMicrotasks();
   assert.equal(elements.get('btn-cross-model-toggle').dataset.crossModelState, 'off');
   assert.equal(
     sandbox.ui.lastSettings.fields.find((f) => f.key === 'cross_family_review').value,
     false
   );
 
-  // Uninitialized project renders read-only notice with coord_cli.py init instructions.
+  // Bidirectional sync (Direction 2): saving cross_family_review in Settings -> top-bar Cross-Model toggle.
+  const cfInput = settingsRoot.querySelector('[data-setting-input="cross_family_review"]');
+  assert.ok(cfInput, 'Missing cross_family_review input control');
+  cfInput.checked = true;
+  await cfInput.dispatch('change', { target: cfInput });
+  await settingsRoot.querySelector('[data-settings-save="1"]').dispatch('click');
+  await flushMicrotasks();
+  assert.equal(elements.get('btn-cross-model-toggle').dataset.crossModelState, 'on');
+
+  // Uninitialized project renders read-only notice with coord_cli.py init instructions and disables Save.
   sandbox.ui.lastSettings = uninitSettingsPayload;
   sandbox.renderSettings();
-  const uninitHtml = elements.get('settings-root').innerHTML;
+  const uninitHtml = settingsRoot.innerHTML;
   assert.match(uninitHtml, /coord_cli\.py init/i);
   assert.match(uninitHtml, /read-only/i);
+  assert.equal(settingsRoot.querySelector('[data-settings-save="1"]')?.disabled, true);
 });

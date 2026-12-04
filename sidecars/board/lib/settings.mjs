@@ -1,0 +1,1038 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Project configuration inspection, validation, layered merge, atomic writes, and Demo Mode settings.
+
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { DEMO_REPO_INFO } from '../demo_fixtures.mjs';
+import {
+  ID_RE,
+  demoSettingsState,
+  ensureCoordinatorGitignore,
+  resetDemoOperatorState,
+  runtimeStateDir,
+  withProjectStoreLock,
+  writeFileAtomicSync,
+} from './runtime.mjs';
+import {
+  fileCache,
+  listSwarms,
+  readLocalRepoMetadataSync,
+  selectSwarm,
+} from './discovery.mjs';
+import { refreshRepoInfoFromDisk } from './pollers.mjs';
+import { invalidateStateSnapshotCache } from './state.mjs';
+import { appendLocalBoardDirective } from './actions.mjs';
+
+export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
+  gh_cli: 'gh',
+  backlog_source: 'auto',
+  tickets_dir: '.agents/coordinator/tickets',
+  backlog_command: null,
+  delivery_mode: 'github_pr',
+  base_branch: 'main',
+  gate_command: null,
+  gate_timeout_seconds: 900,
+  scoped_gates: {},
+  path_gates: {},
+  max_parallel_gates: null,
+  project_id: null,
+  owner_login: null,
+  default_reviewers: [],
+  teammate_logins: [],
+  tracker_issue_numbers: [],
+  settle_seconds: 300,
+  ci: 'auto',
+  dry_run: false,
+  auto_merge: false,
+  cross_family_review: true,
+  min_cross_family_quota_pct: 15,
+  merged_retention_hours: 24,
+  worktree_root: null,
+  worktree_prune_min_age_minutes: 30,
+  shared_contract_patterns: [
+    'pyproject.toml',
+    'uv.lock',
+    'poetry.lock',
+    'requirements*.txt',
+    'package.json',
+    'package-lock.json',
+    'pnpm-lock.yaml',
+    'yarn.lock',
+    'Cargo.toml',
+    'Cargo.lock',
+    'go.mod',
+    'go.sum',
+    'migrations/**',
+    'schema/**',
+  ],
+  test_file_globs: [
+    'tests/**',
+    'test/**',
+    '**/test_*.py',
+    '**/*_test.py',
+    '**/*_test.go',
+    '**/*.test.*',
+    '**/*.spec.*',
+  ],
+  sensitive_paths: null,
+  generated_file_globs: null,
+  fast_track_globs: ['[!.]*.md', 'docs/**', 'LICENSE', '.gitignore'],
+  nit_collector_issues: { default: null },
+  ready_labels: [],
+  human_only_labels: ['ready-for-human', 'human-only'],
+  epic_labels: ['epic', 'nit-collector'],
+  bot_logins: [
+    'github-actions',
+    'github-actions[bot]',
+    'dependabot[bot]',
+    'renovate[bot]',
+    'code-review[bot]',
+  ],
+  ignored_check_names: [],
+  protected_resources_note:
+    'Never mutate production databases, cloud state, or release tags without explicit operator approval in chat.',
+});
+
+export const SETTINGS_SECTIONS = Object.freeze([
+  {
+    id: 'delivery',
+    title: 'Merge & Delivery Policy',
+    description: 'Branch targeting, Ready/merge automation, cross-model enforcement, and post-CI settle windows.',
+    keys: [
+      'delivery_mode',
+      'base_branch',
+      'auto_merge',
+      'dry_run',
+      'cross_family_review',
+      'min_cross_family_quota_pct',
+      'settle_seconds',
+      'merged_retention_hours',
+    ],
+  },
+  {
+    id: 'backlog',
+    title: 'Backlog & Labels',
+    description: 'Where ready tickets come from, label filters, nit collectors, and tracker issues.',
+    keys: [
+      'backlog_source',
+      'tickets_dir',
+      'ready_labels',
+      'human_only_labels',
+      'epic_labels',
+      'nit_collector_issues',
+      'tracker_issue_numbers',
+    ],
+  },
+  {
+    id: 'trust',
+    title: 'Approvers & Trust',
+    description: 'Owner/teammate trust boundaries, default reviewers, automated bots, and safety guardrails.',
+    keys: [
+      'owner_login',
+      'default_reviewers',
+      'teammate_logins',
+      'bot_logins',
+      'ignored_check_names',
+      'protected_resources_note',
+    ],
+  },
+  {
+    id: 'gates',
+    title: 'Gates & Paths',
+    description: 'Local verify-gate commands, parallelism, path-scoped gates, sensitive paths, and fast-track globs.',
+    keys: [
+      'gate_command',
+      'gate_timeout_seconds',
+      'max_parallel_gates',
+      'scoped_gates',
+      'path_gates',
+      'sensitive_paths',
+      'fast_track_globs',
+      'shared_contract_patterns',
+      'test_file_globs',
+      'generated_file_globs',
+    ],
+  },
+  {
+    id: 'advanced',
+    title: 'Advanced & Environment',
+    description: 'GitHub CLI binary, Projects V2 ID, CI mode, custom backlog scripts, and worktree lifecycle.',
+    keys: [
+      'gh_cli',
+      'project_id',
+      'ci',
+      'backlog_command',
+      'worktree_root',
+      'worktree_prune_min_age_minutes',
+    ],
+  },
+]);
+
+const FIELD_DEFS = {
+  delivery_mode: {
+    label: 'Delivery mode',
+    type: 'enum',
+    options: ['github_pr', 'local_branch'],
+    description: 'github_pr opens Draft/Ready GitHub PRs; local_branch keeps verified commits on local feat/* branches.',
+    policy: true,
+  },
+  base_branch: {
+    label: 'Base branch',
+    type: 'string',
+    nonEmpty: true,
+    description: 'Target branch for PR diffs, rebase freshness checks, and merges (e.g. main).',
+    policy: true,
+  },
+  auto_merge: {
+    label: 'Auto-merge approved PRs',
+    type: 'boolean',
+    description: 'When true, @pr-mgr squash-merges approved, settled, CLEAN PRs (or merges local_branch).',
+    policy: true,
+  },
+  dry_run: {
+    label: 'Dry-run mode',
+    type: 'boolean',
+    description: 'When true, keeps PRs in Draft and skips reviewer pings and merges.',
+    policy: true,
+  },
+  cross_family_review: {
+    label: 'Cross-model family review',
+    type: 'boolean',
+    description: 'Routes Gate 2 (test-rev) and Gate 4 (adv-rev) to an opposite vendor model family when quota >= floor.',
+    policy: true,
+  },
+  min_cross_family_quota_pct: {
+    label: 'Min cross-family quota (%)',
+    type: 'number',
+    integer: true,
+    min: 0,
+    max: 100,
+    description: 'Quota floor (0–100%) below which opposite-family reviews fall back to same-family frontier models.',
+    policy: true,
+  },
+  settle_seconds: {
+    label: 'Post-CI bot settle (seconds)',
+    type: 'number',
+    integer: true,
+    min: 0,
+    description: 'Wait window after Gate 5 Ready + green CI so async review bots can post findings before merge.',
+    policy: true,
+  },
+  merged_retention_hours: {
+    label: 'Merged ticket retention (hours)',
+    type: 'number',
+    integer: false,
+    min: 0,
+    description: 'Hours to keep completed MERGED tickets visible on the board before compacting to archive.jsonl.',
+    policy: true,
+  },
+  backlog_source: {
+    label: 'Backlog source',
+    type: 'enum',
+    options: ['auto', 'github', 'local', 'command'],
+    description: 'Where ready work is discovered: auto, github issues, local markdown tickets, or backlog_command.',
+    policy: true,
+  },
+  tickets_dir: {
+    label: 'Local tickets directory',
+    type: 'path',
+    nonEmpty: true,
+    nullable: false,
+    description: 'Directory containing local *.md ticket files when using local backlog mode.',
+    policy: true,
+  },
+  ready_labels: {
+    label: 'Ready labels',
+    type: 'string_array',
+    description: 'GitHub issue labels that mark an issue ready for Coordinator dispatch (empty = all open non-epic issues).',
+    policy: true,
+  },
+  human_only_labels: {
+    label: 'Human-only labels',
+    type: 'string_array',
+    description: 'Labels that exclude an issue from autonomous agent dispatch.',
+    policy: true,
+  },
+  epic_labels: {
+    label: 'Epic / collector labels',
+    type: 'string_array',
+    description: 'Labels identifying parent epic or nit-collector issues.',
+    policy: true,
+  },
+  nit_collector_issues: {
+    label: 'Nit collector issues',
+    type: 'nit_map',
+    description: 'JSON map of area slug (or "default") to tracker issue number (or null) for non-blocking nit follow-ups.',
+    policy: false,
+  },
+  tracker_issue_numbers: {
+    label: 'Tracker issue numbers',
+    type: 'int_array',
+    description: 'Comma-separated or JSON array of issue numbers reserved as wave trackers / collectors.',
+    policy: false,
+  },
+  owner_login: {
+    label: 'Owner GitHub login',
+    type: 'nullable_string',
+    description: 'Primary repository owner login treated as a trusted approver (null = auto-detect).',
+    policy: false,
+  },
+  default_reviewers: {
+    label: 'Default reviewers',
+    type: 'string_array',
+    description: 'GitHub handles requested automatically when PRs are promoted to Ready.',
+    policy: true,
+  },
+  teammate_logins: {
+    label: 'Trusted teammate logins',
+    type: 'string_array',
+    description: 'Additional GitHub logins whose reviews and comments are trusted by promote-ready.',
+    policy: true,
+  },
+  bot_logins: {
+    label: 'Known review bot logins',
+    type: 'string_array',
+    description: 'Automated reviewer logins (unioned across default, repo, and local layers).',
+    policy: true,
+  },
+  ignored_check_names: {
+    label: 'Ignored CI check names',
+    type: 'string_array',
+    description: 'Status check names excluded from Gate 5 green-CI requirements.',
+    policy: true,
+  },
+  protected_resources_note: {
+    label: 'Protected resources guardrail',
+    type: 'string',
+    nonEmpty: false,
+    description: 'Safety note surfaced to workers describing resources that require explicit operator approval.',
+    policy: true,
+  },
+  gate_command: {
+    label: 'Verify-gate command',
+    type: 'nullable_string',
+    description: 'Full local verification command run by verify-gate (null = auto-detect e.g. ./scripts/check.sh).',
+    policy: true,
+  },
+  gate_timeout_seconds: {
+    label: 'Gate timeout (seconds)',
+    type: 'number',
+    integer: true,
+    min: 1,
+    description: 'Maximum seconds allowed per local verify-gate execution (>= 1).',
+    policy: true,
+  },
+  max_parallel_gates: {
+    label: 'Max parallel gates',
+    type: 'max_parallel_gates',
+    description: 'Concurrent local gate slots: null/"auto" for host-sized default, or positive integer >= 1.',
+    policy: true,
+  },
+  scoped_gates: {
+    label: 'Scoped gates (prefix -> cmd)',
+    type: 'string_map',
+    description: 'JSON object mapping directory prefix to fast scoped test command for leaf changes.',
+    policy: true,
+  },
+  path_gates: {
+    label: 'Path gates (glob -> cmd)',
+    type: 'string_map',
+    description: 'JSON object mapping file glob to extra verification command run when matching files change.',
+    policy: true,
+  },
+  sensitive_paths: {
+    label: 'Sensitive path globs',
+    type: 'nullable_string_array',
+    description: 'Path globs that disable fast-track and force full verification (null = built-in security floor).',
+    policy: true,
+  },
+  fast_track_globs: {
+    label: 'Fast-track globs',
+    type: 'string_array',
+    description: 'Non-sensitive documentation/config globs eligible for Gate 1/2 fast-track.',
+    policy: true,
+  },
+  shared_contract_patterns: {
+    label: 'Shared contract patterns',
+    type: 'string_array',
+    description: 'Globs for manifests/schemas whose PRs are serialized last during Fast-Drain.',
+    policy: true,
+  },
+  test_file_globs: {
+    label: 'Test file globs',
+    type: 'string_array',
+    description: 'Globs used by verify-gate and Gate 2 audits to identify test files.',
+    policy: true,
+  },
+  generated_file_globs: {
+    label: 'Generated file globs',
+    type: 'nullable_string_array',
+    description: 'Optional globs for generated artifacts excluded from manual diff checks (null = none).',
+    policy: true,
+  },
+  gh_cli: {
+    label: 'GitHub CLI executable',
+    type: 'string',
+    nonEmpty: true,
+    description: 'Path or binary name for gh CLI (e.g. gh or a wrapper script).',
+    policy: false,
+  },
+  project_id: {
+    label: 'GitHub Projects V2 ID',
+    type: 'nullable_string',
+    description: 'Optional GitHub Projects V2 node ID for sync-board (null = disabled).',
+    policy: false,
+  },
+  ci: {
+    label: 'CI expectation',
+    type: 'enum',
+    options: ['auto', 'none', 'off', 'no', 'false', 'disabled'],
+    description: 'auto requires green remote CI checks; none/off relies on local verify-gate receipts.',
+    policy: true,
+  },
+  backlog_command: {
+    label: 'Custom backlog command',
+    type: 'nullable_string',
+    description: 'Shell command returning JSON issues when backlog_source is "command" (null = disabled).',
+    policy: true,
+  },
+  worktree_root: {
+    label: 'Worktree root directory',
+    type: 'path',
+    nonEmpty: false,
+    nullable: true,
+    description: 'Custom parent directory for worker git worktrees (null = sibling .coord-worktrees).',
+    policy: false,
+  },
+  worktree_prune_min_age_minutes: {
+    label: 'Worktree prune min age (min)',
+    type: 'number',
+    integer: true,
+    min: 0,
+    description: 'Minimum age in minutes before merged/stale worktrees become eligible for pruning.',
+    policy: false,
+  },
+};
+
+const SCHEMA_FIELDS = {};
+for (const section of SETTINGS_SECTIONS) {
+  for (const key of section.keys) {
+    SCHEMA_FIELDS[key] = {
+      key,
+      section: section.id,
+      default: cloneJson(DEFAULT_COORDINATOR_CONFIG[key]),
+      ...FIELD_DEFS[key],
+    };
+  }
+}
+
+export const SETTINGS_SCHEMA = Object.freeze({
+  sections: SETTINGS_SECTIONS,
+  fields: Object.freeze(SCHEMA_FIELDS),
+});
+
+export const POLICY_SETTING_KEYS = new Set(
+  Object.values(SCHEMA_FIELDS)
+    .filter((f) => f.policy)
+    .map((f) => f.key)
+);
+
+function cloneJson(val) {
+  if (val === null || val === undefined) return val ?? null;
+  if (typeof val !== 'object') return val;
+  return JSON.parse(JSON.stringify(val));
+}
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function hasUnsafeControlChars(str) {
+  return /[\u0000-\u001f\u007f]/.test(str);
+}
+
+function hasParentTraversal(pathStr) {
+  const parts = pathStr.replace(/\\/g, '/').split('/');
+  return parts.includes('..');
+}
+
+export function resolveConfigLayerPaths(repoRoot) {
+  const root = String(repoRoot || '').trim();
+  const envRepo = (process.env.COORDINATOR_CONFIG_PATH || '').trim();
+  const envLocal = (process.env.COORDINATOR_LOCAL_CONFIG_PATH || '').trim();
+  return {
+    repoConfig: envRepo || (root ? join(root, '.agents', 'coordinator', 'coordinator.json') : ''),
+    localConfig:
+      envLocal || (root ? join(root, '.agents', 'coordinator', 'coordinator.local.json') : ''),
+  };
+}
+
+function readJsonLayerSafe(filePath, label) {
+  if (!filePath || !existsSync(filePath)) {
+    return { exists: false, valid: true, data: {}, warning: null };
+  }
+  try {
+    const raw = readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed)) {
+      return {
+        exists: true,
+        valid: false,
+        data: {},
+        warning: {
+          file: filePath,
+          kind: 'invalid_shape',
+          message: `${label} must contain a JSON object; ignoring its contents until fixed.`,
+        },
+      };
+    }
+    return { exists: true, valid: true, data: parsed, warning: null };
+  } catch (err) {
+    return {
+      exists: true,
+      valid: false,
+      data: {},
+      warning: {
+        file: filePath,
+        kind: 'parse_error',
+        message: `${label} could not be parsed (${err?.message || err}); ignoring broken layer.`,
+      },
+    };
+  }
+}
+
+export function mergeConfigLayer(base, layer) {
+  const next = { ...base };
+  if (!isPlainObject(layer)) return next;
+  for (const [key, val] of Object.entries(layer)) {
+    if (key === 'bot_logins' && Array.isArray(val)) {
+      const union = new Set([
+        ...(Array.isArray(next.bot_logins) ? next.bot_logins.map((x) => String(x)) : []),
+        ...val.map((x) => String(x)),
+      ]);
+      next.bot_logins = [...union].sort();
+    } else if ((key === 'scoped_gates' || key === 'path_gates') && isPlainObject(val)) {
+      if (Object.keys(val).length === 0) {
+        next[key] = {};
+      } else {
+        next[key] = {
+          ...(isPlainObject(next[key]) ? next[key] : {}),
+          ...cloneJson(val),
+        };
+      }
+    } else {
+      next[key] = cloneJson(val);
+    }
+  }
+  return next;
+}
+
+function validateSingleField(key, rawVal) {
+  const def = SCHEMA_FIELDS[key];
+  if (!def) {
+    return { ok: false, error: `Unknown configuration key "${key}".` };
+  }
+
+  if (def.type === 'boolean') {
+    if (typeof rawVal !== 'boolean') {
+      return { ok: false, error: 'Must be a boolean (true or false).' };
+    }
+    return { ok: true, value: rawVal };
+  }
+
+  if (def.type === 'enum') {
+    if (typeof rawVal !== 'string') {
+      return { ok: false, error: `Must be one of: ${def.options.join(', ')}.` };
+    }
+    const norm = rawVal.trim().toLowerCase();
+    if (!def.options.includes(norm)) {
+      return { ok: false, error: `Unknown value "${rawVal}". Allowed: ${def.options.join(', ')}.` };
+    }
+    return { ok: true, value: norm };
+  }
+
+  if (def.type === 'number') {
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
+      return { ok: false, error: `Must be a finite ${def.integer ? 'integer' : 'number'}.` };
+    }
+    if (def.integer && !Number.isInteger(rawVal)) {
+      return { ok: false, error: 'Must be a whole integer.' };
+    }
+    if (typeof def.min === 'number' && rawVal < def.min) {
+      return { ok: false, error: `Must be >= ${def.min}.` };
+    }
+    if (typeof def.max === 'number' && rawVal > def.max) {
+      return { ok: false, error: `Must be <= ${def.max}.` };
+    }
+    return { ok: true, value: rawVal };
+  }
+
+  if (def.type === 'max_parallel_gates') {
+    if (rawVal === null) return { ok: true, value: null };
+    if (typeof rawVal === 'string') {
+      const trimmed = rawVal.trim().toLowerCase();
+      if (trimmed === '' || trimmed === 'auto') return { ok: true, value: 'auto' };
+      return { ok: false, error: 'Must be null, "auto", or a positive integer >= 1.' };
+    }
+    if (typeof rawVal === 'number' && Number.isInteger(rawVal) && rawVal >= 1) {
+      return { ok: true, value: rawVal };
+    }
+    return { ok: false, error: 'Must be null, "auto", or a positive integer >= 1.' };
+  }
+
+  if (def.type === 'string' || def.type === 'nullable_string') {
+    const isNullable = def.type === 'nullable_string';
+    if (rawVal === null) {
+      return isNullable
+        ? { ok: true, value: null }
+        : { ok: false, error: 'Must be a string (null is not allowed).' };
+    }
+    if (typeof rawVal !== 'string') {
+      return { ok: false, error: isNullable ? 'Must be a string or null.' : 'Must be a string.' };
+    }
+    if (hasUnsafeControlChars(rawVal)) {
+      return { ok: false, error: 'Contains invalid control characters.' };
+    }
+    const trimmed = rawVal.trim();
+    if (def.nonEmpty && !trimmed) {
+      return { ok: false, error: 'Must be a non-empty string.' };
+    }
+    return { ok: true, value: isNullable && trimmed === '' ? null : trimmed };
+  }
+
+  if (def.type === 'path') {
+    if (rawVal === null) {
+      return def.nullable
+        ? { ok: true, value: null }
+        : { ok: false, error: 'Path is required and cannot be null.' };
+    }
+    if (typeof rawVal !== 'string') {
+      return { ok: false, error: def.nullable ? 'Must be a path string or null.' : 'Must be a path string.' };
+    }
+    if (hasUnsafeControlChars(rawVal)) {
+      return { ok: false, error: 'Path contains invalid control or NUL characters.' };
+    }
+    const trimmed = rawVal.trim();
+    if (def.nonEmpty && !trimmed) {
+      return { ok: false, error: 'Path must not be empty.' };
+    }
+    if (!trimmed) {
+      return def.nullable
+        ? { ok: true, value: null }
+        : { ok: false, error: 'Path must not be empty.' };
+    }
+    if (hasParentTraversal(trimmed)) {
+      return { ok: false, error: 'Path must not contain ".." traversal segments.' };
+    }
+    return { ok: true, value: trimmed };
+  }
+
+  if (def.type === 'string_array' || def.type === 'nullable_string_array') {
+    const isNullable = def.type === 'nullable_string_array';
+    if (rawVal === null) {
+      return isNullable
+        ? { ok: true, value: null }
+        : { ok: false, error: 'Must be an array of strings.' };
+    }
+    if (!Array.isArray(rawVal)) {
+      return { ok: false, error: isNullable ? 'Must be an array of strings or null.' : 'Must be an array of strings.' };
+    }
+    const clean = [];
+    for (let i = 0; i < rawVal.length; i += 1) {
+      const item = rawVal[i];
+      if (typeof item !== 'string' || hasUnsafeControlChars(item) || !item.trim()) {
+        return { ok: false, error: `Item at index ${i} must be a valid non-empty string.` };
+      }
+      clean.push(item.trim());
+    }
+    return { ok: true, value: clean };
+  }
+
+  if (def.type === 'int_array') {
+    if (!Array.isArray(rawVal)) {
+      return { ok: false, error: 'Must be an array of positive integers.' };
+    }
+    const clean = [];
+    for (let i = 0; i < rawVal.length; i += 1) {
+      const n = rawVal[i];
+      if (typeof n !== 'number' || !Number.isInteger(n) || n <= 0) {
+        return { ok: false, error: `Item at index ${i} must be a positive integer (> 0).` };
+      }
+      clean.push(n);
+    }
+    return { ok: true, value: clean };
+  }
+
+  if (def.type === 'string_map') {
+    if (!isPlainObject(rawVal)) {
+      return { ok: false, error: 'Must be a JSON object mapping pattern to command.' };
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(rawVal)) {
+      if (!String(k).trim() || hasUnsafeControlChars(String(k))) {
+        return { ok: false, error: `Invalid map key "${k}".` };
+      }
+      if (typeof v !== 'string' || !v.trim() || hasUnsafeControlChars(v)) {
+        return { ok: false, error: `Command for "${k}" must be a non-empty string.` };
+      }
+      clean[String(k).trim()] = v.trim();
+    }
+    return { ok: true, value: clean };
+  }
+
+  if (def.type === 'nit_map') {
+    if (!isPlainObject(rawVal)) {
+      return { ok: false, error: 'Must be a JSON object mapping area name to issue number or null.' };
+    }
+    const clean = {};
+    for (const [k, v] of Object.entries(rawVal)) {
+      if (!String(k).trim() || hasUnsafeControlChars(String(k))) {
+        return { ok: false, error: `Invalid map key "${k}".` };
+      }
+      if (v !== null && (typeof v !== 'number' || !Number.isInteger(v) || v <= 0)) {
+        return { ok: false, error: `Issue for "${k}" must be a positive integer or null.` };
+      }
+      clean[String(k).trim()] = v;
+    }
+    return { ok: true, value: clean };
+  }
+
+  return { ok: false, error: `Unsupported field type for "${key}".` };
+}
+
+export function validateSettingsPayload(updates) {
+  if (!isPlainObject(updates)) {
+    return {
+      ok: false,
+      errors: { _form: 'updates must be a JSON object.' },
+      normalized: {},
+    };
+  }
+  const errors = {};
+  const normalized = {};
+  for (const [key, rawVal] of Object.entries(updates)) {
+    const res = validateSingleField(key, rawVal);
+    if (!res.ok) errors[key] = res.error;
+    else normalized[key] = res.value;
+  }
+  return {
+    ok: Object.keys(errors).length === 0,
+    errors,
+    normalized,
+  };
+}
+
+function buildSettingsResponse({
+  demo = false,
+  initialized = false,
+  repoRoot = '',
+  repo = null,
+  paths = { repoConfig: '', localConfig: '' },
+  repoLayer = {},
+  localLayer = {},
+  warnings = [],
+}) {
+  const afterRepo = mergeConfigLayer(DEFAULT_COORDINATOR_CONFIG, repoLayer);
+  const effective = mergeConfigLayer(afterRepo, localLayer);
+  const fields = [];
+  for (const section of SETTINGS_SECTIONS) {
+    for (const key of section.keys) {
+      const def = SCHEMA_FIELDS[key];
+      const hasLocalOverride = Object.hasOwn(localLayer, key);
+      const hasRepoOverride = Object.hasOwn(repoLayer, key);
+      const source = hasLocalOverride ? 'local' : hasRepoOverride ? 'repo' : 'default';
+      fields.push({
+        ...def,
+        value: cloneJson(effective[key]),
+        source,
+        hasLocalOverride,
+        hasRepoOverride,
+        repoValue: hasRepoOverride ? cloneJson(afterRepo[key]) : cloneJson(DEFAULT_COORDINATOR_CONFIG[key]),
+        localValue: hasLocalOverride ? cloneJson(localLayer[key]) : undefined,
+      });
+    }
+  }
+  return {
+    ok: true,
+    demo,
+    initialized,
+    repoRoot,
+    repo,
+    paths,
+    sections: SETTINGS_SECTIONS,
+    fields,
+    warnings,
+  };
+}
+
+export function resetDemoSettingsState() {
+  resetDemoOperatorState();
+}
+
+export function getProjectSettings(repoRoot = '', { demo = false } = {}) {
+  if (demo) {
+    return buildSettingsResponse({
+      demo: true,
+      initialized: true,
+      repoRoot: DEMO_REPO_INFO.repoRoot,
+      repo: DEMO_REPO_INFO,
+      paths: {
+        repoConfig: `${DEMO_REPO_INFO.repoRoot}/.agents/coordinator/coordinator.json`,
+        localConfig: `${DEMO_REPO_INFO.repoRoot}/.agents/coordinator/coordinator.local.json`,
+      },
+      repoLayer: demoSettingsState.repo,
+      localLayer: demoSettingsState.local,
+      warnings: [],
+    });
+  }
+
+  const root = String(repoRoot || '').trim();
+  const initialized = Boolean(root && runtimeStateDir(root));
+  const paths = resolveConfigLayerPaths(root);
+  const repoRead = readJsonLayerSafe(paths.repoConfig, 'coordinator.json');
+  const localRead = readJsonLayerSafe(paths.localConfig, 'coordinator.local.json');
+  const warnings = [repoRead.warning, localRead.warning].filter(Boolean);
+  const repoMeta = root ? readLocalRepoMetadataSync(root) : readLocalRepoMetadataSync('');
+
+  return buildSettingsResponse({
+    demo: false,
+    initialized,
+    repoRoot: root,
+    repo: repoMeta,
+    paths,
+    repoLayer: repoRead.data,
+    localLayer: localRead.data,
+    warnings,
+  });
+}
+
+async function notifyCoordinatorPolicyChange(
+  repoRoot,
+  {
+    changedKeys = [],
+    target = 'local',
+    swarmId = '',
+    conversationId = '',
+    sendToConversation = null,
+    appDataDirs = null,
+  } = {}
+) {
+  const fileLabel = target === 'repo' ? 'coordinator.json' : 'coordinator.local.json';
+  const summary = `Updated ${changedKeys.join(', ')} in ${fileLabel}.`;
+  const listOpts = Array.isArray(appDataDirs) ? { appDataDirs } : {};
+  const swarms = listSwarms(conversationId, repoRoot, listOpts);
+  const activeSwarm = selectSwarm(swarms, swarmId, conversationId, repoRoot, listOpts);
+  if (!activeSwarm || activeSwarm.isArchived || activeSwarm.isLive === false) return;
+
+  if (activeSwarm.isLocalBoard) {
+    await appendLocalBoardDirective(repoRoot, {
+      text: `@coordinator [POLICY] ${summary}`,
+      kind: 'directive',
+    });
+  }
+
+  const targetConv =
+    !activeSwarm.isLocalBoard && ID_RE.test(String(activeSwarm.id || ''))
+      ? String(activeSwarm.id)
+      : activeSwarm.isLocalBoard && ID_RE.test(String(conversationId || ''))
+      ? String(conversationId)
+      : '';
+  if (targetConv && typeof sendToConversation === 'function') {
+    try {
+      await sendToConversation(targetConv, `[Operator Policy Update] ${summary}`);
+    } catch {
+      // Config save already landed; ignore transient conversation wake errors.
+    }
+  }
+}
+
+export async function saveProjectSettings(
+  repoRoot = '',
+  {
+    target = 'local',
+    updates = {},
+    resetKeys = [],
+    resetAllLocal = false,
+    demo = false,
+    swarmId = '',
+    conversationId = '',
+    sendToConversation = null,
+    appDataDirs = null,
+  } = {}
+) {
+  const cleanTarget = target === undefined || target === null || target === '' ? 'local' : String(target);
+  if (cleanTarget !== 'local' && cleanTarget !== 'repo') {
+    return {
+      ok: false,
+      status: 400,
+      error: `Invalid save target "${cleanTarget}". Expected "local" or "repo".`,
+      errors: { target: 'Expected "local" or "repo".' },
+    };
+  }
+
+  const resetList = Array.isArray(resetKeys) ? resetKeys.map((k) => String(k || '').trim()).filter(Boolean) : [];
+  if (resetAllLocal && cleanTarget !== 'local') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Resetting all local overrides requires target "local".',
+    };
+  }
+  if (resetList.length > 0 && cleanTarget !== 'local') {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Resetting local overrides requires target "local".',
+    };
+  }
+  for (const rk of resetList) {
+    if (!Object.hasOwn(DEFAULT_COORDINATOR_CONFIG, rk)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Unknown key in resetKeys: "${rk}".`,
+        errors: { [rk]: 'Unknown configuration key.' },
+      };
+    }
+  }
+
+  const validation = validateSettingsPayload(updates ?? {});
+  if (!validation.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Settings validation failed. Fix highlighted fields and retry.',
+      errors: validation.errors,
+    };
+  }
+
+  const changedKeys = [
+    ...new Set([...Object.keys(validation.normalized), ...resetList]),
+  ];
+  const policyChanged =
+    resetAllLocal || changedKeys.some((k) => POLICY_SETTING_KEYS.has(k));
+
+  if (demo) {
+    if (cleanTarget === 'repo') {
+      Object.assign(demoSettingsState.repo, cloneJson(validation.normalized));
+    } else {
+      if (resetAllLocal) {
+        demoSettingsState.local = {};
+      }
+      for (const rk of resetList) {
+        delete demoSettingsState.local[rk];
+      }
+      Object.assign(demoSettingsState.local, cloneJson(validation.normalized));
+    }
+    invalidateStateSnapshotCache();
+    return {
+      ...getProjectSettings('', { demo: true }),
+      ok: true,
+      status: 200,
+      target: cleanTarget,
+      policyChanged,
+      changedKeys,
+      message: resetAllLocal
+        ? '[Demo Mode] Simulated resetting all local overrides.'
+        : resetList.length > 0
+        ? `[Demo Mode] Simulated resetting ${resetList.join(', ')}.`
+        : `[Demo Mode] Simulated saving settings to ${cleanTarget === 'repo' ? 'coordinator.json' : 'coordinator.local.json'}.`,
+    };
+  }
+
+  const root = String(repoRoot || '').trim();
+  if (!root || !runtimeStateDir(root)) {
+    return {
+      ok: false,
+      status: 400,
+      initialized: false,
+      error:
+        'This project is not set up for the Coordinator yet, so nothing was changed. Run `coord_cli.py init` in it first.',
+    };
+  }
+
+  return await withProjectStoreLock(root, async () => {
+    const paths = resolveConfigLayerPaths(root);
+    const targetPath = cleanTarget === 'repo' ? paths.repoConfig : paths.localConfig;
+    const layerLabel = cleanTarget === 'repo' ? 'coordinator.json' : 'coordinator.local.json';
+    const currentLayer = readJsonLayerSafe(targetPath, layerLabel);
+
+    if (currentLayer.exists && !currentLayer.valid && !resetAllLocal) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Refusing to overwrite ${layerLabel} because it currently contains malformed JSON. Fix or reset local overrides first.`,
+      };
+    }
+
+    let nextObj = resetAllLocal && cleanTarget === 'local' ? {} : { ...currentLayer.data };
+    if (cleanTarget === 'local') {
+      for (const rk of resetList) {
+        delete nextObj[rk];
+      }
+    }
+    nextObj = { ...nextObj, ...cloneJson(validation.normalized) };
+
+    if (cleanTarget === 'local') {
+      ensureCoordinatorGitignore(root);
+    }
+    writeFileAtomicSync(targetPath, `${JSON.stringify(nextObj, null, 2)}\n`);
+
+    fileCache.delete(paths.repoConfig);
+    fileCache.delete(paths.localConfig);
+    refreshRepoInfoFromDisk(root);
+    invalidateStateSnapshotCache();
+
+    if (policyChanged) {
+      const notifyKeys = resetAllLocal
+        ? Object.keys(currentLayer.data).filter((k) => POLICY_SETTING_KEYS.has(k))
+        : changedKeys.filter((k) => POLICY_SETTING_KEYS.has(k));
+      if (notifyKeys.length > 0) {
+        await notifyCoordinatorPolicyChange(root, {
+          changedKeys: notifyKeys,
+          target: cleanTarget,
+          swarmId,
+          conversationId,
+          sendToConversation,
+          appDataDirs,
+        });
+      }
+    }
+
+    return {
+      ...getProjectSettings(root),
+      ok: true,
+      status: 200,
+      target: cleanTarget,
+      policyChanged,
+      changedKeys,
+      message: resetAllLocal
+        ? 'Reset all local overrides in .agents/coordinator/coordinator.local.json.'
+        : resetList.length > 0
+        ? `Reset ${resetList.join(', ')} in coordinator.local.json.`
+        : `Saved settings to ${cleanTarget === 'repo' ? '.agents/coordinator/coordinator.json' : '.agents/coordinator/coordinator.local.json'}.`,
+    };
+  });
+}
+
+export async function resetProjectSettings(repoRoot = '', opts = {}) {
+  return saveProjectSettings(repoRoot, {
+    ...opts,
+    target: 'local',
+    updates: {},
+  });
+}

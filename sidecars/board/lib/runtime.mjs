@@ -40,7 +40,11 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { DEMO_DATA_NOTICES } from '../demo_fixtures.mjs';
+import {
+  DEMO_DATA_NOTICES,
+  DEMO_SETTINGS_LOCAL_LAYER,
+  DEMO_SETTINGS_REPO_LAYER,
+} from '../demo_fixtures.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -375,6 +379,24 @@ export function ensureStateDir(dir) {
   if (basename(dir) === 'runtime' && basename(dirname(dir)) === 'coordinator') {
     const gitignorePath = join(dir, '.gitignore');
     if (!existsSync(gitignorePath)) writeFileSync(gitignorePath, '*\n', 'utf-8');
+  }
+}
+
+// Ensures `.agents/coordinator/.gitignore` lists local-only Coordinator files while preserving
+// any custom entries already present.
+export function ensureCoordinatorGitignore(repoRoot) {
+  const coordDir = join(repoRoot, '.agents', 'coordinator');
+  const gitignorePath = join(coordDir, '.gitignore');
+  const requiredIgnores = ['coordinator.local.json', 'runtime/', 'nit-backlog.md'];
+  let ignoreLines = [];
+  if (existsSync(gitignorePath)) {
+    ignoreLines = readFileSync(gitignorePath, 'utf-8').split('\n');
+  }
+  const existingSet = new Set(ignoreLines.map((l) => l.trim()));
+  const missing = requiredIgnores.filter((entry) => !existingSet.has(entry));
+  if (missing.length > 0) {
+    const baseTxt = ignoreLines.join('\n').replace(/\s+$/, '');
+    writeFileAtomicSync(gitignorePath, `${baseTxt ? `${baseTxt}\n` : ''}${missing.join('\n')}\n`);
   }
 }
 
@@ -978,6 +1000,10 @@ function carryOverOldOperatorState(repoRoot, p, cacheKey, stamp, { save = true }
 
 // Showcase Mode keeps its clicks here, apart from any project's saved state.
 export const demoOperatorState = emptyOperatorState();
+export const demoSettingsState = {
+  repo: JSON.parse(JSON.stringify(DEMO_SETTINGS_REPO_LAYER)),
+  local: JSON.parse(JSON.stringify(DEMO_SETTINGS_LOCAL_LAYER)),
+};
 const operatorStateCache = new Map();
 
 export function resetDemoOperatorState() {
@@ -986,6 +1012,8 @@ export function resetDemoOperatorState() {
   demoOperatorState.promotedPitfalls = {};
   demoOperatorState.scorecardActions = {};
   delete demoOperatorState.escalationFollowups;
+  demoSettingsState.repo = JSON.parse(JSON.stringify(DEMO_SETTINGS_REPO_LAYER));
+  demoSettingsState.local = JSON.parse(JSON.stringify(DEMO_SETTINGS_LOCAL_LAYER));
   // The demo's notice is open again as well.
   for (const w of DEMO_DATA_NOTICES) closedNotices.delete(dataWarningId(w));
   notifyStateInvalidated();

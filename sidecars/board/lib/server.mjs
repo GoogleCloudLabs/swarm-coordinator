@@ -71,6 +71,7 @@ import {
   workspaceOfRequest,
 } from './state.mjs';
 import { executeOperatorAction } from './actions.mjs';
+import { getProjectSettings, saveProjectSettings } from './settings.mjs';
 
 export { resolveWorkspaceRepoDir, resolveWorkspaceRepoDirs } from './state.mjs';
 
@@ -217,6 +218,7 @@ export const BOARD_UI_SCRIPTS = [
   'ui/header.js',
   'ui/pipeline.js',
   'ui/scorecard.js',
+  'ui/settings.js',
   'ui/drawer.js',
   'app.js',
 ];
@@ -624,6 +626,68 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
   });
 }
 
+export async function boardGetSettings(params = {}, opts = {}) {
+  const input = params && typeof params === 'object' ? params : {};
+  const isDemo = input.demo === '1' || input.demo === 'true' || input.demo === true;
+  if (isDemo) {
+    return { status: 200, body: getProjectSettings('', { demo: true }) };
+  }
+  const scope = resolveScopedBoardProject(input, opts);
+  if (!scope.ok) {
+    return {
+      status: scope.status || 403,
+      body: {
+        ok: false,
+        ...(scope.projectUnknown ? { projectUnknown: true } : {}),
+        error: scope.error,
+      },
+    };
+  }
+  return { status: 200, body: getProjectSettings(scope.realRoot) };
+}
+
+export async function boardPostSettings(params = {}, opts = {}) {
+  const input = params && typeof params === 'object' ? params : {};
+  const isDemo = input.demo === '1' || input.demo === 'true' || input.demo === true;
+  if (isDemo) {
+    const res = await saveProjectSettings('', {
+      target: input.target,
+      updates: input.updates,
+      resetKeys: input.resetKeys,
+      resetAllLocal: Boolean(input.resetAllLocal),
+      demo: true,
+    });
+    return { status: res.status || (res.ok ? 200 : 400), body: res };
+  }
+  const scope = resolveScopedBoardProject(input, opts);
+  if (!scope.ok) {
+    return {
+      status: scope.status || 403,
+      body: {
+        ok: false,
+        ...(scope.projectUnknown ? { projectUnknown: true } : {}),
+        error: scope.error,
+      },
+    };
+  }
+  const conversationId =
+    typeof input.conversationId === 'string' && input.conversationId.trim()
+      ? input.conversationId.trim()
+      : String(opts?.appConfig?.conversationId || '');
+  const res = await saveProjectSettings(scope.realRoot, {
+    target: input.target,
+    updates: input.updates,
+    resetKeys: input.resetKeys,
+    resetAllLocal: Boolean(input.resetAllLocal),
+    demo: false,
+    swarmId: typeof input.swarmId === 'string' ? input.swarmId.trim() : '',
+    conversationId,
+    sendToConversation: opts?.sendToConversation || null,
+    appDataDirs: Array.isArray(opts?.stateOpts?.appDataDirs) ? opts.stateOpts.appDataDirs : null,
+  });
+  return { status: res.status || (res.ok ? 200 : 400), body: res };
+}
+
 export function createBoardApiHandlers({
   appConfig = {},
   sendToConversation = null,
@@ -632,7 +696,7 @@ export function createBoardApiHandlers({
   auditOpts = {},
 } = {}) {
   const hasStateOpts = Boolean(stateOpts && Object.keys(stateOpts).length > 0);
-  const scopeOpts = { appConfig, boundRepoRoot, stateOpts, auditOpts };
+  const scopeOpts = { appConfig, boundRepoRoot, stateOpts, auditOpts, sendToConversation };
   return {
     getState(query = {}) {
       const demo = query?.demo === '1' || query?.demo === 'true' || query?.demo === true;
@@ -724,6 +788,12 @@ export function createBoardApiHandlers({
     postAuditProjectDataRemove(body = {}) {
       return boardRemoveProjectData(body, scopeOpts);
     },
+    getSettings(query = {}) {
+      return boardGetSettings(query, scopeOpts);
+    },
+    postSettings(body = {}) {
+      return boardPostSettings(body, scopeOpts);
+    },
   };
 }
 
@@ -750,6 +820,7 @@ export function createBoardRequestHandler({
     ['/api/action', { POST: (data) => handlers.postAction(data) }],
     ['/api/audit-project-data', { GET: (data) => handlers.getAuditProjectData(data) }],
     ['/api/audit-project-data/remove', { POST: (data) => handlers.postAuditProjectDataRemove(data) }],
+    ['/api/settings', { GET: (data) => handlers.getSettings(data), POST: (data) => handlers.postSettings(data) }],
   ]);
 
   const sendJson = (res, status, payload) => {
@@ -939,6 +1010,16 @@ export async function startSidecarServer() {
   app.api(
     '/api/audit-project-data/remove',
     async (body) => toSidecarResult(await handlers.postAuditProjectDataRemove(body)),
+    'POST'
+  );
+  app.api(
+    '/api/settings',
+    async (query) => toSidecarResult(await handlers.getSettings(query)),
+    'GET'
+  );
+  app.api(
+    '/api/settings',
+    async (body) => toSidecarResult(await handlers.postSettings(body)),
     'POST'
   );
 

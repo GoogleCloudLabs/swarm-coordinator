@@ -368,7 +368,7 @@ export function getRepoCache(repoRoot) {
   if (!repoCaches.has(key)) {
     const persisted = key ? readGhMetaCache(key) : {};
     repoCaches.set(key, {
-      info: { updatedAt: 0, inFlight: false, data: readLocalRepoMetadataSync(key) },
+      info: { updatedAt: 0, inFlight: false, generation: 0, data: readLocalRepoMetadataSync(key) },
       prs: {
         updatedAt: 0,
         inFlight: false,
@@ -538,12 +538,21 @@ export async function refreshQuota(force = false) {
   }
 }
 
+export function refreshRepoInfoFromDisk(repoRoot) {
+  const rc = getRepoCache(repoRoot);
+  rc.info.generation = (rc.info.generation || 0) + 1;
+  rc.info.data = readLocalRepoMetadataSync(repoRoot);
+  rc.info.updatedAt = Date.now();
+  return rc.info.data;
+}
+
 export async function refreshRepoInfo(repoRoot, force = false) {
   const rc = getRepoCache(repoRoot);
   const viewOnly = refreshIsViewOnly(rc, repoRoot);
   const now = Date.now();
   if (!force && (rc.info.inFlight || now - rc.info.updatedAt < 60000)) return;
   if (!existsSync(BUNDLED_COORD_CLI) || !existsSync(repoRoot)) return;
+  const startGen = rc.info.generation || 0;
   rc.info.inFlight = true;
   try {
     const info = await runExecJson(
@@ -553,6 +562,22 @@ export async function refreshRepoInfo(repoRoot, force = false) {
       repoRoot,
       cliEnvFor(viewOnly)
     );
+    if ((rc.info.generation || 0) !== startGen) {
+      // Settings changed on disk while `coord_cli.py info` was running; preserve newer local metadata
+      // and only merge non-config runtime fields if present.
+      if (info && typeof info === 'object') {
+        rc.info.data = {
+          ...rc.info.data,
+          pitfallsPath: info.pitfalls_path || rc.info.data.pitfallsPath || null,
+          hostCapacity:
+            info.host_capacity && typeof info.host_capacity === 'object'
+              ? shapeHostCapacity(info.host_capacity)
+              : rc.info.data.hostCapacity || null,
+        };
+      }
+      rc.info.updatedAt = Date.now();
+      return;
+    }
     if (info && typeof info === 'object') {
       const parsedSettle =
         info.settle_seconds !== undefined &&

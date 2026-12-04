@@ -760,6 +760,9 @@ function renderArchivedSwarmBanner(data) {
 function renderHeader(data) {
   syncDemoButtonState();
   syncCrossModelButtonState(data);
+  if (typeof syncSettingsCrossFamilyFromState === 'function') {
+    syncSettingsCrossFamilyFromState(data);
+  }
 
   const repoBadge = document.getElementById('repo-badge');
   const repoHref = safeHref(data.repo?.webBaseUrl);

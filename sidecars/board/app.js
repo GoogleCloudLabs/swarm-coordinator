@@ -30,6 +30,11 @@ document.getElementById('tab-scorecard').addEventListener('click', () => {
   applyActiveView();
 });
 
+document.getElementById('tab-settings')?.addEventListener('click', () => {
+  ui.activeView = 'settings';
+  applyActiveView();
+});
+
 document.getElementById('btn-demo-toggle').addEventListener('click', async () => {
   ui.demoMode = !ui.demoMode;
   if (!ui.demoMode) {
@@ -60,6 +65,13 @@ document.getElementById('btn-cross-model-toggle')?.addEventListener('click', asy
   if (ui.demoMode) {
     ui.demoCrossFamily = nextEnabled;
     syncCrossModelButtonState();
+    if (typeof syncSettingsCrossFamilyFromState === 'function') {
+      syncSettingsCrossFamilyFromState();
+    }
+    void apiFetch('/api/action', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'set_cross_family', enabled: nextEnabled, demo: true }),
+    }).catch(() => {});
     showToast(
       nextEnabled
         ? '[Demo Mode] Cross-Model review policy ON.'
@@ -209,19 +221,44 @@ async function pollScorecard() {
   }
 }
 
+async function pollSettings() {
+  try {
+    const qs = new URLSearchParams();
+    if (ui.demoMode) qs.set('demo', '1');
+    else if (ui.selectedSwarmId) qs.set('swarmId', ui.selectedSwarmId);
+    if (window.sidecar?.conversationId) qs.set('conversationId', window.sidecar.conversationId);
+    if (ui.workspaceUri) qs.set('workspaceUri', ui.workspaceUri);
+    if (ui.workspaceUris.length > 1) qs.set('workspaceUris', JSON.stringify(ui.workspaceUris));
+
+    const res = await apiFetch(`/api/settings?${qs.toString()}`);
+    const payload = await res.json();
+    if (!res.ok && !payload?.projectUnknown) {
+      throw new Error(payload?.error || `HTTP ${res.status}`);
+    }
+    ui.lastSettings = payload;
+    if (typeof renderSettings === 'function') renderSettings();
+  } catch (err) {
+    showToast(`Settings poll error: ${err.message}`, true);
+  }
+}
+
 async function pollAll() {
   await pollState();
   if (ui.activeView === 'scorecard') {
     await pollScorecard();
+  } else if (ui.activeView === 'settings') {
+    await pollSettings();
   }
 }
 
 setInterval(() => {
   // A redraw would replace the buttons held for an action that is still in flight.
-  if (ui.inFlightActions?.size > 0) return;
+  if (ui.inFlightActions?.size > 0 || ui.settingsDraft?.saving) return;
   if (!(ui.demoMode && ui.demoWalk)) void pollState();
   if (ui.activeView === 'scorecard') {
     void pollScorecard();
+  } else if (ui.activeView === 'settings') {
+    void pollSettings();
   }
 }, 2500);
 

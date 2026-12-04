@@ -1269,6 +1269,7 @@ test('164-AC1: unstructured report with indented numbered list and trailing Yes/
   writeSwarm(appData, plannerSwarmId, {
     members: {
       coordinator: { conversation_id: plannerSwarmId, role: 'coordinator', killed: false },
+      'dev-42': { conversation_id: makeUuid(6011), role: 'dev', killed: false },
     },
     msgs: [
       { seq: 1, time: '2026-11-15 09:58:00', agent: 'coordinator', kind: 'brief', text: `[#42] @dev-42 WORKSPACE_PATH: ${plannerRepo}` },

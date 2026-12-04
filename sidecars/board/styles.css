@@ -796,6 +796,17 @@ span.issue-link.workstream-id {
   gap: 5px;
 }
 
+.esc-confirm-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.esc-confirm-btn {
+  min-width: 84px;
+}
+
 .esc-option-btn {
   display: flex;
   align-items: flex-start;

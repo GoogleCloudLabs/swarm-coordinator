@@ -191,6 +191,20 @@ test('AC2: unchanged polls return cached messages without re-reading or storing 
 
   const second = parseBoardJsonlFile(boardPath);
   assert.strictEqual(second, first, 'unchanged poll must return the cached message array');
+
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(boardPath, 0o000);
+    t.after(() => {
+      if (fs.existsSync(boardPath)) fs.chmodSync(boardPath, 0o644);
+    });
+    const zeroReadHit = parseBoardJsonlFile(boardPath);
+    assert.strictEqual(zeroReadHit, first, 'unchanged metadata cache hit must not re-open/read file');
+    assert.deepEqual(
+      getDataWarnings(projDir).filter((w) => w.file === boardPath),
+      []
+    );
+    fs.chmodSync(boardPath, 0o644);
+  }
 });
 
 test('AC3: incremental append reads new lines and commits trailing partial lines cleanly without duplication', (t) => {
@@ -307,7 +321,22 @@ test('AC5: blank, malformed, non-object, non-numeric-seq, and >MAX_JSON_LINE_BYT
   t.after(() => clearDataWarning(boardPath));
 
   const bigLine = JSON.stringify({ seq: 99, text: 'z'.repeat(MAX_JSON_LINE_BYTES + 128) });
-  const initialLines = [
+  // Build valid lines after bigLine totaling >2.5 MiB so multiple 256 KiB and 1 MiB chunk edges are crossed.
+  const makePostBigLines = (startSeq, chunkCount = 7) => {
+    const out = [];
+    const pad = 'p'.repeat(400 * 1024);
+    for (let i = 0; i < chunkCount; i++) {
+      out.push(
+        JSON.stringify({
+          seq: startSeq + i,
+          text: `${pad}☕${pad.slice(0, 1024)}-${startSeq + i}`,
+        })
+      );
+    }
+    return out;
+  };
+  const postInitial = makePostBigLines(4, 7);
+  const initialPrefixLines = [
     '',
     '   ',
     JSON.stringify({ seq: 1, text: 'Añadir café ☕ 数据库' }),
@@ -317,33 +346,53 @@ test('AC5: blank, malformed, non-object, non-numeric-seq, and >MAX_JSON_LINE_BYT
     JSON.stringify({ seq: '3', text: 'string-seq-ignored' }),
     JSON.stringify({ text: 'missing-seq-ignored' }),
     bigLine,
-    JSON.stringify({ seq: 4, text: 'after-oversize-1' }),
-    JSON.stringify({ seq: 5, text: 'after-oversize-2' }),
   ];
-  fs.writeFileSync(boardPath, `${initialLines.join('\n')}\n`);
-  assert.deepEqual(
-    parseBoardJsonlFile(boardPath).map((m) => [m.seq, m.text]),
-    [
-      [1, 'Añadir café ☕ 数据库'],
-      [4, 'after-oversize-1'],
-      [5, 'after-oversize-2'],
-    ]
-  );
+  const prefixBytes = Buffer.byteLength(`${initialPrefixLines.join('\n')}\n`, 'utf-8');
+  let offset = prefixBytes;
+  let crossed1MiB = false;
+  for (const l of postInitial) {
+    const lineBytes = Buffer.byteLength(`${l}\n`, 'utf-8');
+    if (Math.floor(offset / (1024 * 1024)) !== Math.floor((offset + lineBytes - 1) / (1024 * 1024))) {
+      crossed1MiB = true;
+    }
+    offset += lineBytes;
+  }
+  assert.ok(crossed1MiB, 'initial post-oversize valid lines must span a 1 MiB boundary');
 
-  // Exercise the incremental append path with another >MAX_JSON_LINE_BYTES line + valid lines crossing chunks.
-  const padChunk = 'p'.repeat(150 * 1024);
-  const appendedLines = [
-    '',
-    '{"bad":',
-    bigLine,
-    JSON.stringify({ seq: 6, text: padChunk }),
-    JSON.stringify({ seq: 7, text: padChunk }),
-    JSON.stringify({ seq: 8, text: 'tail-ok' }),
-  ];
-  fs.appendFileSync(boardPath, `${appendedLines.join('\n')}\n`);
+  fs.writeFileSync(boardPath, `${[...initialPrefixLines, ...postInitial].join('\n')}\n`);
+  const parsedInitial = parseBoardJsonlFile(boardPath);
+  assert.deepEqual(
+    parsedInitial.map((m) => m.seq),
+    [1, 4, 5, 6, 7, 8, 9, 10]
+  );
+  assert.equal(parsedInitial[0].text, 'Añadir café ☕ 数据库');
+  assert.ok(parsedInitial[1].text.includes('☕'));
+
+  // Exercise the incremental append path with another >MAX_JSON_LINE_BYTES line + >2.5 MiB valid lines crossing chunks.
+  const preAppendSize = fs.statSync(boardPath).size;
+  const postAppend = makePostBigLines(11, 7);
+  const appendPrefix = ['', '{"bad":', bigLine];
+  let relOffset = Buffer.byteLength(`${appendPrefix.join('\n')}\n`, 'utf-8');
+  let appendCrossed1MiB = false;
+  let absCrossed1MiB = false;
+  for (const l of postAppend) {
+    const lineBytes = Buffer.byteLength(`${l}\n`, 'utf-8');
+    if (Math.floor(relOffset / (1024 * 1024)) !== Math.floor((relOffset + lineBytes - 1) / (1024 * 1024))) {
+      appendCrossed1MiB = true;
+    }
+    const absStart = preAppendSize + relOffset;
+    if (Math.floor(absStart / (1024 * 1024)) !== Math.floor((absStart + lineBytes - 1) / (1024 * 1024))) {
+      absCrossed1MiB = true;
+    }
+    relOffset += lineBytes;
+  }
+  assert.ok(appendCrossed1MiB, 'appended post-oversize valid lines must span a 1 MiB boundary from append start');
+  assert.ok(absCrossed1MiB, 'appended post-oversize valid lines must span a 1 MiB boundary from file start');
+
+  fs.appendFileSync(boardPath, `${[...appendPrefix, ...postAppend].join('\n')}\n`);
   assert.deepEqual(
     parseBoardJsonlFile(boardPath).map((m) => m.seq),
-    [1, 4, 5, 6, 7, 8]
+    [1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
   );
 });
 
@@ -403,6 +452,19 @@ test('AC6: missing board.jsonl stays silent; unreadable directory, symlink loop,
   assert.equal(warnings[0].kind, 'unreadable');
 
   // Remove broken symlink: missing path clears warning cleanly.
+  fs.rmSync(boardPath);
+  assert.deepEqual(parseBoardJsonlFile(boardPath), []);
+  assert.deepEqual(
+    getDataWarnings(projDir).filter((w) => w.file === boardPath),
+    []
+  );
+
+  // Valid cached parse followed by file deletion must return [] (never stale cache) with no warning.
+  fs.writeFileSync(boardPath, `${JSON.stringify({ seq: 77, text: 'before-delete' })}\n`);
+  assert.deepEqual(
+    parseBoardJsonlFile(boardPath).map((m) => m.seq),
+    [77]
+  );
   fs.rmSync(boardPath);
   assert.deepEqual(parseBoardJsonlFile(boardPath), []);
   assert.deepEqual(

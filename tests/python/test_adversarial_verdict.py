@@ -1205,6 +1205,43 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 "- **B1:** missing guard.\n\n"
                 "</details>\n",
             ),
+            (
+                "r2_b1_summary_verdict_followed_by_bold_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Verdict</summary>\n\n"
+                "**Blocking Issues**\n"
+                "- B1: broken\n\n"
+                "</details>\n",
+            ),
+            (
+                "r2_b1_summary_verdict_followed_by_heading_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Verdict:</summary>\n\n"
+                "### Blocking Issues\n"
+                "- B1: broken\n\n"
+                "</details>\n",
+            ),
+            (
+                "r2_b1_summary_verdict_below_header_followed_by_blockers",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                + "\n".join(f"- checked item {i}" for i in range(9))
+                + "\n\n<details>\n<summary>## Verdict</summary>\n\n"
+                "**Blockers**\n"
+                "- B1: broken\n\n"
+                "</details>\n",
+            ),
+            (
+                "r2_b2_single_line_summary_blocking_issues_with_inline_text",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details><summary>Blocking Issues</summary>1. broken</details>\n",
+            ),
+            (
+                "r2_b2_emoji_prefixed_summary_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details><summary>\U0001f6ab Blocking Issues</summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
         ]
         for name, body in cases:
             with self.subTest(case=name):
@@ -1215,6 +1252,24 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 self.assertFalse(row["adv_lgtm_on_head"], name)
                 self.assertFalse(row["effective_adv_lgtm"], name)
                 self.assertEqual(row["last_adv_review_verdict"], "CHANGES_NEEDED", name)
+
+        # Round 2 B2: single-line and emoji-prefixed Blocking Concerns in bot_pr summaries reject,
+        # while inline "None." after Blocking Issues stays approved.
+        for bot_case in (
+            f"### Bot PR Assessment — Round 1 (`{self.short}`) — LGTM\n\n"
+            "<details><summary>Blocking Concerns</summary>1. bad</details>\n",
+            f"### Bot PR Assessment — Round 1 (`{self.short}`) — LGTM\n\n"
+            "<details><summary>\U0001f6ab Blocking Concerns</summary>\n- bad\n</details>\n",
+        ):
+            parsed_bot = self.cli.parse_review_verdict(bot_case, "bot_pr")
+            assert parsed_bot is not None
+            self.assertEqual(parsed_bot["verdict"], "CHANGES_NEEDED")
+        none_inline = self.cli.parse_adversarial_verdict(
+            f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+            "<details><summary>Blocking Issues</summary>None.</details>\n"
+        )
+        assert none_inline is not None
+        self.assertEqual(none_inline["verdict"], "LGTM")
 
         # An LGTM title or Verdict: LGTM inside <summary> must never manufacture an approval.
         spoof_cases = [
@@ -1247,14 +1302,15 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 self.assertFalse(row_summary["adv_lgtm_on_head"], name)
                 self.assertFalse(row_summary["effective_adv_lgtm"], name)
 
-        # A non-review fix-round summary mentioning "Blocking issues fixed" must not reject.
-        fix_round_note = (
+        # Non-review comments with fix-round summaries or <code>Blocking Issues</code> stay None.
+        for non_review in (
             f"### Fix Round 1 ({self.short})\n"
             "Fixed all items from Round 1.\n\n"
             "<details>\n<summary>Blocking issues fixed (2 items)</summary>\n\n"
-            "- B1 fixed.\n\n</details>\n"
-        )
-        self.assertIsNone(self.cli.parse_adversarial_verdict(fix_round_note))
+            "- B1 fixed.\n\n</details>\n",
+            "<code>Blocking Issues</code> is checked by the parser.\n",
+        ):
+            self.assertIsNone(self.cli.parse_adversarial_verdict(non_review))
 
 
 if __name__ == "__main__":

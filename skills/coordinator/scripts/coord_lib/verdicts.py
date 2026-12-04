@@ -306,19 +306,28 @@ _COMMIT_STATEMENT_RE = re.compile(
     r"(?:(?:reviewed\s+)?(?:head\s+)?(?:commit|sha|head|revision|rev)|reviewed)\b",
     re.IGNORECASE,
 )
+_DETAILS_OR_SUMMARY_TAG_RE = re.compile(r"</?(?:details|summary)\b", re.IGNORECASE)
 _DETAILS_WRAPPER_TAG_RE = re.compile(
     r"</?(?:details|summary|b|strong|i|em|code|h[1-6])\b[^>]*>", re.IGNORECASE
 )
 _SUMMARY_TAG_RE = re.compile(r"<summary\b[^>]*>", re.IGNORECASE)
+_SUMMARY_BLOCK_RE = re.compile(r"<summary\b[^>]*>(.*?)</summary\s*>", re.IGNORECASE)
 _SUMMARY_BLOCKER_LABEL_RE = re.compile(
-    r"^[\s*_`#-]*(?:Blocking|Blockers?)(?:\s+(?:issues|findings|items))?"
+    r"^[^A-Za-z0-9]*(?:Blocking|Blockers?)(?:\s+(?:issues|findings|items))?"
+    r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
+    re.IGNORECASE,
+)
+_BOT_SUMMARY_BLOCKER_RE = re.compile(
+    r"^[^A-Za-z0-9]*Blocking\s+(?:Issues|Concerns)"
     r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
     re.IGNORECASE,
 )
 
 
 def _strip_details_tags_for_rejection(line: str) -> str:
-    """Strip `<details>`/`<summary>` and inline formatting tags for rejection scanning only."""
+    """Strip `<details>`/`<summary>` and inline HTML formatting on details/summary lines only."""
+    if not _DETAILS_OR_SUMMARY_TAG_RE.search(line):
+        return line
     return " ".join(_DETAILS_WRAPPER_TAG_RE.sub(" ", line).split())
 
 
@@ -328,27 +337,36 @@ def _is_blocking_section_line(line: str, next_line: str, rules: dict[str, re.Pat
     if not clean_line:
         return False
     label = rules.get("section_label")
-    if _SUMMARY_TAG_RE.search(line):
-        if label is not None:
-            labelled_section = label.match(clean_line) or _SUMMARY_BLOCKER_LABEL_RE.match(
-                clean_line
-            )
-            if labelled_section is None:
-                return False
-        else:
-            labelled_section = re.match(
-                r"^[\s*_`#-]*Blocking\s+(?:Issues|Concerns)"
-                r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
-                clean_line,
-                re.IGNORECASE,
-            )
-            if labelled_section is None:
-                return False
-    else:
-        labelled_section = label.match(clean_line) if label is not None else None
-        if not (rules["section"].match(clean_line) or labelled_section):
-            return False
     clean_next = _strip_details_tags_for_rejection(next_line) if next_line else ""
+    if _SUMMARY_TAG_RE.search(line):
+        summary_match = _SUMMARY_BLOCK_RE.search(line)
+        if summary_match is not None:
+            summary_label = " ".join(
+                _DETAILS_WRAPPER_TAG_RE.sub(" ", summary_match.group(1)).split()
+            )
+            inline_after = " ".join(
+                _DETAILS_WRAPPER_TAG_RE.sub(" ", line[summary_match.end() :]).split()
+            )
+        else:
+            summary_label = clean_line
+            inline_after = ""
+        if label is not None:
+            labelled_section = label.match(summary_label) or _SUMMARY_BLOCKER_LABEL_RE.match(
+                summary_label
+            )
+        else:
+            labelled_section = _BOT_SUMMARY_BLOCKER_RE.match(summary_label)
+        if labelled_section is None:
+            return False
+        trailing = " ".join(part for part in (inline_after, clean_next) if part)
+        says_none = _VERDICT_NEGATED_FINDING_RE.search(f"{summary_label} {trailing}".strip())
+        if not says_none:
+            after_label = f"{summary_label[labelled_section.end() :]} {trailing}".strip()
+            says_none = _SECTION_NONE_RE.match(after_label)
+        return not says_none
+    labelled_section = label.match(clean_line) if label is not None else None
+    if not (rules["section"].match(clean_line) or labelled_section):
+        return False
     says_none = _VERDICT_NEGATED_FINDING_RE.search(f"{clean_line} {clean_next}")
     if labelled_section and not says_none:
         after_label = f"{clean_line[labelled_section.end() :]} {clean_next}"
@@ -771,6 +789,7 @@ def _parse_review_section(
         # The last line of the whole review. A bare word just above another review's
         # heading is not it.
         is_last = idx == len(rest) - 1
+        suppress_bare_approval = False
         clean_line = _strip_details_tags_for_rejection(line)
         field = _VERDICT_FIELD_RE.match(line)
         if field and not re.search(r"\w", field.group(1)):
@@ -809,10 +828,11 @@ def _parse_review_section(
             continue
         if reject_value_expected:
             reject_value_expected = False
+            suppress_bare_approval = True
             reject_val = _VERDICT_NEGATED_FINDING_RE.sub(" ", clean_line)
             if rules["reject"].search(reject_val):
                 reject_line = reject_line or line
-            continue
+                continue
         if clean_line != line:
             clean_field = _VERDICT_FIELD_RE.match(clean_line)
             if clean_field:
@@ -826,7 +846,12 @@ def _parse_review_section(
                 clean_line, rules, first_title=True
             ):
                 reject_line = reject_line or line
-        if may_approve_here and (in_header or is_last) and approval(line) == "yes":
+        if (
+            not suppress_bare_approval
+            and may_approve_here
+            and (in_header or is_last)
+            and approval(line) == "yes"
+        ):
             approve_lines.append(line)
             late_approvals += 0 if in_header else 1
             continue

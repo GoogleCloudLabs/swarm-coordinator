@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  fstatSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -42,7 +43,6 @@ import {
   formatBytes,
   noteDataWarning,
   parseBoardTimeMs,
-  readJsonLinesSync,
   registerStateInvalidator,
   registerSwarmLister,
   runtimeStateDir,
@@ -1174,21 +1174,6 @@ function recordBoardPathError(boardPath, detail, missing = false) {
   );
 }
 
-function findLastNewlineOffset(fd, size) {
-  const buf = Buffer.allocUnsafe(Math.min(64 * 1024, size));
-  let end = size;
-  while (end > 0) {
-    const len = Math.min(buf.length, end);
-    const start = end - len;
-    const n = readSync(fd, buf, 0, len, start);
-    if (n <= 0) break;
-    const idx = buf.lastIndexOf(10, n - 1);
-    if (idx >= 0) return start + idx;
-    end = start;
-  }
-  return -1;
-}
-
 export function parseBoardJsonlFile(boardPath) {
   if (!boardPath) return [];
   let st;
@@ -1204,25 +1189,36 @@ export function parseBoardJsonlFile(boardPath) {
     return [];
   }
 
-  const size = Number(st.size || 0);
-  const mtimeMs = Number(st.mtimeMs || 0);
-  const ino = typeof st.ino === 'number' && Number.isFinite(st.ino) ? st.ino : 0;
-  const dev = typeof st.dev === 'number' && Number.isFinite(st.dev) ? st.dev : 0;
+  const statMeta = (s) => ({
+    size: Number(s.size || 0),
+    mtimeMs: Number(s.mtimeMs || 0),
+    ino: typeof s.ino === 'number' && Number.isFinite(s.ino) ? s.ino : 0,
+    dev: typeof s.dev === 'number' && Number.isFinite(s.dev) ? s.dev : 0,
+  });
+  const s0 = statMeta(st);
 
   const entry = boardParsedCache.get(boardPath);
-  const inodeChanged = Boolean(entry && ino > 0 && (entry.ino !== ino || entry.dev !== dev));
-  const shrunk = Boolean(entry && (size < entry.size || size < entry.offset));
-  const sameSizeMtimeChanged = Boolean(entry && size === entry.size && mtimeMs !== entry.mtimeMs);
-  if (entry && !inodeChanged && !shrunk && !sameSizeMtimeChanged && entry.size === size) {
+  const classify = (s) => {
+    const inodeChanged = Boolean(entry && s.ino > 0 && (entry.ino !== s.ino || entry.dev !== s.dev));
+    const shrunk = Boolean(entry && (s.size < entry.size || s.size < entry.offset));
+    const sameSizeMtimeChanged = Boolean(entry && s.size === entry.size && s.mtimeMs !== entry.mtimeMs);
+    return { inodeChanged, shrunk, sameSizeMtimeChanged };
+  };
+  const c0 = classify(s0);
+  if (entry && !c0.inodeChanged && !c0.shrunk && !c0.sameSizeMtimeChanged && entry.size === s0.size) {
     clearDataWarning(boardPath);
     return entry.msgs;
   }
 
-  if (size <= 0) {
+  if (s0.size <= 0) {
     const emptyMsgs = [];
     boardParsedCache.set(boardPath, {
-      ino, dev, mtimeMs, size: 0, offset: 0, prefixLen: 0, prefixHash: '',
-      committedMsgs: emptyMsgs, msgs: emptyMsgs,
+      ...s0,
+      offset: 0,
+      prefixLen: 0,
+      prefixHash: '',
+      committedMsgs: emptyMsgs,
+      msgs: emptyMsgs,
     });
     clearDataWarning(boardPath);
     return emptyMsgs;
@@ -1231,6 +1227,23 @@ export function parseBoardJsonlFile(boardPath) {
   let fd;
   try {
     fd = openSync(boardPath, 'r');
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      recordBoardPathError(boardPath, fst.isDirectory() ? 'EISDIR' : 'not a regular file');
+      return [];
+    }
+    const { size, mtimeMs, ino, dev } = statMeta(fst);
+    if (size <= 0) {
+      const emptyMsgs = [];
+      boardParsedCache.set(boardPath, {
+        ino, dev, mtimeMs, size: 0, offset: 0, prefixLen: 0, prefixHash: '',
+        committedMsgs: emptyMsgs, msgs: emptyMsgs,
+      });
+      clearDataWarning(boardPath);
+      return emptyMsgs;
+    }
+
+    const { inodeChanged, shrunk, sameSizeMtimeChanged } = classify({ size, mtimeMs, ino, dev });
     let canAppend = Boolean(
       entry && !inodeChanged && !shrunk && !sameSizeMtimeChanged && size > entry.size && entry.offset > 0
     );
@@ -1238,60 +1251,42 @@ export function parseBoardJsonlFile(boardPath) {
       canAppend = false;
     }
 
-    if (canAppend) {
-      const committedMsgs = entry.committedMsgs;
-      const tailMsgs = [];
-      const pushIfSeq = (buf, out) => {
-        const m = parseJsonObjectLineBuf(buf);
-        if (m && typeof m.seq === 'number') out.push(m);
-      };
-      entry.offset = scanJsonLinesFromOffsetSync(
-        fd,
-        entry.offset,
-        size,
-        (lineBuf) => pushIfSeq(lineBuf, committedMsgs),
-        (tailBuf) => pushIfSeq(tailBuf, tailMsgs)
-      );
-      if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
-        const nextPrefixLen = Math.min(256, entry.offset);
-        entry.prefixHash = readPrefixFingerprint(fd, nextPrefixLen);
-        entry.prefixLen = nextPrefixLen;
-      }
-      entry.mtimeMs = mtimeMs;
-      entry.size = size;
-      entry.msgs = tailMsgs.length > 0 ? [...committedMsgs, ...tailMsgs] : committedMsgs.slice();
-      clearDataWarning(boardPath);
-      return entry.msgs;
+    const committedMsgs = canAppend ? entry.committedMsgs : [];
+    const tailMsgs = [];
+    const pushIfSeq = (buf, out) => {
+      const m = parseJsonObjectLineBuf(buf);
+      if (m && typeof m.seq === 'number') out.push(m);
+    };
+    const startOffset = canAppend ? entry.offset : 0;
+    const committedOffset = scanJsonLinesFromOffsetSync(
+      fd,
+      startOffset,
+      size,
+      (lineBuf) => pushIfSeq(lineBuf, committedMsgs),
+      (tailBuf) => pushIfSeq(tailBuf, tailMsgs)
+    );
+
+    let prefixLen = canAppend ? entry.prefixLen : 0;
+    let prefixHash = canAppend ? entry.prefixHash : '';
+    if (committedOffset > prefixLen && prefixLen < 256) {
+      prefixLen = Math.min(256, committedOffset);
+      prefixHash = readPrefixFingerprint(fd, prefixLen);
     }
 
-    const allMsgs = [];
-    readJsonLinesSync(boardPath, (row) => {
-      if (typeof row.seq === 'number') allMsgs.push(row);
-    });
-    const lastByte = Buffer.allocUnsafe(1);
-    let committedOffset = size;
-    let committedMsgs = allMsgs.slice();
-    if (readSync(fd, lastByte, 0, 1, size - 1) === 1 && lastByte[0] !== 10) {
-      const lastNl = findLastNewlineOffset(fd, size);
-      committedOffset = lastNl >= 0 ? lastNl + 1 : 0;
-      const tailLen = size - committedOffset;
-      if (tailLen > 0 && tailLen <= MAX_JSON_LINE_BYTES) {
-        const tailBuf = Buffer.allocUnsafe(tailLen);
-        const readTailN = readSync(fd, tailBuf, 0, tailLen, committedOffset);
-        const tailMsg = parseJsonObjectLineBuf(tailBuf.subarray(0, readTailN));
-        if (tailMsg && typeof tailMsg.seq === 'number') committedMsgs = allMsgs.slice(0, -1);
-      }
-    }
-    const prefixLen = Math.min(256, committedOffset);
+    const msgs = tailMsgs.length > 0 ? [...committedMsgs, ...tailMsgs] : committedMsgs.slice();
     boardParsedCache.set(boardPath, {
-      ino, dev, mtimeMs, size, offset: committedOffset,
+      ino,
+      dev,
+      mtimeMs,
+      size,
+      offset: committedOffset,
       prefixLen,
-      prefixHash: prefixLen > 0 ? readPrefixFingerprint(fd, prefixLen) : '',
+      prefixHash,
       committedMsgs,
-      msgs: allMsgs,
+      msgs,
     });
     clearDataWarning(boardPath);
-    return allMsgs;
+    return msgs;
   } catch (err) {
     const code = err?.code || '';
     recordBoardPathError(boardPath, code || err?.message || 'unknown error', code === 'ENOENT' || code === 'ENOTDIR');

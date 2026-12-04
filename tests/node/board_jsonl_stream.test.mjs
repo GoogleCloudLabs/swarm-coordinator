@@ -16,6 +16,7 @@ import './_isolate.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -485,4 +486,68 @@ test('AC7: readCached preserves its default 8 MiB too_large warning for other ru
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].kind, 'too_large');
   assert.match(warnings[0].message, /8 MiB/);
+});
+
+test('B1 regression: file growth between stat and read on full read never duplicates seqs', (t) => {
+  const root = tmpDir(t);
+  const realStatSync = fs.statSync;
+  const realFstatSync = fs.fstatSync;
+  t.after(() => {
+    fs.statSync = realStatSync;
+    fs.fstatSync = realFstatSync;
+    syncBuiltinESMExports();
+  });
+
+  // Scenario A: complete lines grow right after statSync returns (before open/read), then another append.
+  const boardA = path.join(root, 'race-complete.jsonl');
+  t.after(() => clearDataWarning(boardA));
+  fs.writeFileSync(
+    boardA,
+    [1, 2, 3].map((seq) => JSON.stringify({ seq, text: `msg-${seq}` })).join('\n') + '\n'
+  );
+  let hookedA = false;
+  fs.statSync = function patchedStatSync(p, opts) {
+    const res = realStatSync.call(this, p, opts);
+    if (!hookedA && p === boardA) {
+      hookedA = true;
+      fs.appendFileSync(boardA, `${JSON.stringify({ seq: 4, text: 'msg-4' })}\n`);
+    }
+    return res;
+  };
+  syncBuiltinESMExports();
+  const call1A = parseBoardJsonlFile(boardA).map((m) => m.seq);
+  fs.statSync = realStatSync;
+  syncBuiltinESMExports();
+  assert.ok(hookedA);
+  assert.ok(call1A.length >= 3);
+  fs.appendFileSync(boardA, `${JSON.stringify({ seq: 5, text: 'msg-5' })}\n`);
+  assert.deepEqual(
+    parseBoardJsonlFile(boardA).map((m) => m.seq),
+    [1, 2, 3, 4, 5]
+  );
+
+  // Scenario B: torn tail grows right after fstatSync returns (during bounded full read), then another append.
+  const boardB = path.join(root, 'race-torn.jsonl');
+  t.after(() => clearDataWarning(boardB));
+  fs.writeFileSync(boardB, `${JSON.stringify({ seq: 10, text: 'msg-10' })}\n{"seq":11,"text":"ha`);
+  let hookedB = false;
+  fs.fstatSync = function patchedFstatSync(fd, opts) {
+    const res = realFstatSync.call(this, fd, opts);
+    if (!hookedB && res.isFile()) {
+      hookedB = true;
+      fs.appendFileSync(boardB, `lf"}\n${JSON.stringify({ seq: 12, text: 'msg-12' })}\n`);
+    }
+    return res;
+  };
+  syncBuiltinESMExports();
+  const call1B = parseBoardJsonlFile(boardB).map((m) => m.seq);
+  fs.fstatSync = realFstatSync;
+  syncBuiltinESMExports();
+  assert.ok(hookedB);
+  assert.deepEqual(call1B, [10]);
+  fs.appendFileSync(boardB, `${JSON.stringify({ seq: 13, text: 'msg-13' })}\n`);
+  assert.deepEqual(
+    parseBoardJsonlFile(boardB).map((m) => m.seq),
+    [10, 11, 12, 13]
+  );
 });

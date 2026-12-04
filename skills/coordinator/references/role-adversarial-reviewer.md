@@ -44,27 +44,45 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - **Axis 3 — Code & Test Quality:** Behavioral tests fail when the fix is mentally inverted; clean module boundaries without dead code or scope creep.
 
 3. **Post Round Comment on PR `#<PR>`:**
+   Keep the top of every review comment short and scannable: leave the verdict heading, commit SHA, `ORIGIN:` line, a 1–2 sentence takeaway, and any `**Blocking Issues**` visible at top level. Fold `**Verified**` checklists, reproduction logs, and optional `### Review notes` into `<details>` blocks with blank lines around `<details>`, `<summary>...</summary>`, and `</details>` tags so Markdown renders inside them.
    - When blocking defects exist:
      ```markdown
      ### Adversarial Review — Round <K> (`<head_sha[:7]>`) — Changes Needed
      ORIGIN: <SPEC|PLAN|WEAK_TESTS|INFRA|CODE_BUG>
 
+     <1-2 sentence plain-English takeaway of what blocks approval.>
+
      **Blocking Issues**
      - **B1 (`path/to/file:L42`) [ORIGIN: CODE_BUG]:** <Plain explanation of failure mode, repro evidence, and concrete fix required.>
 
+     <details>
+     <summary>Verified (<N> checks) & reproduction logs</summary>
+
      **Verified**
      - <1-3 bullets on checks confirmed solid.>
+     - Repro command: `<command>` — `<concise failure output>`.
+
+     </details>
      ```
-   - When zero blocking defects remain:
+   - When zero blocking defects remain (keep `### Review notes` inside `<details>` with 1-line summary, optional `- \`path/to/file\`: short double-check hint`, and `- Round 1 fix: <summary>` when blocking findings were fixed so `coord_cli.py reading-guide` highlights them for the human reviewer):
      ```markdown
      ### Adversarial Review — Round <K> (`<head_sha[:7]>`) — LGTM
 
      All blocking findings are verified fixed on `<head_sha[:7]>`, spec and repository invariants hold, and any non-blocking nits are logged via `append-nits`.
 
+     <details>
+     <summary>Verified (<N> checks) & Review notes</summary>
+
      **Verified**
      - <Bullets on behavioral, invariant, and PR-claim checks completed.>
+
+     ### Review notes
+     <1-line plain-English summary of what changed.>
+     - `path/to/file`: <optional short double-check hint>
+     - Round 1 fix: <summary when prior blocking findings were fixed>
+
+     </details>
      ```
-     Optionally append a plain-English `### Review notes` block to your approving comment (1-line summary, optional `- \`path/to/file\`: short double-check hint`, and `- Round 1 fix: <summary>` when blocking findings were fixed) so `coord_cli.py reading-guide` highlights them for the human reviewer.
 
    - You may put the marker line `<!-- adv-rev head:<head_sha> -->` first in the comment, on a line of its own, with the full or short id of the commit you reviewed. The marker opens the comment as a review and names its commit. An approval whose heading names no commit then covers the marker's commit. If the heading or the approval line names commits and the marker's is not among them, or a `Commit:` line names another commit, the verdict is read as unclear. The marker is invisible on the rendered page, and it approves nothing without the verdict below it.
    - The parser also reads the plugin's own words. `ADV_REVIEW_CLEAN` counts as `LGTM`, but only where a verdict goes (the end of the heading, a `Verdict:` line, or a line of its own) and only when the review heading is the first line of the comment. `LOOP_RESOLVED` may stand beside `LGTM` and approves nothing alone. A `Verdict:` line with a rejection word (`CHANGES NEEDED`, `CHANGES REQUESTED`, `REQUEST CHANGES`, `NEEDS CHANGES`, `REJECTED`, `NOT APPROVED`, `BLOCKED`), or `ADV_CHANGES_NEEDED` / `ADV_REVIEW_CHANGES_NEEDED` in any comment's own text, is read as a rejection even without a review heading, so do not repeat those words in a status note after the fix is approved. A `Verdict:` line with no review heading and no marker counts only with `ADV_REVIEW_CLEAN` on it: it must be the first line of the comment and hold `ADV_REVIEW_CLEAN` and the reviewed commit on that same line, as in `Verdict: LGTM (ADV_REVIEW_CLEAN) @ <head_sha[:7]>`. `Verdict: LGTM @ <head_sha[:7]>` with no heading is not read as your review, because other reviews and people write the same line. After the commit on such a line you may add the round, the delta range or the head commit, in a bracket or after a dash, as in `(Round 2, delta <prev_sha>..<head_sha>)`. With no `at`, `@` or `on` before the commit, name it with `head` or `commit`, as in `**Verdict: LGTM (ADV_REVIEW_CLEAN)** — Round 2, head <head_sha[:7]>`. Each part must end in its number or commit id. Any other words there, such as a condition, stop it from approving. Keep to the heading format above.

@@ -231,6 +231,7 @@ _DETAILS_OPEN_RE = re.compile(r"<details\b[^>]*>", re.IGNORECASE)
 _DETAILS_CLOSE_RE = re.compile(r"</details\s*>", re.IGNORECASE)
 _SUMMARY_LINE_RE = re.compile(r"<summary\b[^>]*>.*?</summary\s*>", re.IGNORECASE)
 _DETAILS_SUMMARY_TAG_RE = re.compile(r"</?(?:details|summary)\b[^>]*>", re.IGNORECASE)
+_INLINE_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _MAPPING_LINE_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+([^:\n]+?)\s*:\s*(.+?)\s*$")
 _TICKET_CHECK_HEADING_RE = re.compile(
     r"^(#{1,6})\s+Acceptance\s+(?:checks|criteria)\b", re.IGNORECASE
@@ -729,10 +730,33 @@ def _update_fence(fence: str | None, line: str) -> tuple[str | None, bool]:
     return None, False
 
 
+def _mask_inline_code_spans(line: str) -> tuple[str, str, list[str]]:
+    """Mask CommonMark inline code spans so tags inside backticks stay untouched."""
+    spans: list[str] = []
+    marker = "\x00CODESPAN"
+    while marker in line:
+        marker += "_"
+
+    def _repl(match: re.Match[str]) -> str:
+        idx = len(spans)
+        spans.append(match.group(0))
+        return f"{marker}{idx}\x00"
+
+    return _INLINE_CODE_SPAN_RE.sub(_repl, line), marker, spans
+
+
+def _unmask_inline_code_spans(line: str, marker: str, spans: list[str]) -> str:
+    for idx, raw in enumerate(spans):
+        line = line.replace(f"{marker}{idx}\x00", raw)
+    return line
+
+
 def _strip_details_wrapper_tags(line: str) -> str:
-    """Remove `<details>` and `<summary>` wrapper markup from a non-fenced Markdown line."""
-    cleaned = _SUMMARY_LINE_RE.sub("", line)
-    return _DETAILS_SUMMARY_TAG_RE.sub("", cleaned)
+    """Remove `<details>` and `<summary>` wrapper markup while preserving inline code spans."""
+    masked, marker, spans = _mask_inline_code_spans(line)
+    cleaned = _SUMMARY_LINE_RE.sub("", masked)
+    cleaned = _DETAILS_SUMMARY_TAG_RE.sub("", cleaned)
+    return _unmask_inline_code_spans(cleaned, marker, spans)
 
 
 def _extract_markdown_section_lines(markdown_text: str, heading_re: re.Pattern[str]) -> list[str]:
@@ -748,8 +772,9 @@ def _extract_markdown_section_lines(markdown_text: str, heading_re: re.Pattern[s
         fence, fenced = _update_fence(fence, line)
         if fenced:
             continue
-        opens = len(_DETAILS_OPEN_RE.findall(line))
-        closes = len(_DETAILS_CLOSE_RE.findall(line))
+        masked, marker, spans = _mask_inline_code_spans(line)
+        opens = len(_DETAILS_OPEN_RE.findall(masked))
+        closes = len(_DETAILS_CLOSE_RE.findall(masked))
         next_depth = max(0, details_depth + opens - closes)
         stripped_line = line.strip()
         heading = _ANY_HEADING_RE.match(stripped_line)
@@ -766,7 +791,9 @@ def _extract_markdown_section_lines(markdown_text: str, heading_re: re.Pattern[s
             if in_section and level <= section_level:
                 break
         if in_section:
-            cleaned = _strip_details_wrapper_tags(line)
+            cleaned = _SUMMARY_LINE_RE.sub("", masked)
+            cleaned = _DETAILS_SUMMARY_TAG_RE.sub("", cleaned)
+            cleaned = _unmask_inline_code_spans(cleaned, marker, spans)
             if cleaned.strip():
                 collected.append(cleaned)
             elif not stripped_line:

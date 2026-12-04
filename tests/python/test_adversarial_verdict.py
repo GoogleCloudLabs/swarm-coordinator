@@ -1149,6 +1149,62 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 "- **B1:** regression on retry.\n\n"
                 "</details>\n",
             ),
+            (
+                "b2_summary_verdict_next_line_changes_needed",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Verdict</summary>\n\n"
+                "Changes Needed\n\n"
+                "</details>\n",
+            ),
+            (
+                "b2_summary_verdict_colon_next_line_changes_needed",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Verdict:</summary>\n\n"
+                "Changes Needed\n\n"
+                "</details>\n",
+            ),
+            (
+                "b2_summary_h2_verdict_next_line_changes_needed",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>## Verdict</summary>\n\n"
+                "Changes Needed\n\n"
+                "</details>\n",
+            ),
+            (
+                "b2_summary_bold_html_verdict_next_line_changes_needed",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary><b>Verdict</b></summary>\n\n"
+                "Changes Needed\n\n"
+                "</details>\n",
+            ),
+            (
+                "b3_summary_html_b_blocking_issues",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary><b>Blocking Issues</b></summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "b3_summary_html_strong_blockers",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary><strong>Blockers</strong></summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "b3_summary_plain_blockers",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Blockers</summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
+            (
+                "b3_summary_blocking_findings_with_count",
+                f"### Adversarial Review — Round 1 (`{self.short}`) — LGTM\n\n"
+                "<details>\n<summary>Blocking findings (2)</summary>\n\n"
+                "- **B1:** missing guard.\n\n"
+                "</details>\n",
+            ),
         ]
         for name, body in cases:
             with self.subTest(case=name):
@@ -1177,6 +1233,11 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 f"### Adversarial Review — Round 1 (`{self.short}`)\n\n"
                 "<details>\n<summary>Verdict: LGTM</summary>\n\nStill checking.\n\n</details>\n",
             ),
+            (
+                "b2_summary_verdict_next_line_lgtm",
+                f"### Adversarial Review — Round 1 (`{self.short}`)\n\n"
+                "<details>\n<summary>Verdict</summary>\n\nLGTM\n\n</details>\n",
+            ),
         ]
         for name, spoof_body in spoof_cases:
             with self.subTest(spoof=name):
@@ -1185,6 +1246,15 @@ class CollapsibleDetailsVerdictTests(OnHeadBase):
                 row_summary = self._row([review_comment(spoof_body, at="2026-11-07T12:00:00Z")])
                 self.assertFalse(row_summary["adv_lgtm_on_head"], name)
                 self.assertFalse(row_summary["effective_adv_lgtm"], name)
+
+        # A non-review fix-round summary mentioning "Blocking issues fixed" must not reject.
+        fix_round_note = (
+            f"### Fix Round 1 ({self.short})\n"
+            "Fixed all items from Round 1.\n\n"
+            "<details>\n<summary>Blocking issues fixed (2 items)</summary>\n\n"
+            "- B1 fixed.\n\n</details>\n"
+        )
+        self.assertIsNone(self.cli.parse_adversarial_verdict(fix_round_note))
 
 
 if __name__ == "__main__":

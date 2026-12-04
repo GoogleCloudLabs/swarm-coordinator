@@ -306,11 +306,19 @@ _COMMIT_STATEMENT_RE = re.compile(
     r"(?:(?:reviewed\s+)?(?:head\s+)?(?:commit|sha|head|revision|rev)|reviewed)\b",
     re.IGNORECASE,
 )
-_DETAILS_WRAPPER_TAG_RE = re.compile(r"</?(?:details|summary)\b[^>]*>", re.IGNORECASE)
+_DETAILS_WRAPPER_TAG_RE = re.compile(
+    r"</?(?:details|summary|b|strong|i|em|code|h[1-6])\b[^>]*>", re.IGNORECASE
+)
+_SUMMARY_TAG_RE = re.compile(r"<summary\b[^>]*>", re.IGNORECASE)
+_SUMMARY_BLOCKER_LABEL_RE = re.compile(
+    r"^[\s*_`#-]*(?:Blocking|Blockers?)(?:\s+(?:issues|findings|items))?"
+    r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
+    re.IGNORECASE,
+)
 
 
 def _strip_details_tags_for_rejection(line: str) -> str:
-    """Strip `<details>`/`<summary>` tags for rejection scanning without enabling approvals."""
+    """Strip `<details>`/`<summary>` and inline formatting tags for rejection scanning only."""
     return " ".join(_DETAILS_WRAPPER_TAG_RE.sub(" ", line).split())
 
 
@@ -320,9 +328,26 @@ def _is_blocking_section_line(line: str, next_line: str, rules: dict[str, re.Pat
     if not clean_line:
         return False
     label = rules.get("section_label")
-    labelled_section = label.match(clean_line) if label is not None else None
-    if not (rules["section"].match(clean_line) or labelled_section):
-        return False
+    if _SUMMARY_TAG_RE.search(line):
+        if label is not None:
+            labelled_section = label.match(clean_line) or _SUMMARY_BLOCKER_LABEL_RE.match(
+                clean_line
+            )
+            if labelled_section is None:
+                return False
+        else:
+            labelled_section = re.match(
+                r"^[\s*_`#-]*Blocking\s+(?:Issues|Concerns)"
+                r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
+                clean_line,
+                re.IGNORECASE,
+            )
+            if labelled_section is None:
+                return False
+    else:
+        labelled_section = label.match(clean_line) if label is not None else None
+        if not (rules["section"].match(clean_line) or labelled_section):
+            return False
     clean_next = _strip_details_tags_for_rejection(next_line) if next_line else ""
     says_none = _VERDICT_NEGATED_FINDING_RE.search(f"{clean_line} {clean_next}")
     if labelled_section and not says_none:
@@ -730,6 +755,7 @@ def _parse_review_section(
     rest = window[1:]
     header = window[: 1 + _VERDICT_HEADER_LINES]
     value_expected = False
+    reject_value_expected = False
     late_approvals = 0
     # For approvals the review ends at a heading that names another kind of review, such
     # as "## Spec review". A verdict under it is that review's. Rejections are still read
@@ -745,11 +771,13 @@ def _parse_review_section(
         # The last line of the whole review. A bare word just above another review's
         # heading is not it.
         is_last = idx == len(rest) - 1
+        clean_line = _strip_details_tags_for_rejection(line)
         field = _VERDICT_FIELD_RE.match(line)
         if field and not re.search(r"\w", field.group(1)):
             # "## Verdict" alone is a heading. The line after it is the verdict, and is
             # held to the same rule as a value on the Verdict line itself.
             value_expected = True
+            reject_value_expected = False
             continue
         if value_expected and _MARKDOWN_HEADING_RE.match(line) and rules["name"].search(line):
             # A sub-heading that names the review is not the value of "## Verdict".
@@ -757,6 +785,7 @@ def _parse_review_section(
         raw_value = field.group(1) if field else (line if value_expected else None)
         value_expected = False
         if raw_value is not None:
+            reject_value_expected = False
             value = _VERDICT_NEGATED_FINDING_RE.sub(" ", raw_value)
             approves = approval(raw_value)
             if approves and not may_approve_here:
@@ -778,10 +807,18 @@ def _parse_review_section(
                 continue
             field_lines.append(line)
             continue
-        clean_line = _strip_details_tags_for_rejection(line)
+        if reject_value_expected:
+            reject_value_expected = False
+            reject_val = _VERDICT_NEGATED_FINDING_RE.sub(" ", clean_line)
+            if rules["reject"].search(reject_val):
+                reject_line = reject_line or line
+            continue
         if clean_line != line:
             clean_field = _VERDICT_FIELD_RE.match(clean_line)
             if clean_field:
+                if not re.search(r"\w", clean_field.group(1)):
+                    reject_value_expected = True
+                    continue
                 clean_val = _VERDICT_NEGATED_FINDING_RE.sub(" ", clean_field.group(1))
                 if rules["reject"].search(clean_val):
                     reject_line = reject_line or line
@@ -1158,12 +1195,13 @@ def _loose_rejection(
 ) -> dict[str, Any] | None:
     """A rejection in a comment that is not a review. None when there is none.
 
-    Two shapes count, in the author's own prose only, never in quoted text or code:
+    Three shapes count, in the author's own prose only, never in quoted text or code:
     a Verdict line, bold or plain, that holds a rejection word, as in
     "**Verdict: CHANGES NEEDED** — head abc1234", "Final Verdict: REJECTED" or
     "Verdict: NOT ADV_REVIEW_CLEAN", with the value on the next line when the Verdict line
-    holds none; and the plugin's own event word ADV_CHANGES_NEEDED or
-    ADV_REVIEW_CHANGES_NEEDED anywhere in a line.
+    holds none; the plugin's own event word ADV_CHANGES_NEEDED or
+    ADV_REVIEW_CHANGES_NEEDED anywhere in a line; and a non-negated blocker section or
+    rejecting review title wrapped in `<details>`/`<summary>` tags.
 
     The result is marked `loose`. It counts against the head commit like any rejection,
     but not as a review round: the reviewer's hand-off line often stands beside the

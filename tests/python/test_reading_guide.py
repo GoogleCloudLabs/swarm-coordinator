@@ -2520,6 +2520,73 @@ class Issue153CollapsibleReadingGuideTests(ReadingGuideBase):
         self.assertEqual(_parse_pr_acceptance_mapping(fenced_in_details), [])
         self.assertEqual(_collect_review_notes(fenced_in_details, [])["summary"], "")
 
+        # B1 regression: inline backtick code spans naming <details>/<summary>/</details>
+        # must stay intact and never distort <details> nesting depth (PR body, comments, tickets).
+        code_span_pr_body = (
+            "Closes #1\n\n"
+            "<details>\n"
+            "<summary>Acceptance checks</summary>\n\n"
+            "### Acceptance checks\n"
+            "- Check 1: src/engine.py, tests/test_engine.py (folds into `<details>`)\n\n"
+            "</details>\n\n"
+            "<details>\n"
+            "<summary>Verification & gate output</summary>\n\n"
+            "- Gate command: `./scripts/check.sh`\n"
+            "- Targeted suite: `pytest`\n\n"
+            "</details>\n\n"
+            "<details>\n"
+            "<summary>Review notes</summary>\n\n"
+            "### Review notes\n"
+            "Folds secondary lists into `<details>` and `<summary>` blocks.\n"
+            "- `src/engine.py`: Keep `</details>` literal inside code spans.\n\n"
+            "</details>\n\n"
+            "<details>\n"
+            "<summary>Later appendix</summary>\n\n"
+            "- `src/other.py`: Must not bleed into review notes.\n"
+            "- Round 1 fix: Must not bleed into fix notes.\n\n"
+            "</details>\n"
+        )
+        code_span_ticket = {
+            "number": 1,
+            "title": "Code span ticket",
+            "body": (
+                "## Acceptance checks\n"
+                "1. Fold lists into `<details>` with `<summary>` and `</details>` tags.\n"
+            ),
+        }
+        _, b1_data, _, _ = self._run_reading_guide(
+            pr_body=code_span_pr_body,
+            issue_comments=[],
+            ticket_issue=code_span_ticket,
+        )
+        b1_ac = b1_data["acceptance_checks"]
+        self.assertEqual(len(b1_ac["items"]), 1)
+        self.assertEqual(b1_ac["items"][0]["check"], "Check 1")
+        self.assertEqual(
+            b1_ac["items"][0]["description"],
+            "Fold lists into `<details>` with `<summary>` and `</details>` tags.",
+        )
+        self.assertIn("&lt;details>", b1_data["markdown"])
+        self.assertIn("&lt;summary>", b1_data["markdown"])
+        self.assertIn("&lt;/details>", b1_data["markdown"])
+        b1_notes = b1_data["review_notes"]
+        self.assertEqual(
+            b1_notes["summary"],
+            "Folds secondary lists into `<details>` and `<summary>` blocks.",
+        )
+        self.assertEqual(
+            b1_notes["file_notes"],
+            {"src/engine.py": "Keep `</details>` literal inside code spans."},
+        )
+        self.assertEqual(b1_notes["round1_fix_notes"], [])
+        top_level_notes = _collect_review_notes(
+            "### Review notes\nFolds sections into `<details>` blocks.\n", []
+        )
+        self.assertEqual(
+            top_level_notes["summary"],
+            "Folds sections into `<details>` blocks.",
+        )
+
     def test_153_ac4_playbook_templates_document_collapsible_details_format(self) -> None:
         import textwrap
 

@@ -21,6 +21,8 @@ import { createHash } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  fstatSync,
+  lstatSync,
   openSync,
   readFileSync,
   readSync,
@@ -937,6 +939,67 @@ function readPrefixFingerprint(fd, byteLen) {
   return createHash('sha256').update(buf.subarray(0, n)).digest('hex');
 }
 
+function parseJsonObjectLineBuf(lineBuf) {
+  if (!lineBuf || lineBuf.length === 0) return null;
+  const text = lineBuf.toString('utf-8').trim();
+  if (!text) return null;
+  try {
+    const obj = JSON.parse(text);
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLine, onTailLine) {
+  const buf = Buffer.allocUnsafe(TRANSCRIPT_TOKEN_CHUNK_BYTES);
+  let pos = startOffset;
+  let carry = [];
+  let carryBytes = 0;
+  let tooLong = false;
+  let committedOffset = startOffset;
+
+  while (pos < size) {
+    const toRead = Math.min(buf.length, size - pos);
+    const n = readSync(fd, buf, 0, toRead, pos);
+    if (n <= 0) break;
+    let lineStart = 0;
+    for (;;) {
+      const nl = buf.indexOf(10, lineStart);
+      if (nl < 0 || nl >= n) break;
+      const piece = buf.subarray(lineStart, nl);
+      let lineBuf = piece;
+      if (carry.length > 0) {
+        carry.push(piece);
+        lineBuf = tooLong ? null : Buffer.concat(carry);
+      }
+      const bad = tooLong || (lineBuf !== null && lineBuf.length > MAX_JSON_LINE_BYTES);
+      carry = [];
+      carryBytes = 0;
+      tooLong = false;
+      if (!bad) onCommittedLine(lineBuf);
+      committedOffset = pos + nl + 1;
+      lineStart = nl + 1;
+    }
+    if (lineStart < n) {
+      carryBytes += n - lineStart;
+      if (carryBytes > MAX_JSON_LINE_BYTES) {
+        tooLong = true;
+        carry = [];
+      } else {
+        carry.push(Buffer.from(buf.subarray(lineStart, n)));
+      }
+    }
+    pos += n;
+  }
+
+  if (carry.length > 0 && !tooLong && typeof onTailLine === 'function') {
+    const tailBuf = Buffer.concat(carry);
+    if (tailBuf.length <= MAX_JSON_LINE_BYTES) onTailLine(tailBuf);
+  }
+  return committedOffset;
+}
+
 export function readTranscriptTokenUsage(p) {
   if (!p) return null;
   let st;
@@ -967,10 +1030,7 @@ export function readTranscriptTokenUsage(p) {
     fd = openSync(p, 'r');
     let contentReplaced = false;
     if (entry && !inodeChanged && !shrunk && entry.offset > 0 && entry.prefixLen > 0) {
-      const currentHash = readPrefixFingerprint(fd, entry.prefixLen);
-      if (currentHash !== entry.prefixHash) {
-        contentReplaced = true;
-      }
+      if (readPrefixFingerprint(fd, entry.prefixLen) !== entry.prefixHash) contentReplaced = true;
     }
     if (!entry || inodeChanged || shrunk || contentReplaced) {
       entry = {
@@ -990,79 +1050,23 @@ export function readTranscriptTokenUsage(p) {
     }
 
     if (size > entry.offset) {
-      const buf = Buffer.allocUnsafe(TRANSCRIPT_TOKEN_CHUNK_BYTES);
-      let pos = entry.offset;
-      let carry = [];
-      let carryBytes = 0;
-      let tooLong = false;
-      let committedOffset = entry.offset;
-
-      const parseLineBuf = (lineBuf, target) => {
-        if (!lineBuf || lineBuf.length === 0) return;
-        const text = lineBuf.toString('utf-8').trim();
-        if (!text) return;
-        try {
-          accumulateStepTokenFields(JSON.parse(text), target);
-        } catch {
-          // Ignore malformed JSON line
-        }
-      };
-
-      while (pos < size) {
-        const toRead = Math.min(buf.length, size - pos);
-        const n = readSync(fd, buf, 0, toRead, pos);
-        if (n <= 0) break;
-        let lineStart = 0;
-        for (;;) {
-          const nl = buf.indexOf(10, lineStart);
-          if (nl < 0 || nl >= n) break;
-          const piece = buf.subarray(lineStart, nl);
-          let lineBuf = piece;
-          if (carry.length > 0) {
-            carry.push(piece);
-            lineBuf = tooLong ? null : Buffer.concat(carry);
-          }
-          const bad = tooLong || (lineBuf !== null && lineBuf.length > MAX_JSON_LINE_BYTES);
-          carry = [];
-          carryBytes = 0;
-          tooLong = false;
-          if (!bad) parseLineBuf(lineBuf, entry);
-          committedOffset = pos + nl + 1;
-          lineStart = nl + 1;
-        }
-        if (lineStart < n) {
-          carryBytes += n - lineStart;
-          if (carryBytes > MAX_JSON_LINE_BYTES) {
-            tooLong = true;
-            carry = [];
-          } else {
-            carry.push(Buffer.from(buf.subarray(lineStart, n)));
-          }
-        }
-        pos += n;
-      }
-
-      entry.offset = committedOffset;
+      // Evaluate any trailing bytes after the last newline without advancing committed offset,
+      // so a partial line mid-write is retried cleanly and a final line without '\n' is never lost.
+      const tailTotals = { hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+      entry.offset = scanJsonLinesFromOffsetSync(
+        fd,
+        entry.offset,
+        size,
+        (lineBuf) => accumulateStepTokenFields(parseJsonObjectLineBuf(lineBuf), entry),
+        (tailBuf) => accumulateStepTokenFields(parseJsonObjectLineBuf(tailBuf), tailTotals)
+      );
       if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
         const nextPrefixLen = Math.min(256, entry.offset);
         entry.prefixHash = readPrefixFingerprint(fd, nextPrefixLen);
         entry.prefixLen = nextPrefixLen;
       }
 
-      // Evaluate any trailing bytes after the last newline without advancing committed offset,
-      // so a partial line mid-write is retried cleanly and a final line without '\n' is never lost.
-      const tailTotals = {
-        hasTokenFields: false,
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_read_tokens: 0,
-      };
-      if (carry.length > 0 && !tooLong) {
-        parseLineBuf(Buffer.concat(carry), tailTotals);
-      }
-
-      const hasTokenFields = entry.hasTokenFields || tailTotals.hasTokenFields;
-      if (!hasTokenFields) {
+      if (!(entry.hasTokenFields || tailTotals.hasTokenFields)) {
         entry.lastResult = null;
       } else {
         const input_tokens = entry.input_tokens + tailTotals.input_tokens;
@@ -1147,25 +1151,155 @@ export function summarizeTranscript(appData, conv, opts = {}) {
 // ---------------------------------------------------------------------------
 
 const boardParsedCache = new Map();
-export function parseBoardJsonlFile(boardPath) {
-  const r = readCached(boardPath);
-  const raw = r.text || '';
-  if (!raw) return [];
-  const key = `${r.mtime}:${r.size}`;
-  const hit = boardParsedCache.get(boardPath);
-  if (hit && hit.key === key && hit.raw === raw) return hit.msgs;
-  const msgs = [];
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
+
+function recordBoardPathError(boardPath, detail, missing = false) {
+  boardParsedCache.delete(boardPath);
+  if (missing) {
+    let brokenLink = false;
     try {
-      const m = JSON.parse(line);
-      if (m && typeof m.seq === 'number') msgs.push(m);
+      brokenLink = lstatSync(boardPath).isSymbolicLink();
     } catch {
-      // skip malformed line
+      brokenLink = false;
+    }
+    if (!brokenLink) {
+      clearDataWarning(boardPath);
+      return;
+    }
+    detail = 'broken symlink';
+  }
+  noteDataWarning(
+    boardPath,
+    'unreadable',
+    `${basename(boardPath)} could not be read (${detail}), so what it holds is missing from the board: ${boardPath}`
+  );
+}
+
+export function parseBoardJsonlFile(boardPath) {
+  if (!boardPath) return [];
+  let st;
+  try {
+    st = statSync(boardPath);
+  } catch (err) {
+    const code = err?.code || '';
+    recordBoardPathError(boardPath, code || err?.message || 'unknown error', code === 'ENOENT' || code === 'ENOTDIR');
+    return [];
+  }
+  if (!st.isFile()) {
+    recordBoardPathError(boardPath, st.isDirectory() ? 'EISDIR' : 'not a regular file');
+    return [];
+  }
+
+  const statMeta = (s) => ({
+    size: Number(s.size || 0),
+    mtimeMs: Number(s.mtimeMs || 0),
+    ino: typeof s.ino === 'number' && Number.isFinite(s.ino) ? s.ino : 0,
+    dev: typeof s.dev === 'number' && Number.isFinite(s.dev) ? s.dev : 0,
+  });
+  const s0 = statMeta(st);
+
+  const entry = boardParsedCache.get(boardPath);
+  const classify = (s) => {
+    const inodeChanged = Boolean(entry && s.ino > 0 && (entry.ino !== s.ino || entry.dev !== s.dev));
+    const shrunk = Boolean(entry && (s.size < entry.size || s.size < entry.offset));
+    const sameSizeMtimeChanged = Boolean(entry && s.size === entry.size && s.mtimeMs !== entry.mtimeMs);
+    return { inodeChanged, shrunk, sameSizeMtimeChanged };
+  };
+  const c0 = classify(s0);
+  if (entry && !c0.inodeChanged && !c0.shrunk && !c0.sameSizeMtimeChanged && entry.size === s0.size) {
+    clearDataWarning(boardPath);
+    return entry.msgs;
+  }
+
+  if (s0.size <= 0) {
+    const emptyMsgs = [];
+    boardParsedCache.set(boardPath, {
+      ...s0,
+      offset: 0,
+      prefixLen: 0,
+      prefixHash: '',
+      committedMsgs: emptyMsgs,
+      msgs: emptyMsgs,
+    });
+    clearDataWarning(boardPath);
+    return emptyMsgs;
+  }
+
+  let fd;
+  try {
+    fd = openSync(boardPath, 'r');
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      recordBoardPathError(boardPath, fst.isDirectory() ? 'EISDIR' : 'not a regular file');
+      return [];
+    }
+    const { size, mtimeMs, ino, dev } = statMeta(fst);
+    if (size <= 0) {
+      const emptyMsgs = [];
+      boardParsedCache.set(boardPath, {
+        ino, dev, mtimeMs, size: 0, offset: 0, prefixLen: 0, prefixHash: '',
+        committedMsgs: emptyMsgs, msgs: emptyMsgs,
+      });
+      clearDataWarning(boardPath);
+      return emptyMsgs;
+    }
+
+    const { inodeChanged, shrunk, sameSizeMtimeChanged } = classify({ size, mtimeMs, ino, dev });
+    let canAppend = Boolean(
+      entry && !inodeChanged && !shrunk && !sameSizeMtimeChanged && size > entry.size && entry.offset > 0
+    );
+    if (canAppend && entry.prefixLen > 0 && readPrefixFingerprint(fd, entry.prefixLen) !== entry.prefixHash) {
+      canAppend = false;
+    }
+
+    const committedMsgs = canAppend ? entry.committedMsgs : [];
+    const tailMsgs = [];
+    const pushIfSeq = (buf, out) => {
+      const m = parseJsonObjectLineBuf(buf);
+      if (m && typeof m.seq === 'number') out.push(m);
+    };
+    const startOffset = canAppend ? entry.offset : 0;
+    const committedOffset = scanJsonLinesFromOffsetSync(
+      fd,
+      startOffset,
+      size,
+      (lineBuf) => pushIfSeq(lineBuf, committedMsgs),
+      (tailBuf) => pushIfSeq(tailBuf, tailMsgs)
+    );
+
+    let prefixLen = canAppend ? entry.prefixLen : 0;
+    let prefixHash = canAppend ? entry.prefixHash : '';
+    if (committedOffset > prefixLen && prefixLen < 256) {
+      prefixLen = Math.min(256, committedOffset);
+      prefixHash = readPrefixFingerprint(fd, prefixLen);
+    }
+
+    const msgs = tailMsgs.length > 0 ? [...committedMsgs, ...tailMsgs] : committedMsgs.slice();
+    boardParsedCache.set(boardPath, {
+      ino,
+      dev,
+      mtimeMs,
+      size,
+      offset: committedOffset,
+      prefixLen,
+      prefixHash,
+      committedMsgs,
+      msgs,
+    });
+    clearDataWarning(boardPath);
+    return msgs;
+  } catch (err) {
+    const code = err?.code || '';
+    recordBoardPathError(boardPath, code || err?.message || 'unknown error', code === 'ENOENT' || code === 'ENOTDIR');
+    return [];
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
     }
   }
-  boardParsedCache.set(boardPath, { key, raw, msgs });
-  return msgs;
 }
 
 export const LIVE_REPO_SWARM_ID = '__live_repo__';

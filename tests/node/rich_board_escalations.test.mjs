@@ -1363,6 +1363,7 @@ test('164-AC2: structured choice keeps choice mode with deduplicated IDs, Questi
     '  Pros: Zero manifest edits',
     '  Cons: Masks drift',
     '- C) Layer per-task images',
+    '- A) Pin task digests (duplicate)',
     'Recommendation: Option A',
   ].join('\n');
   const parsedChoice = parseEscalationContent(structuredChoice);
@@ -1371,6 +1372,8 @@ test('164-AC2: structured choice keeps choice mode with deduplicated IDs, Questi
     parsedChoice.options.map((o) => o.id),
     ['A', 'B', 'C']
   );
+  assert.deepEqual(parsedChoice.options[0].pros, ['Deterministic builds']);
+  assert.deepEqual(parsedChoice.options[1].cons, ['Masks drift']);
 
   const structuredConfirm = [
     '[NEEDS_DECISION] #164 — Close stale ticket',
@@ -1541,6 +1544,26 @@ test('164-AC4: header UI renders Yes, proceed / No buttons in confirm mode, hide
   );
   assert.doesNotMatch(openHtml, /id="btn-esc-pros-cons"|Request pros &amp; cons/);
   assert.doesNotMatch(openHtml, /id="btn-esc-confirm-yes"/);
+
+  const singleOptionChoiceHtml = harness.render(
+    {
+      key: 'sw:board:single-choice1',
+      kind: 'decision',
+      decisionType: 'choice',
+      issue: 164,
+      source: 'Coordinator',
+      summary: 'Confirm single fallback option.',
+      context: '',
+      options: [{ id: 'A', label: 'A) Proceed anyway', replyText: 'Option A: Proceed anyway', pros: [], cons: [] }],
+      recommendation: '',
+      recommendedOptionId: '',
+      fullText: 'full single option text',
+    },
+    [{ issue: 164 }]
+  );
+  assert.match(singleOptionChoiceHtml, /esc-option-btn/);
+  assert.doesNotMatch(singleOptionChoiceHtml, /id="btn-esc-pros-cons"|Request pros &amp; cons/);
+  assert.doesNotMatch(singleOptionChoiceHtml, /id="btn-esc-confirm-yes"/);
 
   const choiceHtml = harness.render(
     {

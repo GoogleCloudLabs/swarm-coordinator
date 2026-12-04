@@ -31,6 +31,7 @@ import {
   parseBoardTimeMs,
   registerStateInvalidator,
   safeRealpath,
+  saveOperatorState,
   shapeDataWarnings,
 } from './runtime.mjs';
 import { computeCrossFamilyStatus, resolveModelFamily } from './models.mjs';
@@ -97,10 +98,10 @@ import {
   workstreamSlugTokenRe,
 } from './project_audit.mjs';
 import {
-  LOOP_RULING_TITLE,
   STALL_MS,
+  attachEscalationFollowups,
+  buildLoopCapEscalation,
   buildOrGetBoardIndex,
-  cleanTruncateSentence,
   extractBriefBoldTitle,
   findWorktreeForIssue,
   findWorktreeForWorkstream,
@@ -108,6 +109,7 @@ import {
   parseEscalationContent,
   parseGateQueue,
   resolveBriefEntryIssues,
+  restorePendingPlannerEscalation,
   workstreamSlugById,
   workstreamTicketId,
 } from './workstreams.mjs';
@@ -462,6 +464,12 @@ function buildFullStateWithoutVersion(
     const demoData = buildDemoState({ step: validDemoStep });
     demoData.dataWarnings = shapeDataWarnings(demoData.dataWarnings);
     demoData.projectDataAudit = emptyProjectDataAudit();
+    if (demoData.escalation && demoOperatorState.escalationFollowups) {
+      demoData.escalation = attachEscalationFollowups(demoData.escalation, {
+        operatorState: demoOperatorState,
+        swarmId: demoData.swarm?.id || '',
+      });
+    }
     if (canUseSnapshotCache && primaryCacheKey) {
       stateSnapshotCache.set(primaryCacheKey, { ts: cacheNowMs, data: demoData });
     }
@@ -2070,6 +2078,7 @@ function buildFullStateWithoutVersion(
             model: mem.model,
             state: mem.state,
             steps: mem.steps,
+            plannerStepIdx: mem.plannerStepIdx ?? -1,
             errorStepIdx: mem.errorStepIdx ?? -1,
             activity: mem.activity,
             retryingError: Boolean(mem.retryingError),
@@ -2170,84 +2179,21 @@ function buildFullStateWithoutVersion(
   if (!escalation) {
     const trippedTicket = tickets.find((t) => t.loopGuard?.tripped);
     if (trippedTicket) {
-      const escKey = `${swarmId}:loopcap:${trippedTicket.issue}:${trippedTicket.loopGuard.advTotalRounds}:${trippedTicket.loopGuard.bounceCycles}:${trippedTicket.loopGuard.testChangesRounds}`;
-      if (!dismissedEscalations[escKey]) {
-        const reasonLine =
-          trippedTicket.loopGuard.reason ||
-          `Ticket #${trippedTicket.issue} reached the dev/review round cap — decide once or break the loop.`;
-        const recentEvLines = (trippedTicket.events || [])
-          .slice(-4)
-          .map((e) => `[#${e.seq} @${e.agent}] ${e.rawText || e.text}`)
-          .join('\n\n');
-        const fullLoopText = recentEvLines
-          ? `${reasonLine}\n\nRecent ticket events:\n${recentEvLines}`
-          : reasonLine;
-        const isGate2Loop =
-          trippedTicket.gate === 2 ||
-          (trippedTicket.loopGuard.testChangesRounds > 0 &&
-            trippedTicket.loopGuard.advTotalRounds === 0 &&
-            trippedTicket.loopGuard.bounceCycles === 0 &&
-            !trippedTicket.pr);
-        const loopDefaultOptions = isGate2Loop
-          ? [
-              {
-                id: 'A',
-                label: 'A) Allow 1 targeted test-fix pass for the remaining blocker',
-                replyText: `Allow 1 targeted Gate 2 test-fix pass on #${trippedTicket.issue} focused strictly on the remaining blocker, then re-run the test audit.`,
-              },
-              {
-                id: 'B',
-                label: `B) Pause #${trippedTicket.issue} for manual inspection while other tickets keep moving`,
-                replyText: `Pause #${trippedTicket.issue} for manual inspection and keep all other tickets moving.`,
-              },
-              {
-                id: 'C',
-                label: `C) Override and advance #${trippedTicket.issue} to Gate 3 implementation (only if the remaining item is non-blocking)`,
-                replyText: `Override Gate 2 on #${trippedTicket.issue} (confirming the remaining item is non-blocking), record TESTS_APPROVED, and advance #${trippedTicket.issue} to Gate 3 implementation.`,
-              },
-            ]
-          : [
-              {
-                id: 'A',
-                label: 'A) Allow 1 targeted fix + delta re-review pass',
-                replyText: `Allow 1 targeted dev fix + delta adversarial re-review pass on #${trippedTicket.issue} focused strictly on the remaining blocker.`,
-              },
-              {
-                id: 'B',
-                label: `B) Pause #${trippedTicket.issue} for manual inspection while other tickets keep moving`,
-                replyText: `Pause #${trippedTicket.issue} for manual inspection and keep all other tickets moving.`,
-              },
-              {
-                id: 'C',
-                label:
-                  'C) Break loop — log non-P0 polish via append-nits and post the loop ruling (only if no CODE_BUG, SPEC or security blocker remains)',
-                replyText: `Break the review loop on #${trippedTicket.issue}: log any non-P0 polish via append-nits, post the loop ruling comment titled "${LOOP_RULING_TITLE}" as SKILL.md section 5 describes, and advance cleanly (only if no CODE_BUG, SPEC, or security blocker remains).`,
-              },
-            ];
-        const summaryText = cleanTruncateSentence(reasonLine, 280);
-        escalation = {
-          key: escKey,
-          kind: 'loop_cap',
-          issue: trippedTicket.issue,
-          headline: `#${trippedTicket.issue} — ${trippedTicket.title}`,
-          conversationId: trippedTicket.activeWorker?.conversationId || coordConvId,
-          source: `#${trippedTicket.issue}${trippedTicket.pr ? ` (PR #${trippedTicket.pr.number})` : ''}`,
-          roundHistory: roundHistoryByIssue.get(trippedTicket.issue) || [],
-          options: loopDefaultOptions,
-          recommendation: '',
-          recommendedOptionId: '',
-          remainingBlocker: '',
-          fullText: fullLoopText,
-          summary: summaryText,
-          text: summaryText,
-        };
-      }
+      const candidate = buildLoopCapEscalation(trippedTicket, {
+        swarmId,
+        coordConvId,
+        roundHistory: roundHistoryByIssue.get(trippedTicket.issue) || [],
+      });
+      if (!dismissedEscalations[candidate.key]) escalation = candidate;
     }
   }
   if (!escalation) {
+    const activeFollowupKeys = new Set(
+      Object.keys(operatorState?.escalationFollowups || {}).filter((k) => !dismissedEscalations[k])
+    );
     for (let i = boardMsgs.length - 1; i >= Math.max(0, boardMsgs.length - 16); i--) {
       const m = boardMsgs[i];
-      if (isBoardMessageOperatorEscalation(m, i, boardMsgs)) {
+      if (isBoardMessageOperatorEscalation(m, i, boardMsgs, { activeFollowupKeys, swarmId })) {
         const escKey = `${swarmId}:board:${m.seq}`;
         if (!dismissedEscalations[escKey]) {
           const senderMem = m.agent ? enrichedMembers[m.agent] : null;
@@ -2265,8 +2211,27 @@ function buildFullStateWithoutVersion(
     }
   }
 
+  if (!escalation && !isArchivedSwarm && !isLiveRepoView) {
+    escalation = restorePendingPlannerEscalation({
+      operatorState,
+      dismissedEscalations,
+      swarmId,
+      coord,
+    });
+  }
   if (isArchivedSwarm || isLiveRepoView) {
     escalation = null;
+  } else if (escalation) {
+    escalation = attachEscalationFollowups(escalation, {
+      operatorState,
+      boardMsgs,
+      coord,
+      swarmId,
+      dismissedEscalations,
+      onPin: () => {
+        if (repoRoot && !fixture) saveOperatorState(repoRoot, operatorState);
+      },
+    });
   }
 
   const workingCount = nonSys.filter((m) => !m.killed && m.state === 'working').length;
@@ -2402,6 +2367,7 @@ function buildFullStateWithoutVersion(
       liveReplacementSwarmId: liveReplacement?.id || '',
       liveReplacementTitle: liveReplacement?.title || '',
       totalMessages: boardMsgs.length,
+      latestBoardSeq: boardMsgs.reduce((mx, m) => Math.max(mx, Number(m?.seq || 0)), 0),
       workingCount,
       waitingCount,
       reapedCount,

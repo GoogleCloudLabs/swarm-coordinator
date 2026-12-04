@@ -18,19 +18,24 @@ Do not page a human on routine two-round convergence when the developer and revi
 
 ## Structured Escalation Brief (`[NEEDS_DECISION]`)
 
-Whenever posting a `[NEEDS_DECISION]` / `LOOP_CAP_REACHED` escalation for the board or human operator, include these exact four short sections so `parseEscalationContent` parses each field cleanly:
+Whenever posting a `[NEEDS_DECISION]` / `LOOP_CAP_REACHED` escalation for the board or human operator, include these exact sections so `parseEscalationContent` renders context, option trade-offs, and the recommendation cleanly (single-line `- A) ...` options also remain valid):
 
 ```markdown
 [NEEDS_DECISION] #<issue> — <short title>
-Summary: <Gate, round count, and whether the agents disagree or are stuck.>
+Summary: <Plain-English call needed: gate, round count, and whether the agents disagree or are stuck.>
+Context: <Brief background, affected files or tickets, and impact.>
 Remaining blocker: <ORIGIN> — <1-2 plain sentences on what is still wrong.>
 - Round 1 [<ORIGIN>]: <1-line summary of round 1 finding>
 - Round 2 [<ORIGIN>]: <1-line summary of progress or repetition>
 Options:
 - A) <Concrete gate-appropriate choice A>
+  Pros: <Optional key upsides>
+  Cons: <Optional key trade-offs>
 - B) <Concrete gate-appropriate choice B>
+  Pros: <Optional key upsides>
+  Cons: <Optional key trade-offs>
 - C) <Concrete gate-appropriate choice C>
-Recommendation: Option <A|B|C> — <1-sentence case-specific reason grounded in the actual blocker.>
+Recommendation: Option <A|B|C> — <1-2 sentence rationale grounded in the actual blocker.>
 ```
 
 - **Never** recommend advancing or logging an unresolved item as a nit (`"advance as nit"` / `"log as nit and advance"`) when an unresolved `CODE_BUG`, core or security `WEAK_TESTS`, or `SPEC` blocker remains.

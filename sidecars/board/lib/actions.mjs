@@ -590,6 +590,73 @@ function recordScorecardActionRequest(
   return { ok: true, id: slotId, record, previous: existing || null };
 }
 
+const FOLLOWUP_PRESETS = new Map([
+  [
+    'pros_cons',
+    'Provide a concise pros and cons breakdown for each option on this decision, plus your recommended option and why.',
+  ],
+]);
+
+function clearEscalationFollowup(stateObj, key) {
+  if (
+    !key ||
+    !stateObj?.escalationFollowups ||
+    typeof stateObj.escalationFollowups !== 'object'
+  ) {
+    return false;
+  }
+  let removed = false;
+  if (Object.hasOwn(stateObj.escalationFollowups, key)) {
+    delete stateObj.escalationFollowups[key];
+    removed = true;
+  }
+  const plannerMatch = /^(.*:planner:)(\d+)$/.exec(key);
+  if (plannerMatch) {
+    const [, prefix, idxStr] = plannerMatch;
+    const curIdx = Number(idxStr);
+    for (const k of Object.keys(stateObj.escalationFollowups)) {
+      if (!k.startsWith(prefix)) continue;
+      const kIdx = Number(k.slice(prefix.length) || -1);
+      if (kIdx >= 0 && kIdx <= curIdx) {
+        delete stateObj.escalationFollowups[k];
+        removed = true;
+      }
+    }
+  }
+  if (Object.keys(stateObj.escalationFollowups).length === 0) {
+    delete stateObj.escalationFollowups;
+  }
+  return removed;
+}
+
+function appendEscalationFollowupEntry(stateObj, escKey, nextEntry, resolvedFollowups = null) {
+  if (!stateObj.escalationFollowups || typeof stateObj.escalationFollowups !== 'object') {
+    stateObj.escalationFollowups = {};
+  }
+  const prev = Object.hasOwn(stateObj.escalationFollowups, escKey)
+    ? stateObj.escalationFollowups[escKey]
+    : null;
+  if (prev && typeof prev === 'object' && !Array.isArray(prev) && prev.question) {
+    const prevHistory = Array.isArray(prev.history) ? prev.history : [];
+    const { history: _ignored, ...prevWithoutHistory } = prev;
+    const allPrev = [...prevHistory, prevWithoutHistory].map((item) => {
+      if (!item || item.answer || !Array.isArray(resolvedFollowups)) return item;
+      const match = resolvedFollowups.find(
+        (r) => r && r.answer && r.question === item.question && r.requestedAtMs === item.requestedAtMs
+      );
+      return match
+        ? { ...item, answer: match.answer, answeredAt: match.answeredAt || '', source: match.source || 'Coordinator' }
+        : item;
+    });
+    stateObj.escalationFollowups[escKey] = {
+      ...nextEntry,
+      history: allPrev,
+    };
+  } else {
+    stateObj.escalationFollowups[escKey] = nextEntry;
+  }
+}
+
 class OperatorDeliveryError extends Error {}
 
 async function executeOperatorActionInner(
@@ -668,8 +735,51 @@ async function executeOperatorActionInner(
     }
     if (action === 'dismiss_escalation') {
       const key = String(body?.key || '');
-      if (key) demoOperatorState.dismissedEscalations[key] = true;
+      if (key) {
+        demoOperatorState.dismissedEscalations[key] = true;
+        clearEscalationFollowup(demoOperatorState, key);
+        invalidateStateSnapshotCache();
+      }
       return { ok: true, demo: true, message: '[Demo Mode] Escalation banner dismissed.' };
+    }
+    if (action === 'escalation_followup') {
+      const escKey = String(body?.escalationKey || body?.key || '').trim();
+      const presetKey = String(body?.preset || '').trim();
+      const rawText = String(body?.text || '').trim();
+      if (presetKey && !FOLLOWUP_PRESETS.has(presetKey) && !rawText) {
+        return { ok: false, demo: true, error: 'Unknown follow-up preset' };
+      }
+      const question = rawText || (presetKey ? FOLLOWUP_PRESETS.get(presetKey) : '');
+      if (!escKey || !question) {
+        return { ok: false, demo: true, error: 'Follow-up question and escalationKey are required' };
+      }
+      const nowIso = new Date(evalNowMs).toISOString();
+      const demoFollowup = {
+        question,
+        requestedAt: nowIso,
+        requestedAtMs: evalNowMs,
+        answer:
+          '[Demo Mode] Simulated Coordinator reply: Option A keeps ledger invariants strict; Option B minimizes caller migration.',
+        answeredAt: nowIso,
+        source: 'Coordinator',
+        pending: false,
+      };
+      appendEscalationFollowupEntry(demoOperatorState, escKey, demoFollowup);
+      invalidateStateSnapshotCache();
+      return {
+        ok: true,
+        demo: true,
+        followup: demoFollowup,
+        message: '[Demo Mode] Simulated follow-up sent to Coordinator.',
+      };
+    }
+    if (action === 'directive') {
+      const escKey = String(body?.escalationKey || '').trim();
+      if (escKey) {
+        demoOperatorState.dismissedEscalations[escKey] = true;
+        clearEscalationFollowup(demoOperatorState, escKey);
+        invalidateStateSnapshotCache();
+      }
     }
     if (action === 'set_cross_family') {
       const enabled = Boolean(body?.enabled);
@@ -831,6 +941,7 @@ async function executeOperatorActionInner(
     const key = String(body?.key || '');
     if (key) {
       operatorState.dismissedEscalations[key] = true;
+      clearEscalationFollowup(operatorState, key);
       saveOperatorState(repoRoot, operatorState);
     }
     return { ok: true, message: 'Escalation banner dismissed.' };
@@ -1273,6 +1384,68 @@ async function executeOperatorActionInner(
     return { ok: true, message: 'Sent revive & status check pulse to Coordinator.' };
   }
 
+  if (action === 'escalation_followup') {
+    const escKey = String(body?.escalationKey || body?.key || snap.escalation?.key || '').trim();
+    const presetKey = String(body?.preset || '').trim();
+    const rawText = String(body?.text || '').trim();
+    if (presetKey && !FOLLOWUP_PRESETS.has(presetKey) && !rawText) {
+      return { ok: false, error: 'Unknown follow-up preset' };
+    }
+    const question = rawText || (presetKey ? FOLLOWUP_PRESETS.get(presetKey) : '');
+    if (!escKey || !question) {
+      return { ok: false, error: 'Follow-up question and escalationKey are required' };
+    }
+    if (!snap.escalation || snap.escalation.key !== escKey) {
+      return { ok: false, error: 'Escalation is no longer active' };
+    }
+    const escIssue = issue > 0 ? issue : Number(snap.escalation?.issue || 0) || 0;
+    const directiveIssue = escIssue > 0 && ticketCardSet.has(escIssue) ? escIssue : 0;
+    const prefix = directiveIssue
+      ? `[Operator UI · #${directiveIssue} · Follow-up]`
+      : '[Operator UI · Follow-up]';
+    const { wokeConversation } = await deliverCoordinatorMessage(`${prefix} ${question}`, {
+      boardIssue: directiveIssue || null,
+    });
+    const coordDaemon = (snap.daemons || []).find((d) => d?.name === 'coordinator');
+    const nowIso = new Date(evalNowMs).toISOString();
+    const entry = {
+      question,
+      requestedAt: nowIso,
+      requestedAtMs: evalNowMs,
+      baselinePlannerStepIdx:
+        typeof coordDaemon?.plannerStepIdx === 'number' ? coordDaemon.plannerStepIdx : -1,
+      baselineBoardSeq: Number(snap.swarm?.latestBoardSeq || 0),
+    };
+    if (escKey.includes(':planner:') && snap.escalation?.key === escKey) {
+      entry.baseEscalation = {
+        key: snap.escalation.key,
+        kind: snap.escalation.kind,
+        issue: snap.escalation.issue,
+        headline: snap.escalation.headline || '',
+        source: snap.escalation.source || 'Coordinator',
+        summary: snap.escalation.summary || '',
+        context: snap.escalation.context || '',
+        remainingBlocker: snap.escalation.remainingBlocker || '',
+        options: Array.isArray(snap.escalation.options) ? snap.escalation.options : [],
+        recommendation: snap.escalation.recommendation || '',
+        recommendedOptionId: snap.escalation.recommendedOptionId || '',
+        fullText: snap.escalation.fullText || '',
+        conversationId: snap.escalation.conversationId || '',
+        text: snap.escalation.text || '',
+      };
+    }
+    appendEscalationFollowupEntry(operatorState, escKey, entry, snap.escalation?.followups);
+    saveOperatorState(repoRoot, operatorState);
+    invalidateStateSnapshotCache();
+    return {
+      ok: true,
+      followup: { ...entry, answer: '', answeredAt: '', source: 'Coordinator', pending: true },
+      message: wokeConversation
+        ? `Sent follow-up question to Coordinator${directiveIssue ? ` for #${directiveIssue}` : ''}.`
+        : `Recorded follow-up question on local board${directiveIssue ? ` for #${directiveIssue}` : ''}.`,
+    };
+  }
+
   if (action === 'directive') {
     const escKey = String(body?.escalationKey || '').trim();
     const isActiveEscalationReply = Boolean(escKey && snap.escalation?.key === escKey);
@@ -1289,6 +1462,7 @@ async function executeOperatorActionInner(
     // The banner is dismissed only once the reply has left.
     if (escKey) {
       operatorState.dismissedEscalations[escKey] = true;
+      clearEscalationFollowup(operatorState, escKey);
       saveOperatorState(repoRoot, operatorState);
     }
     return {

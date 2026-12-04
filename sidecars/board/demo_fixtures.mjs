@@ -2093,30 +2093,51 @@ export function buildDemoState({ step = null } = {}) {
       source: 'Coordinator · #415 (PR #515)',
       summary:
         'Ticket #415 hit 3/3 Draft adversarial rounds on PR #515 (ORIGIN: SPEC): should partial capture over-reversal return HTTP 409 Conflict or clamp to remaining hold?',
+      context:
+        'PR #515 currently clamps silently in src/ledger/reversals.py; adv-rev-415 flagged ADR-007 strict conservation invariants (affected: src/ledger/reversals.py, tests/test_reversals.py).',
       options: [
         {
           id: 'A',
           label: 'A) Return HTTP 409 Conflict with remaining_hold_minor in error body',
           replyText: 'Option A: Return HTTP 409 Conflict with remaining_hold_minor in error body',
+          pros: ['Preserves ADR-007 conservation invariants', 'Surfaces duplicate webhook drift immediately'],
+          cons: ['Requires retry-safe 409 handling in legacy checkout callers'],
         },
         {
           id: 'B',
           label: 'B) Clamp partial reversal to remaining hold and emit over_reversal_clamped metric',
           replyText: 'Option B: Clamp partial reversal to remaining hold and emit over_reversal_clamped metric',
+          pros: ['Zero breaking change for existing checkout webhook callers'],
+          cons: ['Masks caller ledger over-reversal bugs behind silent clamping'],
         },
       ],
       recommendation:
         'Option A — explicit HTTP 409 prevents silent caller ledger drift when duplicate reversal webhooks arrive.',
       recommendedOptionId: 'A',
+      followups: [
+        {
+          question: 'Which callers hit over-reversal today if we return HTTP 409?',
+          requestedAt: '2026-11-10T03:54:00Z',
+          answer:
+            'Only the async refund retry worker in src/checkout/refunds.py retries partial reversals; it already treats HTTP 409 as terminal and logs the remaining_hold_minor balance.',
+          answeredAt: '2026-11-10T03:55:00Z',
+          source: 'Coordinator',
+          pending: false,
+        },
+      ],
+      followupPending: false,
       fullText: [
         '[NEEDS_DECISION] #415 — Over-reversal HTTP 409 vs clamp',
         'Summary: Ticket #415 hit 3/3 Draft adversarial rounds on PR #515 (ORIGIN: SPEC): should partial capture over-reversal return HTTP 409 Conflict or clamp to remaining hold?',
+        'Context: PR #515 currently clamps silently in src/ledger/reversals.py; adv-rev-415 flagged ADR-007 strict conservation invariants (affected: src/ledger/reversals.py, tests/test_reversals.py).',
         'Options:',
         '- A) Return HTTP 409 Conflict with remaining_hold_minor in error body',
+        '  Pros: Preserves ADR-007 conservation invariants; surfaces duplicate webhook drift immediately',
+        '  Cons: Requires retry-safe 409 handling in legacy checkout callers',
         '- B) Clamp partial reversal to remaining hold and emit over_reversal_clamped metric',
+        '  Pros: Zero breaking change for existing checkout webhook callers',
+        '  Cons: Masks caller ledger over-reversal bugs behind silent clamping',
         'Recommendation: Option A — explicit HTTP 409 prevents silent caller ledger drift when duplicate reversal webhooks arrive.',
-        '',
-        'Context: PR #515 currently clamps silently in src/ledger/reversals.py; adv-rev-415 flagged ADR-007 strict conservation invariants.',
       ].join('\n'),
       text: 'Ticket #415 hit 3/3 Draft adversarial rounds on PR #515 (ORIGIN: SPEC): should partial capture over-reversal return HTTP 409 Conflict or clamp to remaining hold?',
     },

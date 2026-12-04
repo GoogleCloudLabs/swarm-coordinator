@@ -264,6 +264,11 @@ test('parseEscalationContent and buildFullState parse structured [NEEDS_DECISION
     !snap.escalation.summary.includes('Diagnostic line 12'),
     'Summary must stay concise and omit deep Context trace lines'
   );
+  assert.match(
+    snap.escalation.context || '',
+    /Diagnostic line 12/,
+    'Structured Context lines must be extracted into escalation.context'
+  );
   assert.equal(snap.escalation.options.length, 3);
   assert.equal(snap.escalation.options[0].id, 'A');
   assert.match(snap.escalation.options[0].label, /^A\) Pin task registry digests/);
@@ -331,7 +336,14 @@ test('parseEscalationContent and buildFullState parse structured [NEEDS_DECISION
   assert.equal(loopSnap.escalation?.conversationId, '22222222-3333-4444-5555-666666666666');
   assert.equal(loopSnap.escalation?.options?.length, 3);
   assert.equal(loopSnap.escalation?.recommendedOptionId, '');
-  assert.equal(loopSnap.escalation?.recommendation, '');
+  assert.ok(
+    (loopSnap.escalation?.recommendation || '').trim().length > 0,
+    'Expected non-empty default recommendation on loop_cap escalation'
+  );
+  assert.ok(
+    (loopSnap.escalation?.remainingBlocker || '').trim().length > 0,
+    'Expected non-empty remainingBlocker on loop_cap escalation'
+  );
   assert.match(loopSnap.escalation?.fullText || '', /Recent ticket events:/);
 
   // 503 / model error escalation provides recovery options A/B + recommendation + conversationId

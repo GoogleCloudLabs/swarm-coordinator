@@ -9481,5 +9481,446 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
                 self.assertIn("--repo-dir", sp._option_string_actions, name)
 
 
+class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_coord_cli()
+
+    def test_166_ac1_extract_pr_issue_refs_ignores_fenced_and_inline_code(self) -> None:
+        body = (
+            "Summary\n\n"
+            "```text\n"
+            "├── Ranked items (#1..#N): render per-group rows "
+            "(fixes #15-#20 switch); hide empty rows\n"
+            "```\n\n"
+            "~~~\n"
+            "fixes #16\n"
+            "~~~\n\n"
+            "Do not match `fixes #17` or `fixes #18-#19` inline.\n\n"
+            "Closes #750.\n"
+        )
+        closing, related = self.cli.extract_pr_issue_refs(
+            "fix: ignore `fixes #19` (#750)",
+            body,
+            "feat/750-sample-feature",
+        )
+        self.assertEqual(closing, {750})
+        self.assertEqual(related, {750})
+
+    def test_166_ac2_extract_pr_issue_refs_rejects_range_mentions_outside_code(self) -> None:
+        body = (
+            "Covers prose fixes #15-#20, fixes #16\u2013#21, fixes #17\u2014#22, "
+            "fixes #18..#23, and fixes #19 - #24.\n"
+            "Closes #750.\n"
+        )
+        closing, _ = self.cli.extract_pr_issue_refs(
+            "Add ranked items (#750)", body, "feat/750-sample-feature"
+        )
+        self.assertEqual(closing, {750})
+
+        prose_closing, _ = self.cli.extract_pr_issue_refs(
+            "Fixes #750 - handle rank ranges", "", "feat/750-sample-feature"
+        )
+        self.assertEqual(prose_closing, {750})
+
+    def test_166_ac3_prs_uses_graphql_closing_issues_references_and_rest_fallback(self) -> None:
+        self.assertIn("closingIssuesReferences", self.cli._OPEN_PRS_GQL_QUERY)
+        self.assertLessEqual(self.cli.estimate_graphql_query_cost(self.cli._OPEN_PRS_GQL_QUERY), 15)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "repo"
+            init_git_repo(work, "https://github.com/acme-org/widget-api.git")
+            cfg_dir = work / ".agents" / "coordinator"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "coordinator.json").write_text(
+                json.dumps({"gate_command": "python3 -c 'pass'"}),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(work), "add", "."], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(work), "commit", "-m", "init"],
+                check=True,
+                capture_output=True,
+            )
+            head_sha = subprocess.run(
+                ["git", "-C", str(work), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            gql_payload = {
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [
+                                {
+                                    "number": 810,
+                                    "title": "Add ranked items (#750)",
+                                    "body": "Prose mentions fixes #15.\n\nCloses #750.",
+                                    "url": "https://github.com/acme-org/widget-api/pull/810",
+                                    "isDraft": True,
+                                    "headRefName": "feat/750-sample-feature",
+                                    "baseRefName": "main",
+                                    "headRefOid": head_sha,
+                                    "mergeStateStatus": "CLEAN",
+                                    "reviewDecision": None,
+                                    "author": {"login": "dev"},
+                                    "closingIssuesReferences": {"nodes": [{"number": 750}]},
+                                    "commits": {
+                                        "nodes": [
+                                            {
+                                                "commit": {
+                                                    "oid": head_sha,
+                                                    "committedDate": "2026-11-11T04:05:00Z",
+                                                    "statusCheckRollup": {
+                                                        "contexts": {"nodes": []}
+                                                    },
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "reviewRequests": {"nodes": []},
+                                    "reviews": {"nodes": []},
+                                    "reviewThreads": {"nodes": []},
+                                    "comments": {"nodes": []},
+                                    "files": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"path": "README.md"}],
+                                    },
+                                },
+                                {
+                                    "number": 811,
+                                    "title": "Fallback regex when empty (#751)",
+                                    "body": (
+                                        "```text\nfixes #15-#20\n```\n"
+                                        "Also `fixes #16` and fixes #17-#18.\n\nCloses #751."
+                                    ),
+                                    "url": "https://github.com/acme-org/widget-api/pull/811",
+                                    "isDraft": True,
+                                    "headRefName": "feat/751-fallback",
+                                    "baseRefName": "main",
+                                    "headRefOid": head_sha,
+                                    "mergeStateStatus": "CLEAN",
+                                    "reviewDecision": None,
+                                    "author": {"login": "dev"},
+                                    "closingIssuesReferences": {"nodes": []},
+                                    "commits": {
+                                        "nodes": [
+                                            {
+                                                "commit": {
+                                                    "oid": head_sha,
+                                                    "committedDate": "2026-11-11T04:05:00Z",
+                                                    "statusCheckRollup": {
+                                                        "contexts": {"nodes": []}
+                                                    },
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "reviewRequests": {"nodes": []},
+                                    "reviews": {"nodes": []},
+                                    "reviewThreads": {"nodes": []},
+                                    "comments": {"nodes": []},
+                                    "files": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"path": "README.md"}],
+                                    },
+                                },
+                            ]
+                        }
+                    }
+                }
+            }
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(self.cli, "gql", return_value=gql_payload),
+                mock.patch.object(self.cli, "gh_rest_json", side_effect=_offline_rest),
+                redirect_stdout(buf),
+            ):
+                rc = self.cli.main(
+                    ["--repo-dir", str(work), "prs", "--no-fetch", "--no-cache", "--json"]
+                )
+            self.assertEqual(rc, 0)
+            rows = {r["number"]: r for r in json.loads(buf.getvalue())}
+            self.assertEqual(rows[810]["closing_issues"], [750])
+            self.assertEqual(rows[811]["closing_issues"], [751])
+
+            # REST fallback uses sanitized regex without closingIssuesReferences.
+            def fake_rest(_gh_cli: str, endpoint: str, **_kw: Any) -> Any:
+                if "pulls?state=open" in endpoint:
+                    return [{"number": 812}]
+                if endpoint.endswith("/pulls/812"):
+                    return {
+                        "number": 812,
+                        "title": "REST PR (#752)",
+                        "body": (
+                            "```text\nfixes #15-#20\n```\n"
+                            "`fixes #16` fixes #17\u2013#18\nCloses #752."
+                        ),
+                        "html_url": "https://github.com/acme-org/widget-api/pull/812",
+                        "draft": True,
+                        "mergeable": True,
+                        "mergeable_state": "clean",
+                        "head": {
+                            "sha": head_sha,
+                            "ref": "feat/752-rest",
+                            "repo": {"full_name": "acme-org/widget-api", "fork": False},
+                        },
+                        "base": {"ref": "main", "repo": {"full_name": "acme-org/widget-api"}},
+                        "user": {"login": "dev", "type": "User"},
+                        "requested_reviewers": [],
+                        "assignees": [],
+                        "updated_at": "2026-11-11T04:05:00Z",
+                    }
+                if "/check-runs" in endpoint:
+                    return {"total_count": 0, "check_runs": []}
+                if "/status" in endpoint:
+                    return {"total_count": 0, "statuses": []}
+                return []
+
+            rest_buf = io.StringIO()
+            with (
+                mock.patch.object(
+                    self.cli, "gql", side_effect=RuntimeError("API rate limit exceeded")
+                ),
+                mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+                redirect_stdout(rest_buf),
+            ):
+                rc_rest = self.cli.main(
+                    ["--repo-dir", str(work), "prs", "--no-fetch", "--no-cache", "--json"]
+                )
+            self.assertEqual(rc_rest, 0)
+            rest_rows = json.loads(rest_buf.getvalue())
+            self.assertEqual(len(rest_rows), 1)
+            self.assertEqual(rest_rows[0]["closing_issues"], [752])
+
+    def test_166_ac4_primary_issue_prefers_branch_or_title_for_ci_and_escape(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "repo"
+            init_git_repo(work, "https://github.com/acme-org/widget-api.git")
+            cfg_dir = work / ".agents" / "coordinator"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "coordinator.json").write_text(
+                json.dumps({"gate_command": "python3 -c 'pass'"}),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(work), "add", "."], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(work), "commit", "-m", "init"],
+                check=True,
+                capture_output=True,
+            )
+            head_sha = subprocess.run(
+                ["git", "-C", str(work), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+
+            red_check = {
+                "__typename": "CheckRun",
+                "name": "unit-tests",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "completedAt": "2026-11-11T04:05:50Z",
+                "startedAt": "2026-11-11T04:05:20Z",
+            }
+            gql_payload = {
+                "data": {
+                    "repository": {
+                        "pullRequests": {
+                            "nodes": [
+                                {
+                                    "number": 813,
+                                    "title": "Add ranked items (#750)",
+                                    "body": "Closes #15 and Closes #750.",
+                                    "url": "https://github.com/acme-org/widget-api/pull/813",
+                                    "isDraft": True,
+                                    "headRefName": "feat/750-sample-feature",
+                                    "baseRefName": "main",
+                                    "headRefOid": head_sha,
+                                    "mergeStateStatus": "CLEAN",
+                                    "reviewDecision": None,
+                                    "author": {"login": "dev"},
+                                    "closingIssuesReferences": {
+                                        "nodes": [{"number": 15}, {"number": 750}]
+                                    },
+                                    "commits": {
+                                        "nodes": [
+                                            {
+                                                "commit": {
+                                                    "oid": head_sha,
+                                                    "committedDate": "2026-11-11T04:05:00Z",
+                                                    "statusCheckRollup": {
+                                                        "contexts": {"nodes": [red_check]}
+                                                    },
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "reviewRequests": {"nodes": []},
+                                    "reviews": {"nodes": []},
+                                    "reviewThreads": {"nodes": []},
+                                    "comments": {"nodes": []},
+                                    "files": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"path": "README.md"}],
+                                    },
+                                },
+                                {
+                                    "number": 814,
+                                    "title": "Title-only attribution (#753)",
+                                    "body": "Closes #18 and Closes #753.",
+                                    "url": "https://github.com/acme-org/widget-api/pull/814",
+                                    "isDraft": True,
+                                    "headRefName": "feat/ranked-items",
+                                    "baseRefName": "main",
+                                    "headRefOid": head_sha,
+                                    "mergeStateStatus": "CLEAN",
+                                    "reviewDecision": None,
+                                    "author": {"login": "dev"},
+                                    "closingIssuesReferences": {
+                                        "nodes": [{"number": 18}, {"number": 753}]
+                                    },
+                                    "commits": {
+                                        "nodes": [
+                                            {
+                                                "commit": {
+                                                    "oid": head_sha,
+                                                    "committedDate": "2026-11-11T04:05:00Z",
+                                                    "statusCheckRollup": {
+                                                        "contexts": {"nodes": [red_check]}
+                                                    },
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "reviewRequests": {"nodes": []},
+                                    "reviews": {"nodes": []},
+                                    "reviewThreads": {"nodes": []},
+                                    "comments": {"nodes": []},
+                                    "files": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"path": "README.md"}],
+                                    },
+                                },
+                            ]
+                        }
+                    }
+                }
+            }
+
+            def fake_ci_details(
+                _remote: object, pr_num: int, *, gh_cli: str
+            ) -> tuple[dict, dict[str, str]]:
+                return (
+                    {
+                        "number": pr_num,
+                        "title": "PR",
+                        "headRefName": "feat/750-sample-feature"
+                        if pr_num == 813
+                        else "feat/ranked-items",
+                        "headRefOid": head_sha,
+                        "labels": [],
+                        "files": [{"path": "README.md"}],
+                        "statusCheckRollup": [
+                            {
+                                "name": "unit-tests",
+                                "workflowName": "ci",
+                                "status": "COMPLETED",
+                                "conclusion": "FAILURE",
+                                "detailsUrl": "https://github.com/acme-org/widget-api/actions/runs/1/job/1",
+                            }
+                        ],
+                    },
+                    {"unit-tests": "AssertionError"},
+                )
+
+            with (
+                mock.patch.object(self.cli, "gql", return_value=gql_payload),
+                mock.patch.object(self.cli, "gh_rest_json", side_effect=_offline_rest),
+                mock.patch.object(
+                    self.cli, "_fetch_pr_ci_failure_details", side_effect=fake_ci_details
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.cli.main(
+                    ["--repo-dir", str(work), "prs", "--no-fetch", "--no-cache", "--json"]
+                )
+
+            ci_buf = io.StringIO()
+            with redirect_stdout(ci_buf):
+                self.cli.main(["--repo-dir", str(work), "ci-failures", "--undistilled", "--json"])
+            by_pr = {row["pr"]: row for row in json.loads(ci_buf.getvalue())}
+            self.assertEqual(by_pr[813]["issue"], 750)
+            self.assertEqual(by_pr[814]["issue"], 753)
+
+            # Escape attribution via `record-escape --json` prefers branch/title over min.
+            escape_pr = {
+                "number": 815,
+                "title": "Add ranked items (#750)",
+                "body": "Closes #15 and Closes #750.",
+                "state": "MERGED",
+                "merged": True,
+                "headRefName": "feat/750-sample-feature",
+                "headRefOid": head_sha,
+                "author": {"login": "leaddev"},
+                "comments": {
+                    "nodes": [
+                        {
+                            "authorAssociation": "OWNER",
+                            "author": {"login": "leaddev"},
+                            "body": (
+                                "### Adversarial Review (adv-rev-750)\n"
+                                f"Commit: `{head_sha[:7]}`\nLGTM"
+                            ),
+                            "createdAt": "2026-11-07T11:00:00Z",
+                        }
+                    ]
+                },
+                "reviews": {
+                    "nodes": [
+                        {
+                            "authorAssociation": "OWNER",
+                            "author": {"login": "human-reviewer"},
+                            "state": "CHANGES_REQUESTED",
+                            "body": "Please add range guard.",
+                            "submittedAt": "2026-11-07T12:00:00Z",
+                            "commit": {"oid": head_sha},
+                        }
+                    ]
+                },
+                "reviewThreads": {"nodes": []},
+                "commits": {"nodes": []},
+                "files": {"nodes": [{"path": "README.md"}]},
+            }
+
+            def fake_escape_gql(query: str, **kwargs: Any) -> dict[str, Any]:
+                if "pullRequest(" in query:
+                    return {"data": {"repository": {"pullRequest": escape_pr}}}
+                return {
+                    "data": {
+                        "repository": {
+                            "issue": {"number": kwargs.get("i"), "labels": {"nodes": []}}
+                        }
+                    }
+                }
+
+            esc_buf = io.StringIO()
+            with (
+                mock.patch.object(self.cli, "gql", side_effect=fake_escape_gql),
+                redirect_stdout(esc_buf),
+            ):
+                rc_esc = self.cli.main(
+                    ["--repo-dir", str(work), "record-escape", "--pr", "815", "--json"]
+                )
+            self.assertEqual(rc_esc, 0)
+            esc_data = json.loads(esc_buf.getvalue())
+            self.assertTrue(esc_data["recorded"])
+            self.assertEqual(esc_data["escape"]["issue"], 750)
+
+
 if __name__ == "__main__":
     unittest.main()

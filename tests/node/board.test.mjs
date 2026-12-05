@@ -5357,3 +5357,108 @@ test('parseBoardTimeMs parses bare native board.jsonl timestamps in host local t
   assert.equal(t610.stageElapsedSec, 300);
   assert.equal(t610.stageTone, 'normal');
 });
+
+test('166-AC1 & AC2: extractExplicitClosingIssues ignores fenced/inline code and rejects rank ranges', async () => {
+  const { extractExplicitClosingIssues } = await import(
+    path.join(REPO_ROOT, 'sidecars', 'board', 'lib', 'gates.mjs')
+  );
+
+  const fencedBody = [
+    'Summary',
+    '',
+    '```text',
+    '├── Ranked items (#1..#N): render per-group rows (fixes #15-#20 switch); hide empty rows',
+    '```',
+    '',
+    '~~~',
+    'fixes #16',
+    '~~~',
+    '',
+    'Do not match `fixes #17` or `fixes #18-#19` inline.',
+    '',
+    'Closes #750.',
+  ].join('\n');
+  assert.deepEqual(extractExplicitClosingIssues(fencedBody), [750]);
+
+  const proseRanges =
+    'Mentions fixes #15-#20, fixes #16\u2013#21, fixes #17\u2014#22, fixes #18..#23, and fixes #19 - #24.\nCloses #750.';
+  assert.deepEqual(extractExplicitClosingIssues(proseRanges), [750]);
+  assert.deepEqual(extractExplicitClosingIssues('Closes #10, fixes #15-#20'), [10]);
+  assert.deepEqual(extractExplicitClosingIssues('Fixes #750 - handle rank ranges'), [750]);
+});
+
+test('166-AC4: extractIssuesFromPr and buildFullState prefer branch or title over min(closing_issues) and do not hijack cards', async () => {
+  const { buildFullState, extractIssuesFromPr } = await import(
+    path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs')
+  );
+
+  const byBranch = extractIssuesFromPr({
+    number: 800,
+    title: 'Add ranked items (#750)',
+    head_branch: 'feat/750-sample-feature',
+    closing_issues: [15, 750],
+  });
+  assert.equal(byBranch[0], 750);
+  assert.deepEqual(byBranch, [750, 15]);
+
+  const byTitle = extractIssuesFromPr({
+    number: 801,
+    title: 'Add ranked items (#750)',
+    head_branch: 'feat/ranked-items',
+    closing_issues: [15, 750],
+  });
+  assert.equal(byTitle[0], 750);
+  assert.deepEqual(byTitle, [750, 15]);
+
+  const snap = buildFullState(
+    {},
+    makeBaseFixture({
+      members: [
+        {
+          name: 'dev-750',
+          model: 'gemini-2.5-pro',
+          state: 'working',
+          killed: false,
+          conv: 'conv-dev-750',
+        },
+      ],
+      boardMsgs: [
+        {
+          seq: 1,
+          time: '2026-11-20 11:00:00 UTC',
+          agent: 'coordinator',
+          kind: 'brief',
+          text: '@dev-750 [#750] Implement ranked items.',
+        },
+      ],
+      issues: {
+        15: { number: 15, title: 'Unrelated low issue', state: 'OPEN', labels: [] },
+        750: { number: 750, title: 'Add ranked items', state: 'OPEN', labels: [] },
+      },
+      prs: [
+        {
+          number: 800,
+          title: 'Add ranked items (#750)',
+          body: [
+            '```text',
+            '├── Ranked items (#1..#N): render per-group rows (fixes #15-#20 switch); hide empty rows',
+            '```',
+            'Closes #750.',
+          ].join('\n'),
+          head_branch: 'feat/750-sample-feature',
+          base_branch: 'main',
+          is_draft: false,
+          head_oid: 'abc0750',
+          next_action: 'WAITING_HUMAN_REVIEW',
+        },
+      ],
+    }),
+    { nowMs: Date.parse('2026-11-20T12:00:00Z') }
+  );
+
+  const card750 = snap.tickets.find((t) => t.issue === 750);
+  const card15 = snap.tickets.find((t) => t.issue === 15);
+  assert.ok(card750, 'Expected card #750 for PR #800');
+  assert.equal(card750.pr?.number, 800);
+  assert.equal(card15, undefined, 'Fenced fixes #15-#20 must not create or hijack card #15');
+});

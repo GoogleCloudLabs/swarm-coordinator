@@ -9492,6 +9492,8 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
             "```text\n"
             "├── Ranked items (#1..#N): render per-group rows "
             "(fixes #15-#20 switch); hide empty rows\n"
+            "fixes #21\n"
+            "fixes #22\u2013#23\n"
             "```\n\n"
             "~~~\n"
             "fixes #16\n"
@@ -9556,11 +9558,11 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
                             "nodes": [
                                 {
                                     "number": 810,
-                                    "title": "Add ranked items (#750)",
-                                    "body": "Prose mentions fixes #15.\n\nCloses #750.",
+                                    "title": "Add ranked items",
+                                    "body": "Prose mentions fixes #15.",
                                     "url": "https://github.com/acme-org/widget-api/pull/810",
                                     "isDraft": True,
-                                    "headRefName": "feat/750-sample-feature",
+                                    "headRefName": "feat/ranked-items",
                                     "baseRefName": "main",
                                     "headRefOid": head_sha,
                                     "mergeStateStatus": "CLEAN",
@@ -9734,7 +9736,7 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
                             "nodes": [
                                 {
                                     "number": 813,
-                                    "title": "Add ranked items (#750)",
+                                    "title": "Add ranked items",
                                     "body": "Closes #15 and Closes #750.",
                                     "url": "https://github.com/acme-org/widget-api/pull/813",
                                     "isDraft": True,
@@ -9806,11 +9808,109 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
                                         "nodes": [{"path": "README.md"}],
                                     },
                                 },
+                                {
+                                    "number": 817,
+                                    "title": "Auto-escape branch preference",
+                                    "body": "Closes #19 and Closes #755.",
+                                    "url": "https://github.com/acme-org/widget-api/pull/817",
+                                    "isDraft": False,
+                                    "headRefName": "feat/755-auto-escape",
+                                    "baseRefName": "main",
+                                    "headRefOid": head_sha,
+                                    "mergeStateStatus": "CLEAN",
+                                    "reviewDecision": "CHANGES_REQUESTED",
+                                    "author": {"login": "dev"},
+                                    "closingIssuesReferences": {
+                                        "nodes": [{"number": 19}, {"number": 755}]
+                                    },
+                                    "commits": {
+                                        "nodes": [
+                                            {
+                                                "commit": {
+                                                    "oid": head_sha,
+                                                    "committedDate": "2026-11-11T04:02:00Z",
+                                                    "statusCheckRollup": {
+                                                        "contexts": {
+                                                            "nodes": [
+                                                                {
+                                                                    "__typename": "CheckRun",
+                                                                    "name": "unit-tests",
+                                                                    "status": "COMPLETED",
+                                                                    "conclusion": "SUCCESS",
+                                                                    "completedAt": (
+                                                                        "2026-11-11T04:03:00Z"
+                                                                    ),
+                                                                    "startedAt": (
+                                                                        "2026-11-11T04:02:30Z"
+                                                                    ),
+                                                                }
+                                                            ]
+                                                        }
+                                                    },
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    "reviewRequests": {"nodes": []},
+                                    "reviews": {
+                                        "nodes": [
+                                            {
+                                                "authorAssociation": "OWNER",
+                                                "author": {
+                                                    "__typename": "User",
+                                                    "login": "human-reviewer",
+                                                },
+                                                "state": "CHANGES_REQUESTED",
+                                                "body": "Handle empty inputs.",
+                                                "submittedAt": "2026-11-11T04:04:00Z",
+                                                "commit": {"oid": head_sha},
+                                            }
+                                        ]
+                                    },
+                                    "reviewThreads": {"nodes": []},
+                                    "comments": {
+                                        "nodes": [
+                                            {
+                                                "authorAssociation": "OWNER",
+                                                "author": {
+                                                    "__typename": "User",
+                                                    "login": "leaddev",
+                                                },
+                                                "body": (
+                                                    "### Adversarial Review (adv-rev-755)\n"
+                                                    f"Commit: `{head_sha[:7]}`\nLGTM"
+                                                ),
+                                                "createdAt": "2026-11-11T03:59:00Z",
+                                            }
+                                        ]
+                                    },
+                                    "files": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [{"path": "README.md"}],
+                                    },
+                                },
                             ]
                         }
                     }
                 }
             }
+
+            rt_dir = cfg_dir / "runtime"
+            rt_dir.mkdir(parents=True, exist_ok=True)
+            (rt_dir / "transitions.jsonl").write_text(
+                json.dumps(
+                    {
+                        "seq": 1,
+                        "ts": "2026-11-11T04:00:00Z",
+                        "issue": 755,
+                        "pr": 817,
+                        "event": "TAKEOVER",
+                        "agent": "coordinator",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
 
             def fake_ci_details(
                 _remote: object, pr_num: int, *, gh_cli: str
@@ -9831,7 +9931,9 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
                                 "workflowName": "ci",
                                 "status": "COMPLETED",
                                 "conclusion": "FAILURE",
-                                "detailsUrl": "https://github.com/acme-org/widget-api/actions/runs/1/job/1",
+                                "detailsUrl": (
+                                    "https://github.com/acme-org/widget-api/actions/runs/1/job/1"
+                                ),
                             }
                         ],
                     },
@@ -9857,10 +9959,16 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
             self.assertEqual(by_pr[813]["issue"], 750)
             self.assertEqual(by_pr[814]["issue"], 753)
 
-            # Escape attribution via `record-escape --json` prefers branch/title over min.
-            escape_pr = {
+            auto_esc_buf = io.StringIO()
+            with redirect_stdout(auto_esc_buf):
+                self.cli.main(["--repo-dir", str(work), "escapes", "--undistilled", "--json"])
+            auto_esc_by_pr = {row["pr"]: row for row in json.loads(auto_esc_buf.getvalue())}
+            self.assertEqual(auto_esc_by_pr[817]["issue"], 755)
+
+            # Escape attribution via `record-escape --json` prefers branch-only and title-only.
+            escape_pr_branch = {
                 "number": 815,
-                "title": "Add ranked items (#750)",
+                "title": "Add ranked items",
                 "body": "Closes #15 and Closes #750.",
                 "state": "MERGED",
                 "merged": True,
@@ -9896,10 +10004,19 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
                 "commits": {"nodes": []},
                 "files": {"nodes": [{"path": "README.md"}]},
             }
+            escape_pr_title = {
+                **escape_pr_branch,
+                "number": 816,
+                "title": "Add ranked items (#754)",
+                "body": "Closes #18 and Closes #754.",
+                "headRefName": "feat/ranked-items",
+            }
 
             def fake_escape_gql(query: str, **kwargs: Any) -> dict[str, Any]:
                 if "pullRequest(" in query:
-                    return {"data": {"repository": {"pullRequest": escape_pr}}}
+                    pr_num = kwargs.get("pr")
+                    node = escape_pr_branch if pr_num == 815 else escape_pr_title
+                    return {"data": {"repository": {"pullRequest": node}}}
                 return {
                     "data": {
                         "repository": {
@@ -9908,18 +10025,19 @@ class ClosingIssueExtractionAndAttributionTests(unittest.TestCase):
                     }
                 }
 
-            esc_buf = io.StringIO()
-            with (
-                mock.patch.object(self.cli, "gql", side_effect=fake_escape_gql),
-                redirect_stdout(esc_buf),
-            ):
-                rc_esc = self.cli.main(
-                    ["--repo-dir", str(work), "record-escape", "--pr", "815", "--json"]
-                )
-            self.assertEqual(rc_esc, 0)
-            esc_data = json.loads(esc_buf.getvalue())
-            self.assertTrue(esc_data["recorded"])
-            self.assertEqual(esc_data["escape"]["issue"], 750)
+            for pr_num, expected_issue in ((815, 750), (816, 754)):
+                esc_buf = io.StringIO()
+                with (
+                    mock.patch.object(self.cli, "gql", side_effect=fake_escape_gql),
+                    redirect_stdout(esc_buf),
+                ):
+                    rc_esc = self.cli.main(
+                        ["--repo-dir", str(work), "record-escape", "--pr", str(pr_num), "--json"]
+                    )
+                self.assertEqual(rc_esc, 0)
+                esc_data = json.loads(esc_buf.getvalue())
+                self.assertTrue(esc_data["recorded"])
+                self.assertEqual(esc_data["escape"]["issue"], expected_issue)
 
 
 if __name__ == "__main__":

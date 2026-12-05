@@ -5368,6 +5368,8 @@ test('166-AC1 & AC2: extractExplicitClosingIssues ignores fenced/inline code and
     '',
     '```text',
     '├── Ranked items (#1..#N): render per-group rows (fixes #15-#20 switch); hide empty rows',
+    'fixes #21',
+    'fixes #22\u2013#23',
     '```',
     '',
     '~~~',
@@ -5387,14 +5389,14 @@ test('166-AC1 & AC2: extractExplicitClosingIssues ignores fenced/inline code and
   assert.deepEqual(extractExplicitClosingIssues('Fixes #750 - handle rank ranges'), [750]);
 });
 
-test('166-AC4: extractIssuesFromPr and buildFullState prefer branch or title over min(closing_issues) and do not hijack cards', async () => {
-  const { buildFullState, extractIssuesFromPr } = await import(
+test('166-AC4: extractIssuesFromPr, extractMergedPrIssues, and buildFullState prefer branch or title over min(closing_issues) and do not hijack cards', async () => {
+  const { buildFullState, extractIssuesFromPr, extractMergedPrIssues } = await import(
     path.join(REPO_ROOT, 'sidecars', 'board', 'main.mjs')
   );
 
   const byBranch = extractIssuesFromPr({
     number: 800,
-    title: 'Add ranked items (#750)',
+    title: 'Add ranked items',
     head_branch: 'feat/750-sample-feature',
     closing_issues: [15, 750],
   });
@@ -5409,6 +5411,24 @@ test('166-AC4: extractIssuesFromPr and buildFullState prefer branch or title ove
   });
   assert.equal(byTitle[0], 750);
   assert.deepEqual(byTitle, [750, 15]);
+
+  const mergedByBranch = extractMergedPrIssues({
+    number: 802,
+    title: 'Add ranked items',
+    head_branch: 'feat/750-sample-feature',
+    closing_issues: [15, 750],
+  });
+  assert.equal(mergedByBranch[0], 750);
+  assert.deepEqual(mergedByBranch, [750, 15]);
+
+  const mergedByTitle = extractMergedPrIssues({
+    number: 803,
+    title: 'Add ranked items (#750)',
+    head_branch: 'feat/ranked-items',
+    closing_issues: [15, 750],
+  });
+  assert.equal(mergedByTitle[0], 750);
+  assert.deepEqual(mergedByTitle, [750, 15]);
 
   const snap = buildFullState(
     {},

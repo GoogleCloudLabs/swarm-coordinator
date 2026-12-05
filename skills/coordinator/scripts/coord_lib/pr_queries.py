@@ -1132,6 +1132,7 @@ query($o:String!, $r:String!, $after:String) {
         headRefName
         headRefOid
         author { __typename login }
+        closingIssuesReferences(first: 20) { nodes { number } }
         assignees(first: 10) { nodes { login } }
         reviewRequests(first: 15) {
           nodes { requestedReviewer { ... on User { login } } }

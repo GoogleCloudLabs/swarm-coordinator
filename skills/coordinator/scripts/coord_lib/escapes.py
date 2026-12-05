@@ -38,6 +38,7 @@ from coord_lib.config import (
     extract_pr_issue_refs,
     gql,
     parse_iso_timestamp,
+    select_primary_pr_issue,
 )
 from coord_lib.scorecard_ops import choose_area_label
 from coord_lib.transitions import (
@@ -92,6 +93,7 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
               headRefName
               headRefOid
               author { login }
+              closingIssuesReferences(first: 20) { nodes { number } }
               comments(last: 50) {
                 nodes { authorAssociation author { __typename login } createdAt body }
               }
@@ -307,18 +309,22 @@ def cmd_record_escape(args: argparse.Namespace) -> int:
             print(f"PR #{pr_num}: no post-Adv-LGTM human escape detected (no-op).")
         return 0
 
+    pr_title = pr_node.get("title") or ""
+    pr_body = pr_node.get("body") or ""
+    pr_branch = pr_node.get("headRefName") or ""
     closing_issues, related_issues = extract_pr_issue_refs(
-        pr_node.get("title") or "",
-        pr_node.get("body") or "",
-        pr_node.get("headRefName") or "",
+        pr_title,
+        pr_body,
+        pr_branch,
         nit_nums,
+        closing_issues_references=pr_node.get("closingIssuesReferences"),
     )
     issue_num: int | None = int(args.issue) if args.issue is not None else None
     if issue_num is None:
         if closing_issues:
-            issue_num = sorted(closing_issues)[0]
+            issue_num = select_primary_pr_issue(closing_issues, title=pr_title, branch=pr_branch)
         elif related_issues:
-            issue_num = sorted(related_issues)[0]
+            issue_num = select_primary_pr_issue(related_issues, title=pr_title, branch=pr_branch)
 
     area_label = "unscoped"
     area_matches: list[str] = []

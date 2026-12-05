@@ -2029,33 +2029,84 @@ def _is_bot_login(
     return norm_login in norm_bots
 
 
+_FENCED_CODE_RE = re.compile(
+    r"(?ms)^ {0,3}(?:(`{3,})[^`\n]*\n.*?(?:^ {0,3}\1`*[ \t]*$|\Z)"
+    r"|(~{3,})[^\n]*\n.*?(?:^ {0,3}\2~*[ \t]*$|\Z))"
+)
+_INLINE_CODE_RE = re.compile(r"(`+)([^`]*)\1")
+_ISSUE_RANGE_LOOKAHEAD = r"(?!\s*(?:[-\u2013\u2014]|\.\.)\s*#\d)"
+
+
+def _strip_markdown_code(text: str) -> str:
+    """Remove Markdown fenced code blocks and inline code spans (preserving bare `#N`)."""
+    if not text:
+        return ""
+    sub = lambda m: m.group(2).strip() if re.fullmatch(r"#\d+", m.group(2).strip()) else " "  # noqa: E731
+    no_f = _FENCED_CODE_RE.sub("\n", text.replace("\r\n", "\n"))
+    return "\n\n".join(_INLINE_CODE_RE.sub(sub, p) for p in re.split(r"\n[ \t]*\n", no_f))
+
+
+def select_primary_pr_issue(
+    issues: set[int] | list[int] | tuple[int, ...], *, title: str = "", branch: str = ""
+) -> int | None:
+    """Pick the primary issue for a PR, preferring branch or title matches over min(issues)."""
+    cands = sorted({int(n) for n in issues if isinstance(n, int) and n > 0})
+    if len(cands) <= 1:
+        return cands[0] if cands else None
+    m_b = re.match(
+        r"^(?:refs/heads/)?(?:[a-z][a-z0-9._-]*/|(?:dev|test-rev|adv-(?:re)?rev)-)(\d+)(?:[-/]|$)",
+        (branch or "").strip(),
+        re.IGNORECASE,
+    )
+    if m_b and int(m_b.group(1)) in cands:
+        return int(m_b.group(1))
+    for m_t in re.finditer(rf"#(\d+)\b{_ISSUE_RANGE_LOOKAHEAD}", _strip_markdown_code(title or "")):
+        if int(m_t.group(1)) in cands:
+            return int(m_t.group(1))
+    return cands[0]
+
+
 def extract_pr_issue_refs(
     title: str,
     body: str,
     branch: str,
     nit_tracker_numbers: set[int] | None = None,
+    *,
+    closing_issues_references: dict[str, Any] | None = None,
 ) -> tuple[set[int], set[int]]:
     """Return (closing_refs, closing_or_related_or_branch_refs)."""
     skip_nums = nit_tracker_numbers or set()
-    text = f"{title}\n{body}"
-    closing: set[int] = set()
+    clean_title = _strip_markdown_code(title)
+    text = f"{clean_title}\n{_strip_markdown_code(body)}"
+    nodes = (
+        closing_issues_references.get("nodes")
+        if isinstance(closing_issues_references, dict)
+        else None
+    )
+    closing = {
+        int(n["number"])
+        for n in (nodes or [])
+        if isinstance(n, dict) and isinstance(n.get("number"), int) and n["number"] > 0
+    }
+    if not closing:
+        closing = {
+            int(m.group(1))
+            for m in re.finditer(
+                rf"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b{_ISSUE_RANGE_LOOKAHEAD}",
+                text,
+            )
+        }
     related: set[int] = set()
-    for m in re.finditer(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", text):
-        closing.add(int(m.group(1)))
-    for m in re.finditer(r"(?i)\b(?:part\s+of|refs?|addresses)\s+#(\d+)\b", text):
-        num = int(m.group(1))
-        if num not in skip_nums:
-            related.add(num)
-    for m in re.finditer(r"\(#(\d+(?:\s*,\s*#\d+)*)\)", title):
-        for n_str in re.findall(r"#(\d+)", m.group(1)):
-            num = int(n_str)
-            if num not in skip_nums:
-                related.add(num)
+    for m in re.finditer(
+        rf"(?i)\b(?:part\s+of|refs?|addresses)\s+#(\d+)\b{_ISSUE_RANGE_LOOKAHEAD}", text
+    ):
+        if int(m.group(1)) not in skip_nums:
+            related.add(int(m.group(1)))
+    for m in re.finditer(r"\(#(\d+(?:\s*,\s*#\d+)*)\)", clean_title):
+        related.update(int(x) for x in re.findall(r"#(\d+)", m.group(1)) if int(x) not in skip_nums)
     m_branch = re.match(r"^(?:feat|fix|chore|refactor|test|docs)/(\d+)(?:[-/]|$)", branch)
-    if m_branch:
-        num = int(m_branch.group(1))
-        if num not in skip_nums:
-            related.add(num)
+    if m_branch and int(m_branch.group(1)) not in skip_nums:
+        related.add(int(m_branch.group(1)))
     return closing, closing | related
 
 
@@ -2085,7 +2136,8 @@ _SYNC_BOARD_OPEN_PRS_QUERY = (
     "query($o:String!,$r:String!){ rateLimit{limit remaining resetAt}"
     " repository(owner:$o,name:$r){"
     " pullRequests(states:[OPEN],first:100){"
-    " nodes{ number title body headRefName isDraft } } } }"
+    " nodes{ number title body headRefName isDraft"
+    " closingIssuesReferences(first:20){nodes{number}} } } } }"
 )
 
 _BOARD_MAP_ITEMS_QUERY_LITE = (

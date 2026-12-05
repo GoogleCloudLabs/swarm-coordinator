@@ -58,6 +58,7 @@ from coord_lib.config import (
     parse_iso_timestamp,
     read_gh_meta_cache,
     run_gh_cli,
+    select_primary_pr_issue,
     update_gh_meta_cache,
 )
 from coord_lib.pr_queries import (
@@ -404,6 +405,7 @@ def _enrich_open_pr_node(
         pr.get("body") or "",
         head_branch,
         nit_nums,
+        closing_issues_references=pr.get("closingIssuesReferences"),
     )
     if failing_checks and allow_ci_ingest and not is_bot_pr and head_oid:
         missing_ci_capture = False
@@ -415,7 +417,11 @@ def _enrich_open_pr_node(
                 break
         if missing_ci_capture:
             try:
-                inferred_issue = min(closing_issues) if closing_issues else None
+                inferred_issue = select_primary_pr_issue(
+                    closing_issues,
+                    title=str(pr.get("title") or ""),
+                    branch=head_branch,
+                )
                 ingested = cli_attr("_ingest_pr_ci_failures")(
                     repo_root,
                     remote,
@@ -638,7 +644,11 @@ def _enrich_open_pr_node(
                 repo_root,
                 remote.repo_slug,
                 pr_num=int(pr.get("number") or 0),
-                issue_num=min(closing_issues) if closing_issues else None,
+                issue_num=select_primary_pr_issue(
+                    closing_issues,
+                    title=str(pr.get("title") or ""),
+                    branch=head_branch,
+                ),
                 title=str(pr.get("title") or ""),
                 area=(
                     "inferred:"
@@ -1231,6 +1241,7 @@ def cmd_sync_board(args: argparse.Namespace) -> int:
             pr.get("body") or "",
             pr.get("headRefName") or "",
             nit_nums,
+            closing_issues_references=pr.get("closingIssuesReferences"),
         )
         if pr.get("isDraft"):
             pr_draft_nums |= closing

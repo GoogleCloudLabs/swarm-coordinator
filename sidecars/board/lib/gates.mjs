@@ -16,7 +16,11 @@
  * Ticket gate inference, sub-phases, bounce state, PR/worker issue extraction, and board signal parsing.
  */
 
-import { parseBoardTimeMs } from './runtime.mjs';
+import {
+  extractSanitizedClosingIssues,
+  parseBoardTimeMs,
+  prioritizePrIssues,
+} from './runtime.mjs';
 
 export const TAG_ISSUE_RE = /\[#(\d+)\]/g;
 const MERGED_LIST_HEAD_RE = /\bMERGED:?\s+(?=[Pp][Rr]s?\s+#?\d+\b)/g;
@@ -47,25 +51,11 @@ export function isRealTicketTitle(title, _issue = 0) {
   return true;
 }
 
-const EXPLICIT_CLOSING_CLAUSE_RE =
-  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+[`'"]?#\d{1,6}[`'"]?(?:\s*(?:,|and|&|\/|\+)\s*(?:(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+)?[`'"]?#\d{1,6}[`'"]?)*/gi;
 const PURE_PAREN_ISSUE_LIST_RE =
   /\(\s*(#\d{1,6}(?:\s*(?:,|and|&|\/|\+)\s*#\d{1,6})*)\s*\)/gi;
 
 export function extractExplicitClosingIssues(text, excludePrNum = 0) {
-  const skip = Number(excludePrNum) || 0;
-  const out = [];
-  const seen = new Set();
-  for (const clause of String(text || '').matchAll(EXPLICIT_CLOSING_CLAUSE_RE)) {
-    for (const m of clause[0].matchAll(/#(\d{1,6})\b/g)) {
-      const n = Number(m[1]);
-      if (Number.isInteger(n) && n > 0 && n !== skip && !seen.has(n)) {
-        seen.add(n);
-        out.push(n);
-      }
-    }
-  }
-  return out;
+  return extractSanitizedClosingIssues(text, excludePrNum);
 }
 
 function extractPureTitleIssueList(title, excludePrNum = 0) {
@@ -356,7 +346,7 @@ export function extractMergedPrIssues(pr, evidence = null) {
   )) {
     add(n);
   }
-  return out;
+  return prioritizePrIssues(out, pr);
 }
 
 // The issues an open pull request is for. What it says it closes comes first. Then its
@@ -384,7 +374,7 @@ export function extractIssuesFromPr(pr, evidence = null) {
         out.push(n);
       }
     }
-    if (out.length > 0) return out;
+    if (out.length > 0) return prioritizePrIssues(out, pr);
   }
   const titleOut = extractPureTitleIssueList(pr.title || '', selfNum);
   const titleSeen = new Set(titleOut);

@@ -1256,3 +1256,128 @@ export function withProjectStoreLock(repoRoot, fn) {
   });
   return run;
 }
+
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const ISSUE_RANGE_TAIL_RE = /^\s*(?:[-\u2013\u2014]|\.\.)\s*[`'"]?#\d/;
+const ISSUE_REF_ATOM = "[`'\"]?#\\d{1,6}[`'\"]?\\b(?!\\s*(?:[-\\u2013\\u2014]|\\.\\.)\\s*[`'\"]?#\\d)";
+const EXPLICIT_CLOSING_CLAUSE_RE = new RegExp(
+  `\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+${ISSUE_REF_ATOM}(?:\\s*(?:,|and|&|\\/|\\+)\\s*(?:(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+)?${ISSUE_REF_ATOM})*`,
+  'gi'
+);
+
+export function extractSanitizedClosingIssues(text, excludePrNum = 0) {
+  const skip = Number(excludePrNum) || 0;
+  const out = [];
+  const seen = new Set();
+  for (const clause of stripMarkdownCode(text).matchAll(EXPLICIT_CLOSING_CLAUSE_RE)) {
+    for (const m of clause[0].matchAll(/#(\d{1,6})\b/g)) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > 0 && n !== skip && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+  }
+  return out;
+}
+
+function stripInlineCodeSpans(paragraph) {
+  let out = '';
+  let pos = 0;
+  const n = paragraph.length;
+  while (pos < n) {
+    const tick = paragraph.indexOf('`', pos);
+    if (tick < 0) {
+      out += paragraph.slice(pos);
+      break;
+    }
+    out += paragraph.slice(pos, tick);
+    let endTick = tick;
+    while (endTick < n && paragraph[endTick] === '`') endTick += 1;
+    const delim = paragraph.slice(tick, endTick);
+    let close = paragraph.indexOf(delim, endTick);
+    while (
+      close >= 0 &&
+      ((close > endTick && paragraph[close - 1] === '`') ||
+        (close + delim.length < n && paragraph[close + delim.length] === '`'))
+    ) {
+      close = paragraph.indexOf(delim, close + delim.length);
+    }
+    if (close < 0) {
+      out += delim;
+      pos = endTick;
+    } else {
+      const inner = paragraph.slice(endTick, close).trim();
+      out += /^#\d{1,6}$/.test(inner) ? inner : ' ';
+      pos = close + delim.length;
+    }
+  }
+  return out;
+}
+
+export function stripMarkdownCode(text) {
+  const raw = String(text || '');
+  if (!raw) return '';
+  let fenceChar = '';
+  let fenceLen = 0;
+  const paragraphs = [[]];
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const m = FENCE_LINE_RE.exec(line);
+    if (fenceChar) {
+      if (
+        m &&
+        m[1][0] === fenceChar &&
+        m[1].length >= fenceLen &&
+        !String(m[2] || '').trim()
+      ) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (m && !(m[1][0] === '`' && String(m[2] || '').includes('`'))) {
+      fenceChar = m[1][0];
+      fenceLen = m[1].length;
+      paragraphs.push([]);
+      continue;
+    }
+    if (!line.trim()) {
+      if (paragraphs[paragraphs.length - 1].length > 0) paragraphs.push([]);
+      continue;
+    }
+    paragraphs[paragraphs.length - 1].push(line);
+  }
+  return paragraphs
+    .filter((p) => p.length > 0)
+    .map((p) => stripInlineCodeSpans(p.join('\n')))
+    .join('\n\n');
+}
+
+export function prioritizePrIssues(candidates, pr = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (list.length <= 1 || !pr || typeof pr !== 'object') return list;
+  const candSet = new Set(list);
+  const preferred = [];
+  const prefSeen = new Set();
+  const addPref = (n) => {
+    if (candSet.has(n) && !prefSeen.has(n)) {
+      prefSeen.add(n);
+      preferred.push(n);
+    }
+  };
+  const branch = String(pr.head_branch || pr.headRefName || '').trim();
+  const mBranch =
+    /^(?:refs\/heads\/)?(?:[a-z][a-z0-9._-]*\/|(?:dev|test-rev|adv-(?:re)?rev)-)(\d{1,6})(?:[-/]|$)/i.exec(
+      branch
+    );
+  if (mBranch) addPref(Number(mBranch[1]));
+  const cleanTitle = stripMarkdownCode(pr.title || '');
+  const titleRefRe = /#(\d{1,6})\b/g;
+  let tm;
+  while ((tm = titleRefRe.exec(cleanTitle)) !== null) {
+    const tail = cleanTitle.slice(tm.index + tm[0].length);
+    if (!ISSUE_RANGE_TAIL_RE.test(tail)) addPref(Number(tm[1]));
+  }
+  if (preferred.length === 0) return list;
+  return [...preferred, ...list.filter((n) => !prefSeen.has(n))];
+}

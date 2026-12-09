@@ -21,6 +21,7 @@ hygiene script from this checkout, and pushes to a bare repository next to it wi
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -49,7 +50,11 @@ _HOOK_VARIABLES = (
 
 def git_env(home: Path) -> dict[str, str]:
     """An environment in which git reads no settings, hooks or templates of the developer."""
-    env = {key: value for key, value in os.environ.items() if key not in _HOOK_VARIABLES}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _HOOK_VARIABLES and key != "OSS_HYGIENE_EXTRA_RULES"
+    }
     env.update(
         HOME=str(home),
         XDG_CONFIG_HOME=str(home / "xdg"),
@@ -205,6 +210,34 @@ class PrePushHookTests(unittest.TestCase):
         result = box.push()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(box.remote_main(), box.head())
+
+    def test_local_extra_rules_file_blocks_matching_push(self) -> None:
+        box = Sandbox(self.root, hooks_on=True)
+        rules_path = Path(box.env["XDG_CONFIG_HOME"]) / "swarm-coordinator" / "hygiene-rules.json"
+        rules_path.parent.mkdir(parents=True, exist_ok=True)
+        rules_path.write_text(
+            json.dumps(
+                {
+                    "rules": [
+                        {
+                            "name": "local-secret-word",
+                            "pattern": r"\bFORBIDDEN_LOCAL_TERM\b",
+                            "ignore_case": True,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        (box.work / "notes.md").write_text("contains FORBIDDEN_LOCAL_TERM\n", encoding="utf-8")
+        box.commit_all("add forbidden local term")
+
+        result = box.push()
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        self.assertIn("local-secret-word", output)
+        self.assertIn("push was refused", output)
+        self.assertEqual(box.remote_main(), "")
 
     def test_the_developers_git_settings_are_not_read(self) -> None:
         box = Sandbox(self.root, hooks_on=False)

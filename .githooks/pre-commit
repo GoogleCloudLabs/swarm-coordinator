@@ -16,4 +16,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-python3 "${REPO_ROOT}/scripts/oss_hygiene.py" --root "${REPO_ROOT}"
+EXTRA_ARGS=()
+DEFAULT_LOCAL_RULES="${XDG_CONFIG_HOME:-$HOME/.config}/swarm-coordinator/hygiene-rules.json"
+if [[ -z "${OSS_HYGIENE_EXTRA_RULES:-}" && -f "${DEFAULT_LOCAL_RULES}" ]]; then
+  EXTRA_ARGS+=(--extra-rules "${DEFAULT_LOCAL_RULES}")
+fi
+python3 "${REPO_ROOT}/scripts/oss_hygiene.py" --root "${REPO_ROOT}" "${EXTRA_ARGS[@]}"

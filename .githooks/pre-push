@@ -26,8 +26,13 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "pre-push: the push was refused." >&2
   exit 1
 fi
+EXTRA_ARGS=()
+DEFAULT_LOCAL_RULES="${XDG_CONFIG_HOME:-$HOME/.config}/swarm-coordinator/hygiene-rules.json"
+if [[ -z "${OSS_HYGIENE_EXTRA_RULES:-}" && -f "${DEFAULT_LOCAL_RULES}" ]]; then
+  EXTRA_ARGS+=(--extra-rules "${DEFAULT_LOCAL_RULES}")
+fi
 # Git writes the list of pushed refs to this script's input. The check does not need it.
-if ! python3 "${REPO_ROOT}/scripts/oss_hygiene.py" --root "${REPO_ROOT}" </dev/null; then
+if ! python3 "${REPO_ROOT}/scripts/oss_hygiene.py" --root "${REPO_ROOT}" "${EXTRA_ARGS[@]}" </dev/null; then
   echo "pre-push: the hygiene check failed, so the push was refused." >&2
   echo "pre-push: fix the findings listed above, commit, and push again." >&2
   exit 1

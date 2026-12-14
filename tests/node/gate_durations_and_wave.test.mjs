@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -321,46 +322,130 @@ test('AC7: no wave receipts file, or none readable, gives null', (t) => {
   assert.equal(stateOf(repoDir).waveGate, null);
 });
 
-function fakePill() {
-  const classes = new Set(['hidden']);
+// A small DOM stand-in: every id resolves to a plain element record, so the page's own
+// renderHeader() can run unchanged and the test reads back what it wrote.
+function makeEl(id, initialClasses = []) {
+  const classes = new Set(initialClasses);
   const attrs = {};
   return {
+    id,
     textContent: '',
+    innerHTML: '',
+    value: '',
+    title: '',
+    checked: false,
+    disabled: false,
     dataset: {},
+    style: {},
+    children: [],
+    options: [],
     attrs,
     classList: {
-      add: (c) => classes.add(c),
-      remove: (c) => classes.delete(c),
+      add: (...c) => c.forEach((x) => classes.add(x)),
+      remove: (...c) => c.forEach((x) => classes.delete(x)),
       contains: (c) => classes.has(c),
-      toggle: (c, on) => (on === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : on ? classes.add(c) : classes.delete(c)),
+      toggle: (c, on) => {
+        const v = on === undefined ? !classes.has(c) : Boolean(on);
+        if (v) classes.add(c);
+        else classes.delete(c);
+        return v;
+      },
     },
     setAttribute: (k, v) => {
       attrs[k] = String(v);
     },
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    removeAttribute: (k) => {
+      delete attrs[k];
+    },
+    hasAttribute: (k) => k in attrs,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+    appendChild: (c) => c,
+    replaceChildren() {},
+    focus() {},
+    blur() {},
+    closest: () => null,
+    contains: () => false,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
   };
 }
 
-test('AC7: the header pill shows the latest wave result and hides without one', () => {
+function loadHeaderPage() {
+  const elements = new Map();
+  // The page ships the pill hidden, as index.html does.
+  elements.set('wave-gate-pill', makeEl('wave-gate-pill', ['hidden']));
+  const getEl = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const sandbox = {
+    window: {
+      location: { href: 'http://127.0.0.1/', search: '' },
+      innerWidth: 1280,
+      history: { replaceState() {} },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    document: {
+      documentElement: makeEl('html'),
+      body: makeEl('body'),
+      getElementById: getEl,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: (tag) => makeEl(tag),
+      addEventListener() {},
+      removeEventListener() {},
+      elementFromPoint: () => null,
+    },
+    URLSearchParams,
+    URL,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    console,
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  };
+  vm.createContext(sandbox);
+  const helpersSrc = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'helpers.js'), 'utf-8');
+  const headerSrc = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'header.js'), 'utf-8');
+  vm.runInContext(`${helpersSrc}\n${headerSrc}`, sandbox);
+  const render = (waveGate) => {
+    sandbox.__data = {
+      demo: false,
+      repo: { repoSlug: SLUG, webBaseUrl: `https://github.com/${SLUG}` },
+      swarms: [],
+      swarm: { id: '', mode: 'live-repo', workingCount: 0, waitingCount: 0, reapedCount: 0 },
+      quotaPools: [],
+      daemons: [],
+      tickets: [],
+      reviewQueue: [],
+      upNext: { items: [] },
+      waveGate,
+    };
+    vm.runInContext('renderHeader(__data)', sandbox);
+  };
+  return { pill: elements.get('wave-gate-pill'), render };
+}
+
+test('AC7: renderHeader shows the latest wave result in the header pill and hides it without one', () => {
   const html = fs.readFileSync(path.join(BOARD_DIR, 'index.html'), 'utf-8');
-  assert.match(html, /id="wave-gate-pill"/);
-  const src = fs.readFileSync(path.join(BOARD_DIR, 'ui', 'header.js'), 'utf-8');
-  const { body } = extractFunction(src, 'renderWaveGatePill');
-  const pill = fakePill();
-  const doc = { getElementById: (id) => (id === 'wave-gate-pill' ? pill : null) };
-  const render = new Function('document', `${body}; return renderWaveGatePill;`)(doc);
+  assert.match(html, /<[^>]*id="wave-gate-pill"[^>]*class="[^"]*\bhidden\b|<[^>]*class="[^"]*\bhidden\b[^"]*"[^>]*id="wave-gate-pill"/);
+  const { pill, render } = loadHeaderPage();
 
   render({
-    waveGate: {
-      status: 'failed',
-      passed: false,
-      branch: 'preview/wave-2',
-      headOid: '0000000000000000000000000000000000000002',
-      ts: '2026-11-03T09:00:00Z',
-      exitCode: 1,
-      durationSeconds: 42.5,
-      timedOut: false,
-      receiptCount: 2,
-    },
+    status: 'failed',
+    passed: false,
+    branch: 'preview/wave-2',
+    headOid: '0000000000000000000000000000000000000002',
+    ts: '2026-11-03T09:00:00Z',
+    exitCode: 1,
+    durationSeconds: 42.5,
+    timedOut: false,
+    receiptCount: 2,
   });
   assert.equal(pill.classList.contains('hidden'), false);
   assert.equal(pill.dataset.status, 'failed');
@@ -369,10 +454,22 @@ test('AC7: the header pill shows the latest wave result and hides without one', 
   assert.match(pill.textContent, /0000000/);
   assert.doesNotMatch(pill.textContent, /00000000/);
 
-  render({ waveGate: { ...{ status: 'passed', passed: true, branch: 'preview/wave-3' }, headOid: 'abc1234def', ts: '', exitCode: 0, durationSeconds: 3, timedOut: false, receiptCount: 3 } });
+  render({
+    status: 'passed',
+    passed: true,
+    branch: 'preview/wave-3',
+    headOid: 'abc1234def0',
+    ts: '2026-11-03T10:00:00Z',
+    exitCode: 0,
+    durationSeconds: 3,
+    timedOut: false,
+    receiptCount: 3,
+  });
+  assert.equal(pill.classList.contains('hidden'), false);
   assert.equal(pill.dataset.status, 'passed');
   assert.match(pill.textContent, /passed/i);
+  assert.match(pill.textContent, /preview\/wave-3/);
 
-  render({ waveGate: null });
+  render(null);
   assert.equal(pill.classList.contains('hidden'), true);
 });

@@ -38,6 +38,9 @@ class _WaveRepoCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.repo = make_repo(self.tmp / "repo", remote_url="")
+        # Track the settings file so later write_config() edits stay inside the
+        # .agents/coordinator/ folder that the clean-tree check ignores.
+        commit_file(self.repo, ".agents/coordinator/coordinator.json", "{}\n", "add settings")
         self.receipts_path = self.repo / ".agents" / "coordinator" / "runtime" / "wave_receipts.jsonl"
 
     def _wave(self, *extra: str) -> tuple[int, dict]:

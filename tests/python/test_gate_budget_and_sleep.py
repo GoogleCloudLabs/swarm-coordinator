@@ -16,11 +16,10 @@
 
 from __future__ import annotations
 
-import importlib
 import io
 import json
 import os
-import sys
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -29,7 +28,6 @@ from unittest import mock
 
 from _support import REPO_ROOT, commit_file, git, load_cli, make_repo, run_cli, write_config
 
-SCRIPTS_DIR = REPO_ROOT / "skills" / "coordinator" / "scripts"
 REFS_DIR = REPO_ROOT / "skills" / "coordinator" / "references"
 
 # Built from parts so this file never adds a wall-clock sleep call of its own.
@@ -51,6 +49,9 @@ class _GateRepoCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.repo = make_repo(self.tmp / "repo", remote_url="")
+        # Track the settings file so later write_config() edits stay inside the
+        # .agents/coordinator/ folder that the clean-tree check ignores.
+        commit_file(self.repo, ".agents/coordinator/coordinator.json", "{}\n", "add settings")
         self.base = git(self.repo, "rev-parse", "HEAD")
         self.marker = self.tmp / "gate-ran.marker"
         self.touch_gate = f"touch '{self.marker}'"
@@ -219,6 +220,8 @@ class TestSleepPreflightTests(_GateRepoCase):
                     f"import asyncio\n\n\nasync def test_b():\n    await {ASYNCIO_SLEEP}1.5)\n"
                 ),
                 "tests/WaitTest.java": f"class WaitTest {{\n  void t() {{ {THREAD_SLEEP}250); }}\n}}\n",
+                # Outside tests/: matched only through the default **/*_test.py glob.
+                "pkg/worker_test.py": f"import time\n\n\ndef test_w():\n    {TIME_SLEEP}4)\n",
             }
         )
 
@@ -235,6 +238,7 @@ class TestSleepPreflightTests(_GateRepoCase):
                 ("tests/test_alpha.py", 5, "test_sleep_call"),
                 ("tests/test_beta.py", 5, "test_sleep_call"),
                 ("tests/WaitTest.java", 2, "test_sleep_call"),
+                ("pkg/worker_test.py", 5, "test_sleep_call"),
             },
         )
         for finding in payload["test_speed_findings"]:
@@ -281,14 +285,24 @@ class TestSleepPreflightTests(_GateRepoCase):
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["test_speed_findings"], [])
 
-    def test_ac3_scan_refuses_when_the_diff_cannot_be_read(self) -> None:
-        if str(SCRIPTS_DIR) not in sys.path:
-            sys.path.insert(0, str(SCRIPTS_DIR))
-        gate_settings = importlib.import_module("coord_lib.gate_settings")
-        findings = gate_settings.scan_test_sleep_calls(
-            self.repo, "refs/heads/no-such-base", test_globs=["tests/**"]
-        )
-        self.assertEqual([f["kind"] for f in findings], ["diff_unreadable"])
+    def test_ac3_unreadable_diff_refuses_the_gate_instead_of_passing(self) -> None:
+        self._feature({"tests/test_clean.py": "def test_c():\n    assert True\n"})
+        real_run = subprocess.run
+
+        def content_diff_fails(cmd, *args, **kwargs):  # type: ignore[no-untyped-def]
+            parts = [str(c) for c in cmd] if isinstance(cmd, (list, tuple)) else []
+            listing = {"--name-status", "--name-only", "--quiet", "--stat"}
+            if "git" in parts[:1] and "diff" in parts and not listing.intersection(parts):
+                empty = "" if kwargs.get("text") else b""
+                return subprocess.CompletedProcess(parts, 128, empty, empty)
+            return real_run(cmd, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=content_diff_fails):
+            code, payload = self._gate("--base", self.base, "--gate-command", self.touch_gate)
+        self.assertEqual(code, 1, payload)
+        self.assertIs(payload["passed"], False)
+        self.assertFalse(self.marker.exists(), "an unreadable diff must stop the run")
+        self.assertEqual([f["kind"] for f in payload["test_speed_findings"]], ["diff_unreadable"])
 
     def test_ac3_test_reviewer_doc_has_speed_hygiene_checks(self) -> None:
         text = (REFS_DIR / "role-test-reviewer.md").read_text(encoding="utf-8")

@@ -71,6 +71,8 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/transitions.py` | Validates change-request reasons and review round numbers, appends locked entries to `transitions.jsonl` and `board.jsonl`, and archives old merged records. |
 | `skills/coordinator/scripts/coord_lib/pr_enrichment.py` | Enriches open pull request rows and runs `prs`, `sync-board`, `set-status`, and `append-nits`. |
 | `skills/coordinator/scripts/coord_lib/worktrees_gates.py` | Manages Git worktrees, push-receipt hooks and receipts, the local check queue, and runs `worktrees`, `verify-gate`, `check-push-receipt`, and `audit-ci-parity`. |
+| `skills/coordinator/scripts/coord_lib/gate_settings.py` | Holds the gate budget and wave setting defaults, checks them, scans branch diffs for wall-clock sleeps added to test files, and decides whether a `verify-gate` run went over its budget. |
+| `skills/coordinator/scripts/coord_lib/wave_gate.py` | Runs `verify-wave`: `wave_gate_command` once on a combined wave branch, with a commit-pinned receipt in `runtime/wave_receipts.jsonl`. |
 | `skills/coordinator/scripts/coord_lib/reviews.py` | Inspects bot pull request diffs and state concerns, runs optional trial checks, and runs `assess-bot-pr` and `resolve-thread`. |
 | `skills/coordinator/scripts/coord_lib/ready_watch.py` | Checks whether a draft pull request is ready, promotes it, polls GitHub over REST, and runs `promote-ready`, `watch`, `transition`, and `board`. |
 | `skills/coordinator/scripts/coord_lib/reading_guide.py` | Builds human-friendly reviewer reading guides (product-code vs test/docs split, grouped file order, optional `### Review notes` parsing, post-approval diffs, quieter missing-test checks, acceptance-check wording, cleaned prior findings, and past human-review misses) and runs `reading-guide`. |
@@ -93,11 +95,13 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/scorecard_metrics.mjs` | Reads recorded transitions, archives, gate receipts, human escapes, and CI failures to compute step times, review counts, token totals, and gate-order checks. |
 | `sidecars/board/lib/scorecard_insights.mjs` | Groups repeat-bounce patterns, checks `review-pitfalls.md` against its size limit, and ranks the Scorecard action brief cards. |
 | `sidecars/board/lib/scorecard.mjs` | Combines history rows, reviews, escapes, CI failures, and token use into the Scorecard answer. |
+| `sidecars/board/lib/gate_durations.mjs` | Builds the Scorecard's gate run-time summary, per-ticket medians and trend from passing `verify-gate` receipts. |
 | `sidecars/board/lib/project_audit.mjs` | Runs read-only checks for stray history rows, dismissed banners, and Scorecard marks in a project's saved files. |
 | `sidecars/board/lib/project_audit_remove.mjs` | Checks for running boards or live swarms, writes verified backup copies, and removes audited items while leaving kept lines byte-for-byte unchanged. |
 | `sidecars/board/lib/workstreams.mjs` | Maps workstream lanes, finds ticket worktrees, parses the gate queue, reads escalation messages, and indexes board messages by ticket. |
 | `sidecars/board/lib/ledger.mjs` | Holds `LedgerStore` for `board_ledger.jsonl`, converts older history files, and keeps the highest recorded counts per ticket. |
 | `sidecars/board/lib/state.mjs` | Builds and caches the full board snapshot, checks state rules, and starts background scoped-gate checks. |
+| `sidecars/board/lib/wave_receipts.mjs` | Reads the latest `verify-wave` receipt for the board state and header pill. |
 | `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
 | `sidecars/board/lib/settings.mjs` | Reads, validates, and atomically writes `coordinator.json` and `coordinator.local.json` settings for the board Settings panel. |
 | `sidecars/board/lib/server.mjs` | Serves the board pages and JSON endpoints, puts the stylesheets and page scripts inside the HTML page, and runs the Scorecard and audit commands. |

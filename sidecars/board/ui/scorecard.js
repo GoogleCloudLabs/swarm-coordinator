@@ -1540,10 +1540,10 @@ function renderScorecard() {
     ? (gd.byTicket || [])
         .slice(-12)
         .map(
-          (t) =>
-            `<tr><td class="mono">${esc(`#${t.issue}`)}</td><td class="mono">${Number(
-              t.runs || 0
-            )}</td><td class="mono">${esc(secsText(t.medianSeconds))}</td></tr>`
+          (row) =>
+            `<tr><td class="mono">#${Number(row.issue)}</td><td class="mono">${Number(
+              row.runs || 0
+            )}</td><td class="mono">${esc(secsText(row.medianSeconds))}</td></tr>`
         )
         .join('')
     : '';
@@ -1552,7 +1552,7 @@ function renderScorecard() {
         <div class="review-queue-head">
           <h2 ${tipAttr(
             'Gate Run Time',
-            'Wall-clock time of passing verify-gate runs from runtime/gate_receipts.jsonl. Failed and timed-out runs are left out. Set gate_budget_seconds to flag runs over a budget.'
+            'How long passing verify-gate runs took, from runtime/gate_receipts.jsonl. Failed and timed-out runs are left out. Set gate_budget_seconds to flag runs over a budget.'
           )}>Gate Run Time${gdKnown ? ` (n=${Number(gd.runs)} passing runs, ${Number(gd.tickets)} tickets)` : ''}</h2>
         </div>
         ${

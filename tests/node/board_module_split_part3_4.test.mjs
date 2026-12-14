@@ -321,6 +321,7 @@ test('AC3: static import graph across all sidecars/board modules is a strict DAG
       './scorecard_metrics.mjs',
       './scorecard_insights.mjs',
       './risk_band.mjs',
+      './gate_durations.mjs',
     ]),
     project_audit: new Set(['./runtime.mjs', './discovery.mjs', './gates.mjs']),
     project_audit_remove: new Set(['./runtime.mjs', './discovery.mjs', './project_audit.mjs']),

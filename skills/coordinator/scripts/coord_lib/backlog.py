@@ -696,6 +696,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
     settled_review_files: dict[str, dict[str, Any]] = {}
     enriched_pr_by_num: dict[int, dict[str, Any]] = {}
     normalized_issues: list[dict[str, Any]] = []
+    blocked_chain_recs: list[dict[str, Any]] = []
 
     if backlog_source in {"local", "command"}:
         raw_tickets = (
@@ -1024,6 +1025,24 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             and (not owner_login or owner_login not in assignee_set)
         )
         full_text = f"{iss['title']}\n{iss.get('body') or ''}"
+
+        def _populate_ready_fields(
+            target: dict[str, Any], blockers_open: list[int], issue_num: int, text: str
+        ) -> None:
+            target["blocker_open_prs"] = sorted(
+                {p for blk in blockers_open for p in pr_related_map.get(blk, [])}
+            )
+            target["mentioned_files"] = _canonicalize_mentioned_files(
+                raw_mentioned_by_num.get(issue_num, []), known_repo_paths
+            )
+            target["mentioned_locked_files"] = find_edit_target_locked_files(text, in_flight_files)
+            target["mentioned_active_edit_files"] = find_edit_target_locked_files(
+                text, active_edit_files
+            )
+            target["mentioned_settled_review_files"] = find_edit_target_settled_files(
+                text, settled_review_files
+            )
+
         if (lower_labels & epic_labels) or num in nit_nums:
             classified["epics_and_trackers"].append(record)
         elif lower_labels & human_labels:
@@ -1054,21 +1073,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         elif board_status == "Blocked" and not open_blockers:
             classified["blocked"].append(record)
         elif not open_blockers:
-            record["blocker_open_prs"] = []
-            record["mentioned_files"] = _canonicalize_mentioned_files(
-                raw_mentioned_by_num.get(num, []), known_repo_paths
-            )
-            # Locks are matched against files the ticket means to edit. Files it only tells
-            # the worker to read, and scripts it only runs, do not lock the ticket.
-            record["mentioned_locked_files"] = find_edit_target_locked_files(
-                full_text, in_flight_files
-            )
-            record["mentioned_active_edit_files"] = find_edit_target_locked_files(
-                full_text, active_edit_files
-            )
-            record["mentioned_settled_review_files"] = find_edit_target_settled_files(
-                full_text, settled_review_files
-            )
+            _populate_ready_fields(record, [], num, full_text)
             # mentioned_files lists every file the ticket names. code_overlap_files and
             # doc_overlap_files keep only the edit targets, and non_code_ticket records the
             # text-aware verdict so bundling does not have to re-read the ticket body.
@@ -1088,30 +1093,20 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             record["depends_on_refs"] = [n for n in _extract_dependency_refs(full_text) if n != num]
             classified["dispatchable_ready"].append(record)
         elif not unbuilt_blockers:
-            record["blocker_open_prs"] = sorted(
-                {p for blk in open_blockers for p in pr_related_map.get(blk, [])}
-            )
-            record["mentioned_files"] = _canonicalize_mentioned_files(
-                raw_mentioned_by_num.get(num, []), known_repo_paths
-            )
-            record["mentioned_locked_files"] = find_edit_target_locked_files(
-                full_text, in_flight_files
-            )
-            record["mentioned_active_edit_files"] = find_edit_target_locked_files(
-                full_text, active_edit_files
-            )
-            record["mentioned_settled_review_files"] = find_edit_target_settled_files(
-                full_text, settled_review_files
-            )
+            _populate_ready_fields(record, open_blockers, num, full_text)
             classified["soft_ready"].append(record)
         else:
             classified["blocked"].append(record)
+            chain_rec = {**record, "body": iss.get("body") or ""}
+            _populate_ready_fields(chain_rec, open_blockers, num, full_text)
+            blocked_chain_recs.append(chain_rec)
 
     classified["bundle_candidates"] = _compute_bundle_candidates(
         classified["dispatchable_ready"],
         cfg=cfg,
         tracked_repo_files=tracked_repo_files,
         active_edit_files=active_edit_files,
+        blocked_issues=blocked_chain_recs,
     )
 
     cli_attr("_compact_expired_runtime_records")(repo_root, cfg)
@@ -1179,8 +1174,9 @@ def cmd_backlog(args: argparse.Namespace) -> int:
     if classified["bundle_candidates"]:
         print(f"\n=== BUNDLE_CANDIDATES ({len(classified['bundle_candidates'])}) ===")
         for bc in classified["bundle_candidates"]:
+            reason = f" [{bc['bundle_reason']}]" if bc.get("bundle_reason") else ""
             print(
-                f"  [{bc['area']}] {bc['branch_slug']} ({bc['closes_clause']})"
+                f"  [{bc['area']}] {bc['branch_slug']} ({bc['closes_clause']}){reason}"
                 f" -> shared={bc['shared_files']}"
             )
 
@@ -1467,30 +1463,8 @@ def cmd_ticket(args: argparse.Namespace) -> int:
 
 
 _TOP_LEVEL_FILE_EXTS: frozenset[str] = frozenset(
-    {
-        "py",
-        "mjs",
-        "cjs",
-        "js",
-        "ts",
-        "tsx",
-        "jsx",
-        "json",
-        "toml",
-        "yaml",
-        "yml",
-        "md",
-        "sql",
-        "sh",
-        "go",
-        "rs",
-        "tf",
-        "css",
-        "html",
-        "proto",
-        "example",
-        "contract",
-    }
+    "py mjs cjs js ts tsx jsx json toml yaml yml md sql sh go rs tf css html proto example "
+    "contract".split()
 )
 
 
@@ -1668,34 +1642,8 @@ _MANIFEST_BASENAMES: frozenset[str] = frozenset(
     }
 )
 _SOURCE_FILE_EXTS: frozenset[str] = frozenset(
-    {
-        "py",
-        "mjs",
-        "cjs",
-        "js",
-        "ts",
-        "tsx",
-        "jsx",
-        "go",
-        "rs",
-        "sql",
-        "css",
-        "html",
-        "proto",
-        "contract",
-        "java",
-        "kt",
-        "swift",
-        "rb",
-        "php",
-        "c",
-        "cc",
-        "cpp",
-        "h",
-        "cs",
-        "vue",
-        "svelte",
-    }
+    "py mjs cjs js ts tsx jsx go rs sql css html proto contract java kt swift rb php c cc cpp "
+    "h cs vue svelte".split()
 )
 _NON_CODE_TICKET_LABEL_RE = re.compile(
     r"(?:^|[^a-z])(?:spike|research|documentation|docs?)(?:$|[^a-z])", re.IGNORECASE
@@ -2089,82 +2037,189 @@ def _bundle_group_keys(rec: dict[str, Any]) -> list[str]:
     return ["shared-app"]
 
 
+def _extract_dep_chain_chunks(
+    pool: set[int], deps: dict[int, set[int]], hard_blockers: dict[int, set[int]]
+) -> list[list[list[int]]]:
+    """Return base-first 2-3 ticket chunks grouped per dependency component in `pool`."""
+    while len(nxt := {n for n in pool if hard_blockers[n] <= pool}) < len(pool):
+        pool = nxt
+    if len(pool) < 2:
+        return []
+    children: dict[int, set[int]] = {n: set() for n in pool}
+    for v in pool:
+        for u in deps[v] & pool:
+            children[u].add(v)
+    components: list[list[list[int]]] = []
+    visited: set[int] = set()
+    for root in sorted(pool):
+        if root in visited or not (children[root] or (deps[root] & pool)):
+            continue
+        comp: set[int] = set()
+        cq = [root]
+        visited.add(root)
+        while cq:
+            cur = cq.pop(0)
+            comp.add(cur)
+            for nb in sorted(((children[cur] | deps[cur]) & pool) - visited):
+                visited.add(nb)
+                cq.append(nb)
+        if len(comp) < 2:
+            continue
+        indeg = {n: len(deps[n] & comp) for n in comp}
+        avail = sorted(n for n, d in indeg.items() if d == 0)
+        ordered: list[int] = []
+        while avail:
+            pick = next((n for n in avail if ordered and ordered[-1] in deps[n]), avail[0])
+            avail.remove(pick)
+            ordered.append(pick)
+            for nxt_n in children[pick] & comp:
+                indeg[nxt_n] -= 1
+                if indeg[nxt_n] == 0:
+                    avail.append(nxt_n)
+            avail.sort()
+        comp_chunks: list[list[int]] = []
+        idx = 0
+        while len(ordered) - idx >= 2:
+            k = 2 if (len(ordered) - idx) in {2, 4} else 3
+            chunk = ordered[idx : idx + k]
+            idx += k
+            if any(u in deps[v] for i, u in enumerate(chunk) for v in chunk[i + 1 :]):
+                comp_chunks.append(chunk)
+        if comp_chunks:
+            components.append(comp_chunks)
+    return components
+
+
 def _compute_bundle_candidates(
     dispatchable_ready: list[dict[str, Any]],
     *,
     cfg: dict[str, Any] | None = None,
     tracked_repo_files: list[str] | None = None,
     active_edit_files: dict[str, list[int]] | None = None,
+    blocked_issues: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Group 2-3 ready code tickets that will edit the same files into one compound worker.
-
-    Tickets are grouped by `area:*` label, else parent epic, else milestone, else one
-    shared bucket, and bundled when their code files overlap. A feature ticket that names
-    no code file inherits the repo's compact shared code surface when one exists. Spikes,
-    research, and docs-only tickets are never bundled, and links to instruction or glossary
-    files never count as overlap.
-    """
+    """Group 2-3 ready code tickets that overlap on files or form a dependency chain."""
     shared_surface = _infer_shared_code_surface(cfg, tracked_repo_files)
+    human_cfg = cfg if cfg and "human_only_labels" in cfg else DEFAULT_CONFIG
+    human_labels = set(normalized_label_names(human_cfg, "human_only_labels"))
     file_sets: dict[int, set[str]] = {}
     inferred_nums: set[int] = set()
     item_by_num: dict[int, dict[str, Any]] = {}
     depends: dict[int, set[int]] = {}
+    hard_blockers: dict[int, set[int]] = {}
+    phase1_nums: set[int] = set()
     by_key: dict[str, list[int]] = {}
 
-    for rec in dispatchable_ready:
-        num = int(rec["number"])
-        raw_files = [str(f) for f in (rec.get("mentioned_files") or [])]
-        # Records from `backlog` carry the text-aware split and verdict. Records built by
-        # hand may carry a `body` instead, or only file names.
-        body = str(rec.get("body") or "")
-        rec_text = f"{rec.get('title') or ''}\n{body}" if body else ""
-        split = split_code_and_reference_files(raw_files, cfg, text=rec_text)
-        if isinstance(rec.get("code_overlap_files"), list):
-            split["code"] = [str(f) for f in rec["code_overlap_files"]]
-        if isinstance(rec.get("doc_overlap_files"), list):
-            split["docs"] = [str(f) for f in rec["doc_overlap_files"]]
-        if isinstance(rec.get("non_code_ticket"), bool):
-            non_code = rec["non_code_ticket"]
-        else:
-            non_code = _is_non_code_ticket(
-                rec,
-                split,
-                cfg=cfg,
-                text=rec_text,
-                tracked_repo_files=tracked_repo_files,
-                shared_surface=shared_surface,
-            )
-        if non_code:
-            continue
-        code_files = set(split["code"])
-        if not code_files:
-            if not shared_surface:
+    for is_blocked, recs in ((False, dispatchable_ready), (True, blocked_issues or ())):
+        for rec in recs:
+            num = int(rec["number"])
+            lbls = {
+                str(lbl).strip().lower() for lbl in (rec.get("labels") or []) if str(lbl).strip()
+            }
+            if num in item_by_num or (lbls & human_labels):
                 continue
-            code_files = set(shared_surface)
-            inferred_nums.add(num)
-        file_sets[num] = code_files
-        item_by_num[num] = rec
-        depends[num] = {
-            int(n)
-            for n in [*(rec.get("open_blockers") or []), *(rec.get("depends_on_refs") or [])]
-            if isinstance(n, int) or str(n).isdigit()
-        }
-        for key in _bundle_group_keys(rec):
-            by_key.setdefault(key, []).append(num)
+            raw_files = [str(f) for f in (rec.get("mentioned_files") or [])]
+            body = str(rec.get("body") or "")
+            rec_text = f"{rec.get('title') or ''}\n{body}" if body else ""
+            split = split_code_and_reference_files(raw_files, cfg, text=rec_text)
+            if isinstance(rec.get("code_overlap_files"), list):
+                split["code"] = [str(f) for f in rec["code_overlap_files"]]
+            if isinstance(rec.get("doc_overlap_files"), list):
+                split["docs"] = [str(f) for f in rec["doc_overlap_files"]]
+            non_code = (
+                rec["non_code_ticket"]
+                if isinstance(rec.get("non_code_ticket"), bool)
+                else _is_non_code_ticket(
+                    rec,
+                    split,
+                    cfg=cfg,
+                    text=rec_text,
+                    tracked_repo_files=tracked_repo_files,
+                    shared_surface=shared_surface,
+                )
+            )
+            if non_code:
+                continue
+            code_files = set(split["code"])
+            if not code_files and shared_surface:
+                code_files = set(shared_surface)
+                if not is_blocked:
+                    inferred_nums.add(num)
+            hb = {
+                int(n)
+                for n in (rec.get("open_blockers") or [])
+                if isinstance(n, int) or str(n).isdigit()
+            }
+            if is_blocked and not hb:
+                continue
+            raw_deps = [*(rec.get("open_blockers") or []), *(rec.get("depends_on_refs") or [])]
+            if rec_text and not rec.get("depends_on_refs"):
+                raw_deps.extend(_extract_dependency_refs(rec_text))
+            deps = {
+                int(n)
+                for n in raw_deps
+                if (isinstance(n, int) or str(n).isdigit()) and int(n) != num
+            }
+            file_sets[num], item_by_num[num], depends[num], hard_blockers[num] = (
+                code_files,
+                rec,
+                deps,
+                hb,
+            )
+            if not is_blocked and code_files:
+                phase1_nums.add(num)
+            for key in _bundle_group_keys(rec):
+                by_key.setdefault(key, []).append(num)
 
     def related(a: int, b: int) -> bool:
         return b in depends.get(a, set()) or a in depends.get(b, set())
 
     seen_issue_tuples: set[tuple[int, ...]] = set()
+    bundled_nums: set[int] = set()
     candidates: list[dict[str, Any]] = []
     overlap_group = 0
 
+    def _emit(
+        area: str,
+        members: list[int],
+        grp_id: int,
+        inf: list[int] | None = None,
+        reason: str | None = None,
+    ) -> None:
+        all_files = sorted(set().union(*(file_sets[g] for g in members)))
+        shared_files = sorted(
+            f for f in all_files if sum(1 for g in members if f in file_sets[g]) >= 2
+        )
+        active_overlaps = sorted(
+            {
+                m["path"]
+                for g in members
+                for m in (item_by_num[g].get("mentioned_active_edit_files") or [])
+            }
+            | (set(all_files) & set(active_edit_files or {}))
+        )
+        inf_list = inf or []
+        entry: dict[str, Any] = {
+            "area": area,
+            "issues": members,
+            "shared_files": shared_files,
+            "all_mentioned_files": all_files,
+            "active_edit_overlaps": active_overlaps,
+            "branch_slug": "dev-" + "-".join(str(g) for g in members),
+            "closes_clause": ", ".join(f"Closes #{g}" for g in members),
+            "overlap_source": "shared_contract" if inf_list else "explicit",
+            "inferred_shared_files": list(shared_surface) if inf_list else [],
+            "inferred_issues": inf_list,
+            "overlap_group": grp_id,
+        }
+        if reason:
+            entry["bundle_reason"] = reason
+        candidates.append(entry)
+
     for area in sorted(by_key):
-        nums = sorted(set(by_key[area]))
+        nums = sorted({n for n in by_key[area] if n in phase1_nums})
         if len(nums) < 2:
             continue
-
-        # Connected components by overlapping code files
         visited: set[int] = set()
         for root_num in nums:
             if root_num in visited:
@@ -2208,38 +2263,29 @@ def _compute_bundle_candidates(
                 if sorted_group in seen_issue_tuples:
                     continue
                 seen_issue_tuples.add(sorted_group)
-                all_files = sorted(set().union(*(file_sets[g] for g in sorted_group)))
-                shared_files = sorted(
-                    f for f in all_files if sum(1 for g in sorted_group if f in file_sets[g]) >= 2
+                bundled_nums.update(sorted_group)
+                _emit(
+                    area,
+                    list(sorted_group),
+                    overlap_group,
+                    [g for g in sorted_group if g in inferred_nums],
                 )
-                # Tickets on the inferred shared files never typed those paths, so an open
-                # PR editing them is found by comparing the bundle's files, not ticket text.
-                active_overlaps = sorted(
-                    {
-                        m["path"]
-                        for g in sorted_group
-                        for m in (item_by_num[g].get("mentioned_active_edit_files") or [])
-                    }
-                    | (set(all_files) & set(active_edit_files or {}))
-                )
-                inferred_members = [g for g in sorted_group if g in inferred_nums]
-                candidates.append(
-                    {
-                        "area": area,
-                        "issues": list(sorted_group),
-                        "shared_files": shared_files,
-                        "all_mentioned_files": all_files,
-                        "active_edit_overlaps": active_overlaps,
-                        "branch_slug": "dev-" + "-".join(str(g) for g in sorted_group),
-                        "closes_clause": ", ".join(f"Closes #{g}" for g in sorted_group),
-                        "overlap_source": "shared_contract" if inferred_members else "explicit",
-                        "inferred_shared_files": list(shared_surface) if inferred_members else [],
-                        "inferred_issues": inferred_members,
-                        # Bundles with the same overlap_group edit the same files and must
-                        # merge one after another, not in the same wave.
-                        "overlap_group": overlap_group,
-                    }
-                )
+
+    for area in sorted(by_key):
+        pool = {n for n in by_key[area] if n not in bundled_nums}
+        for comp_chunks in _extract_dep_chain_chunks(pool, depends, hard_blockers):
+            fresh = [
+                c
+                for c in comp_chunks
+                if tuple(c) not in seen_issue_tuples and not (set(c) & bundled_nums)
+            ]
+            if not fresh:
+                continue
+            overlap_group += 1
+            for chunk in fresh:
+                seen_issue_tuples.add(tuple(chunk))
+                bundled_nums.update(chunk)
+                _emit(area, chunk, overlap_group, reason="dependency_chain")
 
     candidates.sort(key=lambda c: (c["issues"][0], c["area"]))
     return candidates

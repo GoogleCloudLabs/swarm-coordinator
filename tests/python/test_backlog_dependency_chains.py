@@ -155,9 +155,7 @@ class BacklogDependencyChainTests(unittest.TestCase):
             self.assertIn("dev-31-32-33", by_slug)
             billing_bundle = by_slug["dev-31-32-33"]
             self.assertEqual(billing_bundle["issues"], [31, 32, 33])
-            self.assertEqual(
-                billing_bundle["closes_clause"], "Closes #31, Closes #32, Closes #33"
-            )
+            self.assertEqual(billing_bundle["closes_clause"], "Closes #31, Closes #32, Closes #33")
             self.assertEqual(billing_bundle["bundle_reason"], "dependency_chain")
             self.assertEqual(billing_bundle["shared_files"], [])
             self.assertEqual(billing_bundle["area"], "area:billing")

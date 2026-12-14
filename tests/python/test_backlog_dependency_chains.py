@@ -290,6 +290,55 @@ class BacklogDependencyChainTests(unittest.TestCase):
             self.assertEqual(by_area.get("area:chain5"), [[11, 12, 13], [14, 15]])
             self.assertNotIn("area:cycle", by_area)
 
+            # Halves of one split chain share an overlap_group so they run sequentially.
+            chain4_groups = [
+                c["overlap_group"] for c in out["bundle_candidates"] if c["area"] == "area:chain4"
+            ]
+            self.assertEqual(len(chain4_groups), 2)
+            self.assertEqual(chain4_groups[0], chain4_groups[1])
+
+    def test_169_ac2_unrelated_chains_in_same_area_get_distinct_overlap_groups(self) -> None:
+        ready = [
+            {
+                "number": 1,
+                "title": "Chain A base",
+                "labels": ["area:same"],
+                "mentioned_files": ["src/mod_0.py"],
+                "depends_on_refs": [],
+            },
+            {
+                "number": 2,
+                "title": "Chain A child",
+                "labels": ["area:same"],
+                "mentioned_files": ["src/mod_1.py"],
+                "depends_on_refs": [1],
+            },
+            {
+                "number": 5,
+                "title": "Chain B base",
+                "labels": ["area:same"],
+                "mentioned_files": ["src/mod_2.py"],
+                "depends_on_refs": [],
+            },
+            {
+                "number": 6,
+                "title": "Chain B child",
+                "labels": ["area:same"],
+                "mentioned_files": ["src/mod_3.py"],
+                "depends_on_refs": [5],
+            },
+        ]
+        out = self.cli._compute_bundle_candidates(
+            ready,
+            cfg={"shared_contract_patterns": []},
+            tracked_repo_files=[f"src/mod_{i}.py" for i in range(12)],
+        )
+        self.assertEqual([c["issues"] for c in out], [[1, 2], [5, 6]])
+        self.assertEqual(
+            [c["bundle_reason"] for c in out], ["dependency_chain", "dependency_chain"]
+        )
+        self.assertNotEqual(out[0]["overlap_group"], out[1]["overlap_group"])
+
     def test_169_ac3_excludes_human_only_spike_research_and_docs_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = _setup_modular_repo(Path(tmp) / "repo")

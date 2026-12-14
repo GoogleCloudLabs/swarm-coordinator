@@ -2039,8 +2039,8 @@ def _bundle_group_keys(rec: dict[str, Any]) -> list[str]:
 
 def _extract_dep_chain_chunks(
     pool: set[int], deps: dict[int, set[int]], hard_blockers: dict[int, set[int]]
-) -> list[list[int]]:
-    """Return base-first 2-3 ticket chunks from acyclic dependency chains in `pool`."""
+) -> list[list[list[int]]]:
+    """Return base-first 2-3 ticket chunks grouped per dependency component in `pool`."""
     while len(nxt := {n for n in pool if hard_blockers[n] <= pool}) < len(pool):
         pool = nxt
     if len(pool) < 2:
@@ -2049,7 +2049,7 @@ def _extract_dep_chain_chunks(
     for v in pool:
         for u in deps[v] & pool:
             children[u].add(v)
-    chunks: list[list[int]] = []
+    components: list[list[list[int]]] = []
     visited: set[int] = set()
     for root in sorted(pool):
         if root in visited or not (children[root] or (deps[root] & pool)):
@@ -2077,14 +2077,17 @@ def _extract_dep_chain_chunks(
                 if indeg[nxt_n] == 0:
                     avail.append(nxt_n)
             avail.sort()
+        comp_chunks: list[list[int]] = []
         idx = 0
         while len(ordered) - idx >= 2:
             k = 2 if (len(ordered) - idx) in {2, 4} else 3
             chunk = ordered[idx : idx + k]
             idx += k
             if any(u in deps[v] for i, u in enumerate(chunk) for v in chunk[i + 1 :]):
-                chunks.append(chunk)
-    return chunks
+                comp_chunks.append(chunk)
+        if comp_chunks:
+            components.append(comp_chunks)
+    return components
 
 
 def _compute_bundle_candidates(
@@ -2270,17 +2273,19 @@ def _compute_bundle_candidates(
 
     for area in sorted(by_key):
         pool = {n for n in by_key[area] if n not in bundled_nums}
-        chunks = _extract_dep_chain_chunks(pool, depends, hard_blockers)
-        if not chunks:
-            continue
-        overlap_group += 1
-        for chunk in chunks:
-            key_tup = tuple(chunk)
-            if key_tup in seen_issue_tuples or (set(chunk) & bundled_nums):
+        for comp_chunks in _extract_dep_chain_chunks(pool, depends, hard_blockers):
+            fresh = [
+                c
+                for c in comp_chunks
+                if tuple(c) not in seen_issue_tuples and not (set(c) & bundled_nums)
+            ]
+            if not fresh:
                 continue
-            seen_issue_tuples.add(key_tup)
-            bundled_nums.update(chunk)
-            _emit(area, chunk, overlap_group, reason="dependency_chain")
+            overlap_group += 1
+            for chunk in fresh:
+                seen_issue_tuples.add(tuple(chunk))
+                bundled_nums.update(chunk)
+                _emit(area, chunk, overlap_group, reason="dependency_chain")
 
     candidates.sort(key=lambda c: (c["issues"][0], c["area"]))
     return candidates

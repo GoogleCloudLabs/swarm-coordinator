@@ -41,7 +41,9 @@ class _WaveRepoCase(unittest.TestCase):
         # Track the settings file so later write_config() edits stay inside the
         # .agents/coordinator/ folder that the clean-tree check ignores.
         commit_file(self.repo, ".agents/coordinator/coordinator.json", "{}\n", "add settings")
-        self.receipts_path = self.repo / ".agents" / "coordinator" / "runtime" / "wave_receipts.jsonl"
+        self.receipts_path = (
+            self.repo / ".agents" / "coordinator" / "runtime" / "wave_receipts.jsonl"
+        )
 
     def _wave(self, *extra: str) -> tuple[int, dict]:
         code, out, err = run_cli(
@@ -215,7 +217,9 @@ class VerifyWaveTests(_WaveRepoCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["head_oid"], wt_head)
         self.assertEqual(rows[0]["branch"], "preview/wave-2")
-        self.assertFalse((wt / ".agents" / "coordinator" / "runtime" / "wave_receipts.jsonl").exists())
+        self.assertFalse(
+            (wt / ".agents" / "coordinator" / "runtime" / "wave_receipts.jsonl").exists()
+        )
 
     def test_ac6_torn_last_line_does_not_swallow_the_new_receipt(self) -> None:
         write_config(self.repo, wave_gate_command="true")

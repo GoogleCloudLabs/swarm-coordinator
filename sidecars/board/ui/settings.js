@@ -37,6 +37,7 @@ function parseSettingDraftValue(field, rawDraft) {
   if (type === 'enum') return { ok: true, value: String(rawDraft ?? '').trim() };
   if (type === 'number') {
     const trimmed = String(rawDraft ?? '').trim();
+    if (!trimmed && field.nullable) return { ok: true, value: null };
     if (!trimmed) return { ok: false, error: 'Must be a valid number.' };
     if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return { ok: true, value: trimmed };
     return { ok: true, value: Number(trimmed) };

@@ -512,6 +512,9 @@ from coord_lib.worktrees_gates import (  # noqa: E402
     cmd_worktrees as cmd_worktrees,
     run_gate_command as run_gate_command,
 )
+from coord_lib.wave_gate import (  # noqa: E402
+    cmd_verify_wave as cmd_verify_wave,
+)
 from coord_lib.ci_failures import (  # noqa: E402
     CI_FAILURE_CATEGORIES as CI_FAILURE_CATEGORIES,
     CI_RESOLUTION_KINDS as CI_RESOLUTION_KINDS,
@@ -1012,6 +1015,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vg.add_argument("--locked-files", nargs="*", default=None)
     sp_vg.add_argument("--allow-test-deletion", action="store_true")
     sp_vg.add_argument("--allow-secret-literals", action="store_true")
+    sp_vg.add_argument(
+        "--allow-test-sleep",
+        action="store_true",
+        help="Skip the check for wall-clock sleep calls added to test files",
+    )
     sp_vg.add_argument("--skip-command", action="store_true")
     sp_vg.add_argument("--gate-command", default=None)
     sp_vg.add_argument(
@@ -1029,6 +1037,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_vg.add_argument("--json", action="store_true")
     sp_vg.set_defaults(func=cmd_verify_gate)
+
+    sp_vw = sub.add_parser(
+        "verify-wave",
+        help="Run wave_gate_command once on a combined wave branch and record a wave receipt",
+    )
+    sp_vw.add_argument("--config-file", dest="sub_config_file", default=None)
+    sp_vw.add_argument("--worktree", default=None, help="Checkout of the wave preview branch")
+    sp_vw.add_argument(
+        "--branch", default=None, help="Refuse unless this branch is checked out there"
+    )
+    sp_vw.add_argument(
+        "--timeout-seconds",
+        type=int,
+        default=None,
+        help="Stop the wave command after this many seconds (default: gate_timeout_seconds)",
+    )
+    sp_vw.add_argument("--json", action="store_true")
+    sp_vw.set_defaults(func=cmd_verify_wave)
 
     sp_bd = sub.add_parser(
         "board",

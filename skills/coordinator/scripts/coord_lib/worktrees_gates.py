@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from coord_lib import cli_attr
+from coord_lib import gate_settings as _speed
 from coord_lib.config import (
     DEFAULT_PR_COMMIT_SETS_TTL_SECONDS,
     DEFAULT_RUNTIME_REL,
@@ -2038,6 +2039,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             pin_to_head=pin_diff,
         )
     )
+    speed = _speed.preflight(args, cfg, target_wt, base_ref, head_ref, pin_diff, test_globs)
     is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
     workflow_hazard_findings = _scan_workflow_files_for_hazards(
         target_wt, touched_files, is_ghes=is_ghes_host
@@ -2049,6 +2051,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         or test_deletion_violation
         or secret_leak_findings
         or workflow_hazard_findings
+        or speed["test_speed_findings"]
+        or speed["gate_budget_error"]
     )
 
     host_cap = detect_host_capacity()
@@ -2162,6 +2166,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         sum(float(r.get("duration_seconds") or 0.0) for r in path_gate_results), 2
     )
     total_duration_s = round(cmd_duration_s + path_gates_seconds, 2)
+    passed = passed and not _speed.apply_budget(speed, total_duration_s)
 
     clean_for_receipt = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
     both_clean = bool(start_clean and clean_for_receipt)
@@ -2203,6 +2208,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             receipt_row["timed_out"] = True
             receipt_row["failure"] = "timed out"
             receipt_row["timeout_seconds"] = gate_timeout_s
+        receipt_row.update(_speed.receipt_fields(speed, passed, cmd_exit_code))
         with receipt_path.open("a", encoding="utf-8") as rfh:
             fcntl.flock(rfh.fileno(), fcntl.LOCK_EX)
             try:
@@ -2249,6 +2255,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         "workers_per_slot": pytest_workers,
         "vitest_workers": vitest_workers,
         "output_tail": output_tail,
+        **speed,
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -2274,6 +2281,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             print(f"  secret_leak_findings: {secret_leak_findings}")
         if workflow_hazard_findings:
             print(f"  workflow_hazard_findings: {workflow_hazard_findings}")
+        for speed_line in _speed.text_lines(speed):
+            print(f"  {speed_line}")
         if timed_out:
             print(f"  gate timed out after {gate_timeout_s}s:\n{output_tail}")
         elif cmd_exit_code != 0:

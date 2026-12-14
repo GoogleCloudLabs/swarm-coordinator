@@ -129,6 +129,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/runtime/board.jsonl` | `fcntl.flock` JSONL | Active local fallback message board when native `swarm` is not used. |
 | `<repo>/.agents/coordinator/runtime/gate_queue.json` | `fcntl.flock` JSON | Crash-safe FIFO slot queue (`queued` / `running`) bounding concurrent `verify-gate` runs with dead-PID pruning. |
 | `<repo>/.agents/coordinator/runtime/gate_receipts.jsonl` | `fcntl.flock` JSONL | SHA-pinned `verify-gate` timing and pass/fail receipts checked by worktree `.installed_v2` `pre-push` hooks. |
+| `<repo>/.agents/coordinator/runtime/wave_receipts.jsonl` | `fcntl.flock` JSONL | SHA-pinned `verify-wave` pass/fail receipts for combined wave branches (`preview/wave-<N>`); the board header shows the latest row. |
 | `<repo>/.agents/coordinator/runtime/ci_failures.jsonl` | `fcntl.flock` JSONL | Auto-ingested Draft and Ready CI check failures classified by root-cause kind and repeat count. |
 | `<repo>/.agents/coordinator/runtime/archive.jsonl` | `fcntl.flock` JSONL | Compacted `MERGED` transition and board records aged past `merged_retention_hours`, read by the sidecar for `expiredMergedCount`, Gate 0 suppression, and `LedgerStore` backfill. |
 | `<repo>/.agents/coordinator/runtime/members.json` | JSON roster | Local worker roster populated by `register-worker` and `spawn-reviewer` so local boards track worker models and conversation IDs. |
@@ -187,7 +188,7 @@ Tickets and delivery:
 | `backlog_source` | `"auto"` | Where tickets come from: `"github"`, `"local"`, `"command"` or `"auto"`. With `"auto"`, a `backlog_command` wins; otherwise a ticket folder with files in it wins; otherwise GitHub. |
 | `tickets_dir` | `".agents/coordinator/tickets"` | The folder of Markdown tickets. A path from the repository root, a full path, or one that starts with `~`. |
 | `backlog_command` | `null` | A command that prints tickets from another tracker as JSON. Each ticket has `number`, `title`, `state`, `url`, `labels` and `blocked_by`. |
-| `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. |
+| `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. `"wave_preview"` builds tested branches the same way, merges a wave of them onto `preview/wave-<N>`, runs `verify-wave` once, and lands the wave as one batch pull request. |
 | `base_branch` | `"main"` | The branch work is merged into. `init` finds it. When unset or empty, `"main"` is used. |
 | `ready_labels` | `[]` | Labels a GitHub issue must carry to be dispatched. Letter case does not matter. An open issue with none of them is listed as `not_ready`. This test comes after the epic, human-only, teammate and open pull request tests, and ahead of the blocked test. Empty turns it off. Local and command sources ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host says the repository is private. It never changes a project that already has a settings file. If the setting is empty and the repository is public, or the code host gives no answer in 10 seconds, `backlog` and `init` print a warning. |
 | `human_only_labels` | `["ready-for-human", "human-only"]` | An issue with one of these labels is held for a person. |
@@ -201,6 +202,9 @@ Local checks:
 | :--- | :--- | :--- |
 | `gate_command` | found by `init` | The command `verify-gate` runs inside a worktree. |
 | `gate_timeout_seconds` | `900` | How long one check command may run. At the limit `verify-gate` stops the command and everything it started, fails, and writes a failed receipt marked `timed_out`. `--timeout-seconds` overrides it. |
+| `gate_budget_seconds` | `null` | A wall-clock budget for one `verify-gate` run (a number of at least 1). A longer run reports `budget_exceeded: true`. Any other value makes `verify-gate` refuse before it runs. |
+| `gate_budget_mode` | `"warn"` | `"warn"` only reports an over-budget run; `"fail"` also fails the gate and writes a failed receipt marked `failure: "over budget"`. Blank means `"warn"`. |
+| `wave_gate_command` | `null` | The command `verify-wave` runs on a combined wave branch. `null` makes `verify-wave` a no-op that answers `{"skipped": true}`; a blank or non-string value is refused. |
 | `scoped_gates` | `{}` | A map from file patterns to a shorter command. The shorter command runs in place of `gate_command` when every changed file matches one entry. |
 | `path_gates` | `{}` | A map from file patterns to an extra command. The extra command also runs when any changed file matches. |
 | `max_parallel_gates` | `"auto"` | How many `verify-gate` runs may go at once. `"auto"` picks 1 to 8 from the machine's CPUs and memory. A number here, `--max-parallel-gates` or `COORD_MAX_PARALLEL_GATES` overrides it. |

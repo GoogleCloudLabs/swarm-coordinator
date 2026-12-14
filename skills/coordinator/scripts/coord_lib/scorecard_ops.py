@@ -1520,6 +1520,36 @@ def cmd_scorecard(args: argparse.Namespace) -> int:
         f"Paused or offline: median {paused.get('median', 0)}m, "
         f"p90 {paused.get('p90', 0)}m (n={paused.get('n', 0)})."
     )
+    gate_runs = kpis.get("gateDurations") or {}
+
+    def _secs_text(val: Any) -> str:
+        num = float(val or 0)
+        return f"{int(num)}s" if num.is_integer() else f"{num}s"
+
+    if int(gate_runs.get("runs") or 0) > 0:
+        budget = gate_runs.get("budgetSeconds")
+        budget_txt = (
+            f"; {int(gate_runs.get('overBudgetRuns') or 0)} over the {_secs_text(budget)} budget"
+            if budget is not None
+            else ""
+        )
+        trend = gate_runs.get("trend") or {}
+        trend_txt = (
+            f"; early tickets median {_secs_text(trend.get('earlyMedianSeconds'))} -> "
+            f"recent {_secs_text(trend.get('recentMedianSeconds'))}"
+            if trend
+            else ""
+        )
+        print(
+            f"Gate run time (passing verify-gate runs): "
+            f"median {_secs_text(gate_runs.get('medianSeconds'))}, "
+            f"min {_secs_text(gate_runs.get('minSeconds'))}, "
+            f"max {_secs_text(gate_runs.get('maxSeconds'))} "
+            f"(n={int(gate_runs.get('runs') or 0)}, {int(gate_runs.get('tickets') or 0)} tickets)"
+            f"{budget_txt}{trend_txt}."
+        )
+    else:
+        print("Gate run time: no record.")
     tokens = kpis.get("tokens") or {}
     if not tokens.get("known"):
         print("Token use: not known.")

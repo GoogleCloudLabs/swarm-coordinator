@@ -35,6 +35,7 @@ import {
   shapeDataWarnings,
 } from './runtime.mjs';
 import { computeCrossFamilyStatus, resolveModelFamily } from './models.mjs';
+import { readLatestWaveReceipt } from './wave_receipts.mjs';
 import {
   LIVE_REPO_SWARM_ID,
   PROJECT_CLONE_NAME_MESSAGE,
@@ -2386,6 +2387,7 @@ function buildFullStateWithoutVersion(
       pools: fixture?.quotaPools || quotaCache.pools,
     }),
     worktrees: rc.worktrees.summary,
+    waveGate: fixture || projectUnknown ? null : readLatestWaveReceipt(repoRoot),
     daemons,
     escalation,
     reviewQueue,

@@ -104,9 +104,7 @@ class GateBudgetSettingsTests(_GateRepoCase):
         for bad in ({"gate_budget_seconds": "600"}, {"gate_budget_mode": "strict"}):
             with self.subTest(bad=bad):
                 write_config(self.repo, **bad)
-                code, out, err = run_cli(
-                    self.cli, ["--repo-dir", str(self.repo), "info", "--json"]
-                )
+                code, out, err = run_cli(self.cli, ["--repo-dir", str(self.repo), "info", "--json"])
                 self.assertEqual(code, 0, err)
                 key = next(iter(bad))
                 warnings = json.loads(out)["config_warnings"]
@@ -219,7 +217,9 @@ class TestSleepPreflightTests(_GateRepoCase):
                 "tests/test_beta.py": (
                     f"import asyncio\n\n\nasync def test_b():\n    await {ASYNCIO_SLEEP}1.5)\n"
                 ),
-                "tests/WaitTest.java": f"class WaitTest {{\n  void t() {{ {THREAD_SLEEP}250); }}\n}}\n",
+                "tests/WaitTest.java": (
+                    f"class WaitTest {{\n  void t() {{ {THREAD_SLEEP}250); }}\n}}\n"
+                ),
                 # Outside tests/: matched only through the default **/*_test.py glob.
                 "pkg/worker_test.py": f"import time\n\n\ndef test_w():\n    {TIME_SLEEP}4)\n",
             }

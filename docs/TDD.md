@@ -71,6 +71,8 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/transitions.py` | Validates change-request reasons and review round numbers, appends locked entries to `transitions.jsonl` and `board.jsonl`, and archives old merged records. |
 | `skills/coordinator/scripts/coord_lib/pr_enrichment.py` | Enriches open pull request rows and runs `prs`, `sync-board`, `set-status`, and `append-nits`. |
 | `skills/coordinator/scripts/coord_lib/worktrees_gates.py` | Manages Git worktrees, push-receipt hooks and receipts, the local check queue, and runs `worktrees`, `verify-gate`, `check-push-receipt`, and `audit-ci-parity`. |
+| `skills/coordinator/scripts/coord_lib/gate_settings.py` | Holds the gate budget and wave setting defaults, checks them, scans branch diffs for wall-clock sleeps added to test files, and decides whether a `verify-gate` run went over its budget. |
+| `skills/coordinator/scripts/coord_lib/wave_gate.py` | Runs `verify-wave`: `wave_gate_command` once on a combined wave branch, with a commit-pinned receipt in `runtime/wave_receipts.jsonl`. |
 | `skills/coordinator/scripts/coord_lib/reviews.py` | Inspects bot pull request diffs and state concerns, runs optional trial checks, and runs `assess-bot-pr` and `resolve-thread`. |
 | `skills/coordinator/scripts/coord_lib/ready_watch.py` | Checks whether a draft pull request is ready, promotes it, polls GitHub over REST, and runs `promote-ready`, `watch`, `transition`, and `board`. |
 | `skills/coordinator/scripts/coord_lib/reading_guide.py` | Builds human-friendly reviewer reading guides (product-code vs test/docs split, grouped file order, optional `### Review notes` parsing, post-approval diffs, quieter missing-test checks, acceptance-check wording, cleaned prior findings, and past human-review misses) and runs `reading-guide`. |
@@ -93,11 +95,13 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/scorecard_metrics.mjs` | Reads recorded transitions, archives, gate receipts, human escapes, and CI failures to compute step times, review counts, token totals, and gate-order checks. |
 | `sidecars/board/lib/scorecard_insights.mjs` | Groups repeat-bounce patterns, checks `review-pitfalls.md` against its size limit, and ranks the Scorecard action brief cards. |
 | `sidecars/board/lib/scorecard.mjs` | Combines history rows, reviews, escapes, CI failures, and token use into the Scorecard answer. |
+| `sidecars/board/lib/gate_durations.mjs` | Builds the Scorecard's gate run-time summary, per-ticket medians and trend from passing `verify-gate` receipts. |
 | `sidecars/board/lib/project_audit.mjs` | Runs read-only checks for stray history rows, dismissed banners, and Scorecard marks in a project's saved files. |
 | `sidecars/board/lib/project_audit_remove.mjs` | Checks for running boards or live swarms, writes verified backup copies, and removes audited items while leaving kept lines byte-for-byte unchanged. |
 | `sidecars/board/lib/workstreams.mjs` | Maps workstream lanes, finds ticket worktrees, parses the gate queue, reads escalation messages, and indexes board messages by ticket. |
 | `sidecars/board/lib/ledger.mjs` | Holds `LedgerStore` for `board_ledger.jsonl`, converts older history files, and keeps the highest recorded counts per ticket. |
 | `sidecars/board/lib/state.mjs` | Builds and caches the full board snapshot, checks state rules, and starts background scoped-gate checks. |
+| `sidecars/board/lib/wave_receipts.mjs` | Reads the latest `verify-wave` receipt for the board state and header pill. |
 | `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
 | `sidecars/board/lib/settings.mjs` | Reads, validates, and atomically writes `coordinator.json` and `coordinator.local.json` settings for the board Settings panel. |
 | `sidecars/board/lib/server.mjs` | Serves the board pages and JSON endpoints, puts the stylesheets and page scripts inside the HTML page, and runs the Scorecard and audit commands. |
@@ -129,6 +133,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/runtime/board.jsonl` | `fcntl.flock` JSONL | Active local fallback message board when native `swarm` is not used. |
 | `<repo>/.agents/coordinator/runtime/gate_queue.json` | `fcntl.flock` JSON | Crash-safe FIFO slot queue (`queued` / `running`) bounding concurrent `verify-gate` runs with dead-PID pruning. |
 | `<repo>/.agents/coordinator/runtime/gate_receipts.jsonl` | `fcntl.flock` JSONL | SHA-pinned `verify-gate` timing and pass/fail receipts checked by worktree `.installed_v2` `pre-push` hooks. |
+| `<repo>/.agents/coordinator/runtime/wave_receipts.jsonl` | `fcntl.flock` JSONL | SHA-pinned `verify-wave` pass/fail receipts for combined wave branches (`preview/wave-<N>`); the board header shows the latest row. |
 | `<repo>/.agents/coordinator/runtime/ci_failures.jsonl` | `fcntl.flock` JSONL | Auto-ingested Draft and Ready CI check failures classified by root-cause kind and repeat count. |
 | `<repo>/.agents/coordinator/runtime/archive.jsonl` | `fcntl.flock` JSONL | Compacted `MERGED` transition and board records aged past `merged_retention_hours`, read by the sidecar for `expiredMergedCount`, Gate 0 suppression, and `LedgerStore` backfill. |
 | `<repo>/.agents/coordinator/runtime/members.json` | JSON roster | Local worker roster populated by `register-worker` and `spawn-reviewer` so local boards track worker models and conversation IDs. |
@@ -187,7 +192,7 @@ Tickets and delivery:
 | `backlog_source` | `"auto"` | Where tickets come from: `"github"`, `"local"`, `"command"` or `"auto"`. With `"auto"`, a `backlog_command` wins; otherwise a ticket folder with files in it wins; otherwise GitHub. |
 | `tickets_dir` | `".agents/coordinator/tickets"` | The folder of Markdown tickets. A path from the repository root, a full path, or one that starts with `~`. |
 | `backlog_command` | `null` | A command that prints tickets from another tracker as JSON. Each ticket has `number`, `title`, `state`, `url`, `labels` and `blocked_by`. |
-| `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. |
+| `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. `"wave_preview"` builds tested branches the same way, merges a wave of them onto `preview/wave-<N>`, runs `verify-wave` once, and lands the wave as one batch pull request. |
 | `base_branch` | `"main"` | The branch work is merged into. `init` finds it. When unset or empty, `"main"` is used. |
 | `ready_labels` | `[]` | Labels a GitHub issue must carry to be dispatched. Letter case does not matter. An open issue with none of them is listed as `not_ready`. This test comes after the epic, human-only, teammate and open pull request tests, and ahead of the blocked test. Empty turns it off. Local and command sources ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host says the repository is private. It never changes a project that already has a settings file. If the setting is empty and the repository is public, or the code host gives no answer in 10 seconds, `backlog` and `init` print a warning. |
 | `human_only_labels` | `["ready-for-human", "human-only"]` | An issue with one of these labels is held for a person. |
@@ -201,6 +206,9 @@ Local checks:
 | :--- | :--- | :--- |
 | `gate_command` | found by `init` | The command `verify-gate` runs inside a worktree. |
 | `gate_timeout_seconds` | `900` | How long one check command may run. At the limit `verify-gate` stops the command and everything it started, fails, and writes a failed receipt marked `timed_out`. `--timeout-seconds` overrides it. |
+| `gate_budget_seconds` | `null` | A wall-clock budget for one `verify-gate` run (a number of at least 1). A longer run reports `budget_exceeded: true`. Any other value makes `verify-gate` refuse before it runs. |
+| `gate_budget_mode` | `"warn"` | `"warn"` only reports an over-budget run; `"fail"` also fails the gate and writes a failed receipt marked `failure: "over budget"`. Blank means `"warn"`. |
+| `wave_gate_command` | `null` | The command `verify-wave` runs on a combined wave branch. `null` makes `verify-wave` a no-op that answers `{"skipped": true}`; a blank or non-string value is refused. |
 | `scoped_gates` | `{}` | A map from file patterns to a shorter command. The shorter command runs in place of `gate_command` when every changed file matches one entry. |
 | `path_gates` | `{}` | A map from file patterns to an extra command. The extra command also runs when any changed file matches. |
 | `max_parallel_gates` | `"auto"` | How many `verify-gate` runs may go at once. `"auto"` picks 1 to 8 from the machine's CPUs and memory. A number here, `--max-parallel-gates` or `COORD_MAX_PARALLEL_GATES` overrides it. |

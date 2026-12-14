@@ -121,6 +121,7 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 | :--- | :--- | :--- |
 | `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and waiting on a local branch when building on an unmerged pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges independent changes before overlapping ones. |
 | `"local_branch"` | Separate worktrees, failing tests before the fix, file-overlap checks across worktrees, queued local checks and review on a ticket branch. | Makes no GitHub calls. Leaves tested ticket branches ready to inspect by default (`auto_merge: false`) or when `dry_run: true`, and merges them into `base_branch` on disk when `"auto_merge": true`. |
+| `"wave_preview"` | The same as `"local_branch"`: tested ticket branches on disk, with no pull request for each ticket. | Merges the wave's tested branches onto `preview/wave-<N>`, runs `verify-wave` (your `wave_gate_command`, such as an end-to-end test or a production build) once on the combined code, then opens one batch pull request that closes every ticket in the wave. |
 
 ### Good to Know Before You Start
 
@@ -297,7 +298,9 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | :--- | :--- |
 | `"backlog_source"` | Where tickets come from. Run `init` with `--local-tickets` to keep them as Markdown files in your repo. Set it to `"command"` and fill in `"backlog_command"` to read from Jira, Linear or another tracker. |
 | `"ready_labels"` | The labels that make a GitHub issue ready to be dispatched, for example `["ready-for-agent"]`. Empty means every open issue may be dispatched. Set it on a public repository. |
-| `"delivery_mode"` | Set to `"local_branch"` to land work as tested branches on disk, with no GitHub pull requests. |
+| `"delivery_mode"` | Set to `"local_branch"` to land work as tested branches on disk, with no GitHub pull requests, or `"wave_preview"` to merge each wave onto one preview branch and land it as a single batch pull request. |
+| `"gate_budget_seconds"` | A time budget in seconds for one local check run. Empty (`null`) by default. A slower run is flagged as `budget_exceeded`, and with `"gate_budget_mode": "fail"` it fails the check. The Scorecard shows how long check runs take, ticket by ticket. |
+| `"wave_gate_command"` | A command `verify-wave` runs once on the combined wave branch, such as an end-to-end smoke test. Empty (`null`) by default, which skips it. |
 | `"ci"` | Set to `"none"` if your repo has no CI. The local check result then stands in for it. |
 | `"default_reviewers"` | People to ask for review before a merge, for example `["teammate"]`. Empty by default. |
 | `"auto_merge"` | `false` by default, so clean pull requests wait for you to merge them. Set to `true` to merge clean, settled pull requests automatically. |

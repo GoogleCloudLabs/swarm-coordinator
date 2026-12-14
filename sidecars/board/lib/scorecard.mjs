@@ -24,6 +24,7 @@ import {
   parseBoardTimeMs,
 } from './runtime.mjs';
 import { coarseModelFamily, familyOfSavedRow } from './models.mjs';
+import { computeGateDurations } from './gate_durations.mjs';
 import { parseBoardJsonlFile } from './discovery.mjs';
 import {
   ORIGIN_BUCKETS,
@@ -134,6 +135,7 @@ export function computeScorecard(
     boardMsgs = [],
     activityWindowMinutes = DEFAULT_ACTIVITY_WINDOW_MINUTES,
     gateTimeoutSeconds = DEFAULT_GATE_TIMEOUT_SECONDS,
+    gateBudgetSeconds = null,
     daemonTokens = null,
     riskBands = [],
   } = {}
@@ -1771,6 +1773,7 @@ export function computeScorecard(
       totalQuota429s,
       tokens: tokensKpi,
       unresolvedCiFailures,
+      gateDurations: computeGateDurations(gateReceipts, { budgetSeconds: gateBudgetSeconds, window: normWindow }),
     },
     byModelFamily,
     byModelPairing,
@@ -1832,6 +1835,7 @@ export function buildRepoScorecard({
   let riskBands = [];
   let activityWindowMinutes = DEFAULT_ACTIVITY_WINDOW_MINUTES;
   let gateTimeoutSeconds = DEFAULT_GATE_TIMEOUT_SECONDS;
+  let gateBudgetSeconds = null;
   let resolvedActions = operatorActions;
   if (repoRoot) {
     if (resolvedActions === null) {
@@ -1842,6 +1846,7 @@ export function buildRepoScorecard({
     activityWindowMinutes = cfg.activity_window_minutes;
     // A gate receipt counts as activity for no longer than one gate command may run.
     gateTimeoutSeconds = cfg.gate_timeout_seconds;
+    gateBudgetSeconds = cfg.gate_budget_seconds ?? null;
     scopedGates = cfg.scoped_gates && typeof cfg.scoped_gates === 'object' ? cfg.scoped_gates : null;
     const envPitfalls = (process.env.COORDINATOR_PITFALLS_PATH || '').trim();
     const filePath =
@@ -1892,6 +1897,7 @@ export function buildRepoScorecard({
     boardMsgs,
     activityWindowMinutes,
     gateTimeoutSeconds,
+    gateBudgetSeconds,
     daemonTokens: resolvedDaemonTokens,
     riskBands,
   });

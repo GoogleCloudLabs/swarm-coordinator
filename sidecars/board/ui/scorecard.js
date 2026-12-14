@@ -1521,6 +1521,54 @@ function renderScorecard() {
   const formatTokens = (n) => Math.round(Number(n || 0)).toLocaleString('en-US');
   const tokensInfo = k.tokens || null;
   const tokensKnown = Boolean(tokensInfo && tokensInfo.known);
+  // Gate run time: passing verify-gate runs from runtime/gate_receipts.jsonl, per ticket in
+  // the order each ticket first passed. With no passing run it says "no record", never 0s.
+  const gd = k.gateDurations || null;
+  const gdKnown = Boolean(gd && Number(gd.runs) > 0);
+  const secsText = (v) => (typeof v === 'number' ? `${v}s` : '—');
+  const gdBudgetText =
+    gdKnown && typeof gd.budgetSeconds === 'number'
+      ? ` · budget ${gd.budgetSeconds}s, ${Number(gd.overBudgetRuns || 0)} over budget`
+      : '';
+  const gdTrendText =
+    gdKnown && gd.trend
+      ? `Early tickets median ${secsText(gd.trend.earlyMedianSeconds)} → recent ${secsText(
+          gd.trend.recentMedianSeconds
+        )}${typeof gd.trend.ratio === 'number' ? ` (×${gd.trend.ratio})` : ''}`
+      : 'Trend needs two tickets with a passing run.';
+  const gdRows = gdKnown
+    ? (gd.byTicket || [])
+        .slice(-12)
+        .map(
+          (row) =>
+            `<tr><td class="mono">#${Number(row.issue)}</td><td class="mono">${Number(
+              row.runs || 0
+            )}</td><td class="mono">${esc(secsText(row.medianSeconds))}</td></tr>`
+        )
+        .join('')
+    : '';
+  const gateDurationsPanelHtml = `
+      <section id="score-panel-gate-durations" class="score-panel">
+        <div class="review-queue-head">
+          <h2 ${tipAttr(
+            'Gate Run Time',
+            'How long passing verify-gate runs took, from runtime/gate_receipts.jsonl. Failed and timed-out runs are left out. Set gate_budget_seconds to flag runs over a budget.'
+          )}>Gate Run Time${gdKnown ? ` (n=${Number(gd.runs)} passing runs, ${Number(gd.tickets)} tickets)` : ''}</h2>
+        </div>
+        ${
+          gdKnown
+            ? `<p style="margin:0 0 6px 0">Median ${esc(secsText(gd.medianSeconds))} · min ${esc(
+                secsText(gd.minSeconds)
+              )} · max ${esc(secsText(gd.maxSeconds))}${esc(gdBudgetText)}</p>
+        <p style="margin:0 0 6px 0; color:var(--muted-foreground,#94a3b8)">${esc(gdTrendText)}</p>
+        <table class="score-table">
+          <thead><tr><th>Ticket</th><th>Passing runs</th><th>Median</th></tr></thead>
+          <tbody>${gdRows}</tbody>
+        </table>`
+            : `<p style="margin:0; color:var(--muted-foreground,#94a3b8)">Gate run time: no record. No passing verify-gate receipt yet.</p>`
+        }
+      </section>
+  `;
   const tokenPanelHtml = !tokensKnown
     ? `<div class="kpi-sub" data-token-use-unknown="1" style="margin:6px 2px 0;">Token use is not known.</div>`
     : (() => {
@@ -1796,6 +1844,7 @@ function renderScorecard() {
     }
 
     ${tokenPanelHtml}
+    ${gateDurationsPanelHtml}
 
     ${latencyHtml}
     ${ciFailuresHtml}

@@ -48,6 +48,9 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   base_branch: 'main',
   gate_command: null,
   gate_timeout_seconds: 900,
+  gate_budget_seconds: null,
+  gate_budget_mode: 'warn',
+  wave_gate_command: null,
   scoped_gates: {},
   path_gates: {},
   max_parallel_gates: null,
@@ -159,6 +162,9 @@ export const SETTINGS_SECTIONS = Object.freeze([
     keys: [
       'gate_command',
       'gate_timeout_seconds',
+      'gate_budget_seconds',
+      'gate_budget_mode',
+      'wave_gate_command',
       'max_parallel_gates',
       'scoped_gates',
       'path_gates',
@@ -188,8 +194,9 @@ const FIELD_DEFS = {
   delivery_mode: {
     label: 'Delivery mode',
     type: 'enum',
-    options: ['github_pr', 'local_branch'],
-    description: 'github_pr opens Draft/Ready GitHub PRs; local_branch keeps verified commits on local feat/* branches.',
+    options: ['github_pr', 'local_branch', 'wave_preview'],
+    description:
+      'github_pr opens Draft/Ready GitHub PRs; local_branch keeps verified commits on local feat/* branches; wave_preview merges verified branches onto preview/wave-<N>, runs verify-wave, then opens one batch PR.',
     policy: true,
   },
   base_branch: {
@@ -336,6 +343,27 @@ const FIELD_DEFS = {
     integer: true,
     min: 1,
     description: 'Maximum seconds allowed per local verify-gate execution (>= 1).',
+    policy: true,
+  },
+  gate_budget_seconds: {
+    label: 'Gate speed budget (seconds)',
+    type: 'number',
+    nullable: true,
+    min: 1,
+    description: 'Wall-clock budget for one verify-gate run (null = no budget). Over it, verify-gate reports budget_exceeded.',
+    policy: true,
+  },
+  gate_budget_mode: {
+    label: 'Gate budget mode',
+    type: 'enum',
+    options: ['warn', 'fail'],
+    description: 'warn reports an over-budget gate run; fail also fails verify-gate.',
+    policy: true,
+  },
+  wave_gate_command: {
+    label: 'Wave gate command',
+    type: 'nullable_string',
+    description: 'Integration command verify-wave runs once on the combined wave branch, e.g. an E2E smoke test (null = skip).',
     policy: true,
   },
   max_parallel_gates: {
@@ -576,6 +604,7 @@ function validateSingleField(key, rawVal) {
   }
 
   if (def.type === 'number') {
+    if (rawVal === null && def.nullable) return { ok: true, value: null };
     if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
       return { ok: false, error: `Must be a finite ${def.integer ? 'integer' : 'number'}.` };
     }

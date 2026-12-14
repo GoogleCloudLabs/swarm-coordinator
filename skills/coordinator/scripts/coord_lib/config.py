@@ -32,6 +32,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from coord_lib import cli_attr
+from coord_lib.gate_settings import GATE_SETTINGS_DEFAULTS, apply_gate_settings_info
 from coord_lib.path_policy import (
     DEFAULT_FAST_TRACK_GLOBS,
     fast_track_globs_warnings,
@@ -70,6 +71,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "base_branch": "main",
     "gate_command": None,
     "gate_timeout_seconds": 900,
+    **GATE_SETTINGS_DEFAULTS,
     "scoped_gates": {},
     "path_gates": {},
     "max_parallel_gates": None,
@@ -2486,6 +2488,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "local_config_path": str(local_cfg_path) if local_cfg_path.is_file() else None,
         "pitfalls_path": str(pitfalls_path) if pitfalls_path.is_file() else None,
     }
+    apply_gate_settings_info(payload, cfg)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

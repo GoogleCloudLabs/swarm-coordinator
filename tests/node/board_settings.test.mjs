@@ -337,7 +337,7 @@ function createSettingsDomHarness(ElementProto) {
   };
 }
 
-test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (37 keys, 5 groups, Apache headers)', async () => {
+test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (40 keys, 5 groups, Apache headers)', async () => {
   assert.ok(fs.existsSync(SETTINGS_MJS), 'Expected sidecars/board/lib/settings.mjs to exist');
   assert.ok(fs.existsSync(SETTINGS_UI_JS), 'Expected sidecars/board/ui/settings.js to exist');
   for (const p of [SETTINGS_MJS, SETTINGS_UI_JS]) {
@@ -352,7 +352,7 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (37 k
 
   const pyDefaults = loadPythonDefaultConfig();
   const pyKeys = Object.keys(pyDefaults).sort();
-  assert.equal(pyKeys.length, 37, `Expected 37 keys in Python DEFAULT_CONFIG, got ${pyKeys.length}`);
+  assert.equal(pyKeys.length, 40, `Expected 40 keys in Python DEFAULT_CONFIG, got ${pyKeys.length}`);
 
   const settingsMod = await import(pathToFileURL(SETTINGS_MJS).href);
   const mainMod = await import(pathToFileURL(MAIN_MJS).href);
@@ -378,7 +378,7 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (37 k
   }
 });
 
-test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (37 keys, source badges, layer parity, malformed JSON resilience)', async () => {
+test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (40 keys, source badges, layer parity, malformed JSON resilience)', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-merge', { initialized: true });
     const repoCfgPath = path.join(repoDir, '.agents', 'coordinator', 'coordinator.json');
@@ -427,7 +427,7 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
       assert.equal(body.repoRoot, repoDir);
       assert.equal(body.paths.repoConfig, repoCfgPath);
       assert.equal(body.paths.localConfig, localCfgPath);
-      assert.equal(body.fields.length, 37);
+      assert.equal(body.fields.length, 40);
 
       const byKey = new Map(body.fields.map((f) => [f.key, f]));
       assert.equal(byKey.get('dry_run').value, false);
@@ -817,7 +817,7 @@ test('7. Uninitialized projects return read-only state on GET and non-mutating H
       const getBody = await getResp.json();
       assert.equal(getBody.ok, true);
       assert.equal(getBody.initialized, false);
-      assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 37);
+      assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 40);
 
       for (const payload of [
         { target: 'local', updates: { dry_run: true } },

@@ -757,6 +757,39 @@ function renderArchivedSwarmBanner(data) {
   });
 }
 
+// The latest verify-wave result: passed or failed, the wave branch and the short commit.
+// Hidden until runtime/wave_receipts.jsonl holds a readable row.
+function renderWaveGatePill(data) {
+  const pill = document.getElementById('wave-gate-pill');
+  if (!pill) return;
+  const wave = data?.waveGate || null;
+  if (!wave || (wave.status !== 'passed' && wave.status !== 'failed')) {
+    pill.classList.add('hidden');
+    return;
+  }
+  const passed = wave.status === 'passed';
+  const shortSha = String(wave.headOid || '').slice(0, 7);
+  const branch = String(wave.branch || '') || 'detached HEAD';
+  pill.dataset.status = wave.status;
+  pill.textContent = `🌊 Wave ${passed ? 'passed' : 'failed'} · ${branch}${shortSha ? ` · ${shortSha}` : ''}`;
+  pill.classList.toggle('pill-green', passed);
+  pill.classList.toggle('pill-red', !passed);
+  const detail = [
+    wave.ts ? `at ${wave.ts}` : '',
+    typeof wave.durationSeconds === 'number' ? `in ${wave.durationSeconds}s` : '',
+    wave.timedOut ? 'timed out' : typeof wave.exitCode === 'number' ? `exit ${wave.exitCode}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  pill.setAttribute(
+    'data-tip',
+    `Latest verify-wave run on ${branch}${shortSha ? ` (${shortSha})` : ''} ${passed ? 'passed' : 'failed'}${
+      detail ? ` ${detail}` : ''
+    }. ${Number(wave.receiptCount || 0)} wave receipt(s) on record.`
+  );
+  pill.classList.remove('hidden');
+}
+
 function renderHeader(data) {
   syncDemoButtonState();
   syncCrossModelButtonState(data);
@@ -813,6 +846,8 @@ function renderHeader(data) {
       ghSyncPill.classList.add('hidden');
     }
   }
+
+  renderWaveGatePill(data);
 
   const select = document.getElementById('swarm-select');
   const swarms = data.swarms || [];

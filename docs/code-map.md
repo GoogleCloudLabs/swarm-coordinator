@@ -85,6 +85,25 @@ Creates and prunes Git worktrees, installs pre-push guards, runs queued local ch
 - Commands: `worktrees`, `verify-gate`, `check-push-receipt`, `audit-ci-parity`
 - Tests: `tests/python/test_worktree_prune.py`, `tests/python/test_gate_timeout.py`, `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part2_3.py`
 
+## `skills/coordinator/scripts/coord_lib/gate_settings.py`
+
+### Gate Speed Budgets and Wave Settings
+
+Holds the `gate_budget_seconds`, `gate_budget_mode` and `wave_gate_command` defaults, checks them for `info`, scans a branch diff for wall-clock sleeps added to test files, and decides whether a `verify-gate` run went over its budget.
+
+- Starts at: `resolve_gate_budget`
+- Tests: `tests/python/test_gate_budget_and_sleep.py`, `tests/python/test_verify_wave.py`
+
+## `skills/coordinator/scripts/coord_lib/wave_gate.py`
+
+### Wave-End Integration Gate
+
+Runs `wave_gate_command` once on a combined wave branch with the gate time limit and appends a commit-pinned receipt to `runtime/wave_receipts.jsonl`.
+
+- Starts at: `_wave_receipts_path`
+- Commands: `verify-wave`
+- Tests: `tests/python/test_verify_wave.py`
+
 ## `skills/coordinator/scripts/coord_lib/reviews.py`
 
 ### Bot Pull Request Assessment and Thread Resolution
@@ -285,6 +304,15 @@ Combines recorded history, reviews, escapes, CI failures, latency bottlenecks, a
 - Starts at: `computeScorecard`
 - Tests: `tests/node/step_times.test.mjs`, `tests/node/review_facts.test.mjs`, `tests/node/escape_rate.test.mjs`, `tests/node/pattern_cards.test.mjs`, `tests/node/token_use.test.mjs`, `tests/node/gate_order_and_pairing.test.mjs`, `tests/node/board_module_split_part3_4.test.mjs`
 
+## `sidecars/board/lib/gate_durations.mjs`
+
+### Gate Run-Time Figures
+
+Builds the Scorecard's gate run-time summary, per-ticket medians and early-versus-recent trend from passing `verify-gate` receipts.
+
+- Starts at: `budgetOrNull`
+- Tests: `tests/node/gate_durations_and_wave.test.mjs`
+
 ## `sidecars/board/lib/project_audit.mjs`
 
 ### Project Data Audit and Read Caches
@@ -329,6 +357,15 @@ Builds and caches the full board snapshot, validates state invariants, and refre
 
 - Starts at: `invalidateStateSnapshotCache`
 - Tests: `tests/node/board.test.mjs`, `tests/node/board_message_bleed.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/lib/wave_receipts.mjs`
+
+### Latest Wave Integration Receipt
+
+Reads the last readable row of `runtime/wave_receipts.jsonl` for the board state and header pill.
+
+- Starts at: `waveReceiptsPath`
+- Tests: `tests/node/gate_durations_and_wave.test.mjs`
 
 ## `sidecars/board/lib/actions.mjs`
 

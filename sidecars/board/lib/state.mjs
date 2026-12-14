@@ -599,6 +599,7 @@ function buildFullStateWithoutVersion(
         pools: quotaCache.pools,
       }),
       worktrees: rc.worktrees.summary,
+      waveGate: fixture || projectUnknown ? null : readLatestWaveReceipt(fallbackRepoRoot),
       tickets: [],
       reviewQueue: [],
       reviewDigestMarkdown: formatReviewDigestMarkdown([], rc.info.data),

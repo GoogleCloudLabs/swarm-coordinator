@@ -47,7 +47,7 @@ _ZERO_SLEEP_RE = re.compile(
     r"(?<![\w.])(?:time|asyncio|Thread)\.sleep\s*\(\s*(?:0+(?:\.0*)?|\.0+)\s*\)"
 )
 _COMMENT_PREFIXES = ("#", "//", "/*", "*", "--")
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def resolve_gate_budget(cfg: dict[str, Any]) -> tuple[float | int | None, str, str | None]:
@@ -174,17 +174,31 @@ def scan_test_sleep_calls(
     cur_file = ""
     in_test_file = False
     new_line = 0
+    # Lines still owed to the current hunk. Only outside a hunk can a line be a file
+    # header: inside one, an added line that itself starts with "++" reads "+++".
+    rem_old = rem_new = 0
     for line in diff_proc.stdout.splitlines():
-        if line.startswith("+++ "):
-            cur_file = _diff_target_path(line)
-            in_test_file = bool(cur_file) and matches_any_pattern(cur_file, test_globs)
+        if rem_old <= 0 and rem_new <= 0:
+            hunk = _HUNK_RE.match(line)
+            if hunk:
+                rem_old = int(hunk.group(1) if hunk.group(1) is not None else 1)
+                new_line = int(hunk.group(2))
+                rem_new = int(hunk.group(3) if hunk.group(3) is not None else 1)
+            elif line.startswith("+++ "):
+                cur_file = _diff_target_path(line)
+                in_test_file = bool(cur_file) and matches_any_pattern(cur_file, test_globs)
             continue
-        hunk = _HUNK_RE.match(line)
-        if hunk:
-            new_line = int(hunk.group(1))
+        if line.startswith("\\"):
             continue
-        if not line.startswith("+") or line.startswith("+++"):
+        if line.startswith("-"):
+            rem_old -= 1
             continue
+        if not line.startswith("+"):
+            rem_old -= 1
+            rem_new -= 1
+            new_line += 1
+            continue
+        rem_new -= 1
         line_no = new_line
         new_line += 1
         if not in_test_file:

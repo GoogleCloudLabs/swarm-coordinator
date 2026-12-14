@@ -322,6 +322,36 @@ test('AC7: no wave receipts file, or none readable, gives null', (t) => {
   assert.equal(stateOf(repoDir).waveGate, null);
 });
 
+test('AC7: the board state carries waveGate when no swarm is active too', (t) => {
+  const { repoDir, runtimeDir } = tmpProject(t, {});
+  fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, '.git', 'config'),
+    '[remote "origin"]\n\turl = https://github.com/acme-org/widget-api.git\n'
+  );
+  writeJsonl(path.join(runtimeDir, 'wave_receipts.jsonl'), [
+    {
+      ts: '2026-11-03T12:00:00Z',
+      branch: 'preview/wave-9',
+      head_oid: '0000000000000000000000000000000000000009',
+      passed: true,
+      exit_code: 0,
+      duration_seconds: 7.5,
+      timed_out: false,
+    },
+  ]);
+  const emptyAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-no-swarm-'));
+  t.after(() => fs.rmSync(emptyAppData, { recursive: true, force: true }));
+  const state = board.buildFullState({ explicitRepoDir: repoDir }, null, {
+    appDataDirs: [emptyAppData],
+    noRefresh: true,
+  });
+  assert.equal(state.swarm, null);
+  assert.equal(state.waveGate?.status, 'passed');
+  assert.equal(state.waveGate?.branch, 'preview/wave-9');
+  assert.equal(state.waveGate?.receiptCount, 1);
+});
+
 // A small DOM stand-in: every id resolves to a plain element record, so the page's own
 // renderHeader() can run unchanged and the test reads back what it wrote.
 function makeEl(id, initialClasses = []) {

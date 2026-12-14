@@ -34,6 +34,8 @@ REFS_DIR = REPO_ROOT / "skills" / "coordinator" / "references"
 TIME_SLEEP = "time" + ".sleep("
 ASYNCIO_SLEEP = "asyncio" + ".sleep("
 THREAD_SLEEP = "Thread" + ".sleep("
+# A new-side diff header path, split so it reads as no link in this source.
+FAKE_HEADER_PATH = "b" + "/tests/test_fake.py"
 
 # A gate that takes a little over one second without being a Python sleep call.
 SLOW_GATE = "sleep 1.3"
@@ -284,6 +286,26 @@ class TestSleepPreflightTests(_GateRepoCase):
         code, payload = self._gate("--base", self.base, "--gate-command", "true")
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["test_speed_findings"], [])
+
+    def test_ac3_added_lines_starting_with_plus_plus_are_not_file_headers(self) -> None:
+        # In a -U0 diff an added line that starts with "++" reads "+++ ...". It must stay
+        # part of its hunk: not end the test file, not hide a sleep, not fake a path.
+        self._feature(
+            {
+                "tests/test_banner.py": (
+                    'BANNER = """\n++ not a header\n"""\n\n\n'
+                    f"def test_banner():\n    {TIME_SLEEP}5)\n"
+                ),
+                "tests/Inc.java": f"class Inc {{\n++i; {THREAD_SLEEP}500);\n}}\n",
+                "src/fixture_text.py": (
+                    f'DIFF = """\n++ {FAKE_HEADER_PATH}\n"""\n\n\ndef wait():\n    {TIME_SLEEP}5)\n'
+                ),
+            }
+        )
+        code, payload = self._gate("--base", self.base, "--gate-command", self.touch_gate)
+        self.assertEqual(code, 1, payload)
+        found = {(f["path"], f["line"]) for f in payload["test_speed_findings"]}
+        self.assertEqual(found, {("tests/test_banner.py", 7), ("tests/Inc.java", 2)})
 
     def test_ac3_unreadable_diff_refuses_the_gate_instead_of_passing(self) -> None:
         self._feature({"tests/test_clean.py": "def test_c():\n    assert True\n"})

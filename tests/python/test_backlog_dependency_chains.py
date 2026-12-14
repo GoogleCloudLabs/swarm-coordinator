@@ -42,6 +42,8 @@ def _gh_issue(
         "title": title,
         "body": body,
         "state": "open",
+        "user": {"login": "maintainer"},
+        "author_association": "OWNER",
         "labels": [{"name": lbl} for lbl in (labels or [])],
         "assignees": [],
         "html_url": f"https://github.com/acme-org/widget-api/issues/{number}",
@@ -345,13 +347,13 @@ class BacklogDependencyChainTests(unittest.TestCase):
                     40,
                     "API base",
                     "Edit src/mod_6.py.",
-                    ["ready-for-agent", "area:docs"],
+                    ["ready-for-agent", "area:apiref"],
                 ),
                 _gh_issue(
                     41,
                     "Document API",
                     "Depends on #40\nUpdate docs/guide.md.",
-                    ["ready-for-agent", "area:docs"],
+                    ["ready-for-agent", "area:apiref"],
                 ),
                 # Control valid chain in the same repo
                 _gh_issue(

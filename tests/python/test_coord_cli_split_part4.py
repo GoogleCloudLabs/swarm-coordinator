@@ -63,6 +63,8 @@ ALL_COORD_LIB_MODULES: dict[str, Path] = {
     "ready_watch": LIB_DIR / "ready_watch.py",
     "risk_band": LIB_DIR / "risk_band.py",
     "wave_gate": LIB_DIR / "wave_gate.py",
+    "wave_review_ledger": LIB_DIR / "wave_review_ledger.py",
+    "wave_review": LIB_DIR / "wave_review.py",
     **NEW_MODULES,
 }
 
@@ -118,6 +120,18 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
         "scorecard_ops",
         "transitions",
         "verdicts",
+        "worktrees_gates",
+    },
+    "wave_review_ledger": {"__init__", "config", "pr_enrichment", "transitions"},
+    "wave_review": {
+        "__init__",
+        "config",
+        "path_policy",
+        "risk_band",
+        "transitions",
+        "wave_gate",
+        "wave_review_ledger",
+        "workflow_profiles",
         "worktrees_gates",
     },
 }

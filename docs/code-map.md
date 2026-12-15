@@ -113,6 +113,25 @@ Runs `wave_gate_command` once on a combined wave branch with the gate time limit
 - Commands: `verify-wave`
 - Tests: `tests/python/test_verify_wave.py`
 
+## `skills/coordinator/scripts/coord_lib/wave_review_ledger.py`
+
+### Human Wave Review Ledger
+
+Appends wave review comments, approvals and fix requests, each pinned to the preview branch commit the reviewer saw, to `runtime/wave_reviews.jsonl` under an exclusive file lock, works out each wave's review state (an approval goes `STALE_HEAD` once the branch moves), and hands deferred nits to the `append-nits` helper.
+
+- Starts at: `wave_reviews_path`
+- Tests: `tests/python/test_wave_review_ledger.py`
+
+## `skills/coordinator/scripts/coord_lib/wave_review.py`
+
+### Structured Wave Review Payload
+
+Builds the offline `wave-review --json` payload for a wave branch: per-file risk tiers with runtime hotspots, `AGENT_UNIT:` headers, ticket-to-commit lineage, the `AC1..ACk` checklist against gate and wave receipts, the `by_risk`, `by_ticket` and `virtual_files` groupings, and a context card per chapter. Routes the ledger flags to `wave_review_ledger.py`.
+
+- Starts at: `build_wave_review_payload`
+- Commands: `wave-review`
+- Tests: `tests/python/test_wave_review.py`, `tests/python/test_wave_review_ledger.py`
+
 ## `skills/coordinator/scripts/coord_lib/reviews.py`
 
 ### Bot Pull Request Assessment and Thread Resolution

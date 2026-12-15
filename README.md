@@ -150,6 +150,7 @@ swarm-coordinator/
 ├── docs/code-map.md           # Where each area starts in the CLI and board
 ├── docs/architecture.html     # Offline interactive 6-Gate pipeline diagram
 ├── docs/triage.md             # How maintainers label and sort issues
+├── docs/wave-review.md        # Workflow profiles and Wave Review guide
 ├── docs/technical-report/     # Technical report on pipeline behavior and outcomes
 ├── docs/images/               # Screenshots and demo GIF of the board in demo mode
 ├── scripts/oss_hygiene.py     # License header and leak verification gate
@@ -215,6 +216,14 @@ Then set up your project:
 python3 skills/coordinator/scripts/coord_cli.py init --repo /path/to/your/repo
 ```
 
+Pass `--profile agent-optimized` to start with small, single-purpose source files, no barrel files, wave preview delivery, review inside the board UI, and a starter `AGENTS.md`:
+
+```bash
+python3 skills/coordinator/scripts/coord_cli.py init --profile agent-optimized --repo /path/to/your/repo
+```
+
+See [Workflow Profiles and Wave Review](docs/wave-review.md) to compare `traditional` and `agent_optimized` presets.
+
 This adds a folder named `.agents/coordinator/` to your repo. It holds a settings file, `coordinator.json`, and a lessons file, `review-pitfalls.md`. Both are meant to be committed. Settings that belong to one machine go in `coordinator.local.json` in the same folder, which Git ignores.
 
 **Public repositories.** Anyone can file an issue on a public repository, and an open issue can be given to a coding agent. To take only issues that a maintainer has marked, name the label in `coordinator.json`:
@@ -262,7 +271,7 @@ You can also name them: "Take issues 12, 15 and 18 through the gates." Each tick
 
 The board has buttons for the common ones.
 
-**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. By default (`"auto_merge": false`), a clean pull request waits for you to merge it.
+**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. By default (`"auto_merge": false`), a clean pull request waits for you to merge it. When `"delivery_mode": "wave_preview"` is paired with `"review_surface": "coordinator_ui"`, waves pause for your review in the board's **Wave Review** tab instead; see [Workflow Profiles and Wave Review](docs/wave-review.md).
 
 **Keep going.** A merge can free tickets that were waiting on it. Ask again:
 
@@ -299,8 +308,11 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | `"backlog_source"` | Where tickets come from. Run `init` with `--local-tickets` to keep them as Markdown files in your repo. Set it to `"command"` and fill in `"backlog_command"` to read from Jira, Linear or another tracker. |
 | `"ready_labels"` | The labels that make a GitHub issue ready to be dispatched, for example `["ready-for-agent"]`. Empty means every open issue may be dispatched. Set it on a public repository. |
 | `"delivery_mode"` | Set to `"local_branch"` to land work as tested branches on disk, with no GitHub pull requests, or `"wave_preview"` to merge each wave onto one preview branch and land it as a single batch pull request. |
+| `"workflow_profile"` | `"traditional"` (default) or `"agent_optimized"`. Picks the Wave Review projection (`Risk Hunks` vs `Virtual File`). `coord_cli.py init --profile agent-optimized` sets `"agent_optimized"` alongside `max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, and an empty `protected_wiring_files` list to populate. |
+| `"review_surface"` | `"github"` (default) for GitHub pull request reviews, or `"coordinator_ui"` to review combined waves in the board's **Wave Review** tab. |
 | `"gate_budget_seconds"` | A time budget in seconds for one local check run. Empty (`null`) by default. A slower run is flagged as `budget_exceeded`, and with `"gate_budget_mode": "fail"` it fails the check. The Scorecard shows how long check runs take, ticket by ticket. |
 | `"wave_gate_command"` | A command `verify-wave` runs once on the combined wave branch, such as an end-to-end smoke test. Empty (`null`) by default, which skips it. |
+| `"wave_preview_url"` | Optional `http://` or `https://` URL template (using `{wave}`) shown as a Live preview link in the board's **Wave Review** tab. |
 | `"ci"` | Set to `"none"` if your repo has no CI. The local check result then stands in for it. |
 | `"default_reviewers"` | People to ask for review before a merge, for example `["teammate"]`. Empty by default. |
 | `"auto_merge"` | `false` by default, so clean pull requests wait for you to merge them. Set to `true` to merge clean, settled pull requests automatically. |
@@ -314,7 +326,7 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 
 With the default settings (`"auto_merge": false`), clean pull requests wait for you to merge them, even on a repo that requires no reviews. Set `"auto_merge": true` in `coordinator.json` or `coordinator.local.json` when you want clean, settled pull requests to merge automatically (and name `"default_reviewers"` if you want a person to approve them first).
 
-The [design document](docs/TDD.md) lists every setting and file.
+The [workflow profiles and Wave Review guide](docs/wave-review.md) covers `protected_wiring_files`, `max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, and the board review flow. The [design document](docs/TDD.md) lists every setting and file.
 
 ## Local Development
 

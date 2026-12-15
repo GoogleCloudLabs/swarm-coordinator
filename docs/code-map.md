@@ -422,6 +422,15 @@ Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the 
 - Starts at: `summarizeScorecard`
 - Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/board_settings.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`, `tests/node/board_module_split_part5.test.mjs`
 
+## `sidecars/board/lib/wave_review.mjs`
+
+### Wave Review Routes
+
+Answers `GET /api/wave-review` from `coord_cli.py wave-review --json`, cached until the head commit or `transitions.jsonl`, `wave_reviews.jsonl` or `wave_receipts.jsonl` changes, and adds per-file diffs, fix-only diffs, the changes since the last review and the verification strip. Handles `POST /api/wave-review/comment`, `/approve` and `/request-fixes`, refusing them on a view-only board, and tells the Coordinator about approvals and fix requests.
+
+- Starts at: `waveReviewGet`
+- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
+
 ## `sidecars/board/ui/helpers.js`
 
 ### Board UI Helpers, Tooltips, and Telemetry Strip
@@ -475,6 +484,15 @@ Opens, closes, and updates the slide-over ticket inspector drawer and writes the
 
 - Starts at: `openDrawer`
 - Tests: `tests/node/plugin_version.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/ui/wave_review.js`
+
+### Wave Review Tab
+
+Renders the Wave Review tab (verification strip, view modes, Reviewer Briefs, tiered chapters, changes since the last review) with every server string escaped, and posts line and chapter comments, approvals, fix requests and deferred nits.
+
+- Starts at: `buildWaveReviewHtml`
+- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
 
 ## `sidecars/board/app.js`
 

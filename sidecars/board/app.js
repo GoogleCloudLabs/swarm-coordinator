@@ -35,6 +35,11 @@ document.getElementById('tab-settings')?.addEventListener('click', () => {
   applyActiveView();
 });
 
+document.getElementById('tab-wave-review')?.addEventListener('click', () => {
+  ui.activeView = 'wave-review';
+  applyActiveView();
+});
+
 document.getElementById('btn-demo-toggle').addEventListener('click', async () => {
   ui.demoMode = !ui.demoMode;
   if (!ui.demoMode) {
@@ -263,6 +268,8 @@ async function pollAll() {
     await pollScorecard();
   } else if (ui.activeView === 'settings') {
     await pollSettings();
+  } else if (ui.activeView === 'wave-review') {
+    await pollWaveReview({ force: true });
   }
 }
 
@@ -274,6 +281,8 @@ setInterval(() => {
     void pollScorecard();
   } else if (ui.activeView === 'settings') {
     void pollSettings();
+  } else if (ui.activeView === 'wave-review') {
+    maybeRefreshWaveReview();
   }
 }, 2500);
 

@@ -333,5 +333,80 @@ class AgentOptimizedPlaybookTests(unittest.TestCase):
         self.assertRegex(section, r"(?i)shared runtime state|state[- ]contract")
 
 
+class WaveReviewHoldTests(unittest.TestCase):
+    """#182: with `review_surface == "coordinator_ui"` and `auto_merge == false` the wave
+    preview batch PR waits at AWAITING_WAVE_REVIEW until the human approves it in the
+    board's Wave Review tab, and the board's actions use real `wave-review` flags."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+        cls.skill = body_of(SKILL_MD.read_text(encoding="utf-8"))
+        cls.gate5 = body_of((REFERENCES / "gate-5-ready-and-merge.md").read_text(encoding="utf-8"))
+        cls.prmgr = body_of((REFERENCES / "role-pr-manager.md").read_text(encoding="utf-8"))
+
+    def test_files_stay_within_their_limits(self) -> None:
+        self.assertLessEqual(len(self.skill.encode("utf-8")), 20_000)
+        self.assertLess(len(self.gate5.encode("utf-8")), LIMIT)
+        self.assertLess(len(self.prmgr.encode("utf-8")), LIMIT)
+
+    def test_gate_5_wave_step_holds_the_batch_pr_until_approved(self) -> None:
+        wave_step = self.gate5.split("**Wave preview completion")[1].split("3. **Flip Ready")[0]
+        for token in (
+            'review_surface == "coordinator_ui"',
+            "auto_merge == false",
+            "AWAITING_WAVE_REVIEW",
+            "coord_cli.py wave-review --status --wave",
+            "APPROVED",
+            "FIXES_REQUESTED",
+            "STALE_HEAD",
+            "verify-wave",
+            "preview/wave-<W>",
+        ):
+            self.assertIn(token, wave_step, f"gate-5 wave step must mention {token}")
+        self.assertRegex(wave_step, r"(?i)wave review tab")
+
+    def test_pr_manager_never_merges_a_held_wave(self) -> None:
+        for token in ("AWAITING_WAVE_REVIEW", "coordinator_ui", "wave-review --status", "APPROVED"):
+            self.assertIn(token, self.prmgr, f"role-pr-manager.md must mention {token}")
+        held = [ln for ln in self.prmgr.splitlines() if "AWAITING_WAVE_REVIEW" in ln]
+        self.assertTrue(any(re.search(r"(?i)\bnever\b", ln) for ln in held))
+
+    def test_skill_md_names_the_hold(self) -> None:
+        for token in ("coordinator_ui", "auto_merge == false", "AWAITING_WAVE_REVIEW"):
+            self.assertIn(token, self.skill, f"SKILL.md must mention {token}")
+
+    def test_board_actions_call_real_wave_review_flags(self) -> None:
+        mod = REPO_ROOT / "sidecars" / "board" / "lib" / "wave_review.mjs"
+        self.assertTrue(mod.is_file(), "sidecars/board/lib/wave_review.mjs must exist")
+        src = mod.read_text(encoding="utf-8")
+        parser = self.cli.build_parser()
+        sub_action = next(a for a in parser._actions if getattr(a, "choices", None))
+        known = set(sub_action.choices["wave-review"]._option_string_actions) | set(
+            parser._option_string_actions
+        )
+        # Only the function that builds the `coord_cli.py wave-review` arguments is
+        # checked: the same file also runs git with git's own flags.
+        match = re.search(r"\n(?:export )?function waveReviewCliArgs\(.*?\n\}\n", src, re.S)
+        self.assertIsNotNone(match, "wave_review.mjs must build CLI args in waveReviewCliArgs()")
+        used = set(re.findall(r"['\"](--[a-z][a-z0-9-]*)['\"]", match.group(0)))
+        for flag in (
+            "--comment",
+            "--approve",
+            "--request-fixes",
+            "--defer-nit",
+            "--kind",
+            "--body",
+            "--reviewer",
+            "--summary",
+            "--head",
+            "--wave",
+            "--json",
+        ):
+            self.assertIn(flag, used, f"wave_review.mjs must pass {flag}")
+        for flag in sorted(used):
+            self.assertIn(flag, known, f"wave_review.mjs passes unknown flag {flag}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -261,6 +261,20 @@ export {
   runScorecardCli,
   summarizeScorecard,
 } from './lib/server.mjs';
+export {
+  buildDemoWaveReview,
+  clearWaveReviewCache,
+  openFixComments,
+  parseTestCounts,
+  resolvePreviewUrl,
+  splitUnifiedDiff,
+  waveReviewApprove,
+  waveReviewCliArgs,
+  waveReviewComment,
+  waveReviewGet,
+  waveReviewRequestFixes,
+  waveReviewViewOnlyReason,
+} from './lib/wave_review.mjs';
 
 function argValue(flag) {
   const idx = process.argv.indexOf(flag);

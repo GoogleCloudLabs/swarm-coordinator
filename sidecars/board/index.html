@@ -95,6 +95,15 @@
                 data-tip-title="Project Settings"
                 data-tip="View and update merged project configuration (defaults, shared coordinator.json, and local overrides in coordinator.local.json)."
               >Settings</button>
+              <button
+                type="button"
+                id="tab-wave-review"
+                class="view-tab"
+                role="tab"
+                aria-selected="false"
+                data-tip-title="Wave Review"
+                data-tip="Review a whole wave preview branch by risk tier, virtual file or ticket, then approve it or send fixes back to the swarm."
+              >Wave Review</button>
             </div>
           </div>
           <div
@@ -223,6 +232,11 @@
     <main id="settings-root" class="settings-container"></main>
   </div>
 
+  <!-- View 4: Wave Review -->
+  <div id="wave-review-view" class="hidden">
+    <main id="wave-review-root" class="wave-review-container"></main>
+  </div>
+
   <!-- Slide-Over Ticket Peek & Operator Control Drawer -->
   <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
   <aside id="peek-drawer" class="peek-drawer hidden" aria-label="Ticket Inspector">
@@ -254,6 +268,7 @@
   <script src="/ui/scorecard.js"></script>
   <script src="/ui/settings.js"></script>
   <script src="/ui/drawer.js"></script>
+  <script src="/ui/wave_review.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

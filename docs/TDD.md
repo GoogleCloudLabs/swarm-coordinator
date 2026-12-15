@@ -107,14 +107,16 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/wave_receipts.mjs` | Reads the latest `verify-wave` receipt for the board state and header pill. |
 | `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
 | `sidecars/board/lib/settings.mjs` | Reads, validates, and atomically writes `coordinator.json` and `coordinator.local.json` settings for the board Settings panel. |
+| `sidecars/board/lib/wave_review.mjs` | Serves `/api/wave-review` from the cached `coord_cli.py wave-review --json` answer plus diffs and the verification strip, and records comments, approvals and fix requests through the review ledger, refusing them on a view-only board. |
 | `sidecars/board/lib/server.mjs` | Serves the board pages and JSON endpoints, puts the stylesheets and page scripts inside the HTML page, and runs the Scorecard and audit commands. |
-| `sidecars/board/{index.html,styles.css}` | Page layout and adaptive theme styles for the six-gate pipeline, Up Next strip, review queue, ticket drawer, cleanup modal, and Scorecard. |
+| `sidecars/board/{index.html,styles.css}` | Page layout and adaptive theme styles for the six-gate pipeline, Up Next strip, review queue, ticket drawer, cleanup modal, Scorecard, and Wave Review tab. |
 | `sidecars/board/ui/helpers.js` | Shared page state, text escaping, link helpers, tooltips, host bridge calls, action requests, and the compact quota and daemon strip. |
 | `sidecars/board/ui/header.js` | Swarm selector, update and data-warning banners, project-data cleanup modal, and header rendering. |
 | `sidecars/board/ui/pipeline.js` | Gate 0 Up Next strip, Gate 5 review queue, ticket cards, and the six-gate Kanban columns. |
 | `sidecars/board/ui/scorecard.js` | Scorecard summary tiles, breakdown tables, bottleneck panels, action brief, and action buttons. |
 | `sidecars/board/ui/settings.js` | Settings panel UI for viewing and editing project and machine-local settings in place without losing input focus on poll refreshes. |
 | `sidecars/board/ui/drawer.js` | Slide-over ticket inspector drawer and plugin version footer text. |
+| `sidecars/board/ui/wave_review.js` | Wave Review tab: verification strip, risk tier / virtual file / ticket views, Reviewer Briefs, changes since the last review, inline comments and the approve, fix and nit actions. |
 | `sidecars/board/app.js` | Connects top-bar controls, polls `/api/state` and `/api/scorecard`, runs the one-second stage clocks, and listens for workspace changes. |
 | `sidecars/board/demo_fixtures.mjs` | Deterministic sample pipeline, ledger, and escape fixtures for `?demo=1` Showcase Mode. |
 | `docs/architecture.html` | Self-contained offline SVG architecture diagram with inline CSS and interactive filter lenses. |

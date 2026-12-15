@@ -220,7 +220,6 @@ class SkillContentTests(unittest.TestCase):
                     checked += 1
         self.assertGreater(checked, 150)
 
-
     def test_native_swarm_is_explicitly_instructed_when_available(self) -> None:
         setup_text = (REFERENCES / "setup-and-backends.md").read_text(encoding="utf-8")
         for label, text in (("SKILL.md", self.body), ("setup-and-backends.md", setup_text)):

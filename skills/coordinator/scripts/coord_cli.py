@@ -796,6 +796,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also create .agents/coordinator/tickets/ for local Markdown backlog slices",
     )
     sp_init.add_argument("--force", action="store_true", help="Overwrite existing starter files")
+    sp_init.add_argument(
+        "--profile",
+        choices=("traditional", "agent-optimized"),
+        default=None,
+        help="Settings preset (default: traditional); agent-optimized also writes AGENTS.md",
+    )
     sp_init.add_argument("--json", action="store_true")
     sp_init.set_defaults(func=cmd_init)
 
@@ -1015,6 +1021,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vg.add_argument("--locked-files", nargs="*", default=None)
     sp_vg.add_argument("--allow-test-deletion", action="store_true")
     sp_vg.add_argument("--allow-secret-literals", action="store_true")
+    sp_vg.add_argument(
+        "--allow-wiring-edit",
+        action="store_true",
+        help="Allow changes to files listed in protected_wiring_files",
+    )
     sp_vg.add_argument(
         "--allow-test-sleep",
         action="store_true",

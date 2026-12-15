@@ -94,6 +94,15 @@ Holds the `gate_budget_seconds`, `gate_budget_mode` and `wave_gate_command` defa
 - Starts at: `resolve_gate_budget`
 - Tests: `tests/python/test_gate_budget_and_sleep.py`, `tests/python/test_verify_wave.py`
 
+## `skills/coordinator/scripts/coord_lib/workflow_profiles.py`
+
+### Workflow Profiles and Structural Gate Checks
+
+Holds the `workflow_profile`, `review_surface`, `protected_wiring_files`, `max_unit_lines`, `forbid_barrel_files` and `require_agent_unit_headers` defaults, checks them for `info`, writes the `init --profile` preset and the starter `AGENTS.md`, and checks a branch diff for protected wiring edits, new barrel files, missing `AGENT_UNIT:` headers and files over the line cap for `verify-gate`.
+
+- Starts at: `resolve_workflow_settings`
+- Tests: `tests/python/test_workflow_profiles.py`, `tests/node/workflow_profile_settings.test.mjs`
+
 ## `skills/coordinator/scripts/coord_lib/wave_gate.py`
 
 ### Wave-End Integration Gate

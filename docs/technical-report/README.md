@@ -165,7 +165,7 @@ We kicked off the build with the following product prompt:
 
 We created the security agents with Google Cloud Agent Studio and Google ADK in Python, deployed the app on Cloud Run, plus evaluated councils on multiple model lines and tiers (Gemini 3.8, Gemini 3.7, Claude Opus 5, Claude Sonnet 5).
 
-#### Experiment 1 - Do Single Orchestrators or Open Chat Room Teams Work Better at Building Software?
+#### Experiment 1 - Do Single Orchestrators Work Better than Open Chat Room Teams at Building Software?
 
 Yes, at least in our experiment.
 

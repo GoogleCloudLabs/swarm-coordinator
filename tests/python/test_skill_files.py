@@ -239,5 +239,99 @@ class ManifestFieldTests(unittest.TestCase):
         self.assertEqual(manifest["name"], "swarm-coordinator")
 
 
+class AgentOptimizedPlaybookTests(unittest.TestCase):
+    def test_playbook_reference_exists_within_limit_and_covers_core_rules(self) -> None:
+        playbook_path = REFERENCES / "agent-optimized-dev.md"
+        self.assertTrue(playbook_path.is_file(), "Missing references/agent-optimized-dev.md")
+        text = playbook_path.read_text(encoding="utf-8")
+        body = body_of(text)
+        self.assertLess(len(body.encode("utf-8")), LIMIT)
+        for token in (
+            "workflow_profile",
+            "agent_optimized",
+            "max_unit_lines",
+            "AGENT_UNIT:",
+            "protected_wiring_files",
+            "index.ts",
+            "index.tsx",
+            "__init__.py",
+            "AGENTS.md",
+            "auto-discovery",
+            "shared runtime state",
+        ):
+            self.assertIn(token, body)
+        self.assertRegex(body, r"(?i)barrel")
+        self.assertRegex(body, r"(?i)placeholder|stub")
+
+    def test_skill_md_links_playbook_within_headroom(self) -> None:
+        body = body_of(SKILL_MD.read_text(encoding="utf-8"))
+        lines = [ln for ln in body.splitlines() if "references/agent-optimized-dev.md" in ln]
+        self.assertTrue(
+            any(
+                re.match(
+                    r"Read `<SKILL_DIR>/references/agent-optimized-dev\.md` (when|before|after) ",
+                    ln,
+                )
+                for ln in lines
+            ),
+            "SKILL.md must link references/agent-optimized-dev.md with a "
+            "'Read ... when/before/after ...' line",
+        )
+        self.assertLessEqual(len(body.encode("utf-8")), 20_000)
+
+    def test_gate_1_rejects_agent_optimized_plan_violations(self) -> None:
+        gates_text = (REFERENCES / "gates-1-to-4.md").read_text(encoding="utf-8")
+        self.assertLess(len(body_of(gates_text).encode("utf-8")), LIMIT)
+        gate_1 = gates_text.split("### Gate 1 — ")[1].split("### Gate 2 — ")[0]
+        self.assertIn("agent_optimized", gate_1)
+        self.assertIn("protected_wiring_files", gate_1)
+        self.assertRegex(gate_1, r"(?i)barrel")
+        self.assertRegex(gate_1, r"(?i)reject")
+        self.assertRegex(gate_1, r"(?i)shared runtime state|state[- ]contract")
+
+    def test_developer_playbook_enforces_agent_optimized_rules(self) -> None:
+        dev_path = REFERENCES / "role-developer.md"
+        body = body_of(dev_path.read_text(encoding="utf-8"))
+        self.assertLess(len(body.encode("utf-8")), LIMIT)
+        for token in (
+            "agent-optimized-dev.md",
+            "workflow_profile",
+            "agent_optimized",
+            "AGENT_UNIT:",
+            "max_unit_lines",
+            "protected_wiring_files",
+        ):
+            self.assertIn(token, body)
+        self.assertRegex(body, r"(?i)barrel")
+        self.assertRegex(body, r"(?i)auto-discovery")
+        self.assertRegex(body, r"(?i)shared runtime state|state[- ]contract")
+        self.assertRegex(body, r"(?i)disconnected|placeholder|stub")
+
+    def test_adversarial_reviewer_blocks_agent_optimized_defects(self) -> None:
+        rev_path = REFERENCES / "role-adversarial-reviewer.md"
+        body = body_of(rev_path.read_text(encoding="utf-8"))
+        self.assertLess(len(body.encode("utf-8")), LIMIT)
+        section_match = re.search(
+            r"(?ms)^##+ [^\n]*agent_optimized[^\n]*\n.*?(?=^#{1,2} |\Z)",
+            body,
+        )
+        self.assertIsNotNone(
+            section_match,
+            "role-adversarial-reviewer.md must include a dedicated agent_optimized review section",
+        )
+        section = section_match.group(0)
+        for token in (
+            "agent_optimized",
+            "protected_wiring_files",
+            "max_unit_lines",
+            "AGENT_UNIT:",
+        ):
+            self.assertIn(token, section)
+        self.assertRegex(section, r"(?i)blocking|blocker")
+        self.assertRegex(section, r"(?i)disconnected|placeholder|stub")
+        self.assertRegex(section, r"(?i)barrel")
+        self.assertRegex(section, r"(?i)shared runtime state|state[- ]contract")
+
+
 if __name__ == "__main__":
     unittest.main()

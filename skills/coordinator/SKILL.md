@@ -90,7 +90,7 @@ Model routing (cross-family review is on by default):
 
 Read `<SKILL_DIR>/references/model-routing.md` before you pick a model for a worker or reviewer, or when a pool runs low: it holds the full tier table, the operator override, named workstreams for nit and chore lanes, and Best-of-N planning before Gate 1 for complex or open-ended tickets.
 
-**Worker names.** The first number in a worker name is its issue: `dev-129`, `adv-rev-129`. A bundle lists every ticket: `dev-300-301`. For several workers on one issue, add a letter part, never a bare number: `adv-rev-129-a`, `adv-rev-129-r2`. When you use the spawn tool's copy count, end the base name with a letter part, so the made names are `adv-rev-129-x-1` and `adv-rev-129-x-2`. A bare trailing number, as in `adv-rev-129-1`, looks like the bundle name for tickets 129 and 1. The board reads it as a copy number unless ticket 1 is in the pipeline with that worker, but do not rely on that. When you dispatch a bundle, the first line of every brief names all of the bundle's tickets, as `[#300] [#301]`. This holds for each worker on the bundle, reviewers included (`test-rev-300-301`, `adv-rev-300-301`), not only for the developer: until a transition or pull request exists, the brief is the only thing that tells the board the second number is a ticket.
+**Worker names.** The first number in a worker name is its issue: `dev-129`, `adv-rev-129`. A bundle lists every ticket: `dev-300-301`. For multiple workers on one issue or spawn copy counts, add a letter part before any copy suffix (`adv-rev-129-a`, `adv-rev-129-x-1`, never `adv-rev-129-1` which looks like a bundle). On a bundle, the first line of every brief names all of the bundle's tickets (`[#300] [#301]`), reviewers included (`test-rev-300-301`, `adv-rev-300-301`), so the board maps the second number before any transition exists.
 
 ## 4. The Canonical 6-Gate Pipeline
 
@@ -99,7 +99,9 @@ Each gate below gives who owns it, when a ticket enters, what must be done, and 
 ### Gate 1 — Scope, File Locks & `AC1..ACk` Plan (`dev-<N>`)
 - **Enter:** the ticket is dispatchable and its files are clear of every lock.
 - **Do:** create an isolated worktree (`coord_cli.py worktrees --create <N> <slug>`, which owns branch setup and resumption, merge helpers, and worktree-scoped hooks) or spawn `dev-<N>` with `workspace: "branch"`. Tell it to read `<SKILL_DIR>/references/role-developer.md` and to load pitfalls with `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
-- **Exit:** the plan has a numbered `AC1..ACk` list traced from the issue, each criterion mapped to a public interface to test, and exact `ASSIGNED_FILES` with zero overlap. Record `coord_cli.py transition --issue <N> --event PLAN_APPROVED --agent coordinator` and reply `@dev-<N> PLAN_APPROVED`. Grant `FAST_TRACK_APPROVED` only when every planned file matches `fast_track_globs`; it skips Gate 2 only.
+- **Exit:** the plan has a numbered `AC1..ACk` list traced from the issue, each criterion mapped to a public interface to test, and exact `ASSIGNED_FILES` with zero overlap. When `workflow_profile == "agent_optimized"`, reject plans that edit `protected_wiring_files` unapproved, add barrel files, exceed `max_unit_lines`, or omit live shared runtime state binding. Record `coord_cli.py transition --issue <N> --event PLAN_APPROVED --agent coordinator` and reply `@dev-<N> PLAN_APPROVED`. Grant `FAST_TRACK_APPROVED` only when every planned file matches `fast_track_globs`; it skips Gate 2 only.
+
+Read `<SKILL_DIR>/references/agent-optimized-dev.md` when `workflow_profile` is `"agent_optimized"` (or structural checks are enabled): it holds the atomic unit, auto-discovery, and live state-contract rules.
 
 ### Gate 2 — Failing Behavioral Tests & `AC1..ACk` Audit (`test-rev-<N>`)
 - **Enter:** `PLAN_APPROVED`. Skipped only when `FAST_TRACK_APPROVED` was granted at Gate 1.
@@ -153,9 +155,9 @@ Read `<SKILL_DIR>/references/bot-pull-requests.md` when a bot PR appears: it hol
 
 ## 5. Review Loop Circuit Breakers & Red Flags
 
-Hard caps: **3** Gate-2 test rounds, **3** Draft Gate-4 rounds, **2** post-Ready bounces (1 converging auto-extension; see reference). When any worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, stop back-and-forth review rounds immediately and inspect the dispute once yourself: defer subjective nits via `coord_cli.py append-nits`, record `coord_cli.py transition --issue <N> [--pr <PR>] --event LOOP_RESOLVED --agent coordinator`, and post the loop ruling comment shown below; issue one binding ruling if two reviewers contradicted each other; or escalate genuine spec trade-offs using the 4-part brief (`Summary:`, `Remaining blocker:`, `Options:`, `Recommendation:`).
+Hard caps: **3** Gate-2 test rounds, **3** Draft Gate-4 rounds, **2** post-Ready bounces (1 converging auto-extension; see reference). On `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, stop review rounds and inspect once: defer nits via `coord_cli.py append-nits`, record `coord_cli.py transition --issue <N> [--pr <PR>] --event LOOP_RESOLVED --agent coordinator`, and post the ruling below; resolve contradictory reviewer asks in one ruling; or escalate spec trade-offs with `Summary:`, `Remaining blocker:`, `Options:`, `Recommendation:`.
 
-Post the loop ruling on PR `#<PR>` (or on the local board in `local_branch` mode) in exactly this format, naming the head commit you inspected:
+Post the loop ruling on PR `#<PR>` (or the local board in `local_branch` mode) naming the inspected commit:
 
 ```markdown
 ### Adversarial Review — LOOP_RESOLVED (`<head_sha[:7]>`) — LGTM
@@ -163,7 +165,7 @@ Post the loop ruling on PR `#<PR>` (or on the local board in `local_branch` mode
 Coordinator ruling: <why no blocking defect remains>. Deferred to the nit backlog: <items, or none>.
 ```
 
-The Ready check reads this comment as the approval for that commit. `LOOP_RESOLVED` with no `LGTM` after it approves nothing, so when a real blocker remains do not post it: bounce the ticket or escalate instead.
+`LOOP_RESOLVED` approves that commit only when followed by `LGTM`; if a blocker remains, bounce or escalate instead.
 
 Shortcuts that are forbidden under pressure: a weak (`flash-lite`) model on a feature or on a review; one more developer on a family below 15% quota; skipping anything but Gate 2 for a docs fix; merging before `ci_settled_5m: true`; a fourth adversarial round for polish.
 

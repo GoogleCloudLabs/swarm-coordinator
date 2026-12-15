@@ -57,6 +57,7 @@ from coord_lib.config import (
     update_gh_meta_cache,
 )
 from coord_lib.path_policy import (
+    ensure_worktree_symlink_excludes,
     evaluate_verify_gate_policy,
     fast_track_globs_warnings,
     parse_diff_name_status_lines,
@@ -636,6 +637,7 @@ def _install_worktree_push_guard(wt_path: Path, repo_root: Path) -> bool:
 def _configure_worktree_git_defaults(
     wt_path: Path, repo_root: Path, *, install_hooks: bool = True
 ) -> None:
+    ensure_worktree_symlink_excludes(repo_root)
     for key, val in (
         ("merge.conflictStyle", "zdiff3"),
         ("rerere.enabled", "true"),

@@ -221,6 +221,16 @@ class SkillContentTests(unittest.TestCase):
         self.assertGreater(checked, 150)
 
 
+    def test_native_swarm_is_explicitly_instructed_when_available(self) -> None:
+        setup_text = (REFERENCES / "setup-and-backends.md").read_text(encoding="utf-8")
+        for label, text in (("SKILL.md", self.body), ("setup-and-backends.md", setup_text)):
+            self.assertRegex(
+                text,
+                r"(?i)explicitly instructs you to call the (?:native )?`swarm` tool",
+                f"{label} must explicitly instruct calling the native swarm tool when available",
+            )
+
+
 class ManifestFieldTests(unittest.TestCase):
     def test_the_manifest_holds_only_fields_that_hosts_read(self) -> None:
         manifest = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))

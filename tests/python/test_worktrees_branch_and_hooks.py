@@ -472,6 +472,46 @@ class WorktreesReadOnlyListingAndHookChainingTests(unittest.TestCase):
         self.assertEqual((self.repo / ".git" / "config").read_bytes(), main_cfg_before)
         self.assertFalse((self.repo / ".git" / "coord-hooks").exists())
 
+    def test_175_create_worktree_excludes_dependency_symlinks_idempotently(self) -> None:
+        # Trailing-slash .gitignore entries ignore directories, not symlinks.
+        _commit(
+            self.repo,
+            ".gitignore",
+            ".venv/\nvenv/\nnode_modules/\n",
+            "add trailing-slash gitignore",
+            env=self.env,
+        )
+        _git(self.repo, "push", "-q", "origin", "main", env=self.env)
+
+        shared_venv = self.repo / ".venv"
+        shared_venv.mkdir()
+        shared_nm = self.repo / "frontend" / "node_modules"
+        shared_nm.mkdir(parents=True)
+
+        code, out, err = self._run(
+            "worktrees", "--create", "175", "symlink-one", "--offline", "--json"
+        )
+        self.assertEqual(code, 0, err)
+        wt1 = Path(json.loads(out)["path"])
+
+        # Symlink shared environments into the linked worktree (root + nested).
+        (wt1 / ".venv").symlink_to(shared_venv)
+        (wt1 / "frontend").mkdir(exist_ok=True)
+        (wt1 / "frontend" / "node_modules").symlink_to(shared_nm)
+
+        status = _git(wt1, "status", "--porcelain", env=self.env).stdout.strip()
+        self.assertEqual(status, "", f"Dependency symlinks leaked into git status: {status!r}")
+
+        # Creating a second worktree must be idempotent (no duplicate exclude entries).
+        code2, _out2, err2 = self._run(
+            "worktrees", "--create", "176", "symlink-two", "--offline", "--json"
+        )
+        self.assertEqual(code2, 0, err2)
+        exclude_path = self.repo / ".git" / "info" / "exclude"
+        lines = [ln.strip() for ln in exclude_path.read_text(encoding="utf-8").splitlines()]
+        for entry in (".venv", "venv", "node_modules"):
+            self.assertEqual(lines.count(entry), 1, f"Expected exactly 1 {entry!r} in {lines}")
+
     def test_ac10_chains_repo_custom_hooks_and_reinstall_does_not_loop(self) -> None:
         custom_hooks = self.root / "team-hooks"
         hook_log = self.root / "team-hooks.log"

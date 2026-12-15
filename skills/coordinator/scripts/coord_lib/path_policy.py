@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import re
 import shlex
+import subprocess
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 DEFAULT_FAST_TRACK_GLOBS: tuple[str, ...] = (
@@ -416,3 +417,42 @@ def evaluate_verify_gate_policy(
         "scoped_gate_pattern": scoped_gate_pattern,
         "gate_command": gate_cmd,
     }
+
+
+WORKTREE_SYMLINK_EXCLUDES = (".venv", "venv", "node_modules")
+WORKTREE_SYMLINK_EXCLUDE_HEADER = "# swarm-coordinator worktree dependency symlinks"
+
+
+def ensure_worktree_symlink_excludes(repo_root: Path) -> None:
+    """Ensure trailing-slash-free excludes so symlinked envs stay untracked-clean."""
+    gd = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if gd.returncode != 0 or not gd.stdout.strip():
+        return
+    common_dir = Path(gd.stdout.strip())
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    exclude_path = common_dir / "info" / "exclude"
+    try:
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        existing_text = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
+        existing_lines = {ln.strip() for ln in existing_text.splitlines()}
+        missing = [entry for entry in WORKTREE_SYMLINK_EXCLUDES if entry not in existing_lines]
+        if not missing:
+            return
+        prefix = "" if not existing_text or existing_text.endswith("\n") else "\n"
+        block_lines = (
+            [WORKTREE_SYMLINK_EXCLUDE_HEADER, *missing]
+            if WORKTREE_SYMLINK_EXCLUDE_HEADER not in existing_lines
+            else missing
+        )
+        exclude_path.write_text(
+            existing_text + prefix + "\n".join(block_lines) + "\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        return

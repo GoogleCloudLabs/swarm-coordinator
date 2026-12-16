@@ -72,11 +72,15 @@ const ui = {
       ? 'scorecard'
       : initialParams.get('view') === 'settings'
       ? 'settings'
+      : initialParams.get('view') === 'wave-review'
+      ? 'wave-review'
       : 'pipeline',
   scorecardWindow: initialParams.get('window') === 'last20' ? 'last20' : 'all',
   workspaceUri: '',
   workspaceUris: [],
   upNextExpanded: false,
+  // Board card filter: 'all', 'active', 'waiting' or 'needs_you'. Never saved.
+  cardFilter: 'all',
   // Notices this page closed, and what the notices box shows now.
   closedNoticeIds: new Set(),
   noticesShown: '',
@@ -213,6 +217,7 @@ function syncUrlQuery() {
     else url.searchParams.delete('walk');
     if (ui.activeView === 'scorecard') url.searchParams.set('view', 'scorecard');
     else if (ui.activeView === 'settings') url.searchParams.set('view', 'settings');
+    else if (ui.activeView === 'wave-review') url.searchParams.set('view', 'wave-review');
     else url.searchParams.delete('view');
     if (ui.scorecardWindow === 'last20') url.searchParams.set('window', 'last20');
     else url.searchParams.delete('window');
@@ -808,11 +813,16 @@ async function postOperatorAction(payload, triggerEl = null) {
 function applyActiveView() {
   const isScorecard = ui.activeView === 'scorecard';
   const isSettings = ui.activeView === 'settings';
-  const isPipeline = !isScorecard && !isSettings;
+  const isWaveReview = ui.activeView === 'wave-review';
+  const isPipeline = !isScorecard && !isSettings && !isWaveReview;
   document.getElementById('pipeline-view')?.classList.toggle('hidden', !isPipeline);
   document.getElementById('scorecard-view')?.classList.toggle('hidden', !isScorecard);
   document.getElementById('settings-view')?.classList.toggle('hidden', !isSettings);
+  document.getElementById('wave-review-view')?.classList.toggle('hidden', !isWaveReview);
   document.getElementById('hide-empty-wrap')?.classList.toggle('hidden', !isPipeline);
+  // Focus Mode: the Wave Review tab folds the operational chrome (quota strip, directive
+  // input, archived-swarm banner) so the wave's own focus bar gets the screen.
+  document.body?.classList?.toggle('wave-focus-mode', isWaveReview);
 
   const tabPipe = document.getElementById('tab-pipeline');
   const tabScore = document.getElementById('tab-scorecard');
@@ -823,10 +833,16 @@ function applyActiveView() {
   tabScore?.setAttribute('aria-selected', String(isScorecard));
   tabSettings?.classList.toggle('active', isSettings);
   tabSettings?.setAttribute('aria-selected', String(isSettings));
+  const tabWave = document.getElementById('tab-wave-review');
+  tabWave?.classList.toggle('active', isWaveReview);
+  tabWave?.setAttribute('aria-selected', String(isWaveReview));
 
   syncUrlQuery();
   if (isScorecard) {
     void pollScorecard();
+  } else if (isWaveReview) {
+    if (typeof renderWaveReview === 'function') renderWaveReview();
+    if (typeof pollWaveReview === 'function') void pollWaveReview();
   } else if (isSettings) {
     if (typeof renderSettings === 'function') renderSettings();
     if (typeof pollSettings === 'function') void pollSettings();

@@ -51,6 +51,7 @@ ALL_COORD_LIB_MODULES: dict[str, Path] = {
     "__init__": LIB_DIR / "__init__.py",
     "path_policy": LIB_DIR / "path_policy.py",
     "gate_settings": LIB_DIR / "gate_settings.py",
+    "workflow_profiles": LIB_DIR / "workflow_profiles.py",
     "config": LIB_DIR / "config.py",
     "backlog": LIB_DIR / "backlog.py",
     "pr_queries": LIB_DIR / "pr_queries.py",
@@ -62,6 +63,8 @@ ALL_COORD_LIB_MODULES: dict[str, Path] = {
     "ready_watch": LIB_DIR / "ready_watch.py",
     "risk_band": LIB_DIR / "risk_band.py",
     "wave_gate": LIB_DIR / "wave_gate.py",
+    "wave_review_ledger": LIB_DIR / "wave_review_ledger.py",
+    "wave_review": LIB_DIR / "wave_review.py",
     **NEW_MODULES,
 }
 
@@ -70,7 +73,8 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
     "__init__": set(),
     "path_policy": set(),
     "gate_settings": {"path_policy"},
-    "config": {"__init__", "gate_settings", "path_policy"},
+    "workflow_profiles": {"gate_settings", "path_policy"},
+    "config": {"__init__", "gate_settings", "path_policy", "workflow_profiles"},
     "backlog": {"__init__", "config", "path_policy", "verdicts"},
     "pr_queries": {"__init__", "config"},
     "verdicts": {"__init__", "config"},
@@ -84,6 +88,7 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
         "pr_queries",
         "pr_enrichment",
         "transitions",
+        "workflow_profiles",
     },
     "reviews": {
         "__init__",
@@ -115,6 +120,18 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
         "scorecard_ops",
         "transitions",
         "verdicts",
+        "worktrees_gates",
+    },
+    "wave_review_ledger": {"__init__", "config", "pr_enrichment", "transitions"},
+    "wave_review": {
+        "__init__",
+        "config",
+        "path_policy",
+        "risk_band",
+        "transitions",
+        "wave_gate",
+        "wave_review_ledger",
+        "workflow_profiles",
         "worktrees_gates",
     },
 }

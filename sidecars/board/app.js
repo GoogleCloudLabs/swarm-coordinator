@@ -35,6 +35,11 @@ document.getElementById('tab-settings')?.addEventListener('click', () => {
   applyActiveView();
 });
 
+document.getElementById('tab-wave-review')?.addEventListener('click', () => {
+  ui.activeView = 'wave-review';
+  applyActiveView();
+});
+
 document.getElementById('btn-demo-toggle').addEventListener('click', async () => {
   ui.demoMode = !ui.demoMode;
   if (!ui.demoMode) {
@@ -59,6 +64,24 @@ hideEmptyEl.addEventListener('change', () => {
   ui.hideEmptyGates = hideEmptyEl.checked;
   renderKanban();
 });
+
+const cardFilterBtns =
+  typeof document.querySelectorAll === 'function' ? document.querySelectorAll('[data-card-filter]') : [];
+function syncCardFilterButtons() {
+  cardFilterBtns.forEach((btn) => {
+    const on = btn.getAttribute('data-card-filter') === (ui.cardFilter || 'all');
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+cardFilterBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    ui.cardFilter = btn.getAttribute('data-card-filter') || 'all';
+    syncCardFilterButtons();
+    renderKanban();
+  });
+});
+syncCardFilterButtons();
 
 document.getElementById('btn-cross-model-toggle')?.addEventListener('click', async () => {
   const nextEnabled = !currentCrossFamilyEnabled();
@@ -263,6 +286,8 @@ async function pollAll() {
     await pollScorecard();
   } else if (ui.activeView === 'settings') {
     await pollSettings();
+  } else if (ui.activeView === 'wave-review') {
+    await pollWaveReview({ force: true });
   }
 }
 
@@ -274,6 +299,8 @@ setInterval(() => {
     void pollScorecard();
   } else if (ui.activeView === 'settings') {
     void pollSettings();
+  } else if (ui.activeView === 'wave-review') {
+    maybeRefreshWaveReview();
   }
 }, 2500);
 

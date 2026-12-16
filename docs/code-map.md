@@ -94,6 +94,15 @@ Holds the `gate_budget_seconds`, `gate_budget_mode` and `wave_gate_command` defa
 - Starts at: `resolve_gate_budget`
 - Tests: `tests/python/test_gate_budget_and_sleep.py`, `tests/python/test_verify_wave.py`
 
+## `skills/coordinator/scripts/coord_lib/workflow_profiles.py`
+
+### Workflow Profiles and Structural Gate Checks
+
+Holds the `workflow_profile`, `review_surface`, `protected_wiring_files`, `max_unit_lines`, `forbid_barrel_files` and `require_agent_unit_headers` defaults, checks them for `info`, writes the `init --profile` preset and the starter `AGENTS.md`, and checks a branch diff for protected wiring edits, new barrel files, missing `AGENT_UNIT:` headers and files over the line cap for `verify-gate`.
+
+- Starts at: `resolve_workflow_settings`
+- Tests: `tests/python/test_workflow_profiles.py`, `tests/node/workflow_profile_settings.test.mjs`
+
 ## `skills/coordinator/scripts/coord_lib/wave_gate.py`
 
 ### Wave-End Integration Gate
@@ -103,6 +112,25 @@ Runs `wave_gate_command` once on a combined wave branch with the gate time limit
 - Starts at: `_wave_receipts_path`
 - Commands: `verify-wave`
 - Tests: `tests/python/test_verify_wave.py`
+
+## `skills/coordinator/scripts/coord_lib/wave_review_ledger.py`
+
+### Human Wave Review Ledger
+
+Appends wave review comments, approvals and fix requests, each pinned to the preview branch commit the reviewer saw, to `runtime/wave_reviews.jsonl` under an exclusive file lock, works out each wave's review state (an approval goes `STALE_HEAD` once the branch moves), and hands deferred nits to the `append-nits` helper.
+
+- Starts at: `wave_reviews_path`
+- Tests: `tests/python/test_wave_review_ledger.py`
+
+## `skills/coordinator/scripts/coord_lib/wave_review.py`
+
+### Structured Wave Review Payload
+
+Builds the offline `wave-review --json` payload for a wave or pull request branch: strict Focus Code risk tiers (`state_transition`, `CODE_BUG` hotspots only, keeping tests, fixtures, stylesheets and assets collapsed), 4-bucket `line_breakdown`, optional `wave_brief.json` loading, `AGENT_UNIT:` headers, ticket-to-commit lineage, the `AC1..ACk` checklist against gate and wave receipts, the `by_risk`, `by_ticket` and `virtual_files` groupings, and a context card per chapter. Routes the ledger flags to `wave_review_ledger.py`.
+
+- Starts at: `build_wave_review_payload`
+- Commands: `wave-review`
+- Tests: `tests/python/test_wave_review.py`, `tests/python/test_wave_review_ledger.py`
 
 ## `skills/coordinator/scripts/coord_lib/reviews.py`
 
@@ -367,6 +395,15 @@ Reads the last readable row of `runtime/wave_receipts.jsonl` for the board state
 - Starts at: `waveReceiptsPath`
 - Tests: `tests/node/gate_durations_and_wave.test.mjs`
 
+## `sidecars/board/lib/card_activity.mjs`
+
+### Card Activity States and Waiting Reasons
+
+Gives each board card and blocked Up Next row an `activity` object (needs you, active, running checks, queued, blocked or parked) with a one-line reason, a since time and the blocker it waits on, from the gate queue, the cached pull request, backlog dependencies, file locks, ready labels and the current escalation.
+
+- Starts at: `buildActivityIndex`
+- Tests: `tests/node/board_card_activity.test.mjs`
+
 ## `sidecars/board/lib/actions.mjs`
 
 ### Operator Actions and Scorecard Action Tracking
@@ -389,10 +426,19 @@ Merges defaults, `coordinator.json`, and `coordinator.local.json` with source at
 
 ### Scorecard Command Output and HTTP Sidecar Server
 
-Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the page scripts, serves the board HTTP and API routes (including `/api/settings`), and binds project scope.
+Runs the `scorecard` and `audit-project-data` command-line outputs, inlines `styles.css`, `wave_review.css`, and page scripts via `buildBoardHtml`, serves the board HTTP and API routes (including `/api/settings` and `/api/wave-review*`), and binds project scope.
 
 - Starts at: `summarizeScorecard`
 - Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/board_settings.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`, `tests/node/board_module_split_part5.test.mjs`
+
+## `sidecars/board/lib/wave_review.mjs`
+
+### Wave Review Routes
+
+Answers `GET /api/wave-review` from `coord_cli.py wave-review --json`, cached until the head commit or `transitions.jsonl`, `wave_reviews.jsonl` or `wave_receipts.jsonl` changes, and adds per-file diffs, fix-only diffs, the changes since the last review, the verification strip, `availableHeads` targets, and the `wave_brief.json` demo fixture. Handles `POST /api/wave-review/comment`, `/approve` and `/request-fixes`, refusing them on a view-only board, and tells the Coordinator about approvals and fix requests.
+
+- Starts at: `waveReviewGet`
+- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
 
 ## `sidecars/board/ui/helpers.js`
 
@@ -416,10 +462,10 @@ Draws the repository header, swarm picker, archived-swarm banner, data warnings 
 
 ### Pipeline Kanban, Up Next, and Review Queue
 
-Draws the Gate 0 Up Next strip, Gate 5 Human Review Queue, ticket cards, and the six-gate Kanban columns.
+Draws the Gate 0 Up Next strip, Gate 5 Human Review Queue, ticket cards with their activity strip, and the six-gate Kanban columns filtered by the header card filter.
 
 - Starts at: `isLockedWarning`
-- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split_part5.test.mjs`, `tests/node/board_card_activity.test.mjs`
 
 ## `sidecars/board/ui/scorecard.js`
 
@@ -443,10 +489,19 @@ Draws the grouped Settings panel with source badges, Local vs Repo save target c
 
 ### Ticket Inspector Drawer and Version Footer
 
-Opens, closes, and updates the slide-over ticket inspector drawer and writes the plugin version label in the footer.
+Opens, closes, and updates the slide-over ticket inspector drawer, including the card activity provenance, and writes the plugin version label in the footer.
 
 - Starts at: `openDrawer`
-- Tests: `tests/node/plugin_version.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/plugin_version.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`, `tests/node/board_card_activity.test.mjs`
+
+## `sidecars/board/ui/wave_review.js`
+
+### Wave Review Tab
+
+Renders the Wave Review V2 tab (Focus Mode slim sticky header, smart `Head` selector and mode-aware read-only PR preview bar, Executive Wave Brief with 4-bucket `line_breakdown`, 4-step guided walkthrough across `Try the Solution`, `Focus Code` with `localStorage`-persisted `Mark Reviewed` tracking, `Virtual File Chapters`, and `Tests & Automated Proof`, plus `Changes Since Your Last Review` styled by `sidecars/board/wave_review.css`) with every server string escaped, and posts line and chapter comments, approvals, fix requests and deferred nits.
+
+- Starts at: `buildWaveReviewHtml`
+- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
 
 ## `sidecars/board/app.js`
 

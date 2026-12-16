@@ -220,7 +220,6 @@ class SkillContentTests(unittest.TestCase):
                     checked += 1
         self.assertGreater(checked, 150)
 
-
     def test_native_swarm_is_explicitly_instructed_when_available(self) -> None:
         setup_text = (REFERENCES / "setup-and-backends.md").read_text(encoding="utf-8")
         for label, text in (("SKILL.md", self.body), ("setup-and-backends.md", setup_text)):
@@ -238,6 +237,193 @@ class ManifestFieldTests(unittest.TestCase):
         self.assertNotIn("title", manifest)
         self.assertEqual(manifest["displayName"], "Swarm Coordinator")
         self.assertEqual(manifest["name"], "swarm-coordinator")
+
+
+class AgentOptimizedPlaybookTests(unittest.TestCase):
+    def test_playbook_reference_exists_within_limit_and_covers_core_rules(self) -> None:
+        playbook_path = REFERENCES / "agent-optimized-dev.md"
+        self.assertTrue(playbook_path.is_file(), "Missing references/agent-optimized-dev.md")
+        text = playbook_path.read_text(encoding="utf-8")
+        body = body_of(text)
+        self.assertLess(len(body.encode("utf-8")), LIMIT)
+        for token in (
+            "workflow_profile",
+            "agent_optimized",
+            "max_unit_lines",
+            "AGENT_UNIT:",
+            "protected_wiring_files",
+            "index.ts",
+            "index.tsx",
+            "__init__.py",
+            "AGENTS.md",
+            "auto-discovery",
+            "shared runtime state",
+        ):
+            self.assertIn(token, body)
+        self.assertRegex(body, r"(?i)barrel")
+        self.assertRegex(body, r"(?i)placeholder|stub")
+
+    def test_skill_md_links_playbook_within_headroom(self) -> None:
+        body = body_of(SKILL_MD.read_text(encoding="utf-8"))
+        lines = [ln for ln in body.splitlines() if "references/agent-optimized-dev.md" in ln]
+        self.assertTrue(
+            any(
+                re.match(
+                    r"Read `<SKILL_DIR>/references/agent-optimized-dev\.md` (when|before|after) ",
+                    ln,
+                )
+                for ln in lines
+            ),
+            "SKILL.md must link references/agent-optimized-dev.md with a "
+            "'Read ... when/before/after ...' line",
+        )
+        self.assertLessEqual(len(body.encode("utf-8")), 20_000)
+
+    def test_gate_1_rejects_agent_optimized_plan_violations(self) -> None:
+        gates_text = (REFERENCES / "gates-1-to-4.md").read_text(encoding="utf-8")
+        self.assertLess(len(body_of(gates_text).encode("utf-8")), LIMIT)
+        gate_1 = gates_text.split("### Gate 1 — ")[1].split("### Gate 2 — ")[0]
+        self.assertIn("agent_optimized", gate_1)
+        self.assertIn("protected_wiring_files", gate_1)
+        self.assertRegex(gate_1, r"(?i)barrel")
+        self.assertRegex(gate_1, r"(?i)reject")
+        self.assertRegex(gate_1, r"(?i)shared runtime state|state[- ]contract")
+
+    def test_developer_playbook_enforces_agent_optimized_rules(self) -> None:
+        dev_path = REFERENCES / "role-developer.md"
+        body = body_of(dev_path.read_text(encoding="utf-8"))
+        self.assertLess(len(body.encode("utf-8")), LIMIT)
+        for token in (
+            "agent-optimized-dev.md",
+            "workflow_profile",
+            "agent_optimized",
+            "AGENT_UNIT:",
+            "max_unit_lines",
+            "protected_wiring_files",
+        ):
+            self.assertIn(token, body)
+        self.assertRegex(body, r"(?i)barrel")
+        self.assertRegex(body, r"(?i)auto-discovery")
+        self.assertRegex(body, r"(?i)shared runtime state|state[- ]contract")
+        self.assertRegex(body, r"(?i)disconnected|placeholder|stub")
+
+    def test_adversarial_reviewer_blocks_agent_optimized_defects(self) -> None:
+        rev_path = REFERENCES / "role-adversarial-reviewer.md"
+        body = body_of(rev_path.read_text(encoding="utf-8"))
+        self.assertLess(len(body.encode("utf-8")), LIMIT)
+        section_match = re.search(
+            r"(?ms)^##+ [^\n]*agent_optimized[^\n]*\n.*?(?=^#{1,2} |\Z)",
+            body,
+        )
+        self.assertIsNotNone(
+            section_match,
+            "role-adversarial-reviewer.md must include a dedicated agent_optimized review section",
+        )
+        section = section_match.group(0)
+        for token in (
+            "agent_optimized",
+            "protected_wiring_files",
+            "max_unit_lines",
+            "AGENT_UNIT:",
+        ):
+            self.assertIn(token, section)
+        self.assertRegex(section, r"(?i)blocking|blocker")
+        self.assertRegex(section, r"(?i)disconnected|placeholder|stub")
+        self.assertRegex(section, r"(?i)barrel")
+        self.assertRegex(section, r"(?i)shared runtime state|state[- ]contract")
+
+
+class WaveReviewHoldTests(unittest.TestCase):
+    """#182: with `review_surface == "coordinator_ui"` and `auto_merge == false` the wave
+    preview batch PR waits at AWAITING_WAVE_REVIEW until the human approves it in the
+    board's Wave Review tab, and the board's actions use real `wave-review` flags."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+        cls.skill = body_of(SKILL_MD.read_text(encoding="utf-8"))
+        cls.gate5 = body_of((REFERENCES / "gate-5-ready-and-merge.md").read_text(encoding="utf-8"))
+        cls.prmgr = body_of((REFERENCES / "role-pr-manager.md").read_text(encoding="utf-8"))
+
+    def test_files_stay_within_their_limits(self) -> None:
+        self.assertLessEqual(len(self.skill.encode("utf-8")), 20_000)
+        self.assertLess(len(self.gate5.encode("utf-8")), LIMIT)
+        self.assertLess(len(self.prmgr.encode("utf-8")), LIMIT)
+
+    def test_gate_5_wave_step_holds_the_batch_pr_until_approved(self) -> None:
+        wave_step = self.gate5.split("**Wave preview completion")[1].split("3. **Flip Ready")[0]
+        for token in (
+            'review_surface == "coordinator_ui"',
+            "auto_merge == false",
+            "AWAITING_WAVE_REVIEW",
+            "coord_cli.py wave-review --status --wave",
+            "APPROVED",
+            "FIXES_REQUESTED",
+            "STALE_HEAD",
+            "verify-wave",
+            "preview/wave-<W>",
+        ):
+            self.assertIn(token, wave_step, f"gate-5 wave step must mention {token}")
+        self.assertRegex(wave_step, r"(?i)wave review tab")
+
+    def test_pr_manager_never_merges_a_held_wave(self) -> None:
+        for token in ("AWAITING_WAVE_REVIEW", "coordinator_ui", "wave-review --status", "APPROVED"):
+            self.assertIn(token, self.prmgr, f"role-pr-manager.md must mention {token}")
+        held = [ln for ln in self.prmgr.splitlines() if "AWAITING_WAVE_REVIEW" in ln]
+        self.assertTrue(any(re.search(r"(?i)\bnever\b", ln) for ln in held))
+
+    def test_skill_md_names_the_hold(self) -> None:
+        for token in ("coordinator_ui", "auto_merge == false", "AWAITING_WAVE_REVIEW"):
+            self.assertIn(token, self.skill, f"SKILL.md must mention {token}")
+
+    def test_board_actions_call_real_wave_review_flags(self) -> None:
+        mod = REPO_ROOT / "sidecars" / "board" / "lib" / "wave_review.mjs"
+        self.assertTrue(mod.is_file(), "sidecars/board/lib/wave_review.mjs must exist")
+        src = mod.read_text(encoding="utf-8")
+        parser = self.cli.build_parser()
+        sub_action = next(a for a in parser._actions if getattr(a, "choices", None))
+        known = set(sub_action.choices["wave-review"]._option_string_actions) | set(
+            parser._option_string_actions
+        )
+        # Only the function that builds the `coord_cli.py wave-review` arguments is
+        # checked: the same file also runs git with git's own flags.
+        match = re.search(r"\n(?:export )?function waveReviewCliArgs\(.*?\n\}\n", src, re.S)
+        self.assertIsNotNone(match, "wave_review.mjs must build CLI args in waveReviewCliArgs()")
+        used = set(re.findall(r"['\"](--[a-z][a-z0-9-]*)['\"]", match.group(0)))
+        for flag in (
+            "--comment",
+            "--approve",
+            "--request-fixes",
+            "--defer-nit",
+            "--kind",
+            "--body",
+            "--reviewer",
+            "--summary",
+            "--head",
+            "--wave",
+            "--json",
+        ):
+            self.assertIn(flag, used, f"wave_review.mjs must pass {flag}")
+        for flag in sorted(used):
+            self.assertIn(flag, known, f"wave_review.mjs passes unknown flag {flag}")
+
+    def test_wave_brief_synthesis_documented_in_gate5_and_adv_reviewer(self) -> None:
+        gate5 = body_of((REFERENCES / "gate-5-ready-and-merge.md").read_text(encoding="utf-8"))
+        adv_rev = body_of((REFERENCES / "role-adversarial-reviewer.md").read_text(encoding="utf-8"))
+        for label, text in (
+            ("gate-5-ready-and-merge.md", gate5),
+            ("role-adversarial-reviewer.md", adv_rev),
+        ):
+            self.assertLess(len(text.encode("utf-8")), LIMIT, label)
+            for token in (
+                "wave_brief.json",
+                "adv-rev-wave-",
+                "executive_summary",
+                "human_judgment_callouts",
+                "preview_walkthrough",
+                "file_summaries",
+            ):
+                self.assertIn(token, text, f"{label} must document {token}")
 
 
 if __name__ == "__main__":

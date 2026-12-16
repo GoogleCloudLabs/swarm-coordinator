@@ -72,6 +72,12 @@ import {
 } from './state.mjs';
 import { executeOperatorAction } from './actions.mjs';
 import { getProjectSettings, saveProjectSettings } from './settings.mjs';
+import {
+  waveReviewApprove,
+  waveReviewComment,
+  waveReviewGet,
+  waveReviewRequestFixes,
+} from './wave_review.mjs';
 
 export { resolveWorkspaceRepoDir, resolveWorkspaceRepoDirs } from './state.mjs';
 
@@ -220,8 +226,12 @@ export const BOARD_UI_SCRIPTS = [
   'ui/scorecard.js',
   'ui/settings.js',
   'ui/drawer.js',
+  'ui/wave_review.js',
   'app.js',
 ];
+
+// The Wave Review tab's own stylesheet, served next to styles.css and inlined after it.
+export const BOARD_EXTRA_STYLESHEET = 'wave_review.css';
 
 export function buildBoardHtml({
   cssOverride = null,
@@ -235,6 +245,10 @@ export function buildBoardHtml({
   );
   const rawCss =
     typeof cssOverride === 'string' ? cssOverride : readFileSync(join(BOARD_DIR, 'styles.css'), 'utf-8');
+  const safeWaveCss = readFileSync(join(BOARD_DIR, BOARD_EXTRA_STYLESHEET), 'utf-8').replace(
+    /<\/style/gi,
+    '<\\/style'
+  );
   const rawJs =
     typeof jsOverride === 'string'
       ? jsOverride
@@ -246,6 +260,10 @@ export function buildBoardHtml({
     .replace(
       /<link\s+rel=["']stylesheet["']\s+href=["']\/styles\.css["']\s*\/?>/i,
       () => `<style>\n${safeCss}\n</style>`
+    )
+    .replace(
+      /<link\s+rel=["']stylesheet["']\s+href=["']\/wave_review\.css["']\s*\/?>/i,
+      () => `<style>\n${safeWaveCss}\n</style>`
     )
     .replace(/\s*<script\s+src=["']\/ui\/[^"']+["']\s*><\/script>/gi, '')
     .replace(
@@ -747,6 +765,13 @@ export function createBoardApiHandlers({
 } = {}) {
   const hasStateOpts = Boolean(stateOpts && Object.keys(stateOpts).length > 0);
   const scopeOpts = { appConfig, boundRepoRoot, stateOpts, auditOpts, sendToConversation };
+  // The Wave Review routes use the same project checks as the Settings and cleanup routes.
+  const waveCtx = {
+    appConfig,
+    stateOpts,
+    sendToConversation,
+    resolveScope: (input) => resolveScopedBoardProject(input, scopeOpts),
+  };
   return {
     getState(query = {}) {
       const demo = query?.demo === '1' || query?.demo === 'true' || query?.demo === true;
@@ -844,6 +869,18 @@ export function createBoardApiHandlers({
     postSettings(body = {}) {
       return boardPostSettings(body, scopeOpts);
     },
+    getWaveReview(query = {}) {
+      return waveReviewGet(query, waveCtx);
+    },
+    postWaveReviewComment(body = {}) {
+      return waveReviewComment(body, waveCtx);
+    },
+    postWaveReviewApprove(body = {}) {
+      return waveReviewApprove(body, waveCtx);
+    },
+    postWaveReviewRequestFixes(body = {}) {
+      return waveReviewRequestFixes(body, waveCtx);
+    },
   };
 }
 
@@ -871,6 +908,10 @@ export function createBoardRequestHandler({
     ['/api/audit-project-data', { GET: (data) => handlers.getAuditProjectData(data) }],
     ['/api/audit-project-data/remove', { POST: (data) => handlers.postAuditProjectDataRemove(data) }],
     ['/api/settings', { GET: (data) => handlers.getSettings(data), POST: (data) => handlers.postSettings(data) }],
+    ['/api/wave-review', { GET: (data) => handlers.getWaveReview(data) }],
+    ['/api/wave-review/comment', { POST: (data) => handlers.postWaveReviewComment(data) }],
+    ['/api/wave-review/approve', { POST: (data) => handlers.postWaveReviewApprove(data) }],
+    ['/api/wave-review/request-fixes', { POST: (data) => handlers.postWaveReviewRequestFixes(data) }],
   ]);
 
   const sendJson = (res, status, payload) => {
@@ -898,6 +939,11 @@ export function createBoardRequestHandler({
     if (method === 'GET' && url.pathname === '/styles.css') {
       res.writeHead(200, { 'Content-Type': 'text/css' });
       res.end(readFileSync(join(BOARD_DIR, 'styles.css'), 'utf-8'));
+      return;
+    }
+    if (method === 'GET' && url.pathname === `/${BOARD_EXTRA_STYLESHEET}`) {
+      res.writeHead(200, { 'Content-Type': 'text/css' });
+      res.end(readFileSync(join(BOARD_DIR, BOARD_EXTRA_STYLESHEET), 'utf-8'));
       return;
     }
     if (method === 'GET' && url.pathname === '/app.js') {
@@ -1021,6 +1067,14 @@ export async function startSidecarServer() {
     'GET'
   );
   app.api(
+    `/${BOARD_EXTRA_STYLESHEET}`,
+    () =>
+      new Response(readFileSync(join(BOARD_DIR, BOARD_EXTRA_STYLESHEET), 'utf-8'), {
+        contentType: 'text/css',
+      }),
+    'GET'
+  );
+  app.api(
     '/app.js',
     () =>
       new Response(readFileSync(join(BOARD_DIR, 'app.js'), 'utf-8'), {
@@ -1072,6 +1126,14 @@ export async function startSidecarServer() {
     async (body) => toSidecarResult(await handlers.postSettings(body)),
     'POST'
   );
+  app.api('/api/wave-review', async (query) => toSidecarResult(await handlers.getWaveReview(query)), 'GET');
+  for (const [route, handler] of [
+    ['/api/wave-review/comment', handlers.postWaveReviewComment],
+    ['/api/wave-review/approve', handlers.postWaveReviewApprove],
+    ['/api/wave-review/request-fixes', handlers.postWaveReviewRequestFixes],
+  ]) {
+    app.api(route, async (body) => toSidecarResult(await handler(body)), 'POST');
+  }
 
   // What the host knows about each conversation, asked in the background.
   setConversationLookup(createConversationLookup({ fetchMetadata: fetchConversationMetadataFromHost }));

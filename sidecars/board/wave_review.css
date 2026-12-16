@@ -1,0 +1,632 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* Wave Review tab. Colors come only from the host theme variables (and the --tone-*
+   variables from styles.css, which mix with --foreground), so the tab follows light and
+   dark themes. buildBoardHtml() inlines this file after styles.css. */
+
+/* Focus Mode: while the Wave Review tab is open, the operational chrome folds away and
+   the wave's own focus bar is the one sticky bar on the page. */
+body.wave-focus-mode #telemetry-strip,
+body.wave-focus-mode #global-directive-form,
+body.wave-focus-mode #archived-swarm-banner,
+body.wave-focus-mode #header-subtitle,
+body.wave-focus-mode .toolbar-actions {
+  display: none;
+}
+
+body.wave-focus-mode .top-header {
+  position: static;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.wave-review-container {
+  padding: 12px 16px 24px;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+.wave-review {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wave-focus-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.wave-focus-bar .input-text {
+  min-width: 0;
+  width: 150px;
+}
+
+.wave-focus-title,
+.wave-focus-badges,
+.wave-focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wave-focus-actions {
+  margin-left: auto;
+}
+
+.wave-focus-progress {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  border: 1px solid var(--primary);
+}
+
+.wave-focus-progress[data-complete='true'] {
+  color: var(--tone-green);
+  border-color: var(--tone-green);
+}
+
+.wave-head-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Executive Wave Brief and the stacked line-breakdown bar. */
+.wave-exec-brief {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.wave-exec-summary {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.wave-breakdown-bar {
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--background);
+  border: 1px solid var(--border, var(--card));
+}
+
+.wave-breakdown-seg {
+  height: 100%;
+  min-width: 0;
+}
+
+.wave-breakdown-tests_fixtures {
+  background: var(--tone-green);
+}
+
+.wave-breakdown-styling_assets {
+  background: var(--tone-amber);
+}
+
+.wave-breakdown-ui_components {
+  background: var(--primary);
+}
+
+.wave-breakdown-core_logic {
+  background: var(--tone-red);
+}
+
+.wave-breakdown-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.wave-breakdown-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border-radius: 2px;
+}
+
+.wave-callouts {
+  margin: 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* The 4-step walkthrough: a sticky outline on the left, collapsible steps on the right. */
+.wave-steps-layout {
+  display: grid;
+  grid-template-columns: minmax(130px, 170px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.wave-outline {
+  position: sticky;
+  top: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.wave-outline-link {
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  text-align: left;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.wave-outline-link:hover,
+.wave-outline-link[data-open='true'] {
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+}
+
+.wave-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wave-step {
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.wave-step > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+.wave-step-hint {
+  font-weight: 400;
+  margin-left: 6px;
+}
+
+.wave-step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
+}
+
+.wave-walkthrough {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wave-walkthrough li {
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+/* Step 2 focus cards: one line each until opened; reviewed cards dim and fold. */
+.wave-focus-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.wave-focus-card + .wave-focus-card {
+  margin-top: 6px;
+}
+
+.wave-focus-card[data-reviewed='true'] {
+  opacity: 0.55;
+}
+
+.wave-mark-reviewed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--muted-foreground, var(--foreground));
+}
+
+.wave-focus-card .wave-file {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.wave-focus-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.wave-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.wave-strip-item {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border, var(--card));
+  font-size: 12px;
+}
+
+.wave-strip-ok {
+  color: var(--tone-green);
+}
+
+.wave-strip-warn {
+  color: var(--tone-amber);
+}
+
+.wave-strip-link:not(.btn) {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+/* Step 1's preview button keeps the .btn-primary colors from styles.css. */
+.wave-preview-link {
+  text-decoration: none;
+}
+
+.wave-topbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.wave-topbar-row,
+.wave-actions,
+.wave-composer-row,
+.wave-chapter-head,
+.wave-since-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wave-topbar-row {
+  justify-content: space-between;
+}
+
+.wave-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wave-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground, var(--foreground));
+}
+
+.wave-modes {
+  display: inline-flex;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.wave-mode-btn {
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.wave-mode-btn.active {
+  background: var(--primary);
+  color: var(--primary-foreground, var(--background));
+}
+
+.wave-viewonly-note {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border, var(--card));
+  color: var(--muted-foreground, var(--foreground));
+  background: var(--background);
+}
+
+.wave-since-review {
+  padding: 10px;
+  border: 1px solid var(--primary);
+  border-left-width: 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+}
+
+.wave-chapter {
+  padding: 10px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.wave-chapter + .wave-chapter {
+  margin-top: 10px;
+}
+
+.wave-tier-must_read {
+  border-left: 4px solid var(--tone-red);
+}
+
+.wave-tier-skim {
+  border-left: 4px solid var(--tone-amber);
+}
+
+.wave-tier-collapsed {
+  border-left: 4px solid var(--border, var(--card));
+}
+
+.wave-chapter[data-compact='true'] .wave-file {
+  margin: 4px 0;
+}
+
+.wave-brief {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 10px;
+  margin: 8px 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--background);
+  border: 1px solid var(--border, var(--card));
+}
+
+.wave-brief ul,
+.wave-file-list,
+.wave-checklist,
+.wave-comment-list {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+/* #186: long paths and reasons wrap inside their column instead of running into the next. */
+.wave-brief-col {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.wave-brief li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.wave-brief-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: var(--foreground);
+}
+
+.wave-brief-actions {
+  grid-column: 1 / -1;
+}
+
+.wave-fix-commit {
+  margin-top: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.wave-fix-commit .wave-diff {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.wave-file {
+  margin: 8px 0;
+}
+
+.wave-file-head,
+.wave-file > summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.wave-diff {
+  margin-top: 4px;
+  border: 1px solid var(--border, var(--card));
+  border-radius: 6px;
+  overflow-x: auto;
+  background: var(--background);
+}
+
+.wave-diff-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  white-space: pre;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.wave-diff-add {
+  background: color-mix(in srgb, var(--tone-green) 14%, var(--background));
+}
+
+.wave-diff-del {
+  background: color-mix(in srgb, var(--tone-red) 14%, var(--background));
+}
+
+.wave-diff-hunk,
+.wave-diff-meta {
+  color: var(--muted-foreground, var(--foreground));
+  background: var(--card);
+}
+
+.wave-line-no {
+  min-width: 40px;
+  text-align: right;
+  color: var(--muted-foreground, var(--foreground));
+}
+
+.wave-line-comment,
+.wave-line-comment-gap {
+  width: 18px;
+  flex: 0 0 18px;
+}
+
+.wave-line-comment {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  cursor: pointer;
+  opacity: 0.35;
+}
+
+.wave-diff-line:hover .wave-line-comment {
+  opacity: 1;
+}
+
+.wave-hunk {
+  margin: 8px 0;
+}
+
+.wave-hunk-head {
+  padding: 2px 0;
+}
+
+.wave-composer {
+  margin: 4px 0 8px 64px;
+  padding: 8px;
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  background: var(--card);
+}
+
+.wave-composer textarea {
+  width: 100%;
+  margin: 4px 0;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+.wave-comment {
+  margin: 2px 0;
+}
+
+.wave-comment-fix .wave-comment-body {
+  color: var(--tone-red);
+}
+
+.wave-muted {
+  color: var(--muted-foreground, var(--foreground));
+}
+
+.wave-error {
+  color: var(--tone-red);
+}
+
+.wave-empty {
+  padding: 24px;
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .wave-steps-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wave-outline {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .wave-focus-actions {
+    margin-left: 0;
+  }
+}
+
+/* #189: the Head selector and the read-only PR preview bar. */
+.wave-head-select {
+  max-width: 22rem;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border, var(--card));
+}
+
+.wave-head-hint {
+  font-size: 0.85em;
+}
+
+.wave-pr-badge {
+  border: 1px solid var(--tone-amber);
+  background: color-mix(in srgb, var(--tone-amber) 14%, var(--card));
+}
+
+.wave-pr-link {
+  white-space: nowrap;
+}

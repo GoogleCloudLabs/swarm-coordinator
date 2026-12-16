@@ -55,6 +55,10 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - **`DRY_RUN_NO_REVIEWER_PING`, `DRY_RUN_HOLD`, or `READY_FOR_MANUAL_MERGE`:**
      - Do **not** ping reviewers or run `pr merge`. Notify `@coordinator` once that PR `#<PR>` passed checks and is holding per `dry_run` / `auto_merge` configuration.
 
+   - **Wave preview batch PR with `review_surface == "coordinator_ui"`, `auto_merge == false` and `dry_run == false`:**
+     - Never merge a batch PR from `preview/wave-<W>` while `coord_cli.py wave-review --status --wave <W> --json` reports `AWAITING_WAVE_REVIEW`, `FIXES_REQUESTED` or `STALE_HEAD`; tell `@coordinator` the wave is waiting for human review in the board's Wave Review tab.
+     - A `WAVE_APPROVED` board message is only the signal to check. Merge only when the status reads `APPROVED` and its `current_head_sha` equals the PR head, and only after the usual checks (green CI, `ci_settled_5m`, no unresolved threads). That approval stands in for the manual merge of this one PR at that head.
+
    - **`WAITING_CI` or `WAITING_5M_BOT_SETTLE`:**
      - Wait for `ci_settled_5m == true`. Do not merge early.
 

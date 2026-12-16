@@ -515,6 +515,15 @@ from coord_lib.worktrees_gates import (  # noqa: E402
 from coord_lib.wave_gate import (  # noqa: E402
     cmd_verify_wave as cmd_verify_wave,
 )
+from coord_lib.wave_review_ledger import (  # noqa: E402
+    COMMENT_KINDS as COMMENT_KINDS,
+    WAVE_REVIEWS_NAME as WAVE_REVIEWS_NAME,
+    compute_wave_review_status as compute_wave_review_status,
+)
+from coord_lib.wave_review import (  # noqa: E402
+    build_wave_review_payload as build_wave_review_payload,
+    cmd_wave_review as cmd_wave_review,
+)
 from coord_lib.ci_failures import (  # noqa: E402
     CI_FAILURE_CATEGORIES as CI_FAILURE_CATEGORIES,
     CI_RESOLUTION_KINDS as CI_RESOLUTION_KINDS,
@@ -796,6 +805,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also create .agents/coordinator/tickets/ for local Markdown backlog slices",
     )
     sp_init.add_argument("--force", action="store_true", help="Overwrite existing starter files")
+    sp_init.add_argument(
+        "--profile",
+        choices=("traditional", "agent-optimized"),
+        default=None,
+        help="Settings preset (default: traditional); agent-optimized also writes AGENTS.md",
+    )
     sp_init.add_argument("--json", action="store_true")
     sp_init.set_defaults(func=cmd_init)
 
@@ -1016,6 +1031,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vg.add_argument("--allow-test-deletion", action="store_true")
     sp_vg.add_argument("--allow-secret-literals", action="store_true")
     sp_vg.add_argument(
+        "--allow-wiring-edit",
+        action="store_true",
+        help="Allow changes to files listed in protected_wiring_files",
+    )
+    sp_vg.add_argument(
         "--allow-test-sleep",
         action="store_true",
         help="Skip the check for wall-clock sleep calls added to test files",
@@ -1055,6 +1075,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_vw.add_argument("--json", action="store_true")
     sp_vw.set_defaults(func=cmd_verify_wave)
+
+    sp_wr = sub.add_parser(
+        "wave-review",
+        help="Structured review payload for a wave branch, and the human wave review ledger",
+    )
+    sp_wr.add_argument("--config-file", dest="sub_config_file", default=None)
+    sp_wr.add_argument("--base", default=None, help="Base ref (default: base_branch)")
+    sp_wr.add_argument(
+        "--head", default=None, help="Head ref (default: preview/wave-<N> with --wave, else HEAD)"
+    )
+    sp_wr.add_argument("--wave", type=int, default=None, help="Wave number N")
+    sp_wr.add_argument(
+        "--workflow-profile",
+        choices=("traditional", "agent_optimized"),
+        default=None,
+        help="Virtual file projection (default: workflow_profile in coordinator.json)",
+    )
+    sp_wr.add_argument("--comment", action="store_true", help="Record a review comment")
+    sp_wr.add_argument("--approve", action="store_true", help="Approve the wave at its head")
+    sp_wr.add_argument("--request-fixes", action="store_true", help="Send the wave back for fixes")
+    sp_wr.add_argument("--status", action="store_true", help="Show the wave's review state")
+    sp_wr.add_argument("--file", default=None, help="Comment: repo-relative file")
+    sp_wr.add_argument("--line", type=int, default=None, help="Comment: line number")
+    sp_wr.add_argument("--ticket", type=int, default=None, help="Comment: ticket number")
+    sp_wr.add_argument("--body", default=None, help="Comment: text")
+    sp_wr.add_argument("--kind", choices=COMMENT_KINDS, default=None, help="Comment kind")
+    sp_wr.add_argument(
+        "--defer-nit",
+        action="store_true",
+        help="With --kind nit: also hand the nit to append-nits (never blocks the wave)",
+    )
+    sp_wr.add_argument("--reviewer", default=None, help="Approve/request-fixes: reviewer name")
+    sp_wr.add_argument("--summary", default=None, help="Request-fixes: what must change")
+    sp_wr.add_argument("--json", action="store_true")
+    sp_wr.set_defaults(func=cmd_wave_review)
 
     sp_bd = sub.add_parser(
         "board",

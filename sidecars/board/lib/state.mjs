@@ -116,6 +116,13 @@ import {
 } from './workstreams.mjs';
 import { getLedgerStore, summarizeTicketTokenUsage } from './ledger.mjs';
 import { latestRiskBandForTicket, readRiskBands } from './risk_band.mjs';
+import {
+  annotateCardActivities,
+  annotateUpNextActivity,
+  applyEscalationActivity,
+  buildActivityIndex,
+  deriveCardActivity,
+} from './card_activity.mjs';
 
 // The project of a list of workspace folders, as the page sends them. Folders in more
 // than one project give no project: the first is not taken.
@@ -465,6 +472,7 @@ function buildFullStateWithoutVersion(
     const demoData = buildDemoState({ step: validDemoStep });
     demoData.dataWarnings = shapeDataWarnings(demoData.dataWarnings);
     demoData.projectDataAudit = emptyProjectDataAudit();
+    annotateCardActivities(demoData.tickets, { webBaseUrl: demoData.repo?.webBaseUrl || '' });
     if (demoData.escalation && demoOperatorState.escalationFollowups) {
       demoData.escalation = attachEscalationFollowups(demoData.escalation, {
         operatorState: demoOperatorState,
@@ -1571,6 +1579,7 @@ function buildFullStateWithoutVersion(
 
   const CHANGE_REQUEST_EVENTS = new Set(['TESTS_CHANGES_NEEDED', 'ADV_CHANGES_NEEDED', 'BOUNCE']);
   const roundHistoryByIssue = new Map();
+  const activityIndex = buildActivityIndex(backlogData);
   const tickets = [];
   for (const issue of [...issueSet].sort((a, b) => a - b)) {
     const workstream = workstreamById.get(issue) || null;
@@ -1916,6 +1925,14 @@ function buildFullStateWithoutVersion(
       repoSlug: repoInfo?.repoSlug || '',
     });
     if (riskBand) ticket.riskBand = riskBand;
+    ticket.activity = deriveCardActivity({
+      ticket,
+      gateQueueEntry: workstream ? workstreamGateQueueEntry : gateQueueByIssue.get(issue) || null,
+      rawPr: pr,
+      index: activityIndex,
+      nowMs: evalNowMs,
+      webBaseUrl: repoInfo.webBaseUrl,
+    });
     const prIssues = linkedPrNum ? [...(prNonTrackerIssues.get(linkedPrNum) || [])] : [];
     const bundleIssues = [...new Set([...siblingPrIssues, ...prIssues])].sort((a, b) => a - b);
     ticket.tokenUsage = summarizeTicketTokenUsage({
@@ -2236,6 +2253,7 @@ function buildFullStateWithoutVersion(
     });
   }
 
+  applyEscalationActivity(visibleTickets, escalation, { nowMs: evalNowMs, webBaseUrl: repoInfo?.webBaseUrl });
   const workingCount = nonSys.filter((m) => !m.killed && m.state === 'working').length;
   const waitingCount = nonSys.filter((m) => !m.killed && m.state === 'waiting').length;
   const reapedCount = nonSys.filter((m) => m.killed).length;
@@ -2282,6 +2300,7 @@ function buildFullStateWithoutVersion(
   const upNext = buildUpNextQueue(backlogData, tickets, effectiveWebBaseUrl, {
     recommendedWaveLanes: resolveRecommendedWaveLanes(repoInfo),
   });
+  annotateUpNextActivity(upNext, activityIndex, { nowMs: evalNowMs, webBaseUrl: effectiveWebBaseUrl });
 
   const cachedTitlesMap = {};
   for (const [num, issObj] of Object.entries(issuesMap || {})) {

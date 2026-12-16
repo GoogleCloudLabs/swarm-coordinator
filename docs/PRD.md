@@ -44,10 +44,12 @@ Put several agents on one repository; five things go wrong.
 
 ### 4.1 Goals
 
-- Take tickets all the way to pull requests or to tested branches, through Gates 1 to 6.
+- Take tickets all the way to pull requests or to tested branches, through Gates 1 to 6, using either the `traditional` per-ticket pull request workflow or the `agent_optimized` workflow (`delivery_mode: "wave_preview"` and `review_surface: "coordinator_ui"`).
 - Stop collisions before they happen. Files in open pull requests are locked. Two or three small tickets that touch the same files can be given to one worker. One ticket can be built on top of a pull request that is waiting for review.
-- Keep the machine usable. Local check runs wait in a queue, each run gets a share of the CPUs, and a change to a few folders can run a shorter set of checks.
+- Keep the machine usable and checks fast. Local check runs wait in a queue, each run gets a share of the CPUs, a change to a few folders can run a shorter set of checks, Tier 1 gate speed budgets flag or fail slow local runs, and `verify-wave` runs slower integration suites once on the combined wave branch.
 - Catch what the author missed. A read-only test reviewer checks the tests. A reviewer from a different model family checks the code and the claims in the pull request. A switch on the board turns the second family off when its quota is low.
+- Give human reviewers a focused surface. The board's **Wave Review** tab presents a 4-step guided walkthrough for combined `preview/wave-*` branches and open pull request branches, separating high-risk production files from tests, fixtures, and styling.
+- Show what every card is doing at a glance. Every ticket card displays an explicit activity state (`needs_you`, `active`, `running_checks`, `queued`, `blocked`, or `parked`) and reason, with a header filter bar to isolate active work, waiting tickets, or items needing your decision.
 - Limit cost and waiting. Review rounds are capped. Later rounds look only at what changed. The board shows how long each step took. At least 15% of the other family's quota is kept back for reviews.
 - Move merged tickets off the board after 24 hours and keep their history in the Scorecard, for all time and for the last 20 tickets.
 - Work with nothing to install beyond Python 3.10 and Node.js 20. Work with GitHub.com, GitHub Enterprise Server, Markdown tickets in the repository, and trackers that can print their tickets as JSON.
@@ -79,6 +81,11 @@ GitHub issues can be read; they can be updated. The same goes for Markdown files
 
 Open a chat in Antigravity and ask the agent to install the plugin, restart Antigravity to turn it on, then open your Git repository and ask the agent to set up Swarm Coordinator (mentioning if your tickets live in Markdown files). The agent runs `coord_cli.py init` for you, or you can run it yourself from the command line (`--local-tickets` for Markdown tickets).
 
+Two workflow profiles are supported via `workflow_profile`:
+
+- **`traditional` (default):** Keeps your existing file layout, delivers per-ticket GitHub pull requests (`delivery_mode: "github_pr"`), and uses GitHub pull request reviews (`review_surface: "github"`).
+- **`agent_optimized` (`init --profile agent-optimized`):** Configures small single-purpose source files (`max_unit_lines: 150`, `forbid_barrel_files: true`, `require_agent_unit_headers: true`), a 60-second Tier 1 local check budget (`gate_budget_seconds: 60`, `gate_budget_mode: "fail"`), wave preview delivery (`delivery_mode: "wave_preview"`), review inside the board UI (`review_surface: "coordinator_ui"`), and a starter `AGENTS.md` when none exists.
+
 What does `init` do? It finds the remote address, the main branch, the command that runs your checks. It makes a folder, `.agents/coordinator/`. Two files go in: a settings file, plus a file of review lessons. Commit both.
 
 Some settings belong to one machine. Those go in a second file, `coordinator.local.json`; Git ignores it. The path of the GitHub command-line tool is an example. How many check runs may go at one time is another. Dry run is a third.
@@ -105,9 +112,9 @@ A dispatched ticket goes through the gates in order.
 | :--- | :--- |
 | 1. Scope | The developer agent lists numbered acceptance criteria and the files it will change. None of those files may be locked by another ticket. A change to docs only (`[!.]*.md`, `docs/**`, `LICENSE`, `.gitignore`) may skip Gate 2; `.agents/coordinator/**` and Markdown under top-level dot-directories are excluded so coordinator settings and review lessons never fast-track. |
 | 2. Failing tests | The developer writes tests that fail for the right reason. A read-only test reviewer checks them one by one against the acceptance criteria. The reviewer does not see the developer's explanation. |
-| 3. Code and local checks | The developer writes the code in its own checkout and runs the project's checks through `verify-gate`. Runs wait in a queue. A run that passes leaves a receipt for that exact commit. The work then becomes a draft pull request, a local branch, or a branch staged on top of a pull request that is in review. |
-| 4. Independent review | A reviewer from a different model family reads the change and the claims made about it. Approval is a written verdict for one commit. A later review that does not approve cancels it. Each blocking finding names its cause. Small points go to a separate list. |
-| 5. Wait, then merge | The pull request is marked ready only when a full check passes: local checks, review, CI, open threads, conflicts and more. The pull request manager then waits for the review bots, asks the human reviewers, and holds clean pull requests for manual merge by default (or merges in a safe order once automatic merging is turned on). Dry run holds reviewer requests and merges too. |
+| 3. Code and local checks | The developer writes the code in its own checkout and runs the project's checks through `verify-gate`. Runs wait in a queue. Tier 1 gate speed budgets (`gate_budget_seconds` and `gate_budget_mode`) warn or fail when a run takes too long or adds wall-clock sleeps to tests, and structural rules (`max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, `protected_wiring_files`) keep units small and isolated when enabled. A run that passes leaves a receipt for that exact commit. The work then becomes a draft pull request, a local branch, or a branch staged on top of a pull request that is in review. |
+| 4. Independent review | A reviewer from a different model family reads the change and the claims made about it. Approval is a written verdict for one commit. A later review that does not approve cancels it. Each blocking finding names its cause. Small points go to a separate list. In `wave_preview` mode, verified ticket branches merge onto `preview/wave-<N>`, run `verify-wave` once, and pass an adversarial wave review (`adv-rev-wave-<N>`). |
+| 5. Wait, then merge | When `review_surface` is `"coordinator_ui"` in `wave_preview` mode, the wave pauses at `AWAITING_WAVE_REVIEW` for human sign-off in the board's **Wave Review** tab before promoting and merging the batch pull request. Otherwise, the pull request is marked ready once local checks, review, CI, open threads, and conflicts are clear, then waits for review bots and human reviewers and holds clean pull requests for manual merge by default (or merges in order once `auto_merge` is `true`). |
 | 6. Clean up | Merged checkouts are removed, tickets are closed, lessons are written down, and after 24 hours the card moves off the board into the archive. Its history stays in the Scorecard. |
 
 The exact commands, settings and file names behind each gate are in the [design document](TDD.md).
@@ -116,9 +123,11 @@ The exact commands, settings and file names behind each gate are in the [design 
 
 The board opens in a side pane. It opens in the sidebar too. A single line at the top says how much quota each model family has left; click it to see reset times, plus the helper agents. When no swarm is running, the board still shows a live repository view with open pull requests, the Up Next queue, and worktrees.
 
-The toolbar switches between the **Pipeline**, **Scorecard**, and **Settings** views, plus Cross-Model review and demo mode. The Settings view reads and saves both `coordinator.json` and `coordinator.local.json` with validation.
+The toolbar switches between the **Pipeline**, **Scorecard**, **Settings**, and **Wave Review** views, plus Cross-Model review and demo mode. The Settings view reads and saves both `coordinator.json` and `coordinator.local.json` with validation.
 
-A drawer opens for each ticket. In it: the transcript, the acceptance criteria, where the time went. On each card a clock runs for the current step. The card says if it is waiting for a check slot. It says if it is staged behind another pull request. Does the Coordinator need a decision from you? An escalation panel shows the full context, option trade-offs, and recommendation, with one-click option buttons and an in-panel follow-up box.
+Every board card and blocked Up Next row carries an explicit activity state (`needs_you`, `active`, `running_checks`, `queued`, `blocked`, or `parked`) with a one-line reason and elapsed time on the card strip, and full provenance under `"Why it's here"` in the ticket drawer. A header filter bar switches between **All**, **Active** (`active` or `running_checks`), **Waiting** (`queued`, `blocked`, or non-terminal `parked`), and **Needs You** (`needs_you`).
+
+A drawer opens for each ticket. In it: the transcript, the acceptance criteria, where the time went, and the card's current blocker. On each card a clock runs for the current step. Does the Coordinator need a decision from you? An escalation panel shows the full context, option trade-offs, and recommendation, with one-click option buttons and an in-panel follow-up box.
 
 ### 5.5 Learn from past tickets
 
@@ -131,18 +140,30 @@ Every pull request sent to human review carries an informational risk band (`Low
 - **Fixed thresholds across all projects (no settings in `coordinator.json`):** `High` fires on more than 500 changed source lines (leaving out tests, lockfiles, and generated files), non-merge commits after the last adversarial approval or no adversarial approval on record, 1 or more post-Ready bounces, 3 rounds or more of adversarial review, a `sensitive_paths` file paired with another `Medium` trigger, or 2 or more `Medium` triggers. `Medium` fires on a `sensitive_paths` file alone (defaults cover auth/permissions, secrets, migrations, CI workflows, lockfiles, infra config, `.agents/coordinator/**`, `.githooks/**`, `scripts/check.sh`, and any repo-relative `gate_command` script), 200 to 500 source lines, same model family between developer and adversarial reviewer, 2 rounds of adversarial review, an area with at least a 15% escape rate across 10 merged pull requests or more, a file on an active repeat-finding card, or a scoped local gate. Missing core diff or approval inputs yield `Unknown`; missing model-family pairing or local gate receipt floors at `Medium`; areas with fewer than 10 merged pull requests add a note without penalizing `Low`.
 - **Calibration on the Scorecard:** Merged pull requests are grouped by their first Ready-time band (plus `"no record"` for earlier pull requests) and the Scorecard warns if `High` pull requests do not escape more often than `Low` pull requests.
 
+### 5.7 Guided Wave Review
+
+The **Wave Review** tab provides a 4-step guided review experience for both combined `preview/wave-*` branches and open pull request branches:
+
+- **Focus Mode header and smart `Head` selector:** Folds away pipeline chrome while the tab is open, lists active `preview/wave-*` branches followed by open pull request branches, shows `verify-wave`, protected wiring edit counts, and `adv-rev-wave-<N>` status, and exposes **Approve & Merge Wave**, **Send Fix to Swarm**, and **Defer to Nit Backlog**. Any non-`preview/wave-*` head opens as a read-only `PR Preview (read-only)` (hiding Approve, Send Fix, and Defer buttons, disabling line comments, and showing an `Open PR #N on GitHub` link when matched) unless `delivery_mode` is `"wave_preview"` and `review_surface` is `"coordinator_ui"`.
+- **Executive Wave Brief and line-breakdown bar:** Summarizes the wave in plain English (using optional `wave_brief.json` when present for the current commit) alongside a 4-bucket bar (`Tests & Fixtures`, `Styling / CSS`, `UI Components`, `Core Logic & Server`) and human judgment callouts.
+- **Four guided steps:**
+  1. **Try the Solution:** Live preview link (`wave_preview_url`) and walkthrough checklist.
+  2. **Focus Code:** Strict high-risk production code cards (`Must Read` keeps tests, fixtures, stylesheets, and assets out) with `Mark Reviewed` progress tracking saved per project and commit SHA.
+  3. **Virtual File Chapters:** Optional deep dive across **By Risk Tier**, **Virtual File** (`agent_optimized`) or **Risk Hunks** (`traditional`), and **By Ticket** with Reviewer Briefs and inline comments.
+  4. **Tests & Automated Proof:** `verify-wave` and `adv-rev-wave-<N>` badges, the `AC1..ACk` behavioral checklist, and expandable test diffs.
+
 ## 6. Requirements
 
 | ID | Area | Requirement | Priority |
 | :--- | :--- | :--- | :--- |
 | FR-01 | Setup | `init` creates the settings file, the lessons file and the ignore rules. Settings for one machine live in a separate ignored file. | P0 |
 | FR-02 | Ticket sources | Read tickets from GitHub issues, from Markdown files in the repository, or from a command that prints JSON. One command reads or updates a ticket whatever the source. Report which files are locked and which tickets could be bundled. | P0 |
-| FR-03 | Delivery | Deliver as GitHub pull requests or as local branches. Each ticket gets its own Git worktree. Merged worktrees are removed safely. | P0 |
+| FR-03 | Delivery | Deliver as GitHub pull requests (`github_pr`), local branches (`local_branch`), or combined wave preview branches (`wave_preview`). Each ticket gets its own Git worktree. Merged worktrees are removed safely. | P0 |
 | FR-04 | Message board | Use the host's swarm board when there is one. Otherwise use a message file in the project, with file locking. | P0 |
 | FR-05 | Recorded steps | Record each gate change as one of 21 checked event types, per ticket, so that a status message about one ticket never changes another. | P0 |
 | FR-06 | Model choice | Find the real model names and the quota left. Start reviewers on a different model family, keeping 15% of its quota in reserve. Offer a switch on the board to turn this off. | P0 |
 | FR-07 | Test review | Require failing tests, matched one to one with the acceptance criteria and approved by an independent read-only reviewer, before any code. Docs-only changes are exempt. | P0 |
-| FR-08 | Local checks | Run local checks through a first-come queue with a CPU share for each run. Support shorter checks for named folders and extra checks for named files. Scan for secrets. Write a receipt for the checked commit. Refuse changes to files outside the plan or under lock. | P0 |
+| FR-08 | Local checks | Run local checks through a first-come queue with a CPU share for each run. Support shorter checks for named folders, extra checks for named files, Tier 1 gate speed budgets, test-sleep scanning, and structural rules (`max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, `protected_wiring_files`). Scan for secrets. Write a receipt for the checked commit. Refuse changes to files outside the plan or under lock. | P0 |
 | FR-09 | Code review | Have an independent reviewer read every change and the claims in its description. Each finding names one of five causes: spec, plan, weak tests, infrastructure or code bug. | P0 |
 | FR-10 | Loop limits | Later review rounds look only at what changed. Stop after 3 rounds of test review (warning at round 2, with round 3 as a bounded extension when converging), 3 rounds of code review on a draft (plus 1 bounded extension pass to round 4 when converging), and 2 bounces after ready. Then ask a person. | P0 |
 | FR-11 | Merge control | Support a wait after CI, including none. Hold clean pull requests for manual merge by default (`auto_merge: false`), with opt-in automatic merging (`auto_merge: true`) and dry run (`dry_run: true`). Merge without a human reviewer on a repository that asks for none when automatic merging is enabled. Merge unrelated pull requests first and shared files after. | P0 |
@@ -152,6 +173,8 @@ Every pull request sent to human review carries an informational risk band (`Low
 | FR-15 | Archive | Move a merged card off the board after the set number of hours, 24 by default. Keep it out of the Up Next queue. Keep the count of archived cards and the Scorecard history. | P0 |
 | FR-16 | Scorecard | Report working time apart from time spent waiting for a person. Record CI failures and changes a human sent back. Show where time is lost. Turn repeated findings into checks or lessons. | P1 |
 | FR-17 | Demo mode | Show a fixed sample of the pipeline and the Scorecard at any time, from the address or from a toolbar switch. | P1 |
+| FR-18 | Wave Review & integration gate | Support `traditional` and `agent_optimized` workflow profiles, run `verify-wave` once on combined wave branches with commit-pinned receipts, and offer a 4-step guided **Wave Review** tab in the board for `preview/wave-*` branches (with SHA-pinned approvals and fix requests) and open pull request branches (in read-only preview mode). | P1 |
+| FR-19 | Card activity states | Derive explicit card activity states (`needs_you`, `active`, `running_checks`, `queued`, `blocked`, `parked`) with one-line reasons, drawer provenance, and a header filter bar (`All`, `Active`, `Waiting`, `Needs You`). | P1 |
 
 ## 7. Safety
 
@@ -193,9 +216,9 @@ Seven measures, all taken from the project's own history files.
 
 ### 9.1 What is included
 
-- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 31 commands and no outside packages. They cover setup, tickets, pull requests, reviewer reading guides with risk bands, local checks, worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
-- **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, stuck-wait guards, both delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
-- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, the time breakdown, the Up Next bar, the human review queue, the live repository view, rich escalation panels with option trade-offs and in-panel follow-up, a Settings panel for `coordinator.json` and `coordinator.local.json`, risk-band pills and drawer reasons, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use, gate-order checks, and risk-band calibration), and demo mode.
+- **The command-line tool,** `coord_cli.py`, split into modular files under `coord_lib/` with 33 commands and no outside packages. They cover setup, workflow profiles, tickets, pull requests, reviewer reading guides with risk bands, local checks, wave integration (`verify-wave`), guided wave review (`wave-review`), worktrees, recorded steps, the message board, models and reviewers, human escapes, CI failures, lessons, project-data audits, the Scorecard, and GitHub project boards. The [design document](TDD.md) lists them.
+- **The skill,** with the six gates, four role guides for the developer, the test reviewer, the code reviewer and the pull request manager, the `agent_optimized` development playbook, stuck-wait guards, all three delivery modes, staging on top of an open pull request, review by a different family, and the two optional planning scripts.
+- **The board,** split into modular files under `sidecars/board/lib/` and `sidecars/board/ui/`, in the side pane and the sidebar: the quota line, step clocks, explicit card activity strips and header filter bar, `"Why it's here"` drawer provenance, the time breakdown, the Up Next bar, the human review queue, the live repository view, rich escalation panels with option trade-offs and in-panel follow-up, a Settings panel for `coordinator.json` and `coordinator.local.json`, the 4-step guided Wave Review V2 tab, risk-band pills and drawer reasons, the 24-hour archive, project-data cleanup, stuck-wait nudge buttons, the Scorecard panels (including token use, gate-order checks, and risk-band calibration), and demo mode.
 
 One script, `./scripts/check.sh`, runs the hygiene check and every test.
 

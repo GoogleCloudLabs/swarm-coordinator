@@ -29,6 +29,7 @@ export const BOARD_UI_FILES = [
   'ui/scorecard.js',
   'ui/settings.js',
   'ui/drawer.js',
+  'ui/wave_review.js',
   'app.js',
 ];
 

@@ -1130,6 +1130,31 @@ span.issue-link.workstream-id {
   border-color: rgba(56, 189, 248, 0.6);
 }
 
+/* Card activity: left accent, one-line status strip and the header filter bar */
+.ticket-card[class*="activity-"] { border-left-width: 3px; }
+.ticket-card.activity-needs_you { border-left-color: var(--tone-amber); box-shadow: inset 2px 0 0 var(--tone-amber); }
+.ticket-card.activity-active { border-left-color: var(--tone-green); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tone-green) 35%, transparent); }
+.ticket-card.activity-running_checks { border-left-color: var(--tone-sky); box-shadow: 0 0 0 1px color-mix(in srgb, var(--tone-sky) 35%, transparent); }
+.ticket-card.activity-queued { border-left-color: var(--tone-violet); opacity: 0.8; }
+.ticket-card.activity-blocked { border-left-color: var(--tone-red); opacity: 0.8; }
+.ticket-card.activity-parked { border-left-color: var(--muted-foreground); opacity: 0.85; }
+.ticket-card.activity-parked.activity-stalled { border-left-color: var(--tone-amber); opacity: 1; }
+.ticket-card.activity-queued:hover, .ticket-card.activity-blocked:hover, .ticket-card.activity-parked:hover { opacity: 1; }
+.activity-strip { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; font-size: 12px; min-width: 0; }
+.activity-pill { flex: none; padding: 1px 7px; border-radius: 999px; font-weight: 600; color: var(--activity-tone, var(--foreground)); background: color-mix(in srgb, var(--activity-tone, var(--muted-foreground)) 18%, transparent); }
+.activity-reason { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--foreground); }
+.activity-elapsed { flex: none; color: var(--muted-foreground); }
+.activity-tone-needs_you, .activity-tone-stalled { --activity-tone: var(--tone-amber); }
+.activity-tone-active { --activity-tone: var(--tone-green); }
+.activity-tone-running_checks { --activity-tone: var(--tone-sky); }
+.activity-tone-queued { --activity-tone: var(--tone-violet); }
+.activity-tone-blocked { --activity-tone: var(--tone-red); }
+.activity-tone-parked { --activity-tone: var(--muted-foreground); }
+.card-filter-bar { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.card-filter-btn { font-size: 12px; padding: 3px 9px; border: 0; background: var(--card); color: var(--muted-foreground); cursor: pointer; }
+.card-filter-btn.active { background: var(--primary); color: var(--background); }
+.card-filter-count { margin-left: 3px; opacity: 0.8; }
+
 .card-top {
   display: flex;
   flex-wrap: wrap;

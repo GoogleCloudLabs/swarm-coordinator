@@ -33,6 +33,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import coord_lib.workflow_profiles as _profiles
 from coord_lib import cli_attr
 from coord_lib import gate_settings as _speed
 from coord_lib.config import (
@@ -63,15 +64,9 @@ from coord_lib.path_policy import (
     parse_diff_name_status_lines,
     split_glob_patterns,
 )
-from coord_lib.pr_enrichment import (
-    _default_worktree,
-)
-from coord_lib.pr_queries import (
-    _rest_list_all_pages,
-)
-from coord_lib.transitions import (
-    _runtime_dir_path,
-)
+from coord_lib.pr_enrichment import _default_worktree
+from coord_lib.pr_queries import _rest_list_all_pages
+from coord_lib.transitions import _runtime_dir_path
 
 
 def _find_live_processes_in_paths(paths: list[Path]) -> dict[Path, list[str]]:
@@ -2042,6 +2037,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         )
     )
     speed = _speed.preflight(args, cfg, target_wt, base_ref, head_ref, pin_diff, test_globs)
+    structure = _profiles.check_structure(args, cfg, target_wt, diff_entries, head_ref, pin_diff)
     is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
     workflow_hazard_findings = _scan_workflow_files_for_hazards(
         target_wt, touched_files, is_ghes=is_ghes_host
@@ -2055,6 +2051,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         or workflow_hazard_findings
         or speed["test_speed_findings"]
         or speed["gate_budget_error"]
+        or structure["structural_failed"]
     )
 
     host_cap = detect_host_capacity()
@@ -2258,6 +2255,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         "vitest_workers": vitest_workers,
         "output_tail": output_tail,
         **speed,
+        **structure,
     }
     if args.json:
         print(json.dumps(payload, indent=2))
@@ -2283,7 +2281,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             print(f"  secret_leak_findings: {secret_leak_findings}")
         if workflow_hazard_findings:
             print(f"  workflow_hazard_findings: {workflow_hazard_findings}")
-        for speed_line in _speed.text_lines(speed):
+        for speed_line in _speed.text_lines(speed) + _profiles.text_lines(structure):
             print(f"  {speed_line}")
         if timed_out:
             print(f"  gate timed out after {gate_timeout_s}s:\n{output_tail}")

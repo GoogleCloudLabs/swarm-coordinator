@@ -21,6 +21,7 @@
   <meta name="referrer" content="no-referrer" />
   <title>Swarm Coordinator</title>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/wave_review.css" />
   <script src="/preload.js"></script>
 </head>
 <body>
@@ -95,6 +96,15 @@
                 data-tip-title="Project Settings"
                 data-tip="View and update merged project configuration (defaults, shared coordinator.json, and local overrides in coordinator.local.json)."
               >Settings</button>
+              <button
+                type="button"
+                id="tab-wave-review"
+                class="view-tab"
+                role="tab"
+                aria-selected="false"
+                data-tip-title="Wave Review"
+                data-tip="Review a whole wave preview branch by risk tier, virtual file or ticket, then approve it or send fixes back to the swarm."
+              >Wave Review</button>
             </div>
           </div>
           <div
@@ -123,6 +133,19 @@
           <input type="checkbox" id="hide-empty-gates" />
           <span>Active gates only</span>
         </label>
+        <div
+          id="card-filter-bar"
+          class="card-filter-bar"
+          role="group"
+          aria-label="Filter board cards"
+          data-tip-title="Card Filter"
+          data-tip="Show every card, only cards that are working or running checks, cards that are queued, blocked or parked, or cards waiting on you. Nothing is hidden for good."
+        >
+          <button type="button" class="card-filter-btn active" data-card-filter="all" aria-pressed="true">All <span id="card-filter-count-all" class="card-filter-count mono"></span></button>
+          <button type="button" class="card-filter-btn" data-card-filter="active" aria-pressed="false">Active <span id="card-filter-count-active" class="card-filter-count mono"></span></button>
+          <button type="button" class="card-filter-btn" data-card-filter="waiting" aria-pressed="false">Waiting <span id="card-filter-count-waiting" class="card-filter-count mono"></span></button>
+          <button type="button" class="card-filter-btn" data-card-filter="needs_you" aria-pressed="false">Needs You <span id="card-filter-count-needs_you" class="card-filter-count mono"></span></button>
+        </div>
         <button
           type="button"
           id="btn-cross-model-toggle"
@@ -223,6 +246,11 @@
     <main id="settings-root" class="settings-container"></main>
   </div>
 
+  <!-- View 4: Wave Review -->
+  <div id="wave-review-view" class="hidden">
+    <main id="wave-review-root" class="wave-review-container"></main>
+  </div>
+
   <!-- Slide-Over Ticket Peek & Operator Control Drawer -->
   <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
   <aside id="peek-drawer" class="peek-drawer hidden" aria-label="Ticket Inspector">
@@ -254,6 +282,7 @@
   <script src="/ui/scorecard.js"></script>
   <script src="/ui/settings.js"></script>
   <script src="/ui/drawer.js"></script>
+  <script src="/ui/wave_review.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

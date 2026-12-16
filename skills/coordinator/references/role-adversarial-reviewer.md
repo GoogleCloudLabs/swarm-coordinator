@@ -42,6 +42,7 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - **Axis 1 — Spec & PR-Claim Fidelity:** Every `AC1..ACk` item and issue requirement holds; zero silent fallbacks where fail-closed behavior is required; every claim in the PR description matches the code.
    - **Axis 2 — Security, Concurrency & Repo Invariants:** Auth/boundary checks, idempotency and race safety, zero secret leaks or high-entropy test tokens, schema/config backward compatibility, and zero unapproved baseline test deletions.
    - **Axis 3 — Code & Test Quality:** Behavioral tests fail when the fix is mentally inverted; clean module boundaries without dead code or scope creep.
+   - When `workflow_profile == "agent_optimized"` (check `coord_cli.py info --json`), also enforce the `agent_optimized` Review Rules below on every changed unit.
 
 3. **Post Round Comment on PR `#<PR>`:**
    Keep the top of every review comment short and scannable: leave the verdict heading, commit SHA, `ORIGIN:` line, a 1–2 sentence takeaway, and any `**Blocking Issues**` visible at top level. Fold `**Verified**` checklists, reproduction logs, and optional `### Review notes` into `<details>` blocks with blank lines around `<details>`, `<summary>...</summary>`, and `</details>` tags so Markdown renders inside them.
@@ -101,8 +102,30 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - **Blocking Issues >= 1 AND at round cap:** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event LOOP_CAP_REACHED --head <head_sha> --agent adv-rev-<N> --reason "Round <K> cap"`, then tag `@coordinator` ONLY (`@coordinator LOOP_CAP_REACHED PR #<PR> Round <K> (<head_sha[:7]>) — <summary>`) and park.
    - **0 Blocking Issues (`LGTM`):** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event ADV_REVIEW_CLEAN --head <head_sha> --agent adv-rev-<N>`, then tag `@coordinator ADV_REVIEW_CLEAN PR #<PR> head=<head_sha>` and include 1-2 **Pattern Notes** if a generalizable trap belongs in `.agents/coordinator/review-pitfalls.md`.
 
+## Agent-Optimized Review Rules (`agent_optimized`)
+
+When `coord_cli.py info --json` reports `workflow_profile == "agent_optimized"` (or any of `protected_wiring_files`, `max_unit_lines`, `forbid_barrel_files`, or `require_agent_unit_headers` are active), read `AGENTS.md` and `<SKILL_DIR>/references/agent-optimized-dev.md` and treat every violation below as a **blocking defect** (use `ORIGIN: PLAN` when the Gate 1 design was wrong, or `ORIGIN: CODE_BUG` when introduced in Gate 3):
+
+1. **Disconnected UI stubs or placeholder components:** Any interactive UI unit that uses hardcoded fake data, no-op callbacks, or isolated local dummy state instead of binding live to the repository's shared runtime state contract in `AGENTS.md`.
+2. **Unapproved `protected_wiring_files` edits:** Any modification to a path matching `protected_wiring_files` when the ticket is not explicitly scoped to central wiring (new routes, plugins, variants, and panels must use auto-discovery directories instead).
+3. **New barrel files:** Any added or renamed `index.ts`, `index.tsx`, or import/`__all__`-bearing `__init__.py` re-export file.
+4. **Oversized or unlabeled units:** Any production source file exceeding `max_unit_lines` lines, mixing unrelated responsibilities, or missing an accurate `AGENT_UNIT:` header on line 1 (line 2 after `#!`).
+
 ## Change Requests Say Why
 
 Every `TESTS_CHANGES_NEEDED`, `ADV_CHANGES_NEEDED` and `BOUNCE` transition is refused unless it carries a cause and the finding. The Scorecard groups repeat findings by these, so name the real gap.
 
 **Choosing the cause (`--origin`).** Take the first cause in this order that explains the finding: `SPEC` (the ticket or its acceptance checks were wrong, missing or unclear), `PLAN` (the plan chose the wrong approach or missed a part), `WEAK_TESTS` (the tests would not have caught it), `INFRA` (the build, CI, tooling or branch state), `CODE_BUG` (the code is wrong although the ticket, plan and tests were right). Use `CODE_BUG` only when no earlier cause explains the finding. Example: the ticket never said what happens on an empty cart and the code guessed: `SPEC`. Example: a test asserted only that the call returned, so a wrong total passed: `WEAK_TESTS`. Example: the pull request targets a branch that is not merged yet: `INFRA`. The `--reason` is one sentence that names the finding, what is wrong and where; a label such as "Round 1" or "BOT_BLOCKER" is refused. The round number goes in `--round`, not in the reason.
+
+## Wave Brief Synthesis (`adv-rev-wave-<W>`)
+
+At the end of a wave preview review (`adv-rev-wave-<W>`), write `.agents/coordinator/runtime/wave_brief.json` pinned to the exact preview `head_sha` so `coord_cli.py wave-review --json` displays a plain-English summary in the Wave Review tab:
+
+- `wave`: integer wave number (`<W>`)
+- `head_sha`: full 40-character commit SHA of `preview/wave-<W>` (stale briefs are ignored automatically)
+- `executive_summary`: 2–3 plain sentences explaining what the wave ships
+- `human_judgment_callouts`: 3–5 concise product, UX, or architecture checks for the human reviewer
+- `preview_walkthrough`: 3–5 concrete steps to click or test in the live preview
+- `file_summaries`: optional map of `path -> { "summary": "1-sentence summary", "why_flagged": "plain reason" }` for Focus Code files
+
+Write plain-English prose without internal event or origin tags.

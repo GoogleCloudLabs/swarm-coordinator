@@ -229,6 +229,16 @@ export {
 } from './lib/state.mjs';
 export { executeOperatorAction } from './lib/actions.mjs';
 export {
+  ACTIVITY_STALL_SEC,
+  ACTIVITY_STATES,
+  annotateCardActivities,
+  annotateUpNextActivity,
+  applyEscalationActivity,
+  buildActivityIndex,
+  deriveCardActivity,
+  formatActivityDuration,
+} from './lib/card_activity.mjs';
+export {
   RISK_BANDS,
   latestRiskBandForTicket,
   normalizeRiskBandName,
@@ -261,6 +271,20 @@ export {
   runScorecardCli,
   summarizeScorecard,
 } from './lib/server.mjs';
+export {
+  buildDemoWaveReview,
+  clearWaveReviewCache,
+  openFixComments,
+  parseTestCounts,
+  resolvePreviewUrl,
+  splitUnifiedDiff,
+  waveReviewApprove,
+  waveReviewCliArgs,
+  waveReviewComment,
+  waveReviewGet,
+  waveReviewRequestFixes,
+  waveReviewViewOnlyReason,
+} from './lib/wave_review.mjs';
 
 function argValue(flag) {
   const idx = process.argv.indexOf(flag);

@@ -31,21 +31,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import coord_lib.path_policy as _policy
+import coord_lib.workflow_profiles as _profiles
 from coord_lib import cli_attr
 from coord_lib.gate_settings import GATE_SETTINGS_DEFAULTS, apply_gate_settings_info
-from coord_lib.path_policy import (
-    DEFAULT_FAST_TRACK_GLOBS,
-    fast_track_globs_warnings,
-)
-from coord_lib.path_policy import (
-    matches_any_pattern as _policy_matches_any_pattern,
-)
-from coord_lib.path_policy import (
-    matches_path_pattern as _policy_matches_path_pattern,
-)
-from coord_lib.path_policy import (
-    strip_dot_slash as _policy_strip_dot_slash,
-)
+from coord_lib.path_policy import DEFAULT_FAST_TRACK_GLOBS, fast_track_globs_warnings
 
 UTC = timezone.utc
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
@@ -72,6 +62,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "gate_command": None,
     "gate_timeout_seconds": 900,
     **GATE_SETTINGS_DEFAULTS,
+    **_profiles.WORKFLOW_PROFILE_DEFAULTS,
     "scoped_gates": {},
     "path_gates": {},
     "max_parallel_gates": None,
@@ -169,16 +160,16 @@ def parse_iso_timestamp(ts: str | None) -> datetime | None:
 
 def _strip_dot_slash(path: str, *, strip_leading_slash: bool = False) -> str:
     """Strip leading `./` segments without stripping leading dots from dotfiles."""
-    return _policy_strip_dot_slash(path, strip_leading_slash=strip_leading_slash)
+    return _policy.strip_dot_slash(path, strip_leading_slash=strip_leading_slash)
 
 
 def matches_path_pattern(rel_path: str, pattern: str) -> bool:
     """Match a POSIX relative path against exact, `dir/**`, `**/glob`, or fnmatch patterns."""
-    return _policy_matches_path_pattern(rel_path, pattern)
+    return _policy.matches_path_pattern(rel_path, pattern)
 
 
 def matches_any_pattern(rel_path: str, patterns: list[str] | tuple[str, ...]) -> bool:
-    return _policy_matches_any_pattern(rel_path, patterns)
+    return _policy.matches_any_pattern(rel_path, patterns)
 
 
 _URL_CREDENTIALS_RE = re.compile(r"(://)[^/\s]*@")
@@ -2339,6 +2330,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             starter_cfg = json.loads(json.dumps(DEFAULT_CONFIG))
         starter_cfg["gate_command"] = detect_default_gate_command(repo_root)
         starter_cfg["base_branch"] = detect_default_branch(repo_root)
+        starter_cfg.update(_profiles.init_profile_preset(args))
         if set_up_earlier:
             starter_cfg["ready_labels"] = kept_ready_labels
         else:
@@ -2368,6 +2360,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         created.append(pitfalls_path.relative_to(repo_root).as_posix())
     else:
         skipped.append(pitfalls_path.relative_to(repo_root).as_posix())
+    profile_info = _profiles.finish_init_profile(
+        repo_root, args, starter_cfg is not None, created, skipped
+    )
 
     # The setting as the commands will read it, the local file included. A file that
     # cannot be read is left out; the other one still counts.
@@ -2404,6 +2399,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "ready_labels": ready_labels,
         "ready_labels_set": ready_labels_set,
         "ready_labels_warning": ready_warning,
+        **profile_info,
     }
     if ready_warning:
         print(f"WARNING (ready_labels): {ready_warning}", file=sys.stderr)
@@ -2489,6 +2485,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "pitfalls_path": str(pitfalls_path) if pitfalls_path.is_file() else None,
     }
     apply_gate_settings_info(payload, cfg)
+    _profiles.apply_workflow_profile_info(payload, cfg)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

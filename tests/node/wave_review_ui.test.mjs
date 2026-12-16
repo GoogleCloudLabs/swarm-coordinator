@@ -19,6 +19,7 @@
 
 import './_isolate.mjs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -1262,4 +1263,351 @@ test('B5: commenting on a reviewed focus card keeps it open with the composer', 
   const step = stepBody(html, 'focus');
   assert.match(step, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/);
   assert.equal((step.match(/class="wave-composer"/g) || []).length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// #189: the Head selector (availableHeads) and the read-only PR preview bar
+// ---------------------------------------------------------------------------
+
+function gitIn(dir, ...args) {
+  return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf-8' }).trim();
+}
+
+function writeGhMeta(dir, meta) {
+  fs.writeFileSync(path.join(runtimeDirOf(dir), 'gh_meta_cache.json'), `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+const PR_URL = (n) => `https://github.com/acme-org/heads/pull/${n}`;
+
+// A project with wave previews 1, 2, 3 and 10 (wave-3 only on origin, wave-2 both local and
+// on origin) and open PR branches that are local, origin-only or not fetched at all, plus
+// cache rows that must be left out. Multi-digit numbers catch a string sort.
+function makeHeadsRepo(extraConfig = {}) {
+  const repo = makeWaveRepo({ name: 'heads', extraConfig });
+  const { dir, baseSha, headSha } = repo;
+  gitIn(dir, 'branch', 'preview/wave-2', 'preview/wave-1');
+  gitIn(dir, 'update-ref', 'refs/remotes/origin/preview/wave-2', headSha);
+  gitIn(dir, 'update-ref', 'refs/remotes/origin/preview/wave-3', headSha);
+  gitIn(dir, 'branch', 'preview/wave-10', 'preview/wave-1');
+  gitIn(dir, 'branch', 'feat/102-big-number', 'main');
+  gitIn(dir, 'branch', 'feat/42-auth-fix', 'main');
+  gitIn(dir, 'branch', 'feat/39-evil-url', 'main');
+  gitIn(dir, 'branch', 'feat/45-raw-only', 'main');
+  gitIn(dir, 'update-ref', 'refs/remotes/origin/feat/41-origin-only', baseSha);
+  writeGhMeta(dir, {
+    open_prs: [
+      { number: 102, title: 'Three digits', headRefName: 'feat/102-big-number', url: PR_URL(102), state: 'OPEN' },
+      { number: 40, title: 'Remote only', headRefName: 'feat/40-remote-only', url: PR_URL(40), state: 'OPEN' },
+      { number: 42, title: 'Fix the auth check', headRefName: 'feat/42-auth-fix', url: PR_URL(42), state: 'OPEN' },
+      { number: 39, title: '<script>alert(1)</script> fix', headRefName: 'feat/39-evil-url', url: 'javascript:alert(1)', state: 'OPEN' },
+      { number: 41, title: 'Origin only', head_ref_name: 'feat/41-origin-only', url: PR_URL(41) },
+      { number: 43, title: 'Closed already', headRefName: 'feat/43-closed', url: PR_URL(43), state: 'CLOSED' },
+      { number: 44, title: 'Wave batch PR', headRefName: 'preview/wave-2', url: PR_URL(44), state: 'OPEN' },
+      { number: 38, title: 'Dash ref', headRefName: '-rf', url: PR_URL(38), state: 'OPEN' },
+    ],
+    open_prs_raw: [
+      { number: 45, title: 'Only in the raw list', headRefName: 'feat/45-raw-only', url: PR_URL(45), state: 'OPEN' },
+      { number: 42, title: 'Fix the auth check', headRefName: 'feat/42-auth-fix', url: PR_URL(42), state: 'OPEN' },
+    ],
+  });
+  return repo;
+}
+
+test('#189 AC1: availableHeads lists preview/wave-* (newest first) then open PR branches (newest first)', async () => {
+  const { dir } = makeHeadsRepo({ delivery_mode: 'github_pr', review_surface: 'github' });
+  await withServer(dir, async (base) => {
+    const { status, body } = await getJson(base, '/api/wave-review', waveQuery(dir));
+    assert.equal(status, 200, JSON.stringify(body));
+    const heads = body.availableHeads;
+    assert.ok(Array.isArray(heads), JSON.stringify(body.availableHeads));
+    assert.deepEqual(
+      heads.map((h) => h.ref),
+      ['preview/wave-10', 'preview/wave-3', 'preview/wave-2', 'preview/wave-1', 'feat/102-big-number', 'feat/45-raw-only', 'feat/42-auth-fix', 'feat/41-origin-only', 'feat/40-remote-only', 'feat/39-evil-url']
+    );
+    const wave2 = heads.find((h) => h.ref === 'preview/wave-2');
+    assert.equal(wave2.kind, 'wave');
+    assert.equal(wave2.wave, 2);
+    assert.equal(wave2.label, 'preview/wave-2 (Wave 2)');
+    assert.equal(wave2.resolvable, true);
+    assert.equal(heads.filter((h) => h.ref === 'preview/wave-2').length, 1, 'a wave branch both local and on origin, and a PR whose head is that branch, is listed once');
+    const wave3 = heads.find((h) => h.ref === 'preview/wave-3');
+    assert.equal(wave3.resolvable, true, 'an origin-only wave branch is still readable');
+    const pr42 = heads.find((h) => h.ref === 'feat/42-auth-fix');
+    assert.equal(pr42.kind, 'pr');
+    assert.equal(pr42.pr, 42);
+    assert.equal(pr42.title, 'Fix the auth check');
+    assert.equal(pr42.url, PR_URL(42));
+    assert.equal(pr42.label, 'PR #42 · feat/42-auth-fix');
+    assert.equal(heads.filter((h) => h.pr === 42).length, 1, 'a PR in both cache lists is listed once');
+    assert.ok(!heads.some((h) => h.pr === 43 || h.pr === 38), 'closed PRs and bad refs are left out');
+    assert.equal(body.deliveryMode, 'github_pr');
+    assert.equal(body.reviewSurface, 'github');
+  });
+});
+
+test('#189 AC1: local and origin PR branches are resolvable; remote-only ones need a fetch; unsafe URLs are dropped', async () => {
+  const { dir } = makeHeadsRepo();
+  await withServer(dir, async (base) => {
+    const { body } = await getJson(base, '/api/wave-review', waveQuery(dir));
+    const byPr = new Map((body.availableHeads || []).filter((h) => h.kind === 'pr').map((h) => [h.pr, h]));
+    assert.deepEqual([...byPr.keys()].sort((a, b) => a - b), [39, 40, 41, 42, 45, 102], JSON.stringify(body.availableHeads));
+    assert.equal(byPr.get(42).resolvable, true);
+    assert.equal(byPr.get(42).needsFetch, false);
+    assert.equal(byPr.get(41).resolvable, true, 'origin/<ref> counts as resolvable');
+    assert.equal(byPr.get(41).needsFetch, false);
+    assert.equal(byPr.get(40).resolvable, false);
+    assert.equal(byPr.get(40).needsFetch, true);
+    assert.equal(byPr.get(39).url, null, 'a javascript: PR url is never passed on');
+    assert.equal(byPr.get(39).title, '<script>alert(1)</script> fix', 'the title is data; the tab escapes it');
+  });
+});
+
+test('#189 AC1: a head that cannot be resolved (422) still carries availableHeads, deliveryMode and reviewSurface', async () => {
+  const { dir } = makeHeadsRepo({ delivery_mode: 'wave_preview', review_surface: 'coordinator_ui' });
+  await withServer(dir, async (base) => {
+    const { status, body } = await getJson(base, '/api/wave-review', waveQuery(dir, { head: 'preview/wave-9' }));
+    assert.equal(status, 422, JSON.stringify(body));
+    assert.equal(body.ok, false);
+    assert.equal(body.availableHeads?.[0]?.ref, 'preview/wave-10');
+    assert.ok(body.availableHeads.some((h) => h.ref === 'feat/40-remote-only' && h.needsFetch === true));
+    assert.equal(body.deliveryMode, 'wave_preview');
+    assert.equal(body.reviewSurface, 'coordinator_ui');
+  });
+});
+
+test('#189 AC1: availableHeads is fresh on a cached answer and defaults the mode to github_pr / github', async () => {
+  const { dir, headSha } = makeWaveRepo({ name: 'headsfresh' });
+  await withServer(dir, async (base) => {
+    const first = await getJson(base, '/api/wave-review', waveQuery(dir));
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.deepEqual((first.body.availableHeads || []).map((h) => h.ref), ['preview/wave-1']);
+    assert.equal(first.body.deliveryMode, 'github_pr');
+    assert.equal(first.body.reviewSurface, 'github');
+    gitIn(dir, 'update-ref', 'refs/heads/preview/wave-2', headSha);
+    const second = await getJson(base, '/api/wave-review', waveQuery(dir));
+    assert.equal(second.body.cached, true);
+    assert.deepEqual(second.body.availableHeads.map((h) => h.ref), ['preview/wave-2', 'preview/wave-1']);
+  });
+});
+
+const HEADS = [
+  { kind: 'wave', ref: 'preview/wave-3', wave: 3, label: 'preview/wave-3 (Wave 3)', resolvable: true, needsFetch: false },
+  { kind: 'wave', ref: 'preview/wave-2', wave: 2, label: 'preview/wave-2 (Wave 2)', resolvable: true, needsFetch: false },
+  { kind: 'pr', ref: 'feat/42-auth-fix', pr: 42, title: 'Fix the auth check', url: PR_URL(42), label: 'PR #42 · feat/42-auth-fix', resolvable: true, needsFetch: false },
+  { kind: 'pr', ref: 'feat/40-remote-only', pr: 40, title: 'Remote only', url: PR_URL(40), label: 'PR #40 · feat/40-remote-only', resolvable: false, needsFetch: true },
+];
+const PR_HEADS = [
+  { kind: 'pr', ref: 'feat/43-not-fetched', pr: 43, title: 'Not fetched', url: PR_URL(43), label: 'PR #43 · feat/43-not-fetched', resolvable: false, needsFetch: true },
+  { kind: 'pr', ref: 'feat/42-auth-fix', pr: 42, title: 'Fix the auth check', url: PR_URL(42), label: 'PR #42 · feat/42-auth-fix', resolvable: true, needsFetch: false },
+  { kind: 'pr', ref: 'feat/41-older', pr: 41, title: 'Older', url: PR_URL(41), label: 'PR #41 · feat/41-older', resolvable: true, needsFetch: false },
+];
+
+// A host fetch that answers every wave-review GET with `make(head)`.
+function headsFetch(make) {
+  return async (url) => {
+    const head = new URL(String(url), 'http://board.test').searchParams.get('head');
+    const { status, body } = make(head);
+    return { ok: status >= 200 && status < 300, status, json: async () => body };
+  };
+}
+
+// A tab whose every GET answers 422 for preview/wave-1 (and 200 elsewhere) carrying
+// `heads` and the mode, after one forced poll has settled.
+async function polledHarness(heads, deliveryMode, reviewSurface, search = '?view=wave-review') {
+  const extra = { availableHeads: heads, deliveryMode, reviewSurface };
+  const harness = loadWaveReviewUi({
+    search,
+    fetchImpl: headsFetch((head) =>
+      head === 'preview/wave-1'
+        ? { status: 422, body: { ok: false, error: 'No branch preview/wave-1.', ...extra } }
+        : { status: 200, body: waveAt(head, extra) }
+    ),
+  });
+  captureRoot(harness);
+  await harness.run('pollWaveReview({ force: true })');
+  await tick();
+  return harness;
+}
+
+function waveAt(ref, extra = {}) {
+  const resp = v2Response(extra);
+  resp.payload.head = { ref, sha: SHA2 };
+  return resp;
+}
+
+test('#189 AC2: wave_preview mode defaults to the newest preview/wave-* branch, honoring waveGate and pins', async () => {
+  const harness = loadWaveReviewUi({
+    search: '?view=wave-review',
+    fetchImpl: headsFetch((head) => ({ status: 200, body: waveAt(head, { availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' }) })),
+  });
+  captureRoot(harness);
+  await harness.run('pollWaveReview({ force: true })');
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-1', 'preview/wave-3'], 'the first answer moves the tab to the newest wave');
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-3');
+  harness.run('ui.waveReview.lastPollMs = 0; maybeRefreshWaveReview()');
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-1', 'preview/wave-3', 'preview/wave-3'], 'no ping-pong once settled');
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-2' } };");
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-2', 'the latest verify-wave receipt still wins');
+
+  const pinned = await polledHarness(HEADS, 'wave_preview', 'coordinator_ui', '?view=wave-review&waveHead=feat/42-auth-fix');
+  assert.deepEqual(headParams(pinned), ['feat/42-auth-fix'], 'a pinned branch is never replaced by the default');
+  assert.equal(pinned.run('resolveWaveHead()'), 'feat/42-auth-fix');
+});
+
+test('#189 AC2: github_pr mode with no wave branch defaults to the newest resolvable PR (even after a 422)', async () => {
+  const harness = loadWaveReviewUi({
+    search: '?view=wave-review',
+    fetchImpl: headsFetch((head) =>
+      head === 'preview/wave-1'
+        ? { status: 422, body: { ok: false, error: 'No branch preview/wave-1.', availableHeads: PR_HEADS, deliveryMode: 'github_pr', reviewSurface: 'github' } }
+        : { status: 200, body: waveAt(head, { availableHeads: PR_HEADS, deliveryMode: 'github_pr', reviewSurface: 'github' }) }
+    ),
+  });
+  captureRoot(harness);
+  await harness.run('pollWaveReview({ force: true })');
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-1', 'feat/42-auth-fix'], 'skips the PR that needs a fetch');
+  assert.equal(harness.run('ui.waveReview.headPinned'), false);
+  assert.equal(harness.run('ui.waveReview.data.payload.head.ref'), 'feat/42-auth-fix');
+
+  // wave_preview mode never jumps to a PR on its own.
+  const wave = await polledHarness(PR_HEADS, 'wave_preview', 'coordinator_ui');
+  assert.deepEqual(headParams(wave), ['preview/wave-1']);
+  assert.equal(wave.run('resolveWaveHead()'), 'preview/wave-1');
+  // github_pr mode still prefers a wave branch when one exists.
+  const mixed = await polledHarness(HEADS, 'github_pr', 'github');
+  assert.deepEqual(headParams(mixed), ['preview/wave-1', 'preview/wave-3']);
+  assert.equal(mixed.run('resolveWaveHead()'), 'preview/wave-3');
+});
+
+test('#189 AC2: the Head dropdown lists availableHeads next to #wave-head-input, also on the error screen', async () => {
+  const harness = loadWaveReviewUi({
+    search: '?view=wave-review',
+    fetchImpl: headsFetch(() => ({ status: 422, body: { ok: false, error: 'No branch here.', availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' } })),
+  });
+  const { root } = captureRoot(harness);
+  await harness.run('pollWaveReview({ force: true })');
+  await tick();
+  const html = root.innerHTML;
+  assert.match(html, /id="wave-head-input"/, 'the free-text branch box stays');
+  const select = headSelect(html);
+  const values = [...select.matchAll(/<option[^>]*value="([^"]*)"/g)].map((m) => m[1]).filter(Boolean);
+  assert.deepEqual(values, ['preview/wave-3', 'preview/wave-2', 'feat/42-auth-fix', 'feat/40-remote-only']);
+  assert.match(select, /preview\/wave-3 \(Wave 3\)/);
+  assert.match(select, /PR #42 · feat\/42-auth-fix/);
+  assert.match(select, /<option[^>]*value="preview\/wave-3"[^>]*selected/, 'the default target is selected');
+  const remote = select.match(/<option[^>]*value="feat\/40-remote-only"[^>]*>[^<]*/)[0];
+  assert.match(remote, /disabled/);
+  assert.match(remote, /needs git fetch/);
+  assert.match(html, /git fetch origin/);
+  assert.match(html, /No branch here\./);
+});
+
+test('#189 AC2: picking a dropdown option pins it and re-fetches the guided review; a typed custom branch still works', async () => {
+  const harness = loadWaveReviewUi({
+    search: '?view=wave-review',
+    fetchImpl: headsFetch((head) => ({ status: 200, body: waveAt(head, { availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' }) })),
+  });
+  const { root, fire } = captureRoot(harness);
+  harness.sandbox.__resp = waveAt('preview/wave-3', { availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' });
+  harness.run("ui.waveReview.head = 'preview/wave-3'; ui.waveReview.data = __resp; renderWaveReview()");
+  fire('change', { id: 'wave-head-select', value: 'feat/42-auth-fix', getAttribute: () => null, dataset: {} });
+  assert.equal(harness.run('ui.waveReview.data'), null, 'the old target is dropped while the new one loads');
+  assert.equal(harness.run('ui.waveReview.headPinned'), true);
+  await tick();
+  assert.deepEqual(headParams(harness), ['feat/42-auth-fix']);
+  assert.equal(harness.run('ui.waveReview.data.payload.head.ref'), 'feat/42-auth-fix');
+  assert.match(root.innerHTML, /<option[^>]*value="feat\/42-auth-fix"[^>]*selected/);
+
+  fire('change', { id: 'wave-head-input', value: 'hotfix/custom-thing', getAttribute: () => null, dataset: {} });
+  await tick();
+  assert.deepEqual(headParams(harness), ['feat/42-auth-fix', 'hotfix/custom-thing']);
+  const select = headSelect(root.innerHTML);
+  assert.match(select, /Custom: hotfix\/custom-thing/, 'a typed branch shows as a custom choice');
+  assert.match(root.innerHTML, /id="wave-head-input"[^>]*value="hotfix\/custom-thing"/);
+});
+
+function headSelect(html) {
+  const m = html.match(/<select[^>]*id="wave-head-select"[^>]*>[\s\S]*?<\/select>/);
+  assert.ok(m, 'missing <select id="wave-head-select">');
+  return m[0];
+}
+
+function prPreviewResponse(extra = {}) {
+  return waveAt('feat/42-auth-fix', { availableHeads: HEADS, deliveryMode: 'github_pr', reviewSurface: 'github', ...extra });
+}
+
+test('#189 AC3: a PR branch on a github review surface is a read-only PR preview with an Open PR link', async () => {
+  const html = renderHtml(prPreviewResponse());
+  const bar = focusBar(html);
+  assert.match(bar, /PR Preview \(read-only\)/);
+  const link = bar.match(/<a [^>]*>Open PR #42 on GitHub<\/a>/);
+  assert.ok(link, bar);
+  assert.match(link[0], /href="https:\/\/github\.com\/acme-org\/heads\/pull\/42"/);
+  assert.match(link[0], /target="_blank"/);
+  assert.match(link[0], /rel="noopener noreferrer"/);
+  assert.doesNotMatch(html, /id="wave-btn-approve"/, 'no Approve & Merge Wave on a PR preview');
+  assert.doesNotMatch(html, /id="wave-btn-send-fix"/, 'no Send Fix to Swarm on a PR preview');
+  assert.doesNotMatch(html, /id="wave-btn-defer-nit"/, 'no Defer to Nit Backlog on a PR preview');
+  assert.match(html, /data-step="try"/, 'the guided walkthrough stays');
+  assert.match(html, /data-step="focus"/);
+  assert.match(html, /class="wave-line-comment"[^>]*disabled/, 'line comments are off on a read-only preview');
+
+  // local_branch delivery with a github review surface reads the same way.
+  assert.match(focusBar(renderHtml(prPreviewResponse({ deliveryMode: 'local_branch' }))), /PR Preview \(read-only\)/);
+  // github_pr delivery even with the coordinator_ui surface.
+  assert.match(focusBar(renderHtml(prPreviewResponse({ reviewSurface: 'coordinator_ui' }))), /PR Preview \(read-only\)/);
+
+  // The action functions refuse too, so nothing is written to the wave ledger.
+  const harness = loadWaveReviewUi();
+  harness.sandbox.__resp = prPreviewResponse();
+  harness.run('ui.waveReview.data = __resp;');
+  assert.equal(await harness.run("approveWave('Joe')"), false);
+  assert.equal(await harness.run("sendWaveFixes('fix it')"), false);
+  assert.equal(await harness.run("submitWaveComment({ body: 'note', kind: 'fix' })"), false);
+  assert.equal(harness.calls.filter((c) => c.opts?.method === 'POST').length, 0);
+});
+
+test('#189 AC3: wave branches and coordinator_ui wave repos keep the wave actions and no PR badge', () => {
+  const wave = focusBar(renderHtml(waveAt('preview/wave-3', { availableHeads: HEADS, deliveryMode: 'github_pr', reviewSurface: 'github' })));
+  assert.match(wave, /id="wave-btn-approve"/);
+  assert.match(wave, /id="wave-btn-send-fix"/);
+  assert.doesNotMatch(wave, /PR Preview/);
+  const ui = focusBar(renderHtml(waveAt('feat/42-auth-fix', { availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' })));
+  assert.match(ui, /id="wave-btn-approve"/);
+  assert.doesNotMatch(ui, /PR Preview/);
+});
+
+test('#189 AC4: PR titles, refs and URLs are escaped in the dropdown and link; javascript: is blocked', () => {
+  const evilRef = 'feat/"><script>alert(2)</script>';
+  const evil = [
+    { kind: 'pr', ref: 'feat/39-evil', pr: 39, title: '<svg/onload=alert(39)>', url: 'javascript:alert(1)', label: 'PR #39 · feat/39-evil', resolvable: true, needsFetch: false },
+    { kind: 'pr', ref: evilRef, pr: 38, title: 'quote "break" <u>38</u>', url: 'https://github.com/acme-org/heads/pull/38?a="><b>', label: 'PR #38 · <b>bold</b>', resolvable: true, needsFetch: false },
+  ];
+  const extra = { availableHeads: evil, deliveryMode: 'github_pr', reviewSurface: 'github' };
+
+  // PR #39: its javascript: URL never reaches the page and no link is offered.
+  const html = renderHtml(waveAt('feat/39-evil', extra));
+  assert.doesNotMatch(html, /javascript:/i);
+  assert.doesNotMatch(html, /<svg\/onload/);
+  assert.doesNotMatch(html, /<script>alert\(2\)/);
+  assert.doesNotMatch(html, /<b>bold<\/b>/);
+  assert.doesNotMatch(html, /<u>38<\/u>/);
+  assert.match(focusBar(html), /PR Preview \(read-only\)/);
+  assert.doesNotMatch(focusBar(html), /Open PR #39 on GitHub/, 'no link for an unsafe URL');
+  const select = headSelect(html);
+  assert.ok(select.includes('&lt;svg/onload=alert(39)&gt;'), `PR #39 title escaped in the dropdown: ${select}`);
+  assert.ok(select.includes('value="feat/&quot;&gt;&lt;script&gt;alert(2)&lt;/script&gt;"'), `PR #38 ref escaped in the option value: ${select}`);
+  assert.ok(select.includes('PR #38 · &lt;b&gt;bold&lt;/b&gt;'), `PR #38 label escaped: ${select}`);
+  assert.ok(select.includes('quote &quot;break&quot; &lt;u&gt;38&lt;/u&gt;'), `PR #38 title escaped: ${select}`);
+
+  // PR #38: an http(s) URL with markup in it is linked, attribute-escaped.
+  const html38 = renderHtml(waveAt(evilRef, extra));
+  const link = focusBar(html38).match(/<a [^>]*>Open PR #38 on GitHub<\/a>/);
+  assert.ok(link, focusBar(html38));
+  assert.ok(link[0].includes('href="https://github.com/acme-org/heads/pull/38?a=&quot;&gt;&lt;b&gt;"'), link[0]);
+  assert.doesNotMatch(html38, /"><b>/);
+  assert.doesNotMatch(html38, /<script>alert\(2\)/);
 });

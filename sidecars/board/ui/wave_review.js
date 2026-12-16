@@ -83,6 +83,11 @@ ui.waveReview = ui.waveReview || {
   // it follows the latest verify-wave receipt (see resolveWaveHead).
   head: waveHeadParam,
   headPinned: Boolean(waveHeadParam),
+  // The Head selector's list and the project's mode, from the last answer (kept while a
+  // new branch loads or is refused, so the dropdown never disappears).
+  heads: [],
+  deliveryMode: '',
+  reviewSurface: '',
   reviewer: '',
   view: null,
   rootWired: false,
@@ -215,8 +220,9 @@ function waveDuration(sec) {
 // Which branch to review (#185)
 // ---------------------------------------------------------------------------
 
-// The pinned branch, else the branch of the project's latest verify-wave receipt, else
-// preview/wave-1.
+// The pinned branch, else the branch of the project's latest verify-wave receipt, else the
+// newest preview/wave-* branch, else (github_pr mode only) the newest open pull request
+// branch that is here to read, else preview/wave-1.
 function resolveWaveHead() {
   const wr = ui.waveReview;
   if (wr.headPinned && wr.head) return wr.head;
@@ -225,7 +231,61 @@ function resolveWaveHead() {
     const b = branch.trim();
     if (b && !b.startsWith('-') && !/\s/.test(b)) return b;
   }
+  const heads = waveHeadList(wr.heads);
+  const wave = heads.find((h) => h.kind === 'wave');
+  if (wave) return wave.ref;
+  if (wr.deliveryMode === 'github_pr') {
+    const pr = heads.find((h) => h.kind === 'pr' && h.resolvable);
+    if (pr) return pr.ref;
+  }
   return WAVE_DEFAULT_HEAD;
+}
+
+// The well-formed entries of an availableHeads list, in the server's order.
+function waveHeadList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((h) => h && typeof h === 'object' && typeof h.ref === 'string' && h.ref.trim() && (h.kind === 'wave' || h.kind === 'pr'));
+}
+
+// Keep the Head selector's list and the project's mode from any answer that has them.
+function rememberWaveHeads(body) {
+  if (!body || typeof body !== 'object') return;
+  const wr = ui.waveReview;
+  if (Array.isArray(body.availableHeads)) wr.heads = waveHeadList(body.availableHeads);
+  if (typeof body.deliveryMode === 'string') wr.deliveryMode = body.deliveryMode;
+  if (typeof body.reviewSurface === 'string') wr.reviewSurface = body.reviewSurface;
+}
+
+// The list and mode for one render: the answer's own, else the last ones seen.
+function waveHeadsInfo(resp) {
+  const wr = ui.waveReview;
+  return {
+    heads: waveHeadList(Array.isArray(resp?.availableHeads) ? resp.availableHeads : wr.heads),
+    deliveryMode: typeof resp?.deliveryMode === 'string' ? resp.deliveryMode : wr.deliveryMode,
+    reviewSurface: typeof resp?.reviewSurface === 'string' ? resp.reviewSurface : wr.reviewSurface,
+  };
+}
+
+function waveIsWaveRef(ref) {
+  return /^preview\/wave-\d+$/.test(String(ref || '').replace(/^origin\//, ''));
+}
+
+// The branch a loaded answer shows: the payload's head ref, else the branch asked for.
+function waveTargetRef(resp) {
+  const ref = typeof resp?.payload?.head?.ref === 'string' ? resp.payload.head.ref.trim() : '';
+  return (ref || waveShownHead()).replace(/^origin\//, '');
+}
+
+// A branch that is not a wave preview, on a project whose pull requests are reviewed on
+// GitHub (or delivered as GitHub pull requests), is shown as a read-only PR preview: the
+// guided walkthrough stays, the wave ledger actions go. Returns { pr } or null.
+function wavePrPreview(resp) {
+  if (!resp?.ok || !resp.payload) return null;
+  const target = waveTargetRef(resp);
+  if (waveIsWaveRef(target)) return null;
+  const info = waveHeadsInfo(resp);
+  if (info.reviewSurface !== 'github' && info.deliveryMode !== 'github_pr') return null;
+  return { pr: info.heads.find((h) => h.kind === 'pr' && h.ref === target) || null };
 }
 
 function waveShownHead() {
@@ -447,18 +507,48 @@ function renderWaveDiff(resp, vs, file, text, opts = {}) {
 // Focus bar, head controls and interdiff banner
 // ---------------------------------------------------------------------------
 
-function renderWaveHeadInput() {
-  return `<label class="wave-field">Head
+function renderWaveHeadInput(resp) {
+  return `${renderWaveHeadSelect(resp)}<label class="wave-field">Head
     <input id="wave-head-input" class="input-text mono" type="text" value="${esc(waveShownHead())}" aria-label="Wave branch" />
   </label>`;
 }
 
+function waveHeadOption(h, current) {
+  const fallback = h.kind === 'wave' ? h.ref : `PR #${h.pr} · ${h.ref}`;
+  const label = typeof h.label === 'string' && h.label.trim() ? h.label : fallback;
+  const title = h.kind === 'pr' && typeof h.title === 'string' && h.title.trim() ? ` — ${h.title.trim()}` : '';
+  const fetch = h.kind === 'pr' && !h.resolvable ? ' (needs git fetch)' : '';
+  const attrs = `${h.ref === current ? ' selected' : ''}${fetch ? ' disabled' : ''}`;
+  return `<option value="${esc(h.ref)}"${attrs}>${esc(label)}${esc(title)}${esc(fetch)}</option>`;
+}
+
+// The Head dropdown: wave previews, then open pull requests. A branch typed into the box
+// that is not in the list shows as a custom choice.
+function renderWaveHeadSelect(resp) {
+  const { heads } = waveHeadsInfo(resp);
+  if (!heads.length) return '';
+  const current = resp?.ok && resp.payload ? waveTargetRef(resp) : waveShownHead();
+  const waves = heads.filter((h) => h.kind === 'wave');
+  const prs = heads.filter((h) => h.kind === 'pr');
+  const known = heads.some((h) => h.ref === current);
+  const custom = !known && current ? `<option value="" selected>Custom: ${esc(current)}</option>` : '';
+  const group = (label, list) =>
+    list.length ? `<optgroup label="${esc(label)}">${list.map((h) => waveHeadOption(h, current)).join('')}</optgroup>` : '';
+  const needFetch = prs.filter((h) => !h.resolvable).length;
+  const hint = needFetch
+    ? `<span class="wave-muted wave-head-hint" data-wave-head-hint>${esc(wavePlural(needFetch, 'PR branch'))} not here yet: run git fetch origin to review ${needFetch === 1 ? 'it' : 'them'}.</span>`
+    : '';
+  return `<label class="wave-field">Review target
+    <select id="wave-head-select" class="select-compact wave-head-select mono" aria-label="Review target">${custom}${group('Wave previews', waves)}${group('Open pull requests', prs)}</select>
+  </label>${hint}`;
+}
+
 // Loading and error states keep the branch box, so the reviewer can switch branches here.
-function renderWaveHeadControls(message, isError) {
+function renderWaveHeadControls(message, isError, resp = null) {
   return `<div class="wave-review">
     <section class="wave-focus-bar wave-head-controls" data-wave-head-controls aria-label="Wave branch">
-      ${renderWaveHeadInput()}
-      <span class="wave-muted">Type a wave branch such as preview/wave-2 and press Enter.</span>
+      ${renderWaveHeadInput(resp)}
+      <span class="wave-muted">Pick a review target, or type a branch such as preview/wave-2 and press Enter.</span>
     </section>
     <div class="wave-empty ${isError ? 'wave-error' : 'wave-muted'}">${esc(message)}</div>
   </div>`;
@@ -492,23 +582,42 @@ function renderWaveFocusBar(resp, vs, focus) {
   const dis = resp.viewOnly ? ' disabled' : '';
   const done = focus.filter((f) => waveOwn(vs.reviewed, f.path)).length;
   const complete = focus.length > 0 && done === focus.length;
+  const preview = wavePrPreview(resp);
   return `<section class="wave-focus-bar" data-wave-focus-bar aria-label="Wave review focus bar">
     <div class="wave-focus-title">
-      <strong>Wave ${esc(payload.wave ?? '?')}</strong>
-      ${renderWaveHeadInput()}
+      <strong>${preview ? 'Branch' : `Wave ${esc(payload.wave ?? '?')}`}</strong>
+      ${renderWaveHeadInput(resp)}
       <span class="mono wave-muted">@ ${waveShort(payload.head?.sha)}</span>
-      <span class="pill">${esc(status.state ? waveEnum(status.state) : 'no review yet')}</span>
+      ${preview ? '' : `<span class="pill">${esc(status.state ? waveEnum(status.state) : 'no review yet')}</span>`}
     </div>
     <div class="wave-focus-badges" data-wave-strip aria-label="Wave verification">${waveVerifyBadge(resp)}${waveWiringBadge(resp)}${waveAdvBadge(resp)}</div>
     <span class="wave-focus-progress" data-focus-progress data-complete="${complete}">${done} / ${focus.length} Focus Reviewed</span>
-    <div class="wave-focus-actions">
+    ${preview ? renderWavePrPreviewActions(preview) : renderWaveActions(dis)}
+  </section>`;
+}
+
+function renderWaveActions(dis) {
+  return `<div class="wave-focus-actions">
       <input id="wave-reviewer-input" class="input-text" type="text" placeholder="Your name" value="${esc(ui.waveReview.reviewer)}"${dis} />
       <input id="wave-fix-summary" class="input-text" type="text" placeholder="Fix summary (optional)"${dis} />
       <button type="button" id="wave-btn-approve" class="btn btn-success"${dis}>Approve &amp; Merge Wave</button>
       <button type="button" id="wave-btn-send-fix" class="btn btn-warn"${dis}>Send Fix to Swarm</button>
       <button type="button" id="wave-btn-defer-nit" class="btn btn-secondary"${dis}>Defer to Nit Backlog</button>
-    </div>
-  </section>`;
+    </div>`;
+}
+
+// The read-only PR preview replaces the wave ledger actions with a link to the pull request.
+function renderWavePrPreviewActions(preview) {
+  const href = safeHref(preview.pr?.url || '');
+  const link =
+    href !== '#' && preview.pr
+      ? `<a id="wave-pr-link" class="btn btn-secondary wave-pr-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open PR #${esc(preview.pr.pr)} on GitHub</a>`
+      : '';
+  return `<div class="wave-focus-actions" data-wave-pr-preview>
+      <span class="pill wave-pr-badge">PR Preview (read-only)</span>
+      ${link}
+      <span class="wave-muted">Review and merge this branch on GitHub; the wave approval actions do not apply.</span>
+    </div>`;
 }
 
 function renderWaveSince(resp, vs) {
@@ -968,9 +1077,11 @@ function renderWaveSteps(resp, vs, focus) {
 function buildWaveReviewHtml(resp, viewState) {
   const vs = waveFillView(viewState || defaultWaveReviewViewState());
   if (!resp) return renderWaveHeadControls('Loading the wave review…', false);
-  if (!resp.ok || !resp.payload) return renderWaveHeadControls(resp.error || 'The wave review could not be loaded.', true);
+  if (!resp.ok || !resp.payload) return renderWaveHeadControls(resp.error || 'The wave review could not be loaded.', true, resp);
+  // A PR preview renders as view-only, so no comment control can write to the wave ledger.
+  if (wavePrPreview(resp) && !resp.viewOnly) resp = { ...resp, viewOnly: true, prPreview: true };
   const focus = waveFocusFiles(resp.payload);
-  const viewOnly = resp.viewOnly
+  const viewOnly = resp.viewOnly && !resp.prPreview
     ? `<div class="wave-viewonly-note">View-only: ${esc(resp.viewOnlyReason || 'this board cannot record a review for this project.')}</div>`
     : '';
   const demo = resp.demo ? '<div class="wave-viewonly-note">Demo Mode: a sample wave; actions are simulated.</div>' : '';
@@ -1032,6 +1143,7 @@ async function pollWaveReview({ force = false } = {}) {
     const res = await apiFetch(`/api/wave-review?${qs.toString()}`);
     const body = await res.json();
     if (wr.pollSeq !== seq) return;
+    rememberWaveHeads(body);
     if (body && body.ok && body.payload) {
       wr.data = body;
       wr.error = '';
@@ -1044,6 +1156,14 @@ async function pollWaveReview({ force = false } = {}) {
     wr.error = err?.message || String(err);
   } finally {
     if (wr.pollSeq === seq) wr.loading = false;
+  }
+  // The answer's list can change the default target (the first poll of a pull request
+  // repository asks for preview/wave-1): follow it at once rather than on the next tick.
+  if (wr.pollSeq === seq && !wr.headPinned && resolveWaveHead() !== head) {
+    wr.data = null;
+    wr.error = '';
+    await pollWaveReview({ force: true });
+    return;
   }
   if (ui.activeView === 'wave-review' && !waveView().composer && !waveReviewIsTyping()) renderWaveReview();
 }
@@ -1062,6 +1182,10 @@ async function postWaveReviewAction(route, fields) {
   const payload = data?.payload;
   if (!payload?.head?.sha || !payload.wave) {
     showToast('Load a wave first: no wave preview head is shown.', true);
+    return false;
+  }
+  if (wavePrPreview(data)) {
+    showToast('This is a read-only PR preview: review and merge it on GitHub.', true);
     return false;
   }
   const body = { ...waveScopeFields(), wave: payload.wave, head: payload.head.sha, ...fields };
@@ -1229,6 +1353,10 @@ function handleWaveReviewChange(e) {
   if (!el) return;
   if (el.id === 'wave-head-input') {
     setWaveHead(el.value);
+    return;
+  }
+  if (el.id === 'wave-head-select') {
+    if (el.value) setWaveHead(el.value);
     return;
   }
   if (el.id === 'wave-reviewer-input') {

@@ -49,6 +49,12 @@ const REVIEWER_MAX_CHARS = 120;
 const COMMENT_KINDS = new Set(['fix', 'nit', 'question']);
 const PROFILES = new Set(['traditional', 'agent_optimized']);
 const REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+const WAVE_REF_RE = /^preview\/wave-([1-9][0-9]{0,8})$/;
+const DELIVERY_MODES = new Set(['github_pr', 'local_branch', 'wave_preview']);
+const REVIEW_SURFACES = new Set(['github', 'coordinator_ui']);
+const HEADS_MAX_WAVES = 50;
+const HEADS_MAX_PRS = 100;
+const PR_TITLE_MAX_CHARS = 200;
 
 const waveReviewCache = new Map();
 
@@ -466,6 +472,109 @@ function buildStrip(root, payload, cfg) {
 }
 
 // ---------------------------------------------------------------------------
+// Review targets for the Head selector (#189)
+// ---------------------------------------------------------------------------
+
+// The project's delivery mode and review surface, as coordinator.json spells them.
+export function reviewModeOf(cfg) {
+  const mode = String(cfg?.delivery_mode ?? '').trim().toLowerCase();
+  const surface = String(cfg?.review_surface ?? '').trim().toLowerCase();
+  return {
+    deliveryMode: DELIVERY_MODES.has(mode) ? mode : 'github_pr',
+    reviewSurface: REVIEW_SURFACES.has(surface) ? surface : 'github',
+  };
+}
+
+function httpUrlOrNull(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^https?:\/\//i.test(text)) return null;
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// Branch names under refs/heads and refs/remotes/origin (without the prefix).
+async function readBranchRefs(root) {
+  const out = await git(root, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin']);
+  const local = new Set();
+  const origin = new Set();
+  for (const line of String(out || '').split('\n')) {
+    const ref = line.trim();
+    if (ref.startsWith('refs/heads/')) local.add(ref.slice('refs/heads/'.length));
+    else if (ref.startsWith('refs/remotes/origin/')) origin.add(ref.slice('refs/remotes/origin/'.length));
+  }
+  origin.delete('HEAD');
+  return { local, origin };
+}
+
+function openPrRows(root) {
+  const meta = readJsonObject(runtimeFile(root, 'gh_meta_cache.json'));
+  const rows = [];
+  for (const key of ['open_prs', 'openPrs', 'open_prs_raw']) {
+    if (Array.isArray(meta[key])) rows.push(...meta[key]);
+  }
+  return rows;
+}
+
+function prHeadRef(row) {
+  const raw = row.headRefName ?? row.head_ref_name ?? row.head_branch ?? row.head?.ref ?? '';
+  return String(raw).trim();
+}
+
+// What the Head selector offers: preview/wave-* branches (newest wave first), then the
+// head branches of open pull requests from gh_meta_cache.json (newest first). A pull
+// request branch is resolvable when it is a local branch or origin/<branch>; one that
+// exists only on GitHub is listed with needsFetch so the tab can say to run git fetch.
+export async function buildAvailableHeads(root) {
+  const { local, origin } = await readBranchRefs(root);
+  const waves = new Map();
+  for (const ref of [...local, ...origin]) {
+    const m = WAVE_REF_RE.exec(ref);
+    if (m) waves.set(ref, Number(m[1]));
+  }
+  const waveHeads = [...waves.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, HEADS_MAX_WAVES)
+    .map(([ref, wave]) => ({ kind: 'wave', ref, wave, label: `${ref} (Wave ${wave})`, resolvable: true, needsFetch: false }));
+  const prs = new Map();
+  for (const row of openPrRows(root)) {
+    if (!row || typeof row !== 'object') continue;
+    const pr = Number(row.number);
+    if (!Number.isInteger(pr) || pr < 1 || prs.has(pr)) continue;
+    const state = String(row.state ?? 'OPEN').trim().toUpperCase();
+    if (state && state !== 'OPEN') continue;
+    const ref = prHeadRef(row);
+    if (!validRef(ref) || waves.has(ref)) continue;
+    const resolvable = local.has(ref) || origin.has(ref);
+    prs.set(pr, {
+      kind: 'pr',
+      ref,
+      pr,
+      title: oneLineText(row.title, PR_TITLE_MAX_CHARS),
+      url: httpUrlOrNull(row.url ?? row.html_url),
+      label: `PR #${pr} · ${ref}`,
+      resolvable,
+      needsFetch: !resolvable,
+    });
+  }
+  const prHeads = [...prs.values()].sort((a, b) => b.pr - a.pr).slice(0, HEADS_MAX_PRS);
+  return [...waveHeads, ...prHeads];
+}
+
+async function headSelectorFields(root, cfg) {
+  let availableHeads = [];
+  try {
+    availableHeads = await buildAvailableHeads(root);
+  } catch {
+    availableHeads = [];
+  }
+  return { availableHeads, ...reviewModeOf(cfg) };
+}
+
+// ---------------------------------------------------------------------------
 // Scope and view-only
 // ---------------------------------------------------------------------------
 
@@ -565,16 +674,19 @@ export async function waveReviewGet(query = {}, ctx = {}) {
     mtimeOf(runtimeFile(root, 'wave_receipts.jsonl')),
     ...configMtimes(root),
   ]);
+  // The Head selector's list is read fresh on every request (it is cheap), so a new
+  // branch or pull request shows up even while the review itself is served from cache.
+  const cfg = readProjectConfig(root);
+  const heads = await headSelectorFields(root, cfg);
   const hit = headSha ? waveReviewCache.get(key) : null;
   if (hit && hit.fingerprint === fingerprint) {
-    return { status: 200, body: { ...hit.body, cached: true, viewOnly: Boolean(viewOnlyReason), viewOnlyReason } };
+    return { status: 200, body: { ...hit.body, ...heads, cached: true, viewOnly: Boolean(viewOnlyReason), viewOnlyReason } };
   }
 
   const payload = await runWaveReviewCli(root, 'payload', parsed, { viewOnly: true });
   if (!payload.ok) {
-    return { status: 422, body: { ok: false, error: String(payload.error || 'wave-review refused the request.') } };
+    return { status: 422, body: { ok: false, error: String(payload.error || 'wave-review refused the request.'), ...heads } };
   }
-  const cfg = readProjectConfig(root);
   const rows = readJsonlRows(runtimeFile(root, 'wave_reviews.jsonl'));
   const { diffs, truncated } = await buildFileDiffs(root, payload);
   const body = {
@@ -586,7 +698,6 @@ export async function waveReviewGet(query = {}, ctx = {}) {
     diffsTruncated: truncated,
     fixDiffs: await buildFixDiffs(root, payload),
     sinceLastReview: await buildSinceLastReview(root, payload, rows),
-    reviewSurface: typeof cfg.review_surface === 'string' ? cfg.review_surface : 'github',
     autoMerge: cfg.auto_merge === true,
   };
   if (headSha) {
@@ -595,7 +706,7 @@ export async function waveReviewGet(query = {}, ctx = {}) {
       waveReviewCache.delete(waveReviewCache.keys().next().value);
     }
   }
-  return { status: 200, body: { ...body, cached: false, viewOnly: Boolean(viewOnlyReason), viewOnlyReason } };
+  return { status: 200, body: { ...body, ...heads, cached: false, viewOnly: Boolean(viewOnlyReason), viewOnlyReason } };
 }
 
 // ---------------------------------------------------------------------------
@@ -901,6 +1012,11 @@ export function buildDemoWaveReview() {
     viewOnly: false,
     viewOnlyReason: '',
     reviewSurface: 'coordinator_ui',
+    deliveryMode: 'wave_preview',
+    availableHeads: [
+      { kind: 'wave', ref: 'preview/wave-3', wave: 3, label: 'preview/wave-3 (Wave 3)', resolvable: true, needsFetch: false },
+      { kind: 'wave', ref: 'preview/wave-2', wave: 2, label: 'preview/wave-2 (Wave 2)', resolvable: true, needsFetch: false },
+    ],
     autoMerge: false,
     payload,
     strip: {

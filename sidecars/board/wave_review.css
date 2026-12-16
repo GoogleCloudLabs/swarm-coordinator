@@ -609,3 +609,24 @@ body.wave-focus-mode .top-header {
     margin-left: 0;
   }
 }
+
+/* #189: the Head selector and the read-only PR preview bar. */
+.wave-head-select {
+  max-width: 22rem;
+  background: var(--background);
+  color: var(--foreground);
+  border: 1px solid var(--border, var(--card));
+}
+
+.wave-head-hint {
+  font-size: 0.85em;
+}
+
+.wave-pr-badge {
+  border: 1px solid var(--tone-amber);
+  background: color-mix(in srgb, var(--tone-amber) 14%, var(--card));
+}
+
+.wave-pr-link {
+  white-space: nowrap;
+}

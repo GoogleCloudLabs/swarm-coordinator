@@ -47,6 +47,7 @@ From top to bottom, the card shows:
 * **Bounce and round counts.** How many times the ticket has been sent back, against the limit, and which review round it is in.
 * **Origin.** Where the problem that sent it back started. Here it was weak tests.
 * **Human Escape.** This ticket had one: a person asked for changes after the agent reviewer had approved.
+* **Activity strip.** One plain line under the title telling you what the card is doing right now and why (`Needs you`, `Active`, `Running checks`, `Queued`, `Blocked`, or `Parked`), paired with the header filter bar (`All`, `Active`, `Waiting`, `Needs You`) so you can focus on tickets that need your input.
 * **Buttons.** Send the fix to review again, open the worker's recent activity and controls, jump to the worker's chat, or pause the ticket.
 
 ## Getting Better Over Time
@@ -216,13 +217,16 @@ Then set up your project:
 python3 skills/coordinator/scripts/coord_cli.py init --repo /path/to/your/repo
 ```
 
-Pass `--profile agent-optimized` to start with small, single-purpose source files, no barrel files, wave preview delivery, review inside the board UI, and a starter `AGENTS.md`:
+Swarm Coordinator supports two repository workflows configured by `workflow_profile`:
+
+* **`traditional` (default):** Fits existing repositories, keeps your current file layout, and lands each ticket as a GitHub pull request (`"delivery_mode": "github_pr"`).
+* **`agent_optimized`:** Enforces small, single-purpose source files (`max_unit_lines: 150`, `forbid_barrel_files: true`, `require_agent_unit_headers: true`), a 60-second check budget (`gate_budget_seconds: 60`, `gate_budget_mode: "fail"`), wave preview delivery (`"delivery_mode": "wave_preview"`), review inside the board UI (`"review_surface": "coordinator_ui"`), and a starter `AGENTS.md`:
 
 ```bash
 python3 skills/coordinator/scripts/coord_cli.py init --profile agent-optimized --repo /path/to/your/repo
 ```
 
-See [Workflow Profiles and Wave Review](docs/wave-review.md) to compare `traditional` and `agent_optimized` presets.
+See [Workflow Profiles and Wave Review](docs/wave-review.md) to compare both presets and configure `protected_wiring_files`.
 
 This adds a folder named `.agents/coordinator/` to your repo. It holds a settings file, `coordinator.json`, and a lessons file, `review-pitfalls.md`. Both are meant to be committed. Settings that belong to one machine go in `coordinator.local.json` in the same folder, which Git ignores.
 
@@ -271,7 +275,7 @@ You can also name them: "Take issues 12, 15 and 18 through the gates." Each tick
 
 The board has buttons for the common ones.
 
-**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. By default (`"auto_merge": false`), a clean pull request waits for you to merge it. When `"delivery_mode": "wave_preview"` is paired with `"review_surface": "coordinator_ui"`, waves pause for your review in the board's **Wave Review** tab instead; see [Workflow Profiles and Wave Review](docs/wave-review.md).
+**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. By default (`"auto_merge": false`), a clean pull request waits for you to merge it. When `"delivery_mode": "wave_preview"` is paired with `"review_surface": "coordinator_ui"`, waves pause for your review in the board's **Wave Review** tab: a Focus Mode guided walkthrough with an Executive Wave Brief and 4-bucket line-breakdown bar, `Try the Solution`, `Focus Code` with `Mark Reviewed` tracking, `Virtual File Chapters`, and `Tests & Automated Proof`. The tab's smart `Head` selector works on both `preview/wave-*` branches and open pull request branches; any non-`preview/wave-*` head opens as a read-only `PR Preview (read-only)` (with wave-merge actions hidden, line comments disabled, and an `Open PR #N on GitHub` link when matched) unless `delivery_mode` is `"wave_preview"` and `review_surface` is `"coordinator_ui"`; see [Workflow Profiles and Wave Review](docs/wave-review.md).
 
 **Keep going.** A merge can free tickets that were waiting on it. Ask again:
 

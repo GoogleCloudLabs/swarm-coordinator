@@ -99,49 +99,79 @@ Machine-local overrides such as `"dry_run": true`, a local `"wave_preview_url"` 
 
 ## Using the Wave Review Tab
 
-When a wave runs with `"delivery_mode": "wave_preview"`, `"review_surface": "coordinator_ui"`, and `"auto_merge": false`, the Coordinator merges all verified ticket branches onto `preview/wave-<N>`, runs `verify-gate` and `verify-wave`, opens a batch draft pull request, and runs an adversarial wave review (`adv-rev-wave-<N>`). Once `adv-rev-wave-<N>` passes, the wave pauses at `AWAITING_WAVE_REVIEW` for human review in the board's **Wave Review** tab.
+The **Wave Review** tab works in two situations:
 
-### Pinned Verification Strip
+- **Combined waves (`delivery_mode: "wave_preview"`, `review_surface: "coordinator_ui"`):** After merging verified ticket branches onto `preview/wave-<N>`, running `verify-gate` and `verify-wave`, opening a batch draft pull request, and passing `adv-rev-wave-<N>`, the wave pauses at `AWAITING_WAVE_REVIEW` for human sign-off and merge in the Wave Review tab.
+- **Open pull requests and non-wave branches:** Pick any open pull request branch from the smart **Head** dropdown to inspect it with the same guided walkthrough. Any non-`preview/wave-*` head opens in read-only `PR Preview (read-only)` mode alongside an `Open PR #N on GitHub` link unless `delivery_mode` is `"wave_preview"` and `review_surface` is `"coordinator_ui"`.
 
-The top strip stays visible while you scroll and shows four wave-level checks for the current `preview/wave-<N>` commit:
+### Focus Mode and the Slim Sticky Header
 
-- **Live preview:** A clickable `Live preview` link built from `wave_preview_url` (with `{wave}` replaced by the wave number, supporting `http://` and `https://` URLs), or `No live preview configured`.
-- **`verify-wave` status:** Pass, fail, or timeout state, run duration, parsed test counts (passed, failed, skipped), and an `older head` warning if the receipt came from an earlier commit.
-- **Protected wiring edits:** Count of changed files matching `protected_wiring_files`.
-- **`adv-rev-wave-<N>` verdict:** Latest adversarial wave review verdict (`LGTM` or `CHANGES_NEEDED`), plus an `older head` notice if it was recorded on an earlier commit.
+When you open the **Wave Review** tab, Focus Mode folds away the pipeline telemetry strip, directive bar, and toolbar buttons so the slim sticky **focus bar** stays pinned at the top of the screen. From left to right, it shows:
 
-### Three Viewer Modes
+- **Wave number, smart `Head` dropdown, and short commit SHA:** The `Head` selector lists active `preview/wave-*` branches first, followed by open pull request branches from `gh_meta_cache.json` and local Git refs (`refs/heads` and `refs/remotes/origin`). Remote-only pull request branches appear disabled with a `needs git fetch` note, and you can also type or paste any branch or commit ref directly.
+- **Review status pill:** `awaiting review`, `fixes requested`, `approved`, or `approved an older commit` (`STALE_HEAD`).
+- **Verification badges:** `verify-wave` pass, fail, or timeout state with duration and parsed test counts; count of `protected_wiring_files` edits; and the latest `adv-rev-wave-<N>` verdict (`LGTM` or `CHANGES_NEEDED`, with an `older head` warning if recorded on an earlier commit).
+- **Focus Reviewed counter:** Tracks `<done> / <total> Focus Reviewed` across Step 2's high-risk files.
+- **Review actions (or read-only PR preview bar):** On `preview/wave-*` branches (or when `delivery_mode` is `"wave_preview"` and `review_surface` is `"coordinator_ui"`), enter **Your name**, add an optional **Fix summary**, and click **Approve & Merge Wave**, **Send Fix to Swarm**, or **Defer to Nit Backlog**. Any non-`preview/wave-*` head outside that combination opens as `PR Preview (read-only)`, hiding the Approve, Send Fix, and Defer buttons, disabling line comments, and showing an `Open PR #N on GitHub` link when matched.
 
-Switch between three ways of reading the same wave from the top bar:
+### Changes Since Your Last Review
 
-1. **By Risk Tier:** Groups files into three chapters (`Must Read`, `Skim`, and `Collapsed`) sorted from highest risk score to lowest.
-2. **Virtual File / Risk Hunks:**
-   - When `workflow_profile` is `"agent_optimized"`, the tab shows **Virtual File**. Files are grouped by directory and joined into a virtual file separated by `=== AGENT_UNIT <path> [<status>] +<added>/-<removed> ===` banners, with a clickable table of boundaries showing line ranges, tier, and each unit's `AGENT_UNIT:` summary.
-   - When `workflow_profile` is `"traditional"`, the tab shows **Risk Hunks**. Files are ordered by risk tier and score, and any file with more than 150 changed lines is split into symbol or hunk sections sorted by risk score (giving a 50-point boost to symbols whose names contain security or concurrency terms).
-3. **By Ticket:** Groups files, commits, and the `AC1..ACk` acceptance checklist under each ticket in the wave (plus an unlinked group if any file lacks a ticket reference).
+When `preview/wave-<N>` moves to a new commit after an earlier approval, fix request, or comment on a previous commit, a collapsible **Changes Since Your Last Review** banner appears below the focus bar. It lists the modified files and shows the interdiff from your last reviewed commit to the current head so you do not have to re-read the whole wave.
 
-### The Attention Funnel (`Must Read` / `Skim` / `Collapsed`)
+### Executive Wave Brief and Line-Breakdown Bar
 
-Every changed file is placed into one of three tiers so you spend time where defects matter most:
+Above the steps, the **Executive Wave Brief** summarizes what changed in plain English:
 
-- **`Must Read` (expanded by default):** Files carrying one or more high-risk signals:
-  - `hotspot` (weight 50): the ticket needed two or more adversarial review rounds, bounced after Ready, or received a `fix` comment in Wave Review.
-  - `sensitive_path` (weight 40): matches `sensitive_paths` or built-in sensitive rules (authentication, secrets, CI workflows, schemas, or lockfiles).
-  - `concurrency_path` (weight 30): source file path names locking, threads, queues, async work, or concurrency.
-  - `shared_contract` (weight 30): matches `shared_contract_patterns`.
-  - `protected_wiring` (weight 30): matches `protected_wiring_files`.
-  - `large_diff` (weight 25): plain production source file with 200 or more changed lines.
-  Renames and copies check both the old and new paths so moving a sensitive or contract file cannot hide it from `Must Read`.
-- **`Skim` (chapter expanded, files collapsed individually):** Plain production source files with no high-risk signal. Each file stays folded under its summary line until you click to inspect it.
-- **`Collapsed` (hidden behind `Show N files`):** Non-source files, tests, generated files (`generated_file_globs`), binary files, and pure renames (`generated`, `binary`, `pure_rename`, `test_file`, `non_source`). The `AC1..ACk` acceptance checklist stays visible above the toggle so you can verify test coverage without reading every test line.
+- **Executive summary:** Loaded from `.agents/coordinator/runtime/wave_brief.json` when present for the current head commit, or generated deterministically from the changed files and tickets.
+- **4-bucket stacked line-breakdown bar:** Visualizes changed lines across **Tests & Fixtures**, **Styling / CSS**, **UI Components**, and **Core Logic & Server** (`line_breakdown` in `wave-review --json`) so you can see at a glance how much of the diff is core behavior versus tests or styling.
+- **Where your judgment matters:** Lists up to five human judgment callouts from `wave_brief.json` (or the highest-priority verification prompts from the wave's risk chapters).
 
-### Reviewer Brief
+### Four-Step Guided Walkthrough
 
-Above each chapter in **By Risk Tier** and **By Ticket**, a three-column **Reviewer Brief** summarizes:
+A sticky outline on the left jumps between four collapsible steps on the right:
 
-- **What changed:** File counts, line additions and deletions, touched directories, and up to five `AGENT_UNIT:` summaries.
-- **Already caught by reviewers:** Findings from adversarial reviews or bounces (`ADV_CHANGES_NEEDED` and `BOUNCE`), with their origin tag, reason, and expandable `Show fix-only diff` toggles.
-- **What you should verify:** Targeted check prompts generated from the risk signals in that chapter, any unmapped acceptance criteria, and any missing `verify-wave` receipt.
+1. **Step 1 · Try the Solution (open by default):** Shows the clickable **Open live preview** link from `wave_preview_url` (with `{wave}` replaced by the wave number, supporting `http://` and `https://` URLs) and an interactive walkthrough checklist from `wave_brief.json` (or fallback prompts for changed UI and styling files).
+2. **Step 2 · Focus Code (open by default):** Shows one card per high-risk file in the `Must Read` tier. Strict Focus Code filtering keeps tests, test fixtures, stylesheets, and binary or font assets out of `Must Read` unless a file was renamed or copied from a sensitive, wiring, contract, state-transition, or concurrency source file, and `hotspot` only triggers on `CODE_BUG` findings (or open wave `fix` comments). `Must Read` signals and weights are:
+   - `hotspot` (weight 50): ticket had a `CODE_BUG` finding in adversarial or bounce review, or the file received a `fix` comment in Wave Review.
+   - `sensitive_path` (weight 40): matches `sensitive_paths` or built-in sensitive rules (authentication, secrets, CI workflows, schemas, or lockfiles).
+   - `concurrency_path` (weight 30): source file path names locking, threads, queues, sockets, or async work.
+   - `state_transition` (weight 30): source file path names state transition or state machine logic.
+   - `shared_contract` (weight 30): matches `shared_contract_patterns`.
+   - `protected_wiring` (weight 30): matches `protected_wiring_files`.
+   - `large_diff` (weight 25): plain production source file with 200 or more changed lines.
+   Each Focus Code card shows a plain-English summary, a **Why flagged:** line, inline diff with `+` line comments, and a **Mark Reviewed** checkbox. Checked files collapse automatically and progress is saved per `(workspaceUri, headSha)` in `localStorage` (`waveReviewMarks`), so pushing a new commit starts a fresh review pass. The **Must Read** Reviewer Brief sits at the top of this step.
+3. **Step 3 · Virtual File Chapters (collapsed by default):** Optional deep dive for the rest of the wave, with three view modes:
+   - **By Risk Tier:** Shows **Skim** (plain production files collapsed individually) and **Collapsed** (tests, fixtures, stylesheets, assets, generated files, binary files, and pure renames hidden behind `Show N files`).
+   - **Virtual File / Risk Hunks:** Under `workflow_profile: "agent_optimized"`, renders **Virtual File**, joining units by directory under `=== AGENT_UNIT <path> [<status>] +<added>/-<removed> ===` banners with line-range links and `AGENT_UNIT:` summaries. Under `workflow_profile: "traditional"`, renders **Risk Hunks**, ordering files by risk score and splitting files over 150 changed lines into ranked symbol or hunk sections.
+   - **By Ticket:** Groups files, commits, and the `AC1..ACk` checklist under each ticket in the wave (plus an `unlinked` group for commits without a ticket tag).
+   Each chapter in Step 3 includes a **Reviewer Brief** summarizing **What changed**, **Already caught by reviewers** (with `Show fix-only diff` toggles), and **What you should verify**.
+4. **Step 4 · Tests & Automated Proof (collapsed by default):** Shows the `verify-wave` and `adv-rev-wave-<N>` status badges, the combined `AC1..ACk` **Behavioral checklist** (`verified`, `mapped unverified`, or `unmapped`), and an **Expand test diffs** toggle.
+
+### Optional `wave_brief.json` Synthesis
+
+An agent or coordinator can optionally write `.agents/coordinator/runtime/wave_brief.json` to enrich the Executive Wave Brief, Step 1 walkthrough, and Step 2 Focus Code cards with plain-English summaries. `coord_cli.py wave-review` loads the file only when its `head_sha` matches the reviewed commit (and `wave` matches if provided):
+
+```json
+{
+  "head_sha": "0123456789abcdef0123456789abcdef01234567",
+  "wave": 3,
+  "executive_summary": "Plain-English summary of what the wave changes and why.",
+  "human_judgment_callouts": [
+    "Key product or edge-case decision for the human reviewer."
+  ],
+  "preview_walkthrough": [
+    "Open the preview URL and verify the main flow."
+  ],
+  "file_summaries": {
+    "src/auth/session.py": {
+      "summary": "Requests a read-only token on payment retries.",
+      "why_flagged": "Controls session scope during retry handling."
+    }
+  }
+}
+```
+
+When `wave_brief.json` is absent or belongs to an earlier commit, the Wave Review tab falls back to deterministic summaries from `AGENT_UNIT:` headers, risk reasons, and chapter verification prompts.
 
 ## Interactive Fix and Approve Loop
 

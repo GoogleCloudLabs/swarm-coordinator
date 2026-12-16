@@ -61,7 +61,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/SKILL.md` | Coordinator playbook: setup, the escalation contract, a short form of triage and model routing, all six gates with their entry and exit conditions, and the loop limits. Its body stays under 24,000 bytes, the most some hosts load; `oss_hygiene.py` fails the check when a skill or reference file is over. |
 | `skills/coordinator/references/*.md` (not `role-*`) | The long detail for one topic each: setup and backends, backlog and file locks, model routing, Gates 1 to 4, Gate 5, Gate 6, bot pull requests, and review loops. Each is linked from the place in `SKILL.md` where it is needed, with a line saying when to read it. |
 | `skills/coordinator/references/role-*.md` | Scoped role playbooks for `dev-<N>`, `test-rev-<N>`, `adv-rev-<N>`, and `pr-mgr`. |
-| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ entry point for all 31 subcommands: reads the plugin version, builds the argument parser, runs the chosen command, and re-exports the library modules below. |
+| `skills/coordinator/scripts/coord_cli.py` | Zero-dependency Python 3.10+ entry point for all 33 subcommands: reads the plugin version, builds the argument parser, runs the chosen command, and re-exports the library modules below. |
 | `skills/coordinator/scripts/coord_lib/__init__.py` | Tracks loaded `coord_cli.py` copies and routes lookups so monkeypatches on one copy stay isolated from others. |
 | `skills/coordinator/scripts/coord_lib/path_policy.py` | Leaf POSIX path matcher, sensitive-path hard floor (`.agents/coordinator/**`, `.githooks/**`), fast-track eligibility, and legacy `fast_track_globs` warning helpers. |
 | `skills/coordinator/scripts/coord_lib/config.py` | Discovers the Git repository and remote host, reads settings layers, calls GitHub over `gh`, manages caches and cooldowns, and runs `init` and `info`. |
@@ -75,7 +75,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/workflow_profiles.py` | Holds the workflow profile, review surface and structural setting defaults, checks them, writes the `init --profile` preset and starter `AGENTS.md`, and checks branch diffs for protected wiring edits, barrel files, missing `AGENT_UNIT:` headers and over-long files in `verify-gate`. |
 | `skills/coordinator/scripts/coord_lib/wave_gate.py` | Runs `verify-wave`: `wave_gate_command` once on a combined wave branch, with a commit-pinned receipt in `runtime/wave_receipts.jsonl`. |
 | `skills/coordinator/scripts/coord_lib/wave_review_ledger.py` | Appends commit-pinned wave review comments, approvals and fix requests to `runtime/wave_reviews.jsonl` under a file lock, works out each wave's review state (`AWAITING_WAVE_REVIEW`, `FIXES_REQUESTED`, `APPROVED`, `STALE_HEAD`), and forwards deferred nits to `append-nits`. |
-| `skills/coordinator/scripts/coord_lib/wave_review.py` | Runs `wave-review`: an offline, deterministic review payload for a wave branch with risk tiers, runtime hotspots, `AGENT_UNIT:` headers, ticket lineage, the `AC1..ACk` checklist, `by_risk` / `by_ticket` / `virtual_files` groupings and context cards. |
+| `skills/coordinator/scripts/coord_lib/wave_review.py` | Runs `wave-review`: an offline, deterministic review payload for a wave or pull request branch with strict Focus Code risk tiers, 4-bucket `line_breakdown`, optional `wave_brief.json` loading, `AGENT_UNIT:` headers, ticket lineage, the `AC1..ACk` checklist, `by_risk` / `by_ticket` / `virtual_files` groupings, and context cards. |
 | `skills/coordinator/scripts/coord_lib/reviews.py` | Inspects bot pull request diffs and state concerns, runs optional trial checks, and runs `assess-bot-pr` and `resolve-thread`. |
 | `skills/coordinator/scripts/coord_lib/ready_watch.py` | Checks whether a draft pull request is ready, promotes it, polls GitHub over REST, and runs `promote-ready`, `watch`, `transition`, and `board`. |
 | `skills/coordinator/scripts/coord_lib/reading_guide.py` | Builds human-friendly reviewer reading guides (product-code vs test/docs split, grouped file order, optional `### Review notes` parsing, post-approval diffs, quieter missing-test checks, acceptance-check wording, cleaned prior findings, and past human-review misses) and runs `reading-guide`. |
@@ -108,16 +108,16 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/card_activity.mjs` | Works out each card's activity state (needs you, active, running checks, queued, blocked or parked), its one-line reason and the blocker it waits on, for the card strip, the Peek Drawer and the header filter. |
 | `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
 | `sidecars/board/lib/settings.mjs` | Reads, validates, and atomically writes `coordinator.json` and `coordinator.local.json` settings for the board Settings panel. |
-| `sidecars/board/lib/wave_review.mjs` | Serves `/api/wave-review` from the cached `coord_cli.py wave-review --json` answer plus diffs and the verification strip, and records comments, approvals and fix requests through the review ledger, refusing them on a view-only board. |
+| `sidecars/board/lib/wave_review.mjs` | Serves `/api/wave-review` from the cached `coord_cli.py wave-review --json` answer plus diffs, fix-only diffs, interdiff, `availableHeads` review targets, and the verification strip, and records comments, approvals and fix requests through the review ledger, refusing them on a view-only board. |
 | `sidecars/board/lib/server.mjs` | Serves the board pages and JSON endpoints, puts the stylesheets and page scripts inside the HTML page, and runs the Scorecard and audit commands. |
-| `sidecars/board/{index.html,styles.css}` | Page layout and adaptive theme styles for the six-gate pipeline, Up Next strip, review queue, ticket drawer, cleanup modal, Scorecard, and Wave Review tab. |
+| `sidecars/board/{index.html,styles.css,wave_review.css}` | Page layout and adaptive theme styles for the six-gate pipeline, Up Next strip, review queue, ticket drawer, cleanup modal, Scorecard, and Wave Review V2 tab. |
 | `sidecars/board/ui/helpers.js` | Shared page state, text escaping, link helpers, tooltips, host bridge calls, action requests, and the compact quota and daemon strip. |
 | `sidecars/board/ui/header.js` | Swarm selector, update and data-warning banners, project-data cleanup modal, and header rendering. |
 | `sidecars/board/ui/pipeline.js` | Gate 0 Up Next strip, Gate 5 review queue, ticket cards, and the six-gate Kanban columns. |
 | `sidecars/board/ui/scorecard.js` | Scorecard summary tiles, breakdown tables, bottleneck panels, action brief, and action buttons. |
 | `sidecars/board/ui/settings.js` | Settings panel UI for viewing and editing project and machine-local settings in place without losing input focus on poll refreshes. |
 | `sidecars/board/ui/drawer.js` | Slide-over ticket inspector drawer and plugin version footer text. |
-| `sidecars/board/ui/wave_review.js` | Wave Review tab: verification strip, risk tier / virtual file / ticket views, Reviewer Briefs, changes since the last review, inline comments and the approve, fix and nit actions. |
+| `sidecars/board/ui/wave_review.js` | Wave Review V2 tab: Focus Mode sticky bar, smart `Head` dropdown and mode-aware PR preview bar, Executive Wave Brief with 4-bucket `line_breakdown`, 4-step guided walkthrough (`Try the Solution`, `Focus Code` with `Mark Reviewed`, `Virtual File Chapters`, `Tests & Automated Proof`), changes since the last review, inline comments, and the approve, fix and nit actions. |
 | `sidecars/board/app.js` | Connects top-bar controls, polls `/api/state` and `/api/scorecard`, runs the one-second stage clocks, and listens for workspace changes. |
 | `sidecars/board/demo_fixtures.mjs` | Deterministic sample pipeline, ledger, and escape fixtures for `?demo=1` Showcase Mode. |
 | `docs/architecture.html` | Self-contained offline SVG architecture diagram with inline CSS and interactive filter lenses. |
@@ -133,6 +133,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/coordinator.json` | Committed JSON | Shared repository defaults (`backlog_source`, `delivery_mode`, `base_branch`, `gate_command`, `scoped_gates`, `path_gates`, `max_parallel_gates`, `max_wave_lanes`, `gate_timeout_seconds`, `settle_seconds`, globs, reviewers, bot logins). Loaded from the main checkout (`settings_files`), whereas `gate_command` executes inside the worktree. |
 | `<repo>/.agents/coordinator/coordinator.local.json` | Gitignored JSON | Machine-local overrides (`gh_cli`, `max_parallel_gates`, `settle_seconds: 0`, `dry_run`, `auto_merge`, `cross_family_review`, `default_reviewers`). |
 | `<repo>/.agents/coordinator/tickets/*.md` | Committed Markdown | Optional local ticket specs (`# NN: Title`, `**Status:**` or YAML frontmatter `status:`, `**Blocked by:**`, `**Labels:**`). |
+| `<repo>/AGENTS.md` | Committed Markdown | Created by `init --profile agent-optimized` when missing (from `templates/AGENTS.starter.md`); lists auto-discovery paths, unit rules, and the shared runtime state contract. |
 | `<repo>/.agents/coordinator/review-pitfalls.md` | Committed Markdown | Global and `[area:<slug>]` review lessons loaded prior to coding and auditing. |
 | `<repo>/.agents/coordinator/nit-backlog.md` | Gitignored Markdown | Local sink for `coord_cli.py append-nits` when no GitHub nit-collector issue is configured. |
 | `<repo>/.agents/coordinator/runtime/transitions.jsonl` | `fcntl.flock` JSONL | Active monotonic `seq` log of 21 schema-validated single-ticket gate transition types. |
@@ -141,6 +142,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/runtime/gate_receipts.jsonl` | `fcntl.flock` JSONL | SHA-pinned `verify-gate` timing and pass/fail receipts checked by worktree `.installed_v2` `pre-push` hooks. |
 | `<repo>/.agents/coordinator/runtime/wave_receipts.jsonl` | `fcntl.flock` JSONL | SHA-pinned `verify-wave` pass/fail receipts for combined wave branches (`preview/wave-<N>`); the board header shows the latest row. |
 | `<repo>/.agents/coordinator/runtime/wave_reviews.jsonl` | `fcntl.flock` JSONL | Human wave review ledger written by `wave-review --comment`, `--approve` and `--request-fixes` (`seq`, `ts`, `wave`, `action`, `head_ref`, `head_sha`, plus the comment, reviewer or summary fields). `--status` replays it; an approval whose `head_sha` no longer matches `preview/wave-<N>` reads as `STALE_HEAD`. Where `fcntl` is missing, `msvcrt.locking` and a process lock are used instead. |
+| `<repo>/.agents/coordinator/runtime/wave_brief.json` | Optional JSON | Agent-written wave summary (`head_sha`, `wave`, `executive_summary`, `human_judgment_callouts`, `preview_walkthrough`, `file_summaries`) loaded by `wave-review` only when `head_sha` matches the reviewed commit. |
 | `<repo>/.agents/coordinator/runtime/ci_failures.jsonl` | `fcntl.flock` JSONL | Auto-ingested Draft and Ready CI check failures classified by root-cause kind and repeat count. |
 | `<repo>/.agents/coordinator/runtime/archive.jsonl` | `fcntl.flock` JSONL | Compacted `MERGED` transition and board records aged past `merged_retention_hours`, read by the sidecar for `expiredMergedCount`, Gate 0 suppression, and `LedgerStore` backfill. |
 | `<repo>/.agents/coordinator/runtime/members.json` | JSON roster | Local worker roster populated by `register-worker` and `spawn-reviewer` so local boards track worker models and conversation IDs. |
@@ -200,6 +202,9 @@ Tickets and delivery:
 | `tickets_dir` | `".agents/coordinator/tickets"` | The folder of Markdown tickets. A path from the repository root, a full path, or one that starts with `~`. |
 | `backlog_command` | `null` | A command that prints tickets from another tracker as JSON. Each ticket has `number`, `title`, `state`, `url`, `labels` and `blocked_by`. |
 | `delivery_mode` | `"github_pr"` | `"github_pr"` makes a draft pull request, marks it ready and squash-merges it. `"local_branch"` builds a tested branch named `feat/<N>-<slug>` on disk and merges or holds it. `"wave_preview"` builds tested branches the same way, merges a wave of them onto `preview/wave-<N>`, runs `verify-wave` once, and lands the wave as one batch pull request. |
+| `workflow_profile` | `"traditional"` | `"traditional"` or `"agent_optimized"`. Selects **Risk Hunks** vs **Virtual File** in Wave Review. `init --profile agent-optimized` writes `"agent_optimized"`, `"delivery_mode": "wave_preview"`, `"review_surface": "coordinator_ui"`, `"gate_budget_seconds": 60`, `"gate_budget_mode": "fail"`, `"max_unit_lines": 150`, `"forbid_barrel_files": true`, `"require_agent_unit_headers": true`, and `"auto_merge": false` while leaving `protected_wiring_files` at its default `[]` until populated. |
+| `review_surface` | `"github"` | `"github"` for pull request reviews on GitHub, or `"coordinator_ui"` to pause combined waves at `AWAITING_WAVE_REVIEW` for review in the board's **Wave Review** tab. |
+| `wave_preview_url` | `null` | Optional `http://` or `https://` URL template (replacing `{wave}` with the wave number) rendered as the **Open live preview** link in Step 1 of Wave Review. |
 | `base_branch` | `"main"` | The branch work is merged into. `init` finds it. When unset or empty, `"main"` is used. |
 | `ready_labels` | `[]` | Labels a GitHub issue must carry to be dispatched. Letter case does not matter. An open issue with none of them is listed as `not_ready`. This test comes after the epic, human-only, teammate and open pull request tests, and ahead of the blocked test. Empty turns it off. Local and command sources ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host says the repository is private. It never changes a project that already has a settings file. If the setting is empty and the repository is public, or the code host gives no answer in 10 seconds, `backlog` and `init` print a warning. |
 | `human_only_labels` | `["ready-for-human", "human-only"]` | An issue with one of these labels is held for a person. |
@@ -216,6 +221,10 @@ Local checks:
 | `gate_budget_seconds` | `null` | A wall-clock budget for one `verify-gate` run (a number of at least 1). A longer run reports `budget_exceeded: true`. Any other value makes `verify-gate` refuse before it runs. |
 | `gate_budget_mode` | `"warn"` | `"warn"` only reports an over-budget run; `"fail"` also fails the gate and writes a failed receipt marked `failure: "over budget"`. Blank means `"warn"`. |
 | `wave_gate_command` | `null` | The command `verify-wave` runs on a combined wave branch. `null` makes `verify-wave` a no-op that answers `{"skipped": true}`; a blank or non-string value is refused. |
+| `protected_wiring_files` | `[]` | Repo-relative paths or globs that `verify-gate` protects from normal feature edits unless `--allow-wiring-edit` is passed. Starts as `[]` even after `init --profile agent-optimized` until you add your wiring files. |
+| `max_unit_lines` | `null` | Positive integer line cap per changed or added production source file (`150` in the `agent_optimized` preset; `null` disables it). Warns or fails `verify-gate` according to `gate_budget_mode`. |
+| `forbid_barrel_files` | `false` | When `true`, `verify-gate` refuses new or renamed `index.ts` or `index.tsx` files regardless of their contents, and refuses `__init__.py` files that import symbols or define `__all__`. |
+| `require_agent_unit_headers` | `false` | When `true`, `verify-gate` requires every new non-empty production source file to start with `AGENT_UNIT:` on line 1 (or line 2 after `#!`). |
 | `scoped_gates` | `{}` | A map from file patterns to a shorter command. The shorter command runs in place of `gate_command` when every changed file matches one entry. |
 | `path_gates` | `{}` | A map from file patterns to an extra command. The extra command also runs when any changed file matches. |
 | `max_parallel_gates` | `"auto"` | How many `verify-gate` runs may go at once. `"auto"` picks 1 to 8 from the machine's CPUs and memory. A number here, `--max-parallel-gates` or `COORD_MAX_PARALLEL_GATES` overrides it. |
@@ -309,7 +318,7 @@ The board looks in three places, in this order. The order is what stops one tick
 
 ## 5. The command-line tool
 
-`skills/coordinator/scripts/coord_cli.py` has 31 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
+`skills/coordinator/scripts/coord_cli.py` has 33 commands. Every command can print JSON with `--json`. `--version` prints the same version line as the board's footer.
 
 To point a command at a project, use `--repo` or `--repo-dir`. To point it at other settings files, use `--config-file`, or the variables `COORDINATOR_CONFIG_PATH`, `COORDINATOR_LOCAL_CONFIG_PATH` and `COORDINATOR_PITFALLS_PATH`.
 
@@ -327,7 +336,9 @@ To point a command at a project, use `--repo` or `--repo-dir`. To point it at ot
 | `models` | Lists real model names with the quota each has left, and picks a reviewer from a different family. |
 | `register-worker` | Adds a worker to the local roster, `runtime/members.json`. |
 | `spawn-reviewer` | Starts a reviewer in its own session through the host's `agentapi` tool. |
-| `verify-gate` | Runs the project's checks for one worktree. See 5.3. |
+| `verify-gate` | Runs the project's checks for one worktree, including structural rules, test-sleep scanning, and Tier 1 speed budgets. See 5.3. |
+| `verify-wave` | Runs `wave_gate_command` once on a combined wave branch (`preview/wave-<N>`) and appends a commit-pinned receipt to `runtime/wave_receipts.jsonl`. See 5.12. |
+| `wave-review` | Builds the offline Wave Review V2 JSON payload or records commit-pinned comments, approvals, and fix requests in `runtime/wave_reviews.jsonl`. See 5.12. |
 | `check-push-receipt` | Used by the push hook: is there a passing receipt for this commit? |
 | `audit-ci-parity` | Compares the local checks with the CI workflow files and reports what CI runs that the local checks do not. |
 | `worktrees` | Creates and removes worktrees. See 5.4. |
@@ -376,8 +387,9 @@ When it refuses, it exits with an error, names each blocker, and changes nothing
 - It takes a place in the queue, `gate_queue.json`, and waits for a free slot.
 - It gives the run a share of the CPUs by setting the worker counts for common test runners (`PYTEST_XDIST_AUTO_NUM_WORKERS`, `VITEST_MAX_THREADS`).
 - It picks the command: a `scoped_gates` entry if every changed file matches one, otherwise `gate_command`. It adds any `path_gates` commands that apply.
-- It scans the change for secrets in tests and for risky workflow edits.
-- It stops the command, and everything the command started, at `gate_timeout_seconds`.
+- It checks structural rules (`coord_lib/workflow_profiles.py`, `check_structure`) before the command runs: `protected_wiring_files` edits fail unless `--allow-wiring-edit` is passed; new or renamed `index.ts` or `index.tsx` files (regardless of contents) and `__init__.py` files importing symbols or defining `__all__` fail when `forbid_barrel_files` is `true`; new non-empty production source files fail when `require_agent_unit_headers` is `true` and lack `AGENT_UNIT:` on line 1 (or line 2 after `#!`); and production source files exceeding `max_unit_lines` fail when `gate_budget_mode` is `"fail"` (or warn when `"warn"`). Test files, `generated_file_globs`, coordinator paths, and non-source files are exempt from unit line and header checks. Invalid structural settings refuse the gate with `invalid_setting`.
+- It scans the change for secrets in tests, risky workflow edits, and wall-clock sleep calls (`time.sleep`, `asyncio.sleep`, `Thread.sleep` other than `sleep(0)`) added to test files unless `--allow-test-sleep` is passed (`coord_lib/gate_settings.py`).
+- It stops the command, and everything the command started, at `gate_timeout_seconds`, and checks elapsed duration against `gate_budget_seconds` (`budget_exceeded: true` warns by default, or fails the gate when `gate_budget_mode` is `"fail"`).
 - It writes a receipt for the commit to `gate_receipts.jsonl`, pass or fail.
 - It reports which settings files it used. Settings are read from the main checkout. The check command runs in the worktree.
 
@@ -498,6 +510,25 @@ While `--remove` runs, `coord_cli.py` holds two non-blocking locks: a mutex file
 - **Low:** No High or Medium triggers fire, core inputs and verification inputs are present, and areas with fewer than 10 merged pull requests add an informational note without penalty.
 - **Persistence and Scorecard calibration:** Ready-time evaluations append to `runtime/risk_bands.jsonl` under `fcntl.flock` (skipped in view-only mode, `dry_run`, and Draft previews unless `--record` is passed). The first Ready record for a pull request sets `is_initial_ready: true` and is never overwritten; later updates on a new `head_oid` append `is_initial_ready: false`, updating the board card pill and detail drawer (`sidecars/board/lib/risk_band.mjs`). The Scorecard (`kpis.riskBands` in `computeScorecard`, `coord_cli.py scorecard`, and `ui/scorecard.js`) groups merged pull requests strictly by their `is_initial_ready: true` band (`Low`, `Medium`, `High`, `Unknown`, plus `"no record"` for earlier pull requests) and flags when `High` pull requests do not escape more often than `Low` pull requests once both bands have at least 1 merged pull request.
 
+### 5.12 Workflow profiles, `verify-wave`, and `wave-review`
+
+**Workflow profile presets (`coord_lib/workflow_profiles.py`):**
+
+- `WORKFLOW_PROFILE_DEFAULTS` sets `workflow_profile: "traditional"`, `review_surface: "github"`, `protected_wiring_files: []`, `max_unit_lines: null`, `forbid_barrel_files: false`, and `require_agent_unit_headers: false`.
+- `coord_cli.py init --profile agent-optimized` writes `PROFILE_PRESETS["agent_optimized"]` into a new `coordinator.json` (`workflow_profile: "agent_optimized"`, `delivery_mode: "wave_preview"`, `review_surface: "coordinator_ui"`, `gate_budget_seconds: 60`, `gate_budget_mode: "fail"`, `max_unit_lines: 150`, `forbid_barrel_files: true`, `require_agent_unit_headers: true`, `auto_merge: false`) and creates a starter `AGENTS.md` if missing. `protected_wiring_files` is not in the preset and stays `[]` until the repository owner populates it.
+
+**Wave integration gate (`coord_cli.py verify-wave`, `coord_lib/wave_gate.py`):**
+
+- When `wave_gate_command` is `null`, `verify-wave` returns `{"ok": true, "skipped": true, "receipt_recorded": false}` and exits `0`. Blank or non-string `wave_gate_command` values are refused (exit `2`).
+- Otherwise it requires a clean worktree with a committed `HEAD` (matching `--branch` if passed), runs `wave_gate_command` under `gate_timeout_seconds` (or `--timeout-seconds`), verifies `HEAD` did not move during execution, and appends `{ts, branch, head_oid, passed, exit_code, duration_seconds, timed_out}` under `fcntl.flock` to `.agents/coordinator/runtime/wave_receipts.jsonl`. Exit code is `0` on pass, `1` on fail/timeout, `2` on refusal.
+
+**Guided Wave Review payload and ledger (`coord_lib/wave_review.py`, `coord_lib/wave_review_ledger.py`):**
+
+- **Strict Focus Code filtering:** `_classify` places changed files into `must_read`, `skim`, or `collapsed` using `MUST_READ_WEIGHTS`: `hotspot` (`50`), `sensitive_path` (`40`), `concurrency_path` (`30`), `state_transition` (`30`), `shared_contract` (`30`), `protected_wiring` (`30`), and `large_diff` (`25` at `>= 200` changed lines). Test files (`test_file_globs` plus `TEST_HELPER_GLOBS`), pure stylesheet/asset files (`.css`, `.scss`, `.sass`, `.less`, `.styl`, images, fonts), and `generated_file_globs` stay `collapsed` and are never promoted by `hotspot` or `large_diff` (only a rename/copy from a plain production sensitive, wiring, contract, state-transition, or concurrency file carries those signals over). `_ticket_history` sets `hotspot` only when an `ADV_CHANGES_NEEDED` or `BOUNCE` transition has `origin == "CODE_BUG"`, or when `wave_reviews.jsonl` has an open `fix` comment naming that file.
+- **`line_breakdown`:** `_build_line_breakdown` partitions all changed lines across four buckets (`core_logic`, `ui_components`, `styling_assets`, `tests_fixtures`) with largest-remainder percentages (`_allocate_percentages`) summing to `100.0`.
+- **Optional `wave_brief.json`:** `_load_wave_brief` reads `.agents/coordinator/runtime/wave_brief.json` when present and matching `head_sha` (and `wave` if set), supplying `executive_summary`, `human_judgment_callouts`, `preview_walkthrough`, and per-file `file_summaries` (`summary`, `why_flagged`).
+- **SHA-bound ledger (`wave_reviews.jsonl`):** `wave-review` supports `--comment` (`--kind fix|nit|question`, `--body`, optional `--file`, `--line`, `--ticket`, `--defer-nit` for `nit` only), `--approve --reviewer <name>`, `--request-fixes --summary <text>`, and `--status`, each pinned to `head_sha`. `compute_wave_review_status` returns `AWAITING_WAVE_REVIEW`, `FIXES_REQUESTED`, `APPROVED`, or `STALE_HEAD` (automatically invalidating an approval as soon as the branch moves past `head_sha`). `COORD_VIEW_ONLY=1` blocks writes.
+
 ## 6. Models and reviewers
 
 ### 6.1 Choosing models
@@ -521,7 +552,7 @@ The tool and the board ask the host two questions: which models are there, and h
 
 Antigravity puts a check in front of every sidecar page. A request needs a token, in the `X-Sidecar-Token` header or in the address. Inside the host's web view, a plain link to a style sheet or a script carries no token and does not load.
 
-So the board sends one page with everything in it. `buildBoardHtml()` puts `styles.css`, `ui/*.js`, and `app.js` inside the page for both views, `/` and `/dashboard`. Calls from the page to `/api/` go through the host's own fetch function, which adds the token. The page also tells the board which folder is open, and the board resolves that to a real path.
+So the board sends one page with everything in it. `buildBoardHtml()` puts `styles.css`, `wave_review.css`, `ui/*.js`, and `app.js` inside the page for both views, `/` and `/dashboard`. Calls from the page to `/api/` go through the host's own fetch function, which adds the token. The page also tells the board which folder is open, and the board resolves that to a real path.
 
 | Endpoint | Method | Behavior |
 | :--- | :--- | :--- |
@@ -531,6 +562,10 @@ So the board sends one page with everything in it. `buildBoardHtml()` puts `styl
 | `/api/audit-project-data` | `GET` | Runs the read-only audit strictly scoped to the board page's open project (`workspaceUri` / conversation project) and reports grouped findings, `reportFingerprint`, and live-swarm status. |
 | `/api/audit-project-data/remove` | `POST` | Synchronized single-writer removal strictly scoped to the board page's open project: flushes pending store state, verifies `reportFingerprint` and no live swarm, writes hash-checked `.bak` copies, atomically updates files keeping kept records byte-for-byte identical, and reloads `LedgerStore` and operator-state caches. |
 | `/api/settings` | `GET` / `POST` | Reads effective, project (`coordinator.json`), and local (`coordinator.local.json`) settings for the open project, and validates and saves updates under the shared runtime lock (returning deterministic demo fixtures with zero disk reads or writes in `?demo=1` mode). |
+| `/api/wave-review` | `GET` | Runs cached `coord_cli.py wave-review --json` (invalidated on `headSha`, `transitions.jsonl`, `wave_reviews.jsonl`, `wave_receipts.jsonl`, or config changes) and adds per-file diffs, `fixDiffs`, `sinceLastReview` interdiff, the verification `strip`, and `availableHeads` targets (`?demo=1` returns showcase fixtures). |
+| `/api/wave-review/comment` | `POST` | Records a line, file, chapter, or wave-level `fix` / `nit` / `question` comment via `wave-review --comment` (with optional `deferNit`). Refused with `403` in view-only mode. |
+| `/api/wave-review/approve` | `POST` | Records a commit-pinned wave approval via `wave-review --approve` and posts `[WAVE_APPROVED]` to `@coordinator @pr-mgr` when `APPROVED` on the live head. Refused with `403` in view-only mode. |
+| `/api/wave-review/request-fixes` | `POST` | Records a fix request via `wave-review --request-fixes` and posts `[WAVE_FIXES_REQUESTED]` with all open `fix` comments to `@coordinator`. Refused with `403` in view-only mode. |
 
 Another route, `POST /api/notice/close`, closes one notice. It is remembered in memory only.
 
@@ -586,6 +621,27 @@ Text from outside becomes a folder path in these places only, each with its own 
 | `COORDINATOR_TARGET_REPO` and `--repo-dir` on the board's own command line | The operator's own input; read against the folder the command runs in; `COORDINATOR_TARGET_REPO` must exist and never an un-set-up folder under the host app's data folder; `--scorecard --repo-dir` walks up as before |
 
 Nothing that comes from a message, a transcript, a ticket or a request is read against the folder the board runs in. The history store and the runtime folder accept a full path only, the history store refuses rows of another project, and operator state read for one project is not saved into another.
+
+### 7.5 Wave Review V2 UI and Card Activity States
+
+**Wave Review V2 (`sidecars/board/lib/wave_review.mjs`, `sidecars/board/ui/wave_review.js`, `sidecars/board/wave_review.css`):**
+
+- **Focus Mode & `availableHeads` selector:** Opening the **Wave Review** tab activates `body.wave-focus-mode` (hiding `#telemetry-strip`, `#global-directive-form`, `#archived-swarm-banner`, `#header-subtitle`, and `.toolbar-actions` so `.wave-focus-bar` stays pinned at the top). The smart `Head` dropdown (`availableHeads`) lists active `preview/wave-*` branches first, followed by open pull request head branches from `gh_meta_cache.json` and local Git refs (`refs/heads` and `refs/remotes/origin`), marking remote-only pull request branches as disabled (`needs git fetch`) and still allowing custom ref entry.
+- **Mode-aware read-only PR preview bar:** Any non-`preview/wave-*` head is shown as a read-only `PR Preview (read-only)` (hiding the Approve, Send Fix, and Defer buttons, disabling line comments, and showing an `Open PR #N on GitHub` link when matched) unless `delivery_mode` is `"wave_preview"` and `review_surface` is `"coordinator_ui"`.
+- **4-step Guided Walkthrough & `Mark Reviewed` persistence:** Renders the `Changes Since Your Last Review` collapsible interdiff, the Executive Wave Brief + 4-bucket `line_breakdown` stacked bar, and four steps behind a sticky outline: `1 · Try the Solution` (`wave_preview_url` + `preview_walkthrough`), `2 · Focus Code` (one card per `must_read` file with `Mark Reviewed` persisted in `localStorage` under `waveReviewMarks` keyed by `(workspaceUri, headSha)` so new commits reset progress), `3 · Virtual File Chapters` (`By Risk Tier`, `Virtual File` / `Risk Hunks`, `By Ticket`), and `4 · Tests & Automated Proof` (`AC1..ACk` checklist + expandable test diffs).
+
+**Card activity states (`sidecars/board/lib/card_activity.mjs`):**
+
+- `deriveCardActivity` computes an explicit `activity` object (`state`, `label`, `reason`, `detail`, `since`, `elapsedSec`, `blockerRef`, `healthyWait`, `stalled`, `terminal`) from already-loaded board state with zero model calls.
+- Six states are evaluated across seven deterministic priority steps:
+  1. `needs_you`: active escalation, `pr.nextAction` / `subPhase` in `NEEDS_YOU_ACTIONS` (`READY_FOR_MANUAL_MERGE`, `AWAITING_WAVE_REVIEW`, `WAITING_HUMAN_REVIEW`, `DRY_RUN_HOLD`, `DRY_RUN_NO_REVIEWER_PING`, `BOT_PR_CONCERNS_NEEDS_OPERATOR`), bot PR concerns, or tripped loop cap.
+  2. `running_checks` / `queued` (local gate queue): `gate_queue.json` entry `running` (`verify-wave` or `verify-gate slot <k>/<N>`) or `queued` (`Gate FIFO #<pos>`).
+  3. `active`: live `dev-*`, `test-rev-*`, `adv-rev-*`, or `adv-rerev-*` worker marked `working`.
+  4. `running_checks` (remote CI): non-stub open pull request with pending CI checks.
+  5. `queued` (model quota floor): live worker stopped on a `quotaError`.
+  6. `blocked`: `localPrePrReady` waiting on parent PR, open issue dependencies (`Waiting on #<N>`), active edit file lock (`File lock: <file> (#<owner>)`), or missing `ready_labels`.
+  7. `parked`: paused by operator, bot settle countdown (`healthyWait: true`), stalled/errored worker or `idle_handoff >= 180s` (`label: "Stalled"`, `stalled: true`), `READY_TO_MERGE`, or normal handoff/draining wait (and `label: "Merged"`, `terminal: true` at Gate 6).
+- `annotateUpNextActivity` also marks Gate 0 Up Next rows with `blocked` (open blockers or file locks) or `queued` (wave lane cap). The pipeline header filter bar (`All`, `Active` = `active` | `running_checks`, `Waiting` = non-terminal `queued` | `blocked` | `parked`, `Needs You` = `needs_you`) filters Kanban columns live, and the Peek Drawer (`ui/drawer.js`) renders `"Why it's here"` with `blockerRef` links.
 
 ## 8. Security and hygiene
 

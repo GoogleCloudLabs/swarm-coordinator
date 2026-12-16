@@ -126,7 +126,7 @@ Appends wave review comments, approvals and fix requests, each pinned to the pre
 
 ### Structured Wave Review Payload
 
-Builds the offline `wave-review --json` payload for a wave branch: per-file risk tiers with runtime hotspots, `AGENT_UNIT:` headers, ticket-to-commit lineage, the `AC1..ACk` checklist against gate and wave receipts, the `by_risk`, `by_ticket` and `virtual_files` groupings, and a context card per chapter. Routes the ledger flags to `wave_review_ledger.py`.
+Builds the offline `wave-review --json` payload for a wave or pull request branch: strict Focus Code risk tiers (`state_transition`, `CODE_BUG` hotspots only, keeping tests, fixtures, stylesheets and assets collapsed), 4-bucket `line_breakdown`, optional `wave_brief.json` loading, `AGENT_UNIT:` headers, ticket-to-commit lineage, the `AC1..ACk` checklist against gate and wave receipts, the `by_risk`, `by_ticket` and `virtual_files` groupings, and a context card per chapter. Routes the ledger flags to `wave_review_ledger.py`.
 
 - Starts at: `build_wave_review_payload`
 - Commands: `wave-review`
@@ -426,7 +426,7 @@ Merges defaults, `coordinator.json`, and `coordinator.local.json` with source at
 
 ### Scorecard Command Output and HTTP Sidecar Server
 
-Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the page scripts, serves the board HTTP and API routes (including `/api/settings`), and binds project scope.
+Runs the `scorecard` and `audit-project-data` command-line outputs, inlines `styles.css`, `wave_review.css`, and page scripts via `buildBoardHtml`, serves the board HTTP and API routes (including `/api/settings` and `/api/wave-review*`), and binds project scope.
 
 - Starts at: `summarizeScorecard`
 - Tests: `tests/node/audit_project_data.test.mjs`, `tests/node/audit_project_data_remove.test.mjs`, `tests/node/board_audit_remove.test.mjs`, `tests/node/board_settings.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/python/test_not_set_up_notice.py`, `tests/node/board_module_split_part5.test.mjs`
@@ -435,7 +435,7 @@ Runs the `scorecard` and `audit-project-data` command-line outputs, inlines the 
 
 ### Wave Review Routes
 
-Answers `GET /api/wave-review` from `coord_cli.py wave-review --json`, cached until the head commit or `transitions.jsonl`, `wave_reviews.jsonl` or `wave_receipts.jsonl` changes, and adds per-file diffs, fix-only diffs, the changes since the last review and the verification strip. Handles `POST /api/wave-review/comment`, `/approve` and `/request-fixes`, refusing them on a view-only board, and tells the Coordinator about approvals and fix requests.
+Answers `GET /api/wave-review` from `coord_cli.py wave-review --json`, cached until the head commit or `transitions.jsonl`, `wave_reviews.jsonl` or `wave_receipts.jsonl` changes, and adds per-file diffs, fix-only diffs, the changes since the last review, the verification strip, `availableHeads` targets, and the `wave_brief.json` demo fixture. Handles `POST /api/wave-review/comment`, `/approve` and `/request-fixes`, refusing them on a view-only board, and tells the Coordinator about approvals and fix requests.
 
 - Starts at: `waveReviewGet`
 - Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
@@ -498,7 +498,7 @@ Opens, closes, and updates the slide-over ticket inspector drawer, including the
 
 ### Wave Review Tab
 
-Renders the Wave Review tab (verification strip, view modes, Reviewer Briefs, tiered chapters, changes since the last review) with every server string escaped, and posts line and chapter comments, approvals, fix requests and deferred nits.
+Renders the Wave Review V2 tab (Focus Mode slim sticky header, smart `Head` selector and mode-aware read-only PR preview bar, Executive Wave Brief with 4-bucket `line_breakdown`, 4-step guided walkthrough across `Try the Solution`, `Focus Code` with `localStorage`-persisted `Mark Reviewed` tracking, `Virtual File Chapters`, and `Tests & Automated Proof`, plus `Changes Since Your Last Review` styled by `sidecars/board/wave_review.css`) with every server string escaped, and posts line and chapter comments, approvals, fix requests and deferred nits.
 
 - Starts at: `buildWaveReviewHtml`
 - Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`

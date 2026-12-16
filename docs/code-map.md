@@ -395,6 +395,15 @@ Reads the last readable row of `runtime/wave_receipts.jsonl` for the board state
 - Starts at: `waveReceiptsPath`
 - Tests: `tests/node/gate_durations_and_wave.test.mjs`
 
+## `sidecars/board/lib/card_activity.mjs`
+
+### Card Activity States and Waiting Reasons
+
+Gives each board card and blocked Up Next row an `activity` object (needs you, active, running checks, queued, blocked or parked) with a one-line reason, a since time and the blocker it waits on, from the gate queue, the cached pull request, backlog dependencies, file locks, ready labels and the current escalation.
+
+- Starts at: `buildActivityIndex`
+- Tests: `tests/node/board_card_activity.test.mjs`
+
 ## `sidecars/board/lib/actions.mjs`
 
 ### Operator Actions and Scorecard Action Tracking
@@ -453,10 +462,10 @@ Draws the repository header, swarm picker, archived-swarm banner, data warnings 
 
 ### Pipeline Kanban, Up Next, and Review Queue
 
-Draws the Gate 0 Up Next strip, Gate 5 Human Review Queue, ticket cards, and the six-gate Kanban columns.
+Draws the Gate 0 Up Next strip, Gate 5 Human Review Queue, ticket cards with their activity strip, and the six-gate Kanban columns filtered by the header card filter.
 
 - Starts at: `isLockedWarning`
-- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/ready_labels.test.mjs`, `tests/node/card_time_split.test.mjs`, `tests/node/board_project_and_actions.test.mjs`, `tests/node/swarm_wait_deadlock.test.mjs`, `tests/node/board_module_split_part5.test.mjs`, `tests/node/board_card_activity.test.mjs`
 
 ## `sidecars/board/ui/scorecard.js`
 
@@ -480,10 +489,10 @@ Draws the grouped Settings panel with source badges, Local vs Repo save target c
 
 ### Ticket Inspector Drawer and Version Footer
 
-Opens, closes, and updates the slide-over ticket inspector drawer and writes the plugin version label in the footer.
+Opens, closes, and updates the slide-over ticket inspector drawer, including the card activity provenance, and writes the plugin version label in the footer.
 
 - Starts at: `openDrawer`
-- Tests: `tests/node/plugin_version.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`
+- Tests: `tests/node/plugin_version.test.mjs`, `tests/test_board_sidecar.mjs`, `tests/node/board_module_split_part5.test.mjs`, `tests/node/board_card_activity.test.mjs`
 
 ## `sidecars/board/ui/wave_review.js`
 

@@ -65,6 +65,24 @@ hideEmptyEl.addEventListener('change', () => {
   renderKanban();
 });
 
+const cardFilterBtns =
+  typeof document.querySelectorAll === 'function' ? document.querySelectorAll('[data-card-filter]') : [];
+function syncCardFilterButtons() {
+  cardFilterBtns.forEach((btn) => {
+    const on = btn.getAttribute('data-card-filter') === (ui.cardFilter || 'all');
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+cardFilterBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    ui.cardFilter = btn.getAttribute('data-card-filter') || 'all';
+    syncCardFilterButtons();
+    renderKanban();
+  });
+});
+syncCardFilterButtons();
+
 document.getElementById('btn-cross-model-toggle')?.addEventListener('click', async () => {
   const nextEnabled = !currentCrossFamilyEnabled();
   if (ui.demoMode) {

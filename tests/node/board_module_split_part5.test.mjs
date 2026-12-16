@@ -223,6 +223,7 @@ test('AC3: sidecars/board module DAG is acyclic, index.html loads split UI scrip
       './ledger.mjs',
       './risk_band.mjs',
       './wave_receipts.mjs',
+      './card_activity.mjs',
     ]),
     actions: new Set([
       './runtime.mjs',

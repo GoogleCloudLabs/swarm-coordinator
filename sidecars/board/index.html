@@ -132,6 +132,19 @@
           <input type="checkbox" id="hide-empty-gates" />
           <span>Active gates only</span>
         </label>
+        <div
+          id="card-filter-bar"
+          class="card-filter-bar"
+          role="group"
+          aria-label="Filter board cards"
+          data-tip-title="Card Filter"
+          data-tip="Show every card, only cards that are working or running checks, cards that are queued, blocked or parked, or cards waiting on you. Nothing is hidden for good."
+        >
+          <button type="button" class="card-filter-btn active" data-card-filter="all" aria-pressed="true">All <span id="card-filter-count-all" class="card-filter-count mono"></span></button>
+          <button type="button" class="card-filter-btn" data-card-filter="active" aria-pressed="false">Active <span id="card-filter-count-active" class="card-filter-count mono"></span></button>
+          <button type="button" class="card-filter-btn" data-card-filter="waiting" aria-pressed="false">Waiting <span id="card-filter-count-waiting" class="card-filter-count mono"></span></button>
+          <button type="button" class="card-filter-btn" data-card-filter="needs_you" aria-pressed="false">Needs You <span id="card-filter-count-needs_you" class="card-filter-count mono"></span></button>
+        </div>
         <button
           type="button"
           id="btn-cross-model-toggle"

@@ -105,6 +105,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `sidecars/board/lib/ledger.mjs` | Holds `LedgerStore` for `board_ledger.jsonl`, converts older history files, and keeps the highest recorded counts per ticket. |
 | `sidecars/board/lib/state.mjs` | Builds and caches the full board snapshot, checks state rules, and starts background scoped-gate checks. |
 | `sidecars/board/lib/wave_receipts.mjs` | Reads the latest `verify-wave` receipt for the board state and header pill. |
+| `sidecars/board/lib/card_activity.mjs` | Works out each card's activity state (needs you, active, running checks, queued, blocked or parked), its one-line reason and the blocker it waits on, for the card strip, the Peek Drawer and the header filter. |
 | `sidecars/board/lib/actions.mjs` | Sends operator button actions and directives to the active swarm or local board and records Scorecard improvement actions. |
 | `sidecars/board/lib/settings.mjs` | Reads, validates, and atomically writes `coordinator.json` and `coordinator.local.json` settings for the board Settings panel. |
 | `sidecars/board/lib/wave_review.mjs` | Serves `/api/wave-review` from the cached `coord_cli.py wave-review --json` answer plus diffs and the verification strip, and records comments, approvals and fix requests through the review ledger, refusing them on a view-only board. |

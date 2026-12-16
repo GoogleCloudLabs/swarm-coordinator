@@ -229,6 +229,16 @@ export {
 } from './lib/state.mjs';
 export { executeOperatorAction } from './lib/actions.mjs';
 export {
+  ACTIVITY_STALL_SEC,
+  ACTIVITY_STATES,
+  annotateCardActivities,
+  annotateUpNextActivity,
+  applyEscalationActivity,
+  buildActivityIndex,
+  deriveCardActivity,
+  formatActivityDuration,
+} from './lib/card_activity.mjs';
+export {
   RISK_BANDS,
   latestRiskBandForTicket,
   normalizeRiskBandName,

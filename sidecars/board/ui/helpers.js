@@ -79,6 +79,8 @@ const ui = {
   workspaceUri: '',
   workspaceUris: [],
   upNextExpanded: false,
+  // Board card filter: 'all', 'active', 'waiting' or 'needs_you'. Never saved.
+  cardFilter: 'all',
   // Notices this page closed, and what the notices box shows now.
   closedNoticeIds: new Set(),
   noticesShown: '',

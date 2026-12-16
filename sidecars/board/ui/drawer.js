@@ -39,6 +39,70 @@ function closeDrawer() {
   renderTooltipForTarget(null);
 }
 
+// "Why it's here": the card's activity with its full reason and the thing it waits on.
+function renderActivityProvenance(t) {
+  const a = t?.activity;
+  if (!a || !a.state) return '';
+  const ref = a.blockerRef && typeof a.blockerRef === 'object' ? a.blockerRef : null;
+  const href = ref?.url ? safeHref(ref.url) : '#';
+  const link = (text) =>
+    href !== '#'
+      ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="mono">${esc(text)} ↗</a>`
+      : `<span class="mono">${esc(text)}</span>`;
+  const rows = [];
+  if (ref) {
+    if (ref.kind === 'file_lock') {
+      rows.push(['Locked file', `<span class="mono">${esc(ref.path || '')}</span>`]);
+      rows.push(['Held by', link(ref.ref || `#${ref.owner}`)]);
+    } else if (ref.kind === 'gate_slot') {
+      rows.push(['Gate slot', `Slot ${esc(ref.slot)} of ${esc(ref.maxSlots)}`]);
+    } else if (ref.kind === 'gate_queue') {
+      rows.push(['Gate queue', `Position ${esc(ref.position)} in the gate FIFO`]);
+    } else if (ref.kind === 'checks') {
+      const checks = Array.isArray(ref.checks) ? ref.checks : [];
+      rows.push(['Pending checks', checks.map((c) => `<span class="pill mono">${esc(c)}</span>`).join(' ') || 'Not named']);
+      if (ref.ref) rows.push(['Pull request', link(ref.ref)]);
+    } else if (ref.kind === 'issue') {
+      rows.push(['Depends on', link(ref.ref || `#${ref.number}`)]);
+      if (Array.isArray(ref.all) && ref.all.length > 1) {
+        rows.push(['All open blockers', esc(ref.all.map((n) => `#${n}`).join(', '))]);
+      }
+    } else if (ref.kind === 'pr') {
+      rows.push(['Pull request', link(ref.ref || `PR #${ref.number}`)]);
+    } else if (ref.kind === 'label') {
+      rows.push(['Ready labels', esc((ref.labels || []).join(', '))]);
+      if (href !== '#') rows.push(['Issue', link('Open issue')]);
+    } else if (ref.kind === 'worker' || ref.kind === 'quota') {
+      rows.push(['Worker', `<span class="mono">@${esc(ref.worker || '')}</span>${ref.model ? ` · ${esc(ref.model)}` : ''}`]);
+    } else if (ref.kind === 'settle') {
+      rows.push(['Settle time left', esc(formatStageDuration(ref.remainingSec))]);
+    } else if (ref.kind === 'wave_lanes') {
+      rows.push(['Wave lanes', esc(ref.lanes)]);
+    } else if (ref.ref) {
+      rows.push(['Source', esc(ref.ref)]);
+    }
+  }
+  const tone = a.stalled ? 'stalled' : a.state;
+  return `
+    <div class="section-heading">Why it's here</div>
+    <div class="list-box activity-provenance" data-activity-provenance="${esc(a.state)}">
+      <div class="list-item activity-strip activity-tone-${esc(tone)}">
+        <span class="activity-pill">${esc(a.label || a.state)}</span>
+        <strong class="activity-reason">${esc(a.reason || '')}</strong>
+        ${Number(a.elapsedSec) > 0 ? `<span class="activity-elapsed mono">${esc(formatStageDuration(a.elapsedSec))}</span>` : ''}
+      </div>
+      <div class="list-item">${esc(a.detail || a.reason || '')}</div>
+      ${rows
+        .map(
+          ([k, v]) =>
+            `<div class="list-item"><span style="color:var(--muted-foreground,#94a3b8)">${esc(k)}:</span> ${v}</div>`
+        )
+        .join('')}
+      ${a.since ? `<div class="list-item mono" style="color:var(--muted-foreground,#94a3b8)">Since ${esc(a.since)}</div>` : ''}
+    </div>
+  `;
+}
+
 function renderDrawer() {
   if (ui.drawerIssue === null || !ui.lastData) return;
   const t = ui.lastData.tickets.find((x) => x.issue === ui.drawerIssue);
@@ -645,6 +709,8 @@ function renderDrawer() {
         return `<div class="stepper-cell ${cls}" ${tipAttr(`${g.title}${statusTxt}`, g.hint)}>${esc(g.short)}</div>`;
       }).join('')}
     </div>
+
+    ${typeof renderActivityProvenance === 'function' ? renderActivityProvenance(t) : ''}
 
     ${renderStageWaterfall(t)}
 

@@ -583,6 +583,38 @@ function renderReviewLoopBanner(t, includeActions = true) {
   `;
 }
 
+// One line under the card title: status pill, reason chip and time in this state.
+function renderCardActivityStrip(t) {
+  const a = t?.activity;
+  const states = ['needs_you', 'active', 'running_checks', 'queued', 'blocked', 'parked'];
+  if (!a || !states.includes(a.state)) return '';
+  const tone = a.stalled ? 'stalled' : a.state;
+  const elapsed = Number(a.elapsedSec) > 0 ? formatStageDuration(a.elapsedSec) : '';
+  return `<div class="activity-strip activity-tone-${tone}" data-activity-state="${a.state}" ${tipAttr(
+    `${a.label || a.state}${a.reason ? `: ${a.reason}` : ''}`,
+    a.detail || a.reason || ''
+  )}>
+      <span class="activity-pill">${esc(a.label || a.state)}</span>
+      ${a.reason ? `<span class="activity-reason">${esc(a.reason)}</span>` : ''}
+      ${elapsed ? `<span class="activity-elapsed mono">${esc(elapsed)}</span>` : ''}
+    </div>`;
+}
+
+// Board filter: Active = working or running checks; Waiting = queued, blocked or parked
+// (merged cards excluded); Needs You = needs_you. Cards without activity show under All.
+function cardMatchesActivityFilter(t, filter) {
+  const f = filter || 'all';
+  if (f === 'all') return true;
+  const a = t?.activity;
+  if (!a || !a.state) return false;
+  if (f === 'active') return a.state === 'active' || a.state === 'running_checks';
+  if (f === 'waiting') {
+    return !a.terminal && (a.state === 'queued' || a.state === 'blocked' || a.state === 'parked');
+  }
+  if (f === 'needs_you') return a.state === 'needs_you';
+  return true;
+}
+
 function renderTicketCard(t) {
   const aw = t.activeWorker;
   const hasWorkerErr = aw?.state === 'error' || Boolean(aw?.quotaError);
@@ -617,8 +649,13 @@ function renderTicketCard(t) {
     ? `${lg.reason ? lg.reason + ' · ' : ''}Budgets used — Gate 2 Red-Test rounds: ${lg.testChangesRounds}/${lg.testChangesCap || 3} · Gate 4 Adv failure streak: ${lg.advFailureStreak}/${lg.advStreakCap} (${lg.advTotalRounds} total rounds) · Post-Ready bounces: ${lg.bounceCycles}/2.`
     : '';
 
+  const activityStates = ['needs_you', 'active', 'running_checks', 'queued', 'blocked', 'parked'];
+  const activityCls = activityStates.includes(t.activity?.state)
+    ? ` activity-${t.activity.state}${t.activity.stalled ? ' activity-stalled' : ''}`
+    : '';
+
   return `
-    <article class="ticket-card ${cardAccent}" data-open-issue="${t.issue}">
+    <article class="ticket-card ${cardAccent}${activityCls}" data-open-issue="${t.issue}">
       <div class="card-top">
         <div class="worker-line">
           ${renderIssueRefLink({ issue: t.issue, url: t.issueUrl, title: t.title, label: t.displayId || '', trackerIssues: t.trackerIssues })}
@@ -726,6 +763,8 @@ function renderTicketCard(t) {
         `Inspect Ticket ${ticketLabel(t)}`,
         `Click anywhere on this card to open the Peek & Operator Controls drawer (live worker transcript tail, PR threads, timeline, and branch files).`
       )}>${esc(t.title)}</h3>
+
+      ${typeof renderCardActivityStrip === 'function' ? renderCardActivityStrip(t) : ''}
 
       ${
         aw
@@ -1093,12 +1132,22 @@ function renderKanban() {
   }
 
   const tickets = data.tickets || [];
+  const cardFilter = ui.cardFilter || 'all';
+  const hasActivityFilter = typeof cardMatchesActivityFilter === 'function';
+  if (hasActivityFilter) {
+    for (const f of ['all', 'active', 'waiting', 'needs_you']) {
+      const countEl = document.getElementById(`card-filter-count-${f}`);
+      if (countEl) countEl.textContent = String(tickets.filter((t) => cardMatchesActivityFilter(t, f)).length);
+    }
+  }
   const expiredMergedCount = Number(data.swarm?.expiredMergedCount || 0);
   const retentionHours = Number(data.swarm?.mergedRetentionHours ?? data.repo?.mergedRetentionHours ?? 24);
 
   const activeGates = getGatesForRepo(data.repo?.settleSeconds);
   let cols = activeGates.map((g) => {
-    const items = tickets.filter((t) => t.gate === g.id);
+    const items = tickets.filter(
+      (t) => t.gate === g.id && (!hasActivityFilter || cardMatchesActivityFilter(t, cardFilter))
+    );
     if (g.id === 6) {
       items.sort((a, b) => (b.mergedAtMs || 0) - (a.mergedAtMs || 0) || b.issue - a.issue);
     }

@@ -116,3 +116,16 @@ When `coord_cli.py info --json` reports `workflow_profile == "agent_optimized"` 
 Every `TESTS_CHANGES_NEEDED`, `ADV_CHANGES_NEEDED` and `BOUNCE` transition is refused unless it carries a cause and the finding. The Scorecard groups repeat findings by these, so name the real gap.
 
 **Choosing the cause (`--origin`).** Take the first cause in this order that explains the finding: `SPEC` (the ticket or its acceptance checks were wrong, missing or unclear), `PLAN` (the plan chose the wrong approach or missed a part), `WEAK_TESTS` (the tests would not have caught it), `INFRA` (the build, CI, tooling or branch state), `CODE_BUG` (the code is wrong although the ticket, plan and tests were right). Use `CODE_BUG` only when no earlier cause explains the finding. Example: the ticket never said what happens on an empty cart and the code guessed: `SPEC`. Example: a test asserted only that the call returned, so a wrong total passed: `WEAK_TESTS`. Example: the pull request targets a branch that is not merged yet: `INFRA`. The `--reason` is one sentence that names the finding, what is wrong and where; a label such as "Round 1" or "BOT_BLOCKER" is refused. The round number goes in `--round`, not in the reason.
+
+## Wave Brief Synthesis (`adv-rev-wave-<W>`)
+
+At the end of a wave preview review (`adv-rev-wave-<W>`), write `.agents/coordinator/runtime/wave_brief.json` pinned to the exact preview `head_sha` so `coord_cli.py wave-review --json` displays a plain-English summary in the Wave Review tab:
+
+- `wave`: integer wave number (`<W>`)
+- `head_sha`: full 40-character commit SHA of `preview/wave-<W>` (stale briefs are ignored automatically)
+- `executive_summary`: 2–3 plain sentences explaining what the wave ships
+- `human_judgment_callouts`: 3–5 concise product, UX, or architecture checks for the human reviewer
+- `preview_walkthrough`: 3–5 concrete steps to click or test in the live preview
+- `file_summaries`: optional map of `path -> { "summary": "1-sentence summary", "why_flagged": "plain reason" }` for Focus Code files
+
+Write plain-English prose without internal event or origin tags.

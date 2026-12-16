@@ -407,6 +407,24 @@ class WaveReviewHoldTests(unittest.TestCase):
         for flag in sorted(used):
             self.assertIn(flag, known, f"wave_review.mjs passes unknown flag {flag}")
 
+    def test_wave_brief_synthesis_documented_in_gate5_and_adv_reviewer(self) -> None:
+        gate5 = body_of((REFERENCES / "gate-5-ready-and-merge.md").read_text(encoding="utf-8"))
+        adv_rev = body_of((REFERENCES / "role-adversarial-reviewer.md").read_text(encoding="utf-8"))
+        for label, text in (
+            ("gate-5-ready-and-merge.md", gate5),
+            ("role-adversarial-reviewer.md", adv_rev),
+        ):
+            self.assertLess(len(text.encode("utf-8")), LIMIT, label)
+            for token in (
+                "wave_brief.json",
+                "adv-rev-wave-",
+                "executive_summary",
+                "human_judgment_callouts",
+                "preview_walkthrough",
+                "file_summaries",
+            ):
+                self.assertIn(token, text, f"{label} must document {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,7 @@ import argparse
 import ast
 import codecs
 import json
+import math
 import re
 import subprocess
 import sys
@@ -39,6 +40,7 @@ from typing import Any
 
 from coord_lib import cli_attr
 from coord_lib.config import (
+    DEFAULT_CONFIG,
     DEFAULT_RUNTIME_REL,
     DEFAULT_TICKETS_REL,
     detect_default_branch,
@@ -52,7 +54,7 @@ from coord_lib.path_policy import (
     is_ignored_coord_diff_path,
     matches_any_pattern,
 )
-from coord_lib.risk_band import ADV_ROUNDS_MEDIUM, SOURCE_LINES_MEDIUM_MIN, _all_transition_records
+from coord_lib.risk_band import SOURCE_LINES_MEDIUM_MIN, _all_transition_records
 from coord_lib.wave_gate import WAVE_RECEIPTS_NAME
 from coord_lib.wave_review_ledger import (
     LedgerError,
@@ -81,18 +83,58 @@ MUST_READ_WEIGHTS = {
     "hotspot": 50,
     "sensitive_path": 40,
     "concurrency_path": 30,
+    "state_transition": 30,
     "shared_contract": 30,
     "protected_wiring": 30,
     "large_diff": 25,
 }
-COLLAPSE_SIGNALS = ("generated", "binary", "pure_rename", "test_file", "non_source")
+COLLAPSE_SIGNALS = (
+    "generated",
+    "binary",
+    "pure_rename",
+    "test_file",
+    "style_asset",
+    "non_source",
+)
+TEST_HELPER_GLOBS: tuple[str, ...] = (
+    "**/conftest.py",
+    "**/*_fixture.*",
+    "**/*.fixture.*",
+    "**/fixtures/**",
+    "**/__fixtures__/**",
+    "**/__tests__/**",
+    "**/__mocks__/**",
+)
+STYLE_ASSET_EXACT_SUFFIXES = frozenset(
+    {
+        ".css", ".scss", ".sass", ".less", ".styl",
+        ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico",
+        ".ttf", ".eot", ".otf",
+    }
+)  # fmt: skip
+UI_COMPONENT_SUFFIXES = frozenset({".jsx", ".tsx", ".vue", ".svelte", ".html", ".htm", ".astro"})
+JS_TS_SUFFIXES = frozenset({".js", ".mjs", ".cjs", ".ts"})
+UI_DIR_SEGMENTS = frozenset(
+    {
+        "ui", "component", "components", "view", "views", "page", "pages",
+        "panel", "panels", "modal", "modals", "frontend", "client", "web",
+    }
+)  # fmt: skip
+LINE_BREAKDOWN_BUCKETS: tuple[str, ...] = (
+    "core_logic",
+    "ui_components",
+    "styling_assets",
+    "tests_fixtures",
+)
 CONCURRENCY_TOKENS = frozenset(
     {
         "lock", "locks", "locking", "mutex", "mutexes", "thread", "threads", "threading",
         "async", "asyncio", "queue", "queues", "atomic", "atomics", "concurrency",
         "concurrent", "semaphore", "semaphores", "race", "races",
+        "websocket", "websockets", "socket", "sockets",
     }
 )  # fmt: skip
+STATE_TRANSITION_TOKENS = frozenset({"transition", "transitions", "statemachine", "fsm"})
 SENSITIVE_TOKENS = frozenset(
     {
         "auth", "authn", "authz", "token", "tokens", "secret", "secrets", "credential",
@@ -100,6 +142,23 @@ SENSITIVE_TOKENS = frozenset(
         "crypto", "sign", "signature", "session", "sessions",
     }
 )  # fmt: skip
+WAVE_BRIEF_NAME = "wave_brief.json"
+_RAW_EVENT_TAG_RE = re.compile(
+    r"\b(?:ADV_CHANGES_NEEDED|ADV_REVIEW_CLEAN|TESTS_CHANGES_NEEDED|TESTS_APPROVED|"
+    r"WEAK_TESTS|BOUNCE|REOPENED|CODE_BUG)\b"
+)
+_RAW_ORIGIN_PREFIX_RE = re.compile(
+    r"(?:\[\s*(?:ORIGIN\s*[:=]\s*)?(?:SPEC|PLAN|WEAK_TESTS|CODE_BUG|INFRA)\s*\]"
+    r"|\bORIGIN\s*[:=]\s*(?:SPEC|PLAN|WEAK_TESTS|CODE_BUG|INFRA)?\b"
+    r"|^\s*(?:SPEC|PLAN|WEAK_TESTS|CODE_BUG|INFRA)\s*[:\-])"
+)
+_BOILERPLATE_ROUND_RE = re.compile(
+    r"Ticket\s+#\d+\s+needed\s+\d+\s+adversarial\s+round\(s\)\s+and\s+\d+\s+bounce\(s\)"
+    r"(?:;\s*re-check the fixes in [^.]*)?\."
+)
+_BOILERPLATE_REREAD_RE = re.compile(
+    r"Re-read\s+\S+;\s+it drew extra review rounds or a wave fix comment\."
+)
 _TICKET_REF_RE = re.compile(r"(?<![\w&/])#(\d+)\b")
 _MERGE_BRANCH_RE = re.compile(r"Merge (?:remote-tracking )?branch '([^']+)'")
 _BRANCH_TICKETS_RE = re.compile(r"(\d+(?:-\d+)*)(?=-[A-Za-z]|$)")
@@ -172,6 +231,67 @@ def _tokens(text: str) -> set[str]:
 
 def _is_source(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in SOURCE_SUFFIXES
+
+
+def _is_style_or_asset(path: str) -> bool:
+    suffix = PurePosixPath(path).suffix.lower()
+    return suffix in STYLE_ASSET_EXACT_SUFFIXES or suffix.startswith(".woff")
+
+
+def _is_test_path(path: str, cfg: dict[str, Any]) -> bool:
+    base = [str(x) for x in (cfg.get("test_file_globs") or DEFAULT_CONFIG["test_file_globs"])]
+    return matches_any_pattern(path, [*base, *TEST_HELPER_GLOBS])
+
+
+def _categorize_file(entry: dict[str, Any], cfg: dict[str, Any]) -> str:
+    path = entry["path"]
+    if _is_test_path(path, cfg):
+        return "tests_fixtures"
+    if _is_style_or_asset(path) or entry.get("binary"):
+        return "styling_assets"
+    posix = PurePosixPath(path)
+    suffix = posix.suffix.lower()
+    dirs = {part.lower() for part in posix.parts[:-1]}
+    if suffix in UI_COMPONENT_SUFFIXES or (
+        suffix in JS_TS_SUFFIXES and bool(dirs & UI_DIR_SEGMENTS)
+    ):
+        return "ui_components"
+    return "core_logic"
+
+
+def _allocate_percentages(counts: list[int], total: int) -> list[float]:
+    if total <= 0:
+        return [0.0] * len(counts)
+    exact_tenths = [(count * 1000.0) / total for count in counts]
+    floors = [int(math.floor(val)) for val in exact_tenths]
+    remainder = 1000 - sum(floors)
+    order = sorted(range(len(counts)), key=lambda idx: (-(exact_tenths[idx] - floors[idx]), idx))
+    for idx in order[:remainder]:
+        floors[idx] += 1
+    return [round(val / 10.0, 1) for val in floors]
+
+
+def _build_line_breakdown(files: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    totals: dict[str, dict[str, int]] = {
+        bucket: {"files": 0, "added": 0, "removed": 0, "changed_lines": 0}
+        for bucket in LINE_BREAKDOWN_BUCKETS
+    }
+    for entry in files:
+        bucket = entry["category"]
+        row = totals[bucket]
+        row["files"] += 1
+        row["added"] += entry["added"]
+        row["removed"] += entry["removed"]
+        row["changed_lines"] += entry["changed_lines"]
+    total_changed = sum(totals[b]["changed_lines"] for b in LINE_BREAKDOWN_BUCKETS)
+    pcts = _allocate_percentages(
+        [totals[b]["changed_lines"] for b in LINE_BREAKDOWN_BUCKETS],
+        total_changed,
+    )
+    return {
+        bucket: {**totals[bucket], "pct": pct}
+        for bucket, pct in zip(LINE_BREAKDOWN_BUCKETS, pcts, strict=True)
+    }
 
 
 def _parse_numstat(raw: bytes) -> list[dict[str, Any]]:
@@ -454,11 +574,14 @@ def _ticket_history(records: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     for issue, entry in history.items():
         rounds = max(max(entry["rounds"]), len(entry["rounds"])) if entry["rounds"] else 0
         rounds = rounds or entry["unnumbered"]
+        has_code_bug = any(
+            str(rec.get("origin") or "").upper() == "CODE_BUG" for rec in entry["findings"]
+        )
         out[issue] = {
             "rounds": rounds,
             "bounces": entry["bounces"],
             "findings": entry["findings"],
-            "hotspot": rounds >= ADV_ROUNDS_MEDIUM or entry["bounces"] > 0,
+            "hotspot": has_code_bug,
         }
     return out
 
@@ -476,20 +599,25 @@ def _classify(
 ) -> tuple[str, list[str], list[str], int]:
     """(tier, signals, reasons, risk score) for one changed file.
 
-    The path a file was renamed or copied from counts too, so moving a sensitive, wiring
-    or contract file somewhere quieter cannot hide it from Must Read.
+    Test files, test fixtures, and pure stylesheet/asset files stay Collapsed unless
+    renamed from a production sensitive, wiring, contract, or concurrency file.
     """
     path = entry["path"]
     old = entry.get("old_path")
-    test_globs = [str(x) for x in (cfg.get("test_file_globs") or [])]
     raw_generated = cfg.get("generated_file_globs")
     generated = [str(x) for x in raw_generated] if isinstance(raw_generated, list) else []
     contracts = [str(x) for x in (cfg.get("shared_contract_patterns") or [])]
-    is_test = matches_any_pattern(path, test_globs)
+    is_test = _is_test_path(path, cfg)
+    is_style_asset = _is_style_or_asset(path)
     is_generated = bool(generated) and matches_any_pattern(path, generated)
     is_source = _is_source(path)
-    plain = not is_test and not is_generated
-    old_plain = bool(old) and not matches_any_pattern(old, test_globs + generated)
+    plain = not is_test and not is_generated and not is_style_asset
+    old_plain = (
+        bool(old)
+        and not _is_test_path(old, cfg)
+        and not _is_style_or_asset(old)
+        and not (bool(generated) and matches_any_pattern(old, generated))
+    )
     changed = entry["added"] + entry["removed"]
 
     def hit(check: Any) -> bool:
@@ -497,15 +625,18 @@ def _classify(
 
     signals: list[str] = []
     reasons: list[str] = []
-    if hotspot:
+    if hotspot and plain and is_source:
         signals.append("hotspot")
-        reasons.append("Its ticket needed extra adversarial rounds, bounced, or drew a wave fix.")
-    if any(is_effective_sensitive_path(p, cfg) for p in (path, old) if p):
+        reasons.append("Had a verified code bug fix or wave fix comment.")
+    if hit(lambda p: is_effective_sensitive_path(p, cfg)):
         signals.append("sensitive_path")
         reasons.append("Matches a sensitive path (auth, secrets, CI, schema or lockfile).")
-    if hit(lambda p: _is_source(p) and _tokens(p) & CONCURRENCY_TOKENS):
+    if hit(lambda p: _is_source(p) and bool(_tokens(p) & CONCURRENCY_TOKENS)):
         signals.append("concurrency_path")
-        reasons.append("Path names locking, threads, queues or async code.")
+        reasons.append("Path names locking, threads, queues, sockets or async code.")
+    if hit(lambda p: _is_source(p) and bool(_tokens(p) & STATE_TRANSITION_TOKENS)):
+        signals.append("state_transition")
+        reasons.append("Path names state transition or state machine logic.")
     if contracts and hit(lambda p: matches_any_pattern(p, contracts)):
         signals.append("shared_contract")
         reasons.append("Matches shared_contract_patterns: other code depends on it.")
@@ -524,6 +655,8 @@ def _classify(
         signals.append("pure_rename")
     if is_test:
         signals.append("test_file")
+    if is_style_asset:
+        signals.append("style_asset")
     if not is_source:
         signals.append("non_source")
     score = sum(MUST_READ_WEIGHTS[s] for s in must) + min(changed, 500) // 10
@@ -804,6 +937,79 @@ def _virtual_files(
     return out
 
 
+def _sanitize_finding_text(raw: str) -> str:
+    text = str(raw or "")
+    text = _BOILERPLATE_ROUND_RE.sub("", text)
+    text = _BOILERPLATE_REREAD_RE.sub("", text)
+    text = _RAW_ORIGIN_PREFIX_RE.sub("", text)
+    text = _RAW_EVENT_TAG_RE.sub("", text)
+    text = re.sub(r"\[\s*\]|\(\s*\)", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"^[\s:;,\-–—]+", "", text).strip()
+    text = _RAW_ORIGIN_PREFIX_RE.sub("", text)
+    return re.sub(r"^[\s:;,\-–—]+", "", text).strip()
+
+
+def _finding_dedup_key(clean_text: str, origin: str) -> tuple[str, str]:
+    norm = re.sub(r"[^a-z0-9]+", " ", clean_text.lower()).strip()
+    return (norm, origin.strip().upper())
+
+
+def _load_wave_brief(repo_root: Path, head_sha: str, wave: int | None) -> dict[str, Any] | None:
+    path = repo_root / DEFAULT_RUNTIME_REL / WAVE_BRIEF_NAME
+    try:
+        text = path.read_text(encoding="utf-8")
+        raw = json.loads(text)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    raw_sha = str(raw.get("head_sha") or raw.get("head_oid") or raw.get("head") or "").strip()
+    if not raw_sha or raw_sha.lower() != head_sha.lower():
+        return None
+    raw_wave = raw.get("wave")
+    brief_wave: int | None = None
+    if raw_wave is not None and not isinstance(raw_wave, bool):
+        try:
+            brief_wave = int(raw_wave)
+        except (TypeError, ValueError):
+            return None
+        if wave is not None and brief_wave != wave:
+            return None
+
+    def str_list(key: str) -> list[str]:
+        val = raw.get(key)
+        if not isinstance(val, list):
+            return []
+        return [item.strip() for item in val if isinstance(item, str) and item.strip()]
+
+    file_summaries: dict[str, dict[str, str]] = {}
+    raw_fs = raw.get("file_summaries")
+    if isinstance(raw_fs, dict):
+        for k, v in raw_fs.items():
+            norm_path = normalize_rel_path(k)
+            if not norm_path:
+                continue
+            if isinstance(v, dict):
+                summary = str(v.get("summary") or "").strip()
+                why = str(v.get("why_flagged") or "").strip()
+            elif isinstance(v, str):
+                summary, why = v.strip(), ""
+            else:
+                continue
+            if summary or why:
+                file_summaries[norm_path] = {"summary": summary, "why_flagged": why}
+
+    return {
+        "head_sha": head_sha,
+        "wave": wave if wave is not None else brief_wave,
+        "executive_summary": str(raw.get("executive_summary") or "").strip(),
+        "human_judgment_callouts": str_list("human_judgment_callouts"),
+        "preview_walkthrough": str_list("preview_walkthrough"),
+        "file_summaries": file_summaries,
+    }
+
+
 def _context_card(
     scope_files: list[dict[str, Any]],
     scope_tickets: list[int],
@@ -821,7 +1027,7 @@ def _context_card(
         what.append(f"{len(scope_files)} file(s), +{added}/-{removed} lines in {shown}.")
         units = [e for e in scope_files if e["agent_unit"] and e["agent_unit"]["summary"]]
         what += [f"{e['path']}: {e['agent_unit']['summary']}" for e in units[:5]]
-    bugs: list[dict[str, Any]] = []
+    bugs_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for ticket in scope_tickets:
         info = history.get(ticket)
         if not info:
@@ -830,23 +1036,43 @@ def _context_card(
         for rec in info["findings"]:
             since = _epoch(rec.get("ts"))
             fixes = [c for c in mine if since is not None and c["ctime"] >= since]
-            bugs.append(
-                {"ticket": ticket, "event": str(rec.get("event") or "").upper(),
-                 "round": rec.get("round"), "origin": rec.get("origin") or "",
-                 "reason": str(rec.get("reason") or ""),
-                 "fix_commits": [{"sha": c["sha"], "subject": c["subject"]} for c in fixes]}
-            )  # fmt: skip
+            origin = str(rec.get("origin") or "").upper()
+            clean = _sanitize_finding_text(str(rec.get("reason") or ""))
+            if not clean:
+                continue
+            key = _finding_dedup_key(clean, origin)
+            fix_entries = [{"sha": c["sha"], "subject": c["subject"]} for c in fixes]
+            existing = bugs_by_key.get(key)
+            if existing is None:
+                bugs_by_key[key] = {
+                    "ticket": ticket,
+                    "tickets": [ticket],
+                    "event": str(rec.get("event") or "").upper(),
+                    "round": rec.get("round"),
+                    "origin": origin,
+                    "summary": clean,
+                    "reason": clean,
+                    "fix_commits": fix_entries,
+                }
+            else:
+                if ticket not in existing["tickets"]:
+                    existing["tickets"].append(ticket)
+                    existing["tickets"].sort()
+                    existing["ticket"] = existing["tickets"][0]
+                seen_shas = {fc["sha"] for fc in existing["fix_commits"]}
+                for fc in fix_entries:
+                    if fc["sha"] not in seen_shas:
+                        seen_shas.add(fc["sha"])
+                        existing["fix_commits"].append(fc)
+    bugs = list(bugs_by_key.values())
     prompts: list[str] = []
-    for ticket in scope_tickets:
-        info = history.get(ticket)
-        if info and info["hotspot"]:
-            shas = sorted({c["sha"][:7] for b in bugs if b["ticket"] == ticket
-                           for c in b["fix_commits"]})  # fmt: skip
-            where = f"; re-check the fixes in {', '.join(shas)}" if shas else ""
-            prompts.append(
-                f"Ticket #{ticket} needed {info['rounds']} adversarial round(s) and "
-                f"{info['bounces']} bounce(s){where}."
-            )
+    for bug in bugs:
+        if bug["origin"] != "CODE_BUG" and not bug["fix_commits"]:
+            continue
+        ticket_label = ", ".join(f"#{t}" for t in bug["tickets"])
+        shas = sorted({c["sha"][:7] for c in bug["fix_commits"]})
+        where = f" in {', '.join(shas)}" if shas else ""
+        prompts.append(f"Verify {ticket_label} fix{where}: {bug['summary']}")
     for entry in scope_files:
         sig = entry["risk_signals"]
         path = entry["path"]
@@ -854,6 +1080,8 @@ def _context_card(
             prompts.append(f"Confirm {path} does not widen access to secrets, auth or permissions.")
         elif "concurrency_path" in sig:
             prompts.append(f"Check lock ordering and shared state in {path}.")
+        elif "state_transition" in sig:
+            prompts.append(f"Verify state transitions and edge cases in {path}.")
         elif "shared_contract" in sig:
             prompts.append(f"Check that everything depending on {path} still matches it.")
         elif "protected_wiring" in sig:
@@ -861,7 +1089,7 @@ def _context_card(
         elif "large_diff" in sig:
             prompts.append(f"{path} changed {entry['changed_lines']} lines; read it by section.")
         elif "hotspot" in sig:
-            prompts.append(f"Re-read {path}; it drew extra review rounds or a wave fix comment.")
+            prompts.append(f"Verify the fix in {path} handles edge cases cleanly.")
     for ticket in scope_tickets:
         for ac in acceptance["tickets"].get(str(ticket), []):
             if ac["status"] == "unmapped":
@@ -872,7 +1100,7 @@ def _context_card(
     return {
         "what_changed": what,
         "bugs_already_caught_by_swarm": bugs,
-        "human_check_prompts": list(dict.fromkeys(prompts))[:MAX_PROMPTS],
+        "human_check_prompts": list(dict.fromkeys(p for p in prompts if p))[:MAX_PROMPTS],
     }
 
 
@@ -934,19 +1162,34 @@ def build_wave_review_payload(
         and r.get("comment_kind") == "fix" and r.get("file")
     }  # fmt: skip
 
+    wave_brief = _load_wave_brief(repo_root, head_sha, wave)
+    file_summaries = (wave_brief or {}).get("file_summaries") or {}
     files: list[dict[str, Any]] = []
     for entry in sorted(entries, key=lambda e: e["path"]):
         names = {entry["path"], entry["old_path"]} - {None}
         touching = [c for c in commits if names & set(c["files"])]
         tickets = sorted({t for c in touching for t in c["tickets"]})
-        hotspot = bool(names & fix_files) or any(history.get(t, {}).get("hotspot") for t in tickets)
+        raw_hotspot = bool(names & fix_files) or any(
+            history.get(t, {}).get("hotspot") for t in tickets
+        )
         entry["changed_lines"] = entry["added"] + entry["removed"]
-        tier, signals, reasons, score = _classify(entry, cfg, wiring, hotspot)
+        tier, signals, reasons, score = _classify(entry, cfg, wiring, raw_hotspot)
+        fs = file_summaries.get(entry["path"])
         entry.update(
-            {"tier": tier, "risk_score": score, "risk_signals": signals, "risk_reasons": reasons,
-             "agent_unit": _parse_agent_unit(texts.get(entry["path"])), "tickets": tickets,
-             "commits": [c["sha"] for c in touching], "hotspot": hotspot}
-        )  # fmt: skip
+            {
+                "tier": tier,
+                "risk_score": score,
+                "risk_signals": signals,
+                "risk_reasons": reasons,
+                "category": _categorize_file(entry, cfg),
+                "agent_unit": _parse_agent_unit(texts.get(entry["path"])),
+                "tickets": tickets,
+                "commits": [c["sha"] for c in touching],
+                "hotspot": "hotspot" in signals,
+                "summary": fs["summary"] if fs and fs.get("summary") else None,
+                "why_flagged": fs["why_flagged"] if fs and fs.get("why_flagged") else None,
+            }
+        )
         files.append(entry)
 
     acceptance = _build_acceptance(
@@ -996,9 +1239,27 @@ def build_wave_review_payload(
         if wave is not None
         else None
     )
-    public_keys = ("path", "old_path", "status", "added", "removed", "changed_lines", "binary",
-                   "tier", "risk_score", "risk_signals", "risk_reasons", "agent_unit", "tickets",
-                   "commits", "hotspot")  # fmt: skip
+    line_breakdown = _build_line_breakdown(files)
+    public_keys = (
+        "path",
+        "old_path",
+        "status",
+        "added",
+        "removed",
+        "changed_lines",
+        "binary",
+        "tier",
+        "category",
+        "risk_score",
+        "risk_signals",
+        "risk_reasons",
+        "agent_unit",
+        "tickets",
+        "commits",
+        "hotspot",
+        "summary",
+        "why_flagged",
+    )
     return {
         "ok": True,
         "schema_version": SCHEMA_VERSION,
@@ -1014,6 +1275,8 @@ def build_wave_review_payload(
             **{tier: sum(1 for e in files if e["tier"] == tier) for tier in TIER_ORDER},
             "tickets": all_tickets,
         },
+        "line_breakdown": line_breakdown,
+        "wave_brief": wave_brief,
         "files": [{k: e[k] for k in public_keys} for e in files],
         "lineage": [
             {

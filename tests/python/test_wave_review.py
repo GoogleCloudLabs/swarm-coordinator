@@ -44,6 +44,8 @@ TOP_LEVEL_KEYS = {
     "wave",
     "workflow_profile",
     "summary",
+    "line_breakdown",
+    "wave_brief",
     "files",
     "lineage",
     "acceptance",
@@ -370,21 +372,96 @@ class RiskTierTests(_WaveReviewCase):
         self.assertEqual(files["src/orders/parse.py"]["tier"], "must_read")
         self.assertIn("protected_wiring", files["src/orders/parse.py"]["risk_signals"])
 
-    def test_ac1_sensitive_test_file_stays_must_read(self) -> None:
+    def test_ac1_sensitive_test_file_stays_collapsed(self) -> None:
         _commit(
             self.repo,
-            {"tests/test_auth_session.py": _py(4), "tests/test_lock_pool.py": _py(4)},
-            "test(#12): session and lock pool tests",
+            {
+                "tests/test_auth_session.py": _py(4),
+                "tests/test_lock_pool.py": _py(4),
+                "tests/conftest.py": _py(3),
+                "tests/_auth_fixture.py": _py(3),
+                "src/auth/login.css": ".login { color: red; }\n",
+                ".github/workflows/ci.yml": "name: ci\n",
+            },
+            "test(#12): session tests, fixtures, styles, and CI",
         )
         files = self._files(self._ok())
-        auth_test = files["tests/test_auth_session.py"]
-        self.assertEqual(auth_test["tier"], "must_read")
-        self.assertIn("sensitive_path", auth_test["risk_signals"])
-        self.assertIn("test_file", auth_test["risk_signals"])
-        # A concurrency word in a test file's path does not lift it out of Collapsed.
-        lock_test = files["tests/test_lock_pool.py"]
-        self.assertEqual(lock_test["tier"], "collapsed")
-        self.assertNotIn("concurrency_path", lock_test["risk_signals"])
+        for collapsed_path in (
+            "tests/test_auth_session.py",
+            "tests/test_lock_pool.py",
+            "tests/conftest.py",
+            "tests/_auth_fixture.py",
+            "src/auth/login.css",
+        ):
+            self.assertEqual(files[collapsed_path]["tier"], "collapsed", collapsed_path)
+            self.assertNotIn("sensitive_path", files[collapsed_path]["risk_signals"])
+            self.assertNotIn("concurrency_path", files[collapsed_path]["risk_signals"])
+        self.assertIn("test_file", files["tests/test_auth_session.py"]["risk_signals"])
+        self.assertIn("test_file", files["tests/conftest.py"]["risk_signals"])
+        self.assertIn("test_file", files["tests/_auth_fixture.py"]["risk_signals"])
+        # Production sensitive paths and CI workflows remain Must Read.
+        self.assertEqual(files["src/auth/session.py"]["tier"], "must_read")
+        self.assertEqual(files[".github/workflows/ci.yml"]["tier"], "must_read")
+
+    def test_ac1_renaming_production_sensitive_into_test_keeps_must_read(self) -> None:
+        (self.repo / "tests").mkdir(exist_ok=True)
+        git(self.repo, "mv", "src/auth/session.py", "tests/test_moved_session.py")
+        _commit(self.repo, {}, "refactor(#12): move auth module into tests")
+        files = self._files(self._ok("--base", self.head_sha))
+        moved = files["tests/test_moved_session.py"]
+        self.assertEqual(moved["old_path"], "src/auth/session.py")
+        self.assertEqual(moved["tier"], "must_read")
+        self.assertIn("sensitive_path", moved["risk_signals"])
+
+    def test_ac1_stylesheets_and_assets_never_promote_to_must_read(self) -> None:
+        asset_paths = [
+            "src/auth/panel.css",
+            "src/styles/theme.scss",
+            "src/styles/base.sass",
+            "src/styles/vars.less",
+            "assets/token.svg",
+            "assets/logo.png",
+            "assets/hero.jpg",
+            "assets/banner.jpeg",
+            "assets/card.webp",
+            "assets/spin.gif",
+            "assets/favicon.ico",
+            "assets/font.woff2",
+            "assets/font.ttf",
+        ]
+        _commit(
+            self.repo,
+            {p: "/* asset */\n" for p in asset_paths},
+            "style(#12): add stylesheets and assets",
+        )
+        self._transitions(
+            [
+                _transition(1, 12, "ADV_CHANGES_NEEDED", round=1, origin="CODE_BUG",
+                            reason="src/widgets/render.py drops the empty-card guard"),
+                _transition(2, 12, "ADV_REVIEW_CLEAN", round=2),
+            ]
+        )  # fmt: skip
+        files = self._files(self._ok())
+        for p in asset_paths:
+            self.assertEqual(files[p]["tier"], "collapsed", p)
+            self.assertFalse(files[p]["hotspot"], p)
+
+    def test_ac1_websocket_and_state_transition_production_files_promote(self) -> None:
+        _commit(
+            self.repo,
+            {
+                "src/realtime/websocket_hub.py": _py(5),
+                "src/orders/state_transition.py": _py(5),
+            },
+            "feat(#15): websocket hub and state transitions",
+        )
+        files = self._files(self._ok())
+        ws = files["src/realtime/websocket_hub.py"]
+        st = files["src/orders/state_transition.py"]
+        self.assertEqual(ws["tier"], "must_read")
+        self.assertIn("concurrency_path", ws["risk_signals"])
+        self.assertEqual(st["tier"], "must_read")
+        self.assertIn("state_transition", st["risk_signals"])
 
     def test_ac1_renaming_a_sensitive_or_wiring_file_keeps_it_must_read(self) -> None:
         write_config(self.repo, protected_wiring_files=["src/orders/parse.py"])
@@ -492,7 +569,7 @@ class HotspotTests(_WaveReviewCase):
         files = self._files(self._ok())
         self.assertFalse(files["src/widgets/render.py"]["hotspot"])
 
-    def test_ac1_bounce_promotes_merged_lane_files_including_tests(self) -> None:
+    def test_ac1_bounce_promotes_production_files_but_not_tests(self) -> None:
         self._transitions(
             [_transition(1, 14, "BOUNCE", origin="CODE_BUG",
                          reason="src/orders/parse.py splits on the wrong delimiter")]
@@ -500,8 +577,39 @@ class HotspotTests(_WaveReviewCase):
         files = self._files(self._ok())
         self.assertEqual(files["src/orders/parse.py"]["tier"], "must_read")
         self.assertTrue(files["src/orders/parse.py"]["hotspot"])
-        self.assertEqual(files["src/orders/parse.test.mjs"]["tier"], "must_read")
+        self.assertEqual(files["src/orders/parse.test.mjs"]["tier"], "collapsed")
         self.assertEqual(files["tests/test_orders.py"]["tier"], "collapsed")
+
+    def test_ac1_weak_tests_rounds_do_not_promote_files_to_must_read(self) -> None:
+        self._transitions(
+            [
+                _transition(1, 14, "TESTS_CHANGES_NEEDED", round=1, origin="WEAK_TESTS",
+                            reason="Add edge-case assertion for empty line"),
+                _transition(2, 14, "ADV_CHANGES_NEEDED", round=1, origin="WEAK_TESTS",
+                            reason="Test suite does not check trailing delimiter"),
+                _transition(3, 14, "ADV_REVIEW_CLEAN", round=2),
+                _transition(4, 14, "BOUNCE", round=2, origin="WEAK_TESTS",
+                            reason="Test suite misses empty delimiter case"),
+            ]
+        )  # fmt: skip
+        files = self._files(self._ok())
+        parse = files["src/orders/parse.py"]
+        self.assertEqual(parse["tier"], "skim")
+        self.assertFalse(parse["hotspot"])
+        self.assertEqual(files["src/orders/parse.test.mjs"]["tier"], "collapsed")
+
+    def test_ac1_weak_tests_bounce_alone_does_not_promote_files(self) -> None:
+        self._transitions(
+            [
+                _transition(1, 14, "BOUNCE", origin="WEAK_TESTS",
+                            reason="Test suite misses empty delimiter case"),
+            ]
+        )  # fmt: skip
+        files = self._files(self._ok())
+        parse = files["src/orders/parse.py"]
+        self.assertEqual(parse["tier"], "skim")
+        self.assertFalse(parse["hotspot"])
+        self.assertEqual(files["src/orders/parse.test.mjs"]["tier"], "collapsed")
 
     def test_ac1_wave_review_fix_comment_promotes_the_file_but_a_nit_does_not(self) -> None:
         for path, kind in (("src/widgets/render.py", "fix"), ("src/orders/parse.py", "nit")):
@@ -762,6 +870,119 @@ class ContextCardTests(_WaveReviewCase):
         self.assertTrue(any(p_path in " ".join(prompts) for p_path in must_read["files"]))
         ticket_prompts = self._slice(payload, 12)["context_card"]["human_check_prompts"]
         self.assertTrue(any("#12" in p for p in ticket_prompts), ticket_prompts)
+        all_prompts = [
+            p
+            for entry in [*payload["by_risk"], *payload["by_ticket"]]
+            for p in entry["context_card"]["human_check_prompts"]
+        ]
+        joined = "\n".join(all_prompts)
+        self.assertNotIn("adversarial round(s)", joined)
+        self.assertNotIn("Re-read ", joined)
+
+    def test_ac3_deduplicates_findings_and_strips_raw_internal_tags(self) -> None:
+        write_config(self.repo, protected_wiring_files=["src/orders/parse.py"])
+        self._transitions(
+            [
+                _transition(
+                    1,
+                    12,
+                    "ADV_CHANGES_NEEDED",
+                    round=1,
+                    origin="CODE_BUG",
+                    reason=(
+                        "ADV_CHANGES_NEEDED ORIGIN: CODE_BUG: Missing empty-card guard in render"
+                    ),
+                ),
+                _transition(
+                    2,
+                    14,
+                    "ADV_CHANGES_NEEDED",
+                    round=1,
+                    origin="CODE_BUG",
+                    reason="[ADV_CHANGES_NEEDED] [CODE_BUG] missing empty-card guard in render!",
+                ),
+                _transition(
+                    3,
+                    14,
+                    "BOUNCE",
+                    round=2,
+                    origin="WEAK_TESTS",
+                    reason="WEAK_TESTS TESTS_CHANGES_NEEDED: Add boundary test for empty input",
+                ),
+            ]
+        )  # fmt: skip
+        payload = self._ok()
+        must_card = payload["by_risk"][0]["context_card"]
+        bugs = must_card["bugs_already_caught_by_swarm"]
+        # Duplicate findings across #12 and #14 collapse into one entry.
+        guard_bugs = [b for b in bugs if "empty-card guard" in b["summary"].lower()]
+        self.assertEqual(len(guard_bugs), 1, bugs)
+        self.assertEqual(guard_bugs[0]["tickets"], [12, 14])
+        self.assertEqual(guard_bugs[0]["origin"], "CODE_BUG")
+        self.assertEqual(guard_bugs[0]["event"], "ADV_CHANGES_NEEDED")
+        for b in bugs:
+            for text in (b["summary"], b["reason"]):
+                for raw_tag in (
+                    "ADV_CHANGES_NEEDED",
+                    "WEAK_TESTS",
+                    "TESTS_CHANGES_NEEDED",
+                    "BOUNCE",
+                    "ORIGIN:",
+                    "CODE_BUG",
+                ):
+                    self.assertNotIn(raw_tag, text, b)
+        for p in must_card["human_check_prompts"]:
+            for raw_tag in (
+                "ADV_CHANGES_NEEDED",
+                "WEAK_TESTS",
+                "TESTS_CHANGES_NEEDED",
+                "BOUNCE",
+                "ORIGIN:",
+                "CODE_BUG",
+                "adversarial round(s)",
+                "Re-read ",
+            ):
+                self.assertNotIn(raw_tag, p, p)
+
+    def test_ac3_sanitizer_preserves_paths_and_prose_with_lowercase_bucket_words(self) -> None:
+        _commit(
+            self.repo,
+            {
+                "src/spec-runner/lock_pool.py": _py(4),
+                "src/infra-auth/session.py": _py(4),
+            },
+            "feat(#15): spec runner and infra auth",
+        )
+        self._transitions(
+            [
+                _transition(
+                    1,
+                    15,
+                    "ADV_CHANGES_NEEDED",
+                    round=1,
+                    origin="CODE_BUG",
+                    reason=(
+                        "Spec-compliant parser and the spec: plan-v2 check fail; "
+                        "Re-read of cache in src/x.py races with writer. CODE_BUG"
+                    ),
+                ),
+            ]
+        )  # fmt: skip
+        payload = self._ok()
+        ticket15 = self._slice(payload, 15)
+        bugs = ticket15["context_card"]["bugs_already_caught_by_swarm"]
+        self.assertEqual(len(bugs), 1, bugs)
+        self.assertEqual(
+            bugs[0]["summary"],
+            "Spec-compliant parser and the spec: plan-v2 check fail; "
+            "Re-read of cache in src/x.py races with writer.",
+        )
+        self.assertNotIn("CODE_BUG", bugs[0]["summary"])
+        must_prompts = "\n".join(payload["by_risk"][0]["context_card"]["human_check_prompts"])
+        ticket_prompts = "\n".join(ticket15["context_card"]["human_check_prompts"])
+        self.assertIn("src/spec-runner/lock_pool.py", ticket_prompts)
+        self.assertIn("src/infra-auth/session.py", ticket_prompts)
+        self.assertIn("src/spec-runner/lock_pool.py", must_prompts + "\n" + ticket_prompts)
 
     def test_ac3_fix_commits_are_found_for_fractional_and_offset_timestamps(self) -> None:
         self._transitions(
@@ -922,6 +1143,15 @@ class EmptyAndPerformanceTests(unittest.TestCase):
         self.assertEqual([c["tier"] for c in payload["by_risk"]], TIERS)
         self.assertTrue(all(c["files"] == [] for c in payload["by_risk"]))
         self.assertEqual(payload["acceptance"]["tickets"], {})
+        lb = payload["line_breakdown"]
+        self.assertEqual(
+            set(lb), {"core_logic", "ui_components", "styling_assets", "tests_fixtures"}
+        )
+        for bucket in lb.values():
+            self.assertEqual(
+                bucket, {"files": 0, "added": 0, "removed": 0, "changed_lines": 0, "pct": 0.0}
+            )
+        self.assertIsNone(payload["wave_brief"])
 
     def test_ac4_ac5_hundred_file_diff_finishes_under_two_seconds(self) -> None:
         for d in range(10):
@@ -938,6 +1168,124 @@ class EmptyAndPerformanceTests(unittest.TestCase):
         _code, _payload, second = self._run()
         elapsed = min(first, second)
         self.assertLess(elapsed, 2.0, f"wave-review took {elapsed:.2f}s on a 100-file diff")
+
+
+class LineBreakdownTests(_WaveReviewCase):
+    """AC2: deterministic category line breakdown matching diff totals exactly."""
+
+    def test_ac2_line_breakdown_splits_four_categories_and_matches_totals(self) -> None:
+        _commit(
+            self.repo,
+            {
+                "sidecars/board/ui/WaveSummary.tsx": (
+                    "export function WaveSummary() {\n  return null;\n}\n"
+                ),
+                "sidecars/board/ui/wave_card.js": "export const card = () => 1;\n",
+                "sidecars/board/styles.css": ".wave { display: block; }\n",
+                "assets/wave.svg": "<svg></svg>\n",
+                "tests/conftest.py": "import pytest\n",
+                "tests/_wave_fixture.py": "FIXTURE = 1\n",
+            },
+            "feat(#18): add UI components, styles, and fixtures",
+        )
+        payload = self._ok()
+        lb = payload["line_breakdown"]
+        self.assertEqual(
+            set(lb), {"core_logic", "ui_components", "styling_assets", "tests_fixtures"}
+        )
+        summary = payload["summary"]
+        total_changed = summary["added"] + summary["removed"]
+        self.assertEqual(sum(b["files"] for b in lb.values()), summary["files"])
+        self.assertEqual(sum(b["added"] for b in lb.values()), summary["added"])
+        self.assertEqual(sum(b["removed"] for b in lb.values()), summary["removed"])
+        self.assertEqual(sum(b["changed_lines"] for b in lb.values()), total_changed)
+        self.assertAlmostEqual(sum(b["pct"] for b in lb.values()), 100.0, places=1)
+        files = self._files(payload)
+        self.assertEqual(files["sidecars/board/ui/WaveSummary.tsx"]["category"], "ui_components")
+        self.assertEqual(files["sidecars/board/ui/wave_card.js"]["category"], "ui_components")
+        self.assertEqual(files["sidecars/board/styles.css"]["category"], "styling_assets")
+        self.assertEqual(files["assets/wave.svg"]["category"], "styling_assets")
+        self.assertEqual(files["tests/conftest.py"]["category"], "tests_fixtures")
+        self.assertEqual(files["tests/_wave_fixture.py"]["category"], "tests_fixtures")
+        self.assertEqual(files["tests/test_orders.py"]["category"], "tests_fixtures")
+        self.assertEqual(files["src/orders/parse.test.mjs"]["category"], "tests_fixtures")
+        self.assertEqual(files["src/auth/session.py"]["category"], "core_logic")
+        self.assertEqual(lb["ui_components"]["files"], 2)
+        self.assertEqual(lb["styling_assets"]["files"], 2)
+        self.assertEqual(lb["tests_fixtures"]["files"], 4)
+
+
+class WaveBriefTests(_WaveReviewCase):
+    """AC4: optional wave_brief.json merge and safe fallback behavior."""
+
+    def test_ac4_merges_valid_wave_brief_matching_head_sha(self) -> None:
+        brief = {
+            "wave": 1,
+            "head_sha": self.head_sha,
+            "executive_summary": "Ships auth session handling, lock pool, and widget rendering.",
+            "human_judgment_callouts": [
+                "Verify session token expiry behavior.",
+                "Confirm widget layout handles empty state.",
+            ],
+            "preview_walkthrough": [
+                "Open Wave Review tab on preview/wave-1.",
+                "Inspect Must Read files first.",
+            ],
+            "file_summaries": {
+                "src/auth/session.py": {
+                    "summary": "Adds session token validation helper.",
+                    "why_flagged": "Touches auth session handling.",
+                }
+            },
+        }
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        (self.runtime / "wave_brief.json").write_text(json.dumps(brief), encoding="utf-8")
+        payload = self._ok()
+        wb = payload["wave_brief"]
+        self.assertIsNotNone(wb)
+        self.assertEqual(wb["head_sha"], self.head_sha)
+        self.assertEqual(wb["executive_summary"], brief["executive_summary"])
+        self.assertEqual(wb["human_judgment_callouts"], brief["human_judgment_callouts"])
+        self.assertEqual(wb["preview_walkthrough"], brief["preview_walkthrough"])
+        self.assertEqual(
+            wb["file_summaries"]["src/auth/session.py"],
+            brief["file_summaries"]["src/auth/session.py"],
+        )
+        files = self._files(payload)
+        self.assertEqual(
+            files["src/auth/session.py"]["summary"],
+            "Adds session token validation helper.",
+        )
+        self.assertEqual(
+            files["src/auth/session.py"]["why_flagged"],
+            "Touches auth session handling.",
+        )
+        self.assertIsNone(files["src/widgets/render.py"]["summary"])
+        self.assertIsNone(files["src/widgets/render.py"]["why_flagged"])
+
+    def test_ac4_falls_back_cleanly_when_absent_invalid_or_stale_sha(self) -> None:
+        # 1. Absent
+        payload = self._ok()
+        self.assertIsNone(payload["wave_brief"])
+        self.assertIsNone(self._files(payload)["src/auth/session.py"]["summary"])
+        # 2. Invalid JSON
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        (self.runtime / "wave_brief.json").write_text("{not valid json", encoding="utf-8")
+        payload_bad = self._ok()
+        self.assertIsNone(payload_bad["wave_brief"])
+        # 3. Stale / mismatched head SHA
+        stale = {
+            "wave": 1,
+            "head_sha": self.sha_c1,
+            "executive_summary": "Stale summary from earlier commit.",
+            "human_judgment_callouts": ["Old check"],
+            "preview_walkthrough": ["Old step"],
+            "file_summaries": {"src/auth/session.py": {"summary": "Stale", "why_flagged": "Stale"}},
+        }
+        (self.runtime / "wave_brief.json").write_text(json.dumps(stale), encoding="utf-8")
+        payload_stale = self._ok()
+        self.assertIsNone(payload_stale["wave_brief"])
+        self.assertIsNone(self._files(payload_stale)["src/auth/session.py"]["summary"])
 
 
 if __name__ == "__main__":

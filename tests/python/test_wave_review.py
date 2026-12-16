@@ -654,6 +654,29 @@ class LineageAndUnitTests(_WaveReviewCase):
         self.assertIsNone(files["src/auth/session.py"]["agent_unit"])
         self.assertIsNone(files["docs/guide.md"]["agent_unit"])
 
+    def test_186_ac2_python_docstring_closers_are_stripped(self) -> None:
+        """#186 AC2: a one-line `\"\"\"` or `'''` AGENT_UNIT docstring drops its closer."""
+        _commit(
+            self.repo,
+            {
+                "src/widgets/doc_unit.py": _py(3, first='"""AGENT_UNIT: loads widget docs"""'),
+                "src/widgets/quote_unit.py": _py(3, first="'''AGENT_UNIT: saves widget docs'''"),
+                "src/widgets/spaced_unit.py": _py(3, first='"""AGENT_UNIT: lists widgets  """'),
+            },
+            "add documented widget units",
+        )
+        files = self._files(self._ok())
+        self.assertEqual(
+            files["src/widgets/doc_unit.py"]["agent_unit"],
+            {"summary": "loads widget docs", "raw": '"""AGENT_UNIT: loads widget docs"""'},
+        )
+        self.assertEqual(
+            files["src/widgets/quote_unit.py"]["agent_unit"]["summary"], "saves widget docs"
+        )
+        self.assertEqual(
+            files["src/widgets/spaced_unit.py"]["agent_unit"]["summary"], "lists widgets"
+        )
+
     def test_ac1_lineage_maps_commits_and_merges_to_tickets(self) -> None:
         payload = self._ok()
         by_sha = {entry["sha"]: entry for entry in payload["lineage"]}

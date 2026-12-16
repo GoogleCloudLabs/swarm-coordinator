@@ -820,6 +820,9 @@ function applyActiveView() {
   document.getElementById('settings-view')?.classList.toggle('hidden', !isSettings);
   document.getElementById('wave-review-view')?.classList.toggle('hidden', !isWaveReview);
   document.getElementById('hide-empty-wrap')?.classList.toggle('hidden', !isPipeline);
+  // Focus Mode: the Wave Review tab folds the operational chrome (quota strip, directive
+  // input, archived-swarm banner) so the wave's own focus bar gets the screen.
+  document.body?.classList?.toggle('wave-focus-mode', isWaveReview);
 
   const tabPipe = document.getElementById('tab-pipeline');
   const tabScore = document.getElementById('tab-scorecard');

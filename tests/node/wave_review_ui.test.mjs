@@ -524,9 +524,10 @@ test('AC4: diff, path, comment, brief and URL text is escaped (no XSS)', () => {
 });
 
 test('AC4: Wave Review styles use the sidecar theme variables and no fixed colors', () => {
-  const css = fs.readFileSync(path.join(BOARD_DIR, 'styles.css'), 'utf-8');
+  // #188: the Wave Review rules live in their own stylesheet, wave_review.css.
+  const css = fs.readFileSync(path.join(BOARD_DIR, 'wave_review.css'), 'utf-8');
   const rules = [...css.matchAll(/([^{}]*\.wave-[^{}]*)\{([^{}]*)\}/g)];
-  assert.ok(rules.length >= 8, `expected Wave Review rules in styles.css, found ${rules.length}`);
+  assert.ok(rules.length >= 8, `expected Wave Review rules in wave_review.css, found ${rules.length}`);
   const bodies = rules.map((m) => m[2]).join('\n');
   for (const v of ['--background', '--foreground', '--card', '--primary']) {
     assert.ok(bodies.includes(`var(${v}`), `Wave Review styles must use var(${v})`);
@@ -576,4 +577,689 @@ test('Wiring: ?view=wave-review opens the tab and applyActiveView shows only its
   assert.equal(harness.elements.get('scorecard-view').classList.contains('hidden'), true);
   assert.equal(harness.elements.get('settings-view').classList.contains('hidden'), true);
   assert.ok(harness.calls.some((c) => c.url.startsWith('/api/wave-review?')), 'opening the tab polls /api/wave-review');
+});
+
+// ---------------------------------------------------------------------------
+// #185 / #186 / #188: Wave Review V2 (guided walkthrough, Focus Mode, dynamic head)
+// ---------------------------------------------------------------------------
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 15));
+
+function fakeStore(init = {}) {
+  const m = new Map(Object.entries(init));
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  };
+}
+
+// A tab root that records its listeners, so a test can fire the real change handler.
+function captureRoot(harness) {
+  const listeners = {};
+  const root = {
+    innerHTML: '',
+    addEventListener: (type, fn) => {
+      (listeners[type] ||= []).push(fn);
+    },
+    contains: () => false,
+  };
+  harness.elements.set('wave-review-root', root);
+  const fire = (type, target, extra = {}) => {
+    const event = { target, prevented: false, preventDefault() {
+      event.prevented = true;
+    }, ...extra };
+    for (const fn of listeners[type] || []) fn(event);
+    return event;
+  };
+  return { root, listeners, fire };
+}
+
+function headParams(harness) {
+  return harness.calls
+    .filter((c) => c.url.startsWith('/api/wave-review?'))
+    .map((c) => new URL(c.url, 'http://board.test').searchParams.get('head'));
+}
+
+function cssBodies(css, selector) {
+  const out = [];
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const m of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = m[1].split(',').map((s) => s.trim().replace(/\s+/g, ' '));
+    if (selectors.includes(selector)) out.push(m[2]);
+  }
+  return out.join('\n');
+}
+
+function readWaveCss() {
+  return fs.readFileSync(path.join(BOARD_DIR, 'wave_review.css'), 'utf-8');
+}
+
+function slice(html, startMarker, endMarker) {
+  const start = html.indexOf(startMarker);
+  assert.ok(start >= 0, `missing ${startMarker}`);
+  const end = endMarker ? html.indexOf(endMarker, start + startMarker.length) : -1;
+  return html.slice(start, end > start ? end : undefined);
+}
+
+function focusBar(html) {
+  return slice(html, 'data-wave-focus-bar', '</section>');
+}
+
+function execBrief(html) {
+  return slice(html, 'data-wave-exec-brief', '</section>');
+}
+
+function stepTag(html, step) {
+  const m = html.match(new RegExp(`<details[^>]*data-step="${step}"[^>]*>`));
+  assert.ok(m, `missing step ${step}`);
+  return m[0];
+}
+
+function stepBody(html, step) {
+  const order = ['try', 'focus', 'chapters', 'tests'];
+  const next = order[order.indexOf(step) + 1];
+  return slice(html, `data-step="${step}"`, next ? `data-step="${next}"` : null);
+}
+
+function defaultV2State() {
+  return { mode: 'risk', fixDiffOpen: {}, expanded: {}, openFiles: {}, composer: null, sinceOpen: true };
+}
+
+const BREAKDOWN = {
+  core_logic: { files: 1, added: 3, removed: 0, changed_lines: 3, pct: 37.5 },
+  ui_components: { files: 0, added: 0, removed: 0, changed_lines: 0, pct: 0 },
+  styling_assets: { files: 0, added: 0, removed: 0, changed_lines: 0, pct: 0 },
+  tests_fixtures: { files: 1, added: 5, removed: 0, changed_lines: 5, pct: 62.5 },
+};
+
+// The sample wave with the #187 fields: per-file category / summary / why_flagged,
+// line_breakdown and (optionally) wave_brief.
+function v2Response({ brief = true, ...overrides } = {}) {
+  const resp = sampleResponse('agent_optimized', overrides);
+  const p = resp.payload;
+  p.files[0].category = 'core_logic';
+  p.files[0].summary = 'Narrows the <b>token</b> scope.';
+  p.files[0].why_flagged = 'Touches <i>auth</i> session code.';
+  p.files[1].category = 'core_logic';
+  p.files[1].summary = null;
+  p.files[1].why_flagged = null;
+  p.files[2].category = 'tests_fixtures';
+  p.files[2].summary = null;
+  p.files[2].why_flagged = null;
+  p.line_breakdown = BREAKDOWN;
+  p.wave_brief = brief
+    ? {
+        head_sha: SHA2,
+        wave: 1,
+        executive_summary: 'Retries a declined card <em>once</em>.',
+        human_judgment_callouts: [
+          'ADV_CHANGES_NEEDED was raised on #501; confirm the fix holds.',
+          'WEAK_TESTS: the retry test only checks the happy path.',
+          'Decide whether <b>three</b> tries is the right limit.',
+        ],
+        preview_walkthrough: ['Open the checkout page', 'Decline a card <script>x</script> and watch it retry'],
+        file_summaries: {},
+      }
+    : null;
+  return resp;
+}
+
+// #185 ---------------------------------------------------------------------
+
+test('#185 AC1: with no pinned head the tab follows the latest waveGate.branch, else preview/wave-1', async () => {
+  const harness = loadWaveReviewUi();
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-1');
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-2', headOid: 'x' } };");
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-2');
+  await harness.run('pollWaveReview({ force: true })');
+  assert.deepEqual(headParams(harness), ['preview/wave-2']);
+  harness.run('ui.lastData = { waveGate: null };');
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-1');
+  harness.run("ui.lastData = { waveGate: { status: 'failed', branch: '' } };");
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-1');
+});
+
+test('#185 AC1: a new wave receipt re-polls the open tab at once on the new branch', async () => {
+  const harness = loadWaveReviewUi({ search: '?view=wave-review' });
+  await harness.run('pollWaveReview({ force: true })');
+  assert.deepEqual(headParams(harness), ['preview/wave-1']);
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-3' } };");
+  // Well inside the 15s refresh window: only the branch change triggers this poll.
+  harness.run('maybeRefreshWaveReview()');
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-1', 'preview/wave-3']);
+  harness.run('maybeRefreshWaveReview()');
+  await tick();
+  assert.equal(headParams(harness).length, 2, 'no extra poll while the branch is unchanged');
+});
+
+test('#185 AC1/AC3: ?waveHead= pins the branch over waveGate.branch', async () => {
+  const harness = loadWaveReviewUi({ search: '?waveHead=preview/wave-7' });
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-2' } };");
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-7');
+  await harness.run('pollWaveReview({ force: true })');
+  assert.deepEqual(headParams(harness), ['preview/wave-7']);
+});
+
+test('#185 AC3: typing a branch into #wave-head-input pins it across background polls and reloads', async () => {
+  const harness = loadWaveReviewUi({ search: '?view=wave-review' });
+  const { fire } = captureRoot(harness);
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-2' } };");
+  harness.sandbox.__resp = v2Response();
+  harness.run('ui.waveReview.data = __resp; renderWaveReview()');
+  assert.ok(harness.run('ui.waveReview.data'), 'a wave is on screen before the reviewer switches');
+  fire('change', { id: 'wave-head-input', value: '  preview/wave-5 ', getAttribute: () => null, dataset: {} });
+  assert.equal(harness.run('ui.waveReview.data'), null, 'the old wave is dropped while the new one loads');
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-5']);
+  // A newer receipt does not override the reviewer's choice.
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-9' } };");
+  assert.equal(harness.run('resolveWaveHead()'), 'preview/wave-5');
+  harness.run('ui.waveReview.lastPollMs = 0; maybeRefreshWaveReview()');
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-5', 'preview/wave-5']);
+});
+
+test('#185 AC2: the branch input stays on screen when the wave cannot be loaded', async () => {
+  const err = renderHtml({ ok: false, error: 'No branch <b>preview/wave-9</b> in this repository.' });
+  assert.match(err, /id="wave-head-input"/);
+  assert.match(err, /No branch &lt;b&gt;preview\/wave-9&lt;\/b&gt; in this repository\./);
+  assert.ok(err.indexOf('id="wave-head-input"') < err.indexOf('No branch'), 'the error sits beneath the controls');
+  assert.doesNotMatch(err, /<b>/);
+  const loading = renderHtml(null);
+  assert.match(loading, /id="wave-head-input"/);
+
+  const harness = loadWaveReviewUi({ search: '?view=wave-review' });
+  const { root } = captureRoot(harness);
+  harness.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-4' } };");
+  harness.run("ui.waveReview.data = null; ui.waveReview.error = 'wave-review refused the request.'; renderWaveReview();");
+  assert.match(root.innerHTML, /id="wave-head-input"[^>]*value="preview\/wave-4"/);
+  assert.match(root.innerHTML, /wave-review refused the request\./);
+
+  // The real 422 path: a loaded wave, then GET /api/wave-review refuses the branch.
+  const refusing = loadWaveReviewUi({
+    search: '?view=wave-review',
+    fetchImpl: async () => ({
+      ok: false,
+      status: 422,
+      json: async () => ({ ok: false, error: 'No branch <i>preview/wave-4</i> in this repository.' }),
+    }),
+  });
+  const cap = captureRoot(refusing);
+  refusing.sandbox.__resp = v2Response();
+  refusing.run("ui.lastData = { waveGate: { status: 'passed', branch: 'preview/wave-4' } }; ui.waveReview.data = __resp;");
+  await refusing.run('pollWaveReview({ force: true })');
+  assert.deepEqual(headParams(refusing), ['preview/wave-4']);
+  assert.equal(refusing.run('ui.waveReview.data'), null);
+  assert.match(cap.root.innerHTML, /id="wave-head-input"[^>]*value="preview\/wave-4"/);
+  assert.match(cap.root.innerHTML, /No branch &lt;i&gt;preview\/wave-4&lt;\/i&gt; in this repository\./);
+  assert.ok(
+    cap.root.innerHTML.indexOf('id="wave-head-input"') < cap.root.innerHTML.indexOf('No branch'),
+    'the 422 error sits beneath the controls'
+  );
+  assert.doesNotMatch(cap.root.innerHTML, /data-wave-exec-brief/, 'the stale wave is not shown under the error');
+});
+
+// #186 ---------------------------------------------------------------------
+
+test('#186 AC1/AC3: Reviewer Brief columns contain long text instead of overlapping', () => {
+  const css = readWaveCss();
+  const col = cssBodies(css, '.wave-brief-col');
+  assert.match(col, /min-width:\s*0/);
+  assert.match(col, /overflow-wrap:\s*anywhere/);
+  assert.match(col, /word-break:\s*break-word/);
+  assert.match(cssBodies(css, '.wave-brief'), /minmax\(\s*min\(\s*220px,\s*100%\s*\),\s*1fr\s*\)/);
+  assert.match(cssBodies(css, '.wave-brief li'), /overflow-wrap:\s*anywhere/);
+  assert.match(cssBodies(css, '.wave-fix-commit'), /overflow-wrap:\s*anywhere/);
+  const fixDiff = cssBodies(css, '.wave-fix-commit .wave-diff');
+  assert.match(fixDiff, /overflow-x:\s*auto/);
+  assert.match(fixDiff, /max-width:\s*100%/);
+});
+
+test('#186/#188: wave_review.css is linked, served as text/css and inlined into the page', async () => {
+  const html = fs.readFileSync(path.join(BOARD_DIR, 'index.html'), 'utf-8');
+  assert.match(html, /<link rel="stylesheet" href="\/wave_review\.css" \/>/);
+  const styles = fs.readFileSync(path.join(BOARD_DIR, 'styles.css'), 'utf-8');
+  assert.doesNotMatch(styles, /\.wave-brief\b/, 'the Wave Review rules moved out of styles.css');
+  const css = readWaveCss();
+  assert.ok(css.startsWith('/*') && css.includes('Copyright 2026 Google LLC'), 'wave_review.css needs the license header');
+  const page = serverMod.buildBoardHtml();
+  assert.doesNotMatch(page, /href="\/wave_review\.css"/);
+  assert.ok(page.includes('.wave-brief-col'), 'buildBoardHtml inlines wave_review.css');
+  const { dir } = makeWaveRepo({ name: 'cssroute' });
+  await withServer(dir, async (base) => {
+    const res = await fetch(`${base}/wave_review.css`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') || '', /text\/css/);
+    assert.match(await res.text(), /\.wave-focus-bar/);
+  });
+});
+
+// #188 AC1: Focus Mode -------------------------------------------------------
+
+test('#188 AC1: the Wave Review tab puts the page in Focus Mode and other tabs leave it', () => {
+  const harness = loadWaveReviewUi({ search: '?view=wave-review' });
+  harness.run('applyActiveView()');
+  assert.equal(harness.sandbox.document.body.classList.contains('wave-focus-mode'), true);
+  harness.run("ui.activeView = 'pipeline'; applyActiveView()");
+  assert.equal(harness.sandbox.document.body.classList.contains('wave-focus-mode'), false);
+
+  const css = readWaveCss();
+  for (const id of ['#telemetry-strip', '#global-directive-form', '#archived-swarm-banner']) {
+    assert.match(cssBodies(css, `body.wave-focus-mode ${id}`), /display:\s*none/, `${id} hides in Focus Mode`);
+  }
+  assert.match(cssBodies(css, '.wave-focus-bar'), /position:\s*sticky/);
+});
+
+test('#188 AC1: the slim focus bar holds head, verify-wave, wiring, progress and the three actions', () => {
+  const html = renderHtml(v2Response());
+  const bar = focusBar(html);
+  assert.match(bar, /id="wave-head-input"/);
+  assert.match(bar, /Wave 1/);
+  assert.match(bar, /verify-wave passed/);
+  assert.match(bar, /0 protected wiring edits/);
+  assert.match(bar, /data-focus-progress[^>]*>[^<]*0 \/ 1 Focus Reviewed/);
+  assert.match(bar, /id="wave-btn-approve"[^>]*>Approve &amp; Merge Wave/);
+  assert.match(bar, /id="wave-btn-send-fix"[^>]*>Send Fix to Swarm/);
+  assert.match(bar, /id="wave-btn-defer-nit"[^>]*>Defer to Nit Backlog/);
+});
+
+// #188 AC2: Executive Wave Brief --------------------------------------------
+
+test('#188 AC2: the Executive Wave Brief shows the summary, plain-English callouts and no raw ledger tokens', () => {
+  const card = execBrief(renderHtml(v2Response()));
+  assert.match(card, /Retries a declined card &lt;em&gt;once&lt;\/em&gt;\./);
+  assert.match(card, /confirm the fix holds/);
+  assert.match(card, /the retry test only checks the happy path/);
+  assert.match(card, /Decide whether &lt;b&gt;three&lt;\/b&gt; tries/);
+  assert.doesNotMatch(card, /ADV_CHANGES_NEEDED|WEAK_TESTS|CODE_BUG/);
+  assert.equal((card.match(/data-judgment-callout\b/g) || []).length, 3);
+});
+
+test('#188 AC2: without wave_brief.json the brief falls back to plain English and still renders cleanly', () => {
+  const html = renderHtml(v2Response({ brief: false }));
+  const card = execBrief(html);
+  assert.match(card, /3 files/);
+  assert.match(card, /\+7\/-1/);
+  assert.match(card, /Confirm &lt;iframe src=y&gt; is fine/, 'callouts fall back to the Must Read prompts');
+  assert.doesNotMatch(card, /ADV_CHANGES_NEEDED|WEAK_TESTS|CODE_BUG/);
+  assert.doesNotMatch(html, /undefined|>null</);
+  // An older payload with none of the #187 fields renders too.
+  const legacy = renderHtml(sampleResponse('agent_optimized'));
+  assert.match(legacy, /data-wave-exec-brief/);
+  assert.doesNotMatch(legacy, /undefined|NaN|>null</);
+});
+
+test('#188 AC2: the stacked line-breakdown bar has four labelled segments with lines and percentages', () => {
+  const card = execBrief(renderHtml(v2Response()));
+  assert.match(card, /data-line-breakdown/);
+  const segs = [...card.matchAll(/data-breakdown-segment="([a-z_]+)"[^>]*style="width:\s*([\d.]+)%/g)].map((m) => [m[1], Number(m[2])]);
+  assert.deepEqual(segs, [
+    ['tests_fixtures', 62.5],
+    ['styling_assets', 0],
+    ['ui_components', 0],
+    ['core_logic', 37.5],
+  ]);
+  for (const label of ['Tests &amp; Fixtures', 'Styling / CSS', 'UI Components', 'Core Logic &amp; Server']) {
+    assert.ok(card.includes(label), `missing ${label}`);
+  }
+  assert.match(card, /5 lines/);
+  assert.match(card, /62\.5%/);
+  assert.match(card, /3 lines/);
+
+  const evil = v2Response();
+  evil.payload.line_breakdown = { ...BREAKDOWN, core_logic: { ...BREAKDOWN.core_logic, pct: '50%;background:url(x)' } };
+  const evilCard = execBrief(renderHtml(evil));
+  assert.doesNotMatch(evilCard, /url\(/);
+  assert.match(evilCard, /data-breakdown-segment="core_logic"[^>]*style="width:\s*0%/);
+});
+
+// #188 AC3: four steps --------------------------------------------------------
+
+test('#188 AC3: four collapsible steps with a sticky outline; Steps 1-2 open, Steps 3-4 folded', () => {
+  const html = renderHtml(v2Response());
+  assert.match(html, /<nav[^>]*class="[^"]*wave-outline/);
+  for (const step of ['try', 'focus', 'chapters', 'tests']) {
+    assert.match(html, new RegExp(`data-step-nav="${step}"`));
+  }
+  assert.match(stepTag(html, 'try'), /\sopen/);
+  assert.match(stepTag(html, 'focus'), /\sopen/);
+  assert.doesNotMatch(stepTag(html, 'chapters'), /\sopen/);
+  assert.doesNotMatch(stepTag(html, 'tests'), /\sopen/);
+  assert.ok(html.indexOf('data-step="try"') < html.indexOf('data-step="focus"'));
+  assert.ok(html.indexOf('data-step="focus"') < html.indexOf('data-step="chapters"'));
+  assert.ok(html.indexOf('data-step="chapters"') < html.indexOf('data-step="tests"'));
+  const opened = renderHtml(v2Response(), { ...defaultV2State(), steps: { chapters: true, try: false } });
+  assert.match(stepTag(opened, 'chapters'), /\sopen/);
+  assert.doesNotMatch(stepTag(opened, 'try'), /\sopen/);
+  assert.match(cssBodies(readWaveCss(), '.wave-outline'), /position:\s*sticky/);
+});
+
+test('#188 AC3 Step 1: Try the Solution shows the live preview and the walkthrough checklist', () => {
+  const resp = v2Response({
+    strip: {
+      previewUrl: 'https://preview.example.test/wave-1',
+      verifyWave: null,
+      protectedWiringEdits: 0,
+      advRevWave: null,
+    },
+  });
+  const step = stepBody(renderHtml(resp), 'try');
+  assert.match(step, /href="https:\/\/preview\.example\.test\/wave-1"/);
+  assert.match(step, /Open the checkout page/);
+  assert.match(step, /Decline a card &lt;script&gt;x&lt;\/script&gt; and watch it retry/);
+  assert.equal((step.match(/data-walkthrough-item/g) || []).length, 2);
+  const none = stepBody(renderHtml(v2Response({ brief: false })), 'try');
+  assert.match(none, /No live preview configured/);
+});
+
+test('#188 AC3 Step 2: Focus Code lists only high-risk files as collapsed one-line cards', () => {
+  const html = renderHtml(v2Response());
+  const step = stepBody(html, 'focus');
+  const cards = step.match(/data-focus-file="[^"]*"/g) || [];
+  assert.equal(cards.length, 1, 'only the Must Read file is a focus card');
+  assert.ok(!step.includes('data-focus-file="src/payments/retry.py"'));
+  const details = step.match(/<details[^>]*data-wave-file="[^"]*"[^>]*>/);
+  assert.ok(details, 'the focus card folds its diff in a <details>');
+  assert.doesNotMatch(details[0], /\sopen/, 'focus cards start collapsed');
+  const card = slice(step, 'data-focus-file', '</article>');
+  const summary = slice(card, '<summary', '</summary>');
+  assert.match(summary, /src\/&lt;img src=x onerror=alert\(1\)&gt;\.py/);
+  assert.match(summary, /\+2\/-1/);
+  assert.match(summary, /Narrows the &lt;b&gt;token&lt;\/b&gt; scope\./);
+  assert.match(summary, /Touches &lt;i&gt;auth&lt;\/i&gt; session code\./);
+  assert.match(step, /<input[^>]*type="checkbox"[^>]*data-mark-reviewed=/);
+  assert.match(step, /Mark Reviewed/);
+  // The Must Read Reviewer Brief and chapter comment live in Step 2.
+  assert.match(step, /data-tier="must_read"/);
+  assert.match(step, /data-chapter-comment="must_read"/);
+});
+
+test('#188 AC3 Step 2: a focus card opens for its composer, and Mark Reviewed dims and closes it', () => {
+  const resp = v2Response();
+  const composing = renderHtml(resp, {
+    ...defaultV2State(),
+    mode: 'ticket',
+    steps: { chapters: true },
+    composer: { file: EVIL_PATH, line: 2, kind: 'fix', surface: 'focus' },
+  });
+  const step = stepBody(composing, 'focus');
+  assert.match(step, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/);
+  assert.equal((composing.match(/class="wave-composer"/g) || []).length, 1, 'one composer, even with By Ticket open');
+
+  const reviewed = renderHtml(resp, { ...defaultV2State(), reviewed: { [EVIL_PATH]: true }, focusOpen: { [EVIL_PATH]: true } });
+  const done = stepBody(reviewed, 'focus');
+  assert.match(done, /data-focus-file="[^"]*"[^>]*data-reviewed="true"|data-reviewed="true"[^>]*data-focus-file=/);
+  assert.doesNotMatch(done, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/, 'a reviewed card collapses');
+  assert.match(done, /<input[^>]*data-mark-reviewed=[^>]*\schecked/);
+  assert.match(focusBar(reviewed), /1 \/ 1 Focus Reviewed/);
+});
+
+test('#188 AC3 Step 2: a composer opened in Step 3 renders only there', () => {
+  const html = renderHtml(v2Response(), {
+    ...defaultV2State(),
+    mode: 'ticket',
+    steps: { chapters: true },
+    composer: { file: EVIL_PATH, line: 2, kind: 'fix', surface: 'chapters' },
+  });
+  assert.equal((html.match(/class="wave-composer"/g) || []).length, 1);
+  assert.ok(stepBody(html, 'chapters').includes('data-composer'));
+});
+
+test('#188 AC3 Step 3: Virtual File / Risk Hunks and By Ticket views live in the folded deep-dive step', () => {
+  const html = renderHtml(v2Response());
+  const step = stepBody(html, 'chapters');
+  assert.match(step, /data-wave-mode="risk"/);
+  assert.match(step, />Virtual File</);
+  assert.match(step, />By Ticket</);
+  assert.match(step, /data-tier="skim"/);
+  assert.match(step, /data-tier="collapsed"/);
+  assert.match(step, /data-reviewer-brief/);
+  const trad = stepBody(renderHtml(sampleResponse('traditional')), 'chapters');
+  assert.match(trad, />Risk Hunks</);
+});
+
+test('#188 AC3 Step 4: Tests & Automated Proof shows the AC checklist and verify-wave proof, test diffs behind a toggle', () => {
+  const resp = v2Response();
+  const step = stepBody(renderHtml(resp), 'tests');
+  assert.match(step, /data-ac-checklist/);
+  assert.match(step, /AC1/);
+  assert.match(step, /AC2/);
+  assert.match(step, /verify-wave passed/);
+  assert.match(step, /12 passed/);
+  assert.match(step, /data-test-diffs-toggle[^>]*>Expand test diffs/);
+  assert.doesNotMatch(step, /assert True/);
+  const open = stepBody(renderHtml(resp, { ...defaultV2State(), testDiffsOpen: true }), 'tests');
+  assert.match(open, /assert True/);
+  assert.match(open, /data-test-diffs-toggle[^>]*>Hide test diffs/);
+});
+
+// #188 AC4: persistence and safety ------------------------------------------
+
+test('#188 AC4: Mark Reviewed persists per (workspaceUri, headSha) and resets when the head moves', async () => {
+  const store = fakeStore();
+  const boot = (resp, ws = 'file:///tmp/proj-a') => {
+    const harness = loadWaveReviewUi({ search: '?view=wave-review' });
+    harness.sandbox.window.localStorage = store;
+    const cap = captureRoot(harness);
+    harness.sandbox.__resp = resp;
+    harness.run(`ui.workspaceUri = ${JSON.stringify(ws)}; ui.waveReview.data = __resp; renderWaveReview();`);
+    return { harness, ...cap };
+  };
+
+  const a = boot(v2Response());
+  assert.match(a.root.innerHTML, /0 \/ 1 Focus Reviewed/);
+  a.fire('change', {
+    id: '',
+    checked: true,
+    dataset: { markReviewed: encodeURI(EVIL_PATH) },
+    getAttribute: (n) => (n === 'data-mark-reviewed' ? encodeURI(EVIL_PATH) : null),
+  });
+  assert.match(a.root.innerHTML, /1 \/ 1 Focus Reviewed/);
+  assert.match(a.root.innerHTML, /data-reviewed="true"/);
+  const saved = JSON.parse(store.getItem('waveReviewMarks'));
+  assert.deepEqual(saved['file:///tmp/proj-a'], { headSha: SHA2, files: [EVIL_PATH] });
+
+  // A reload of the same wave head keeps the mark.
+  const b = boot(v2Response());
+  assert.match(b.root.innerHTML, /1 \/ 1 Focus Reviewed/);
+
+  // Another project keeps its own marks.
+  const other = boot(v2Response(), 'file:///tmp/proj-b');
+  assert.match(other.root.innerHTML, /0 \/ 1 Focus Reviewed/);
+
+  // A new head commit starts the review over.
+  const moved = v2Response();
+  moved.payload.head = { ref: 'preview/wave-1', sha: SHA3 };
+  const c = boot(moved);
+  assert.match(c.root.innerHTML, /0 \/ 1 Focus Reviewed/);
+  c.harness.run(`setWaveFileReviewed(${JSON.stringify(EVIL_PATH)}, true)`);
+  assert.deepEqual(JSON.parse(store.getItem('waveReviewMarks'))['file:///tmp/proj-a'], { headSha: SHA3, files: [EVIL_PATH] });
+  c.harness.run(`setWaveFileReviewed(${JSON.stringify(EVIL_PATH)}, false)`);
+  assert.deepEqual(JSON.parse(store.getItem('waveReviewMarks'))['file:///tmp/proj-a'], { headSha: SHA3, files: [] });
+});
+
+test('#188 AC4: V2 keeps the interdiff banner, the #182 actions and escapes everything', () => {
+  for (const brief of [true, false]) {
+    for (const mode of ['risk', 'virtual', 'ticket']) {
+      const resp = v2Response({
+        brief,
+        sinceLastReview: { fromSha: SHA1, toSha: SHA2, files: [{ path: EVIL_PATH, added: 1, removed: 0 }], diff: '+<script>alert(7)</script>\n' },
+      });
+      const html = renderHtml(resp, {
+        ...defaultV2State(),
+        mode,
+        steps: { chapters: true, tests: true },
+        testDiffsOpen: true,
+        fixDiffOpen: { [SHA3]: true },
+        focusOpen: { [EVIL_PATH]: true },
+      });
+      const where = `brief=${brief}/${mode}`;
+      assert.match(html, /data-since-last-review/, where);
+      assert.match(html, /data-comment-line=/, where);
+      assert.doesNotMatch(html, /<script/i, where);
+      assert.doesNotMatch(html, /<img/i, where);
+      assert.doesNotMatch(html, /<iframe/i, where);
+      assert.doesNotMatch(html, /<(b|i|u|em)>/i, where);
+      assert.doesNotMatch(html, /href="javascript:/i, where);
+    }
+  }
+});
+
+test('#188 AC5: Demo Mode serves the #187 fields and renders the guided walkthrough', async () => {
+  const srv = await startTestServer(createBoardRequestHandler({ stateOpts: { noRefresh: true } }));
+  try {
+    const { status, body } = await getJson(srv.baseUrl, '/api/wave-review', { demo: '1' });
+    assert.equal(status, 200, JSON.stringify(body));
+    const p = body.payload;
+    assert.deepEqual(Object.keys(p.line_breakdown).sort(), ['core_logic', 'styling_assets', 'tests_fixtures', 'ui_components']);
+    for (const row of Object.values(p.line_breakdown)) {
+      assert.equal(typeof row.changed_lines, 'number');
+      assert.equal(typeof row.pct, 'number');
+    }
+    assert.ok(p.wave_brief && p.wave_brief.executive_summary.length > 0);
+    assert.ok(p.wave_brief.human_judgment_callouts.length >= 3 && p.wave_brief.human_judgment_callouts.length <= 5);
+    assert.ok(p.wave_brief.preview_walkthrough.length > 0);
+    for (const f of p.files) {
+      assert.ok(['core_logic', 'ui_components', 'styling_assets', 'tests_fixtures'].includes(f.category), f.path);
+      assert.equal(typeof f.summary, 'string', f.path);
+    }
+    assert.ok(p.files.some((f) => f.tier === 'must_read' && typeof f.why_flagged === 'string' && f.why_flagged));
+    const html = renderHtml(body);
+    assert.match(html, /data-wave-focus-bar/);
+    assert.match(html, /data-line-breakdown/);
+    assert.doesNotMatch(execBrief(html), /ADV_CHANGES_NEEDED|WEAK_TESTS|CODE_BUG/);
+  } finally {
+    await srv.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Round 1 review regressions (B1-B5)
+// ---------------------------------------------------------------------------
+
+// A host fetch whose answers the test hands out by hand, in any order.
+function manualFetch() {
+  const pending = [];
+  const fetchImpl = (url) =>
+    new Promise((resolve) => {
+      pending.push({ url: String(url), resolve });
+    });
+  const answer = (idx, status, body) =>
+    pending[idx].resolve({ ok: status >= 200 && status < 300, status, json: async () => body });
+  return { pending, fetchImpl, answer };
+}
+
+test('B1: an older poll answering last never overwrites the newer answer (same branch)', async () => {
+  const net = manualFetch();
+  const harness = loadWaveReviewUi({ search: '?view=wave-review', fetchImpl: net.fetchImpl });
+  captureRoot(harness);
+  const fresh = v2Response();
+  const slow = harness.run('pollWaveReview({ force: true })');
+  const fast = harness.run('pollWaveReview({ force: true })');
+  await tick();
+  assert.equal(net.pending.length, 2);
+  net.answer(1, 200, fresh);
+  await fast;
+  assert.equal(harness.run('ui.waveReview.data.payload.head.sha'), SHA2);
+  assert.equal(harness.run('ui.waveReview.loading'), false);
+  net.answer(0, 422, { ok: false, error: 'STALE_422' });
+  await slow;
+  assert.equal(harness.run('ui.waveReview.data.payload.head.sha'), SHA2, 'the stale 422 is dropped');
+  assert.equal(harness.run('ui.waveReview.error'), '');
+});
+
+test('B1: a stale answer for the old branch neither writes nor clears loading for the new one', async () => {
+  const net = manualFetch();
+  const harness = loadWaveReviewUi({ search: '?view=wave-review', fetchImpl: net.fetchImpl });
+  const { fire } = captureRoot(harness);
+  harness.run('renderWaveReview()');
+  const first = harness.run('pollWaveReview({ force: true })');
+  await tick();
+  fire('change', { id: 'wave-head-input', value: 'preview/wave-2', getAttribute: () => null, dataset: {} });
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-1', 'preview/wave-2']);
+  net.answer(0, 200, v2Response());
+  await first;
+  assert.equal(harness.run('ui.waveReview.data'), null, 'wave-1 data does not land on the wave-2 tab');
+  assert.equal(harness.run('ui.waveReview.loading'), true, 'the wave-2 poll is still in flight');
+  const moved = v2Response();
+  moved.payload.head = { ref: 'preview/wave-2', sha: SHA3 };
+  net.answer(1, 200, moved);
+  await tick();
+  assert.equal(harness.run('ui.waveReview.data.payload.head.sha'), SHA3);
+  assert.equal(harness.run('ui.waveReview.loading'), false);
+});
+
+test('B2: plain-English rewriting touches only ledger words, never constants or paths', () => {
+  const resp = v2Response();
+  resp.payload.wave_brief.human_judgment_callouts = [
+    'Check AGENT_UNIT header parsing in docs/MIGRATION_GUIDE.md',
+    'Verify COORD_VIEW_ONLY=1 and HTTP_PROXY are unset.',
+    'src/auth/session.py touches CODE_BUG territory',
+  ];
+  resp.payload.files[0].why_flagged = 'src/auth/session.py reads SESSION_SCOPE_DEFAULT.';
+  resp.payload.review_status.state = 'APPROVED';
+  resp.payload.by_risk[0].context_card.bugs_already_caught_by_swarm[0].event = 'BOUNCE';
+  resp.payload.by_risk[0].context_card.bugs_already_caught_by_swarm[0].origin = 'SPEC';
+  const html = renderHtml(resp);
+  const card = execBrief(html);
+  assert.ok(card.includes('Check AGENT_UNIT header parsing in docs/MIGRATION_GUIDE.md'));
+  assert.ok(card.includes('Verify COORD_VIEW_ONLY=1 and HTTP_PROXY are unset.'));
+  assert.ok(card.includes('src/auth/session.py touches code bug territory'));
+  assert.ok(html.includes('Why flagged: src/auth/session.py reads SESSION_SCOPE_DEFAULT.'));
+  assert.match(focusBar(html), /<span class="pill">approved<\/span>/);
+  assert.match(stepBody(html, 'focus'), /bounced · spec gap/);
+  assert.doesNotMatch(html, /\bAPPROVED\b|>BOUNCE|· SPEC\b/);
+});
+
+test('B3: the Step 1 preview button keeps the primary button colors', () => {
+  const resp = v2Response({
+    strip: { previewUrl: 'https://preview.example.test/wave-1', verifyWave: null, protectedWiringEdits: 0, advRevWave: null },
+  });
+  const link = stepBody(renderHtml(resp), 'try').match(/<a [^>]*href="https:\/\/preview\.example\.test\/wave-1"[^>]*>/);
+  assert.ok(link);
+  const cls = link[0].match(/class="([^"]*)"/)[1].split(/\s+/);
+  assert.ok(cls.includes('btn') && cls.includes('btn-primary'), cls.join(' '));
+  // No Wave Review rule that applies to this link sets a text color over .btn-primary.
+  const css = readWaveCss();
+  for (const c of cls) {
+    assert.doesNotMatch(cssBodies(css, `.${c}`), /(^|[^-])color:/, `.${c} must not set color`);
+  }
+});
+
+test('B4: Enter in #wave-head-input loads the branch once, and retries a branch that failed', async () => {
+  const net = manualFetch();
+  const harness = loadWaveReviewUi({ search: '?view=wave-review', fetchImpl: net.fetchImpl });
+  const { fire } = captureRoot(harness);
+  harness.run('renderWaveReview()');
+  const target = { id: 'wave-head-input', value: 'preview/wave-6', getAttribute: () => null, dataset: {} };
+  const ev = fire('keydown', target, { key: 'Enter' });
+  assert.equal(ev.prevented, true);
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-6']);
+  fire('change', target);
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-6'], 'the blur change after Enter does not fetch again');
+  fire('keydown', { ...target, value: 'preview/wave-7' }, { key: 'a' });
+  await tick();
+  assert.equal(headParams(harness).length, 1, 'other keys do nothing');
+  net.answer(0, 422, { ok: false, error: 'No branch preview/wave-6.' });
+  await tick();
+  assert.equal(harness.run('ui.waveReview.error'), 'No branch preview/wave-6.');
+  fire('keydown', target, { key: 'Enter' });
+  await tick();
+  assert.deepEqual(headParams(harness), ['preview/wave-6', 'preview/wave-6'], 'Enter retries the failed branch');
+});
+
+test('B5: commenting on a reviewed focus card keeps it open with the composer', () => {
+  const html = renderHtml(v2Response(), {
+    ...defaultV2State(),
+    reviewed: { [EVIL_PATH]: true },
+    composer: { file: EVIL_PATH, line: 2, kind: 'fix', surface: 'focus' },
+  });
+  const step = stepBody(html, 'focus');
+  assert.match(step, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/);
+  assert.equal((step.match(/class="wave-composer"/g) || []).length, 1);
 });

@@ -230,6 +230,9 @@ export const BOARD_UI_SCRIPTS = [
   'app.js',
 ];
 
+// The Wave Review tab's own stylesheet, served next to styles.css and inlined after it.
+export const BOARD_EXTRA_STYLESHEET = 'wave_review.css';
+
 export function buildBoardHtml({
   cssOverride = null,
   jsOverride = null,
@@ -242,6 +245,10 @@ export function buildBoardHtml({
   );
   const rawCss =
     typeof cssOverride === 'string' ? cssOverride : readFileSync(join(BOARD_DIR, 'styles.css'), 'utf-8');
+  const safeWaveCss = readFileSync(join(BOARD_DIR, BOARD_EXTRA_STYLESHEET), 'utf-8').replace(
+    /<\/style/gi,
+    '<\\/style'
+  );
   const rawJs =
     typeof jsOverride === 'string'
       ? jsOverride
@@ -253,6 +260,10 @@ export function buildBoardHtml({
     .replace(
       /<link\s+rel=["']stylesheet["']\s+href=["']\/styles\.css["']\s*\/?>/i,
       () => `<style>\n${safeCss}\n</style>`
+    )
+    .replace(
+      /<link\s+rel=["']stylesheet["']\s+href=["']\/wave_review\.css["']\s*\/?>/i,
+      () => `<style>\n${safeWaveCss}\n</style>`
     )
     .replace(/\s*<script\s+src=["']\/ui\/[^"']+["']\s*><\/script>/gi, '')
     .replace(
@@ -930,6 +941,11 @@ export function createBoardRequestHandler({
       res.end(readFileSync(join(BOARD_DIR, 'styles.css'), 'utf-8'));
       return;
     }
+    if (method === 'GET' && url.pathname === `/${BOARD_EXTRA_STYLESHEET}`) {
+      res.writeHead(200, { 'Content-Type': 'text/css' });
+      res.end(readFileSync(join(BOARD_DIR, BOARD_EXTRA_STYLESHEET), 'utf-8'));
+      return;
+    }
     if (method === 'GET' && url.pathname === '/app.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end(readFileSync(join(BOARD_DIR, 'app.js'), 'utf-8'));
@@ -1046,6 +1062,14 @@ export async function startSidecarServer() {
     '/styles.css',
     () =>
       new Response(readFileSync(join(BOARD_DIR, 'styles.css'), 'utf-8'), {
+        contentType: 'text/css',
+      }),
+    'GET'
+  );
+  app.api(
+    `/${BOARD_EXTRA_STYLESHEET}`,
+    () =>
+      new Response(readFileSync(join(BOARD_DIR, BOARD_EXTRA_STYLESHEET), 'utf-8'), {
         contentType: 'text/css',
       }),
     'GET'

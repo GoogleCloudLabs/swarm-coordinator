@@ -15,22 +15,74 @@
 /**
  * Swarm Coordinator Frontend — Wave Review tab.
  *
- * Shows one wave preview branch (`preview/wave-<N>`) the way a reviewer reads it: a pinned
- * verification strip, chapters by risk tier, by virtual file (or risk hunk) or by ticket,
- * a Reviewer Brief above each chapter, and the changes since the last review. Line and
- * chapter comments, Approve & Merge Wave, Send Fix to Swarm and Defer to Nit Backlog post
- * to /api/wave-review/*. Every string from the server goes through esc(); values kept in
- * data attributes go through waveAttr() so no attribute ever holds raw markup.
+ * Shows one wave preview branch (`preview/wave-<N>`) as a guided walkthrough: a slim sticky
+ * focus bar (head, verify-wave, wiring, Focus Reviewed progress and the three actions), an
+ * Executive Wave Brief with a line-breakdown bar, then four collapsible steps behind a
+ * sticky outline: Try the Solution, Focus Code (one card per high-risk file, each with a
+ * Mark Reviewed toggle kept per project and head commit), Virtual File Chapters (By Risk
+ * Tier, Virtual File or Risk Hunks, By Ticket) and Tests & Automated Proof. Line and chapter
+ * comments, Approve & Merge Wave, Send Fix to Swarm and Defer to Nit Backlog post to
+ * /api/wave-review/*. Every string from the server goes through esc(); values kept in data
+ * attributes go through waveAttr() so no attribute ever holds raw markup.
  */
 
 const WAVE_TIER_TITLES = { must_read: 'Must Read', skim: 'Skim', collapsed: 'Collapsed' };
 const WAVE_POLL_MS = 15000;
+const WAVE_DEFAULT_HEAD = 'preview/wave-1';
+const WAVE_MARKS_KEY = 'waveReviewMarks';
+const WAVE_STEPS = [
+  { key: 'try', short: '1 · Try the Solution', title: 'Step 1 · Try the Solution', hint: 'See the change working first.', open: true },
+  { key: 'focus', short: '2 · Focus Code', title: 'Step 2 · Focus Code', hint: 'High-risk files only.', open: true },
+  { key: 'chapters', short: '3 · File Chapters', title: 'Step 3 · Virtual File Chapters', hint: 'Optional deep dive.', open: false },
+  { key: 'tests', short: '4 · Tests & Proof', title: 'Step 4 · Tests & Automated Proof', hint: 'AC checklist and verify-wave.', open: false },
+];
+// Bar order: the low-risk buckets first, the code that needs the closest read last.
+const WAVE_BREAKDOWN = [
+  ['tests_fixtures', 'Tests & Fixtures'],
+  ['styling_assets', 'Styling / CSS'],
+  ['ui_components', 'UI Components'],
+  ['core_logic', 'Core Logic & Server'],
+];
+// Coordinator ledger words a reviewer should never have to decode. Only these exact words
+// are rewritten inside free text, so constants, environment variables and paths that happen
+// to be in capitals (AGENT_UNIT, docs/MIGRATION_GUIDE.md) stay as written.
+const WAVE_PLAIN_WORDS = {
+  ADV_CHANGES_NEEDED: 'a reviewer change request',
+  ADV_REVIEW_CLEAN: 'a clean review',
+  TESTS_CHANGES_NEEDED: 'a test review change request',
+  TESTS_APPROVED: 'approved tests',
+  RED_TESTS_READY: 'failing tests ready',
+  BOUNCE_FIXED: 'a fixed bounce',
+  WEAK_TESTS: 'weak tests',
+  CODE_BUG: 'code bug',
+};
+const WAVE_PLAIN_RE = new RegExp(`(^|[^A-Za-z0-9_./-])(${Object.keys(WAVE_PLAIN_WORDS).join('|')})(?![A-Za-z0-9_./-])`, 'g');
+// Status, event and origin values shown on their own (one whole value, never prose).
+const WAVE_ENUM_WORDS = {
+  ...WAVE_PLAIN_WORDS,
+  ADV_CHANGES_NEEDED: 'reviewer asked for changes',
+  TESTS_CHANGES_NEEDED: 'test reviewer asked for changes',
+  AWAITING_WAVE_REVIEW: 'awaiting review',
+  APPROVED: 'approved',
+  FIXES_REQUESTED: 'fixes requested',
+  STALE_HEAD: 'approved an older commit',
+  BOUNCE: 'bounced',
+  SPEC: 'spec gap',
+  PLAN: 'plan gap',
+  INFRA: 'infrastructure',
+};
+const WAVE_STATUS_WORDS = { A: 'New', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Changed' };
+
+const waveHeadParam = initialParams.get('waveHead') || '';
 
 ui.waveReview = ui.waveReview || {
   data: null,
   error: '',
   loading: false,
-  head: initialParams.get('waveHead') || 'preview/wave-1',
+  // The branch last asked for. Pinned only by ?waveHead= or the reviewer typing one; else
+  // it follows the latest verify-wave receipt (see resolveWaveHead).
+  head: waveHeadParam,
+  headPinned: Boolean(waveHeadParam),
   reviewer: '',
   view: null,
   rootWired: false,
@@ -44,7 +96,28 @@ try {
 }
 
 function defaultWaveReviewViewState() {
-  return { mode: 'risk', fixDiffOpen: {}, expanded: {}, openFiles: {}, composer: null, sinceOpen: true };
+  return {
+    mode: 'risk',
+    fixDiffOpen: {},
+    expanded: {},
+    openFiles: {},
+    focusOpen: {},
+    steps: {},
+    walkChecked: {},
+    testDiffsOpen: false,
+    reviewed: {},
+    reviewedKey: '',
+    composer: null,
+    sinceOpen: true,
+  };
+}
+
+// Fill in whatever a saved or hand-built view state lacks, in place.
+function waveFillView(vs) {
+  for (const [key, value] of Object.entries(defaultWaveReviewViewState())) {
+    if (!(key in vs) || (vs[key] === null && key !== 'composer')) vs[key] = value;
+  }
+  return vs;
 }
 
 // A value from a server map by its own key only, so a key such as `__proto__` or
@@ -55,6 +128,37 @@ function waveOwn(map, key) {
 
 function waveTierTitle(tier) {
   return waveOwn(WAVE_TIER_TITLES, tier) || '';
+}
+
+function wavePlural(n, word) {
+  return `${n} ${word}${Number(n) === 1 ? '' : 's'}`;
+}
+
+// Plain English for the coordinator ledger words (ADV_CHANGES_NEEDED, WEAK_TESTS, ...) inside
+// free text. Nothing else changes; a sentence that starts with a ledger word is capitalized.
+function wavePlain(text) {
+  return String(text ?? '').replace(WAVE_PLAIN_RE, (_m, lead, tok, offset) => {
+    const word = waveOwn(WAVE_PLAIN_WORDS, tok) || tok;
+    return `${lead}${offset === 0 && !lead ? word.charAt(0).toUpperCase() + word.slice(1) : word}`;
+  });
+}
+
+// One status, event or origin value in plain words: `APPROVED` -> `approved`.
+function waveEnum(value) {
+  const raw = String(value ?? '').trim();
+  const word = waveOwn(WAVE_ENUM_WORDS, raw);
+  if (word) return word;
+  return /^[A-Z][A-Z0-9_]*$/.test(raw) ? raw.toLowerCase().replace(/_/g, ' ') : raw;
+}
+
+function waveNum(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return 0;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function wavePct(value) {
+  return Math.round(Math.min(100, waveNum(value)) * 10) / 10;
 }
 
 // The chapter a comment without a file belongs to: the label in its leading
@@ -73,8 +177,7 @@ function waveChapterComments(resp, label) {
 
 function waveView() {
   if (!ui.waveReview.view) ui.waveReview.view = defaultWaveReviewViewState();
-  if (!ui.waveReview.view.openFiles) ui.waveReview.view.openFiles = {};
-  return ui.waveReview.view;
+  return waveFillView(ui.waveReview.view);
 }
 
 // A value for a data attribute: URI-encoded (so spaces, quotes and angle brackets cannot
@@ -106,6 +209,119 @@ function waveDuration(sec) {
   if (!Number.isFinite(n) || n < 0) return '';
   if (n < 120) return `${Math.round(n)}s`;
   return `${Math.floor(n / 60)}m ${Math.round(n % 60)}s`;
+}
+
+// ---------------------------------------------------------------------------
+// Which branch to review (#185)
+// ---------------------------------------------------------------------------
+
+// The pinned branch, else the branch of the project's latest verify-wave receipt, else
+// preview/wave-1.
+function resolveWaveHead() {
+  const wr = ui.waveReview;
+  if (wr.headPinned && wr.head) return wr.head;
+  const branch = ui.lastData?.waveGate?.branch;
+  if (typeof branch === 'string') {
+    const b = branch.trim();
+    if (b && !b.startsWith('-') && !/\s/.test(b)) return b;
+  }
+  return WAVE_DEFAULT_HEAD;
+}
+
+function waveShownHead() {
+  return ui.waveReview.head || resolveWaveHead();
+}
+
+// The reviewer typed a branch: keep it over later receipts and load it now.
+function setWaveHead(raw) {
+  const next = String(raw ?? '').trim();
+  if (!next) return false;
+  const wr = ui.waveReview;
+  wr.headPinned = true;
+  // Enter then blur reports the same branch twice; an errored branch may be retried.
+  if (next === wr.head && (wr.data || wr.loading)) return false;
+  wr.head = next;
+  wr.data = null;
+  wr.error = '';
+  waveView().composer = null;
+  renderWaveReview();
+  void pollWaveReview({ force: true });
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Mark Reviewed, kept per (workspaceUri, headSha) (#188)
+// ---------------------------------------------------------------------------
+
+function waveMarksScope() {
+  if (ui.demoMode) return 'demo';
+  return ui.workspaceUri || 'local';
+}
+
+function waveStorage() {
+  try {
+    return window.localStorage || null;
+  } catch {
+    return null;
+  }
+}
+
+function readWaveMarks() {
+  const store = waveStorage();
+  if (!store) return {};
+  try {
+    const raw = JSON.parse(store.getItem(WAVE_MARKS_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+// The files marked reviewed for this project at this head. A record from another head
+// reads as empty, so a new commit starts the review over.
+function loadWaveReviewed(scope, headSha) {
+  const rec = waveOwn(readWaveMarks(), scope);
+  const out = Object.create(null);
+  if (!rec || typeof rec !== 'object' || rec.headSha !== headSha || !Array.isArray(rec.files)) return out;
+  for (const path of rec.files) if (typeof path === 'string' && path) out[path] = true;
+  return out;
+}
+
+function writeWaveMarks(scope, headSha, files) {
+  const store = waveStorage();
+  if (!store) return;
+  try {
+    store.setItem(WAVE_MARKS_KEY, JSON.stringify({ ...readWaveMarks(), [scope]: { headSha, files } }));
+  } catch {
+    // Storage can be off or full inside a host frame; the marks still hold for this page.
+  }
+}
+
+function syncWaveReviewed(resp, vs) {
+  const head = resp?.payload?.head?.sha || '';
+  const key = JSON.stringify([waveMarksScope(), head]);
+  if (vs.reviewedKey === key) return;
+  vs.reviewedKey = key;
+  vs.reviewed = head ? loadWaveReviewed(waveMarksScope(), head) : Object.create(null);
+}
+
+function setWaveFileReviewed(path, on) {
+  const resp = ui.waveReview.data;
+  const head = resp?.payload?.head?.sha;
+  if (!path || !head) return false;
+  const vs = waveView();
+  syncWaveReviewed(resp, vs);
+  const next = Object.create(null);
+  for (const key of Object.keys(vs.reviewed)) if (vs.reviewed[key]) next[key] = true;
+  if (on) next[path] = true;
+  else delete next[path];
+  vs.reviewed = next;
+  if (on) {
+    vs.focusOpen[path] = false;
+    if (vs.composer && vs.composer.file === path) vs.composer = null;
+  }
+  writeWaveMarks(waveMarksScope(), head, Object.keys(next).sort());
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -168,9 +384,15 @@ function renderWaveCommentList(rows) {
     .join('')}</ul>`;
 }
 
+// A composer opened in one step (`surface`: focus or chapters) renders only there, so a file
+// shown in both Step 2 and Step 3 never gets two text boxes.
+function waveSurfaceMatch(c, surface) {
+  return !c?.surface || !surface || c.surface === surface;
+}
+
 function renderWaveComposer(vs, target) {
   const c = vs.composer;
-  if (!c) return '';
+  if (!c || !waveSurfaceMatch(c, target.surface)) return '';
   const match =
     (target.chapter && c.chapter === target.chapter) ||
     (target.file !== undefined && c.file === target.file && Number(c.line || 0) === Number(target.line || 0) && !c.chapter);
@@ -191,7 +413,7 @@ function renderWaveComposer(vs, target) {
   </div>`;
 }
 
-function renderWaveDiffLines(resp, vs, file, lines, { comments = true } = {}) {
+function renderWaveDiffLines(resp, vs, file, lines, { comments = true, surface } = {}) {
   const readOnly = Boolean(resp?.viewOnly);
   return lines
     .map((l) => {
@@ -202,7 +424,7 @@ function renderWaveDiffLines(resp, vs, file, lines, { comments = true } = {}) {
         ? `<button type="button" class="wave-line-comment" data-comment-line="${waveAttr(`${file}:${l.newLine}`)}"${readOnly ? ' disabled' : ''} aria-label="Comment on line ${lineNo}">+</button>`
         : '<span class="wave-line-comment-gap"></span>';
       const inline = canComment
-        ? renderWaveCommentList(waveCommentsFor(resp, file, l.newLine)) + renderWaveComposer(vs, { file, line: l.newLine })
+        ? renderWaveCommentList(waveCommentsFor(resp, file, l.newLine)) + renderWaveComposer(vs, { file, line: l.newLine, surface })
         : '';
       return `<div class="wave-diff-line ${cls}">${btn}<span class="wave-line-no mono">${esc(lineNo)}</span><code class="mono">${esc(l.text)}</code></div>${inline}`;
     })
@@ -222,79 +444,70 @@ function renderWaveDiff(resp, vs, file, text, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Strip, top bar and interdiff banner
+// Focus bar, head controls and interdiff banner
 // ---------------------------------------------------------------------------
 
-function renderWaveStrip(resp) {
-  const strip = resp?.strip || {};
-  const href = safeHref(strip.previewUrl || '');
-  const preview =
-    href !== '#'
-      ? `<a class="wave-strip-item wave-strip-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Live preview</a>`
-      : '<span class="wave-strip-item wave-muted">No live preview configured</span>';
-  const vw = strip.verifyWave;
-  let verify = '<span class="wave-strip-item wave-strip-warn">verify-wave: no receipt for this head</span>';
-  if (vw) {
-    const tests = vw.tests ? ` · ${esc(vw.tests.passed)} passed, ${esc(vw.tests.failed)} failed, ${esc(vw.tests.skipped)} skipped` : '';
-    const state = vw.passed ? 'passed' : vw.timedOut ? 'timed out' : 'failed';
-    const dur = waveDuration(vw.durationSeconds);
-    verify = `<span class="wave-strip-item ${vw.passed && !vw.stale ? 'wave-strip-ok' : 'wave-strip-warn'}">verify-wave ${state}${dur ? ` · ${esc(dur)}` : ''}${tests}${vw.stale ? ' · older head' : ''}</span>`;
-  }
-  const wiring = Number(strip.protectedWiringEdits || 0);
-  const wiringItem = `<span class="wave-strip-item ${wiring === 0 ? 'wave-strip-ok' : 'wave-strip-warn'}">${esc(wiring)} protected wiring edit${wiring === 1 ? '' : 's'}</span>`;
-  const adv = strip.advRevWave;
-  const headSha = resp?.payload?.head?.sha || '';
-  const advOlder = Boolean(adv && adv.headOid && headSha && adv.headOid !== headSha);
-  const advItem = adv
-    ? `<span class="wave-strip-item ${adv.verdict === 'LGTM' && !advOlder ? 'wave-strip-ok' : 'wave-strip-warn'}">${esc(adv.agent)}: ${esc(adv.verdict)}${advOlder ? ` · older head ${waveShort(adv.headOid)}` : ''}</span>`
-    : '<span class="wave-strip-item wave-muted">No adv-rev-wave verdict yet</span>';
-  return `<section class="wave-strip" data-wave-strip aria-label="Wave verification">${preview}${verify}${wiringItem}${advItem}</section>`;
+function renderWaveHeadInput() {
+  return `<label class="wave-field">Head
+    <input id="wave-head-input" class="input-text mono" type="text" value="${esc(waveShownHead())}" aria-label="Wave branch" />
+  </label>`;
 }
 
-function renderWaveTopBar(resp, vs) {
-  const payload = resp?.payload || {};
+// Loading and error states keep the branch box, so the reviewer can switch branches here.
+function renderWaveHeadControls(message, isError) {
+  return `<div class="wave-review">
+    <section class="wave-focus-bar wave-head-controls" data-wave-head-controls aria-label="Wave branch">
+      ${renderWaveHeadInput()}
+      <span class="wave-muted">Type a wave branch such as preview/wave-2 and press Enter.</span>
+    </section>
+    <div class="wave-empty ${isError ? 'wave-error' : 'wave-muted'}">${esc(message)}</div>
+  </div>`;
+}
+
+function waveVerifyBadge(resp) {
+  const vw = resp?.strip?.verifyWave;
+  if (!vw) return '<span class="wave-strip-item wave-strip-warn">verify-wave: no receipt for this head</span>';
+  const tests = vw.tests ? ` · ${esc(vw.tests.passed)} passed, ${esc(vw.tests.failed)} failed, ${esc(vw.tests.skipped)} skipped` : '';
+  const state = vw.passed ? 'passed' : vw.timedOut ? 'timed out' : 'failed';
+  const dur = waveDuration(vw.durationSeconds);
+  return `<span class="wave-strip-item ${vw.passed && !vw.stale ? 'wave-strip-ok' : 'wave-strip-warn'}">verify-wave ${state}${dur ? ` · ${esc(dur)}` : ''}${tests}${vw.stale ? ' · older head' : ''}</span>`;
+}
+
+function waveWiringBadge(resp) {
+  const wiring = waveNum(resp?.strip?.protectedWiringEdits);
+  return `<span class="wave-strip-item ${wiring === 0 ? 'wave-strip-ok' : 'wave-strip-warn'}">${esc(wiring)} protected wiring edit${wiring === 1 ? '' : 's'}</span>`;
+}
+
+function waveAdvBadge(resp) {
+  const adv = resp?.strip?.advRevWave;
+  if (!adv) return '<span class="wave-strip-item wave-muted">No adv-rev-wave verdict yet</span>';
+  const headSha = resp?.payload?.head?.sha || '';
+  const older = Boolean(adv.headOid && headSha && adv.headOid !== headSha);
+  return `<span class="wave-strip-item ${adv.verdict === 'LGTM' && !older ? 'wave-strip-ok' : 'wave-strip-warn'}">${esc(adv.agent)}: ${esc(adv.verdict)}${older ? ` · older head ${waveShort(adv.headOid)}` : ''}</span>`;
+}
+
+function renderWaveFocusBar(resp, vs, focus) {
+  const payload = resp.payload;
   const status = payload.review_status || {};
-  const readOnly = Boolean(resp?.viewOnly);
-  const dis = readOnly ? ' disabled' : '';
-  const profile = payload.workflow_profile === 'agent_optimized' ? 'agent_optimized' : 'traditional';
-  const modes = [
-    ['risk', 'By Risk Tier'],
-    ['virtual', profile === 'agent_optimized' ? 'Virtual File' : 'Risk Hunks'],
-    ['ticket', 'By Ticket'],
-  ];
-  const summary = payload.summary || {};
-  return `<section class="wave-topbar">
-    <div class="wave-topbar-row">
-      <div class="wave-title">
-        <strong>Wave ${esc(payload.wave ?? '?')}</strong>
-        <span class="mono">${esc(payload.head?.ref || '')} @ ${waveShort(payload.head?.sha)}</span>
-        <span class="pill mono">${esc(status.state || 'no review yet')}</span>
-        <span class="wave-muted">${esc(summary.files ?? 0)} files · +${esc(summary.added ?? 0)}/-${esc(summary.removed ?? 0)}</span>
-      </div>
-      <label class="wave-field">Head
-        <input id="wave-head-input" class="input-text mono" type="text" value="${esc(ui.waveReview.head)}" />
-      </label>
+  const dis = resp.viewOnly ? ' disabled' : '';
+  const done = focus.filter((f) => waveOwn(vs.reviewed, f.path)).length;
+  const complete = focus.length > 0 && done === focus.length;
+  return `<section class="wave-focus-bar" data-wave-focus-bar aria-label="Wave review focus bar">
+    <div class="wave-focus-title">
+      <strong>Wave ${esc(payload.wave ?? '?')}</strong>
+      ${renderWaveHeadInput()}
+      <span class="mono wave-muted">@ ${waveShort(payload.head?.sha)}</span>
+      <span class="pill">${esc(status.state ? waveEnum(status.state) : 'no review yet')}</span>
     </div>
-    <div class="wave-topbar-row">
-      <div class="wave-modes" role="tablist" aria-label="Wave Review view">
-        ${modes
-          .map(
-            ([key, label]) =>
-              `<button type="button" class="wave-mode-btn${vs.mode === key ? ' active' : ''}" data-wave-mode="${key}" role="tab" aria-selected="${vs.mode === key}">${label}</button>`
-          )
-          .join('')}
-      </div>
-      <div class="wave-actions">
-        <input id="wave-reviewer-input" class="input-text" type="text" placeholder="Your name" value="${esc(ui.waveReview.reviewer)}"${dis} />
-        <input id="wave-fix-summary" class="input-text" type="text" placeholder="Fix summary (optional)"${dis} />
-        <button type="button" id="wave-btn-approve" class="btn btn-success"${dis}>Approve &amp; Merge Wave</button>
-        <button type="button" id="wave-btn-send-fix" class="btn btn-warn"${dis}>Send Fix to Swarm</button>
-        <button type="button" id="wave-btn-defer-nit" class="btn btn-secondary"${dis}>Defer to Nit Backlog</button>
-      </div>
+    <div class="wave-focus-badges" data-wave-strip aria-label="Wave verification">${waveVerifyBadge(resp)}${waveWiringBadge(resp)}${waveAdvBadge(resp)}</div>
+    <span class="wave-focus-progress" data-focus-progress data-complete="${complete}">${done} / ${focus.length} Focus Reviewed</span>
+    <div class="wave-focus-actions">
+      <input id="wave-reviewer-input" class="input-text" type="text" placeholder="Your name" value="${esc(ui.waveReview.reviewer)}"${dis} />
+      <input id="wave-fix-summary" class="input-text" type="text" placeholder="Fix summary (optional)"${dis} />
+      <button type="button" id="wave-btn-approve" class="btn btn-success"${dis}>Approve &amp; Merge Wave</button>
+      <button type="button" id="wave-btn-send-fix" class="btn btn-warn"${dis}>Send Fix to Swarm</button>
+      <button type="button" id="wave-btn-defer-nit" class="btn btn-secondary"${dis}>Defer to Nit Backlog</button>
     </div>
-    ${readOnly ? `<div class="wave-viewonly-note">View-only: ${esc(resp.viewOnlyReason || 'this board cannot record a review for this project.')}</div>` : ''}
-    ${renderWaveCommentList(waveChapterComments(resp, 'wave'))}
-    ${vs.composer && vs.composer.scope === 'wave' ? renderWaveComposer(vs, { chapter: 'wave' }) : ''}
   </section>`;
 }
 
@@ -318,10 +531,94 @@ function renderWaveSince(resp, vs) {
 }
 
 // ---------------------------------------------------------------------------
+// Executive Wave Brief and line breakdown
+// ---------------------------------------------------------------------------
+
+// The four buckets from payload.line_breakdown, else counted from per-file categories.
+// null when the payload carries neither (an older CLI).
+function waveBreakdown(payload) {
+  const lb = payload?.line_breakdown;
+  if (lb && typeof lb === 'object' && !Array.isArray(lb)) {
+    return WAVE_BREAKDOWN.map(([key, label]) => {
+      const row = waveOwn(lb, key) || {};
+      return { key, label, lines: waveNum(row.changed_lines), pct: wavePct(row.pct) };
+    });
+  }
+  const files = (payload?.files || []).filter((f) => f && WAVE_BREAKDOWN.some(([key]) => key === f.category));
+  if (!files.length) return null;
+  const lines = Object.fromEntries(WAVE_BREAKDOWN.map(([key]) => [key, 0]));
+  for (const f of files) lines[f.category] += waveNum(f.changed_lines);
+  const total = Object.values(lines).reduce((a, b) => a + b, 0);
+  return WAVE_BREAKDOWN.map(([key, label]) => ({
+    key,
+    label,
+    lines: lines[key],
+    pct: total ? Math.round((lines[key] * 1000) / total) / 10 : 0,
+  }));
+}
+
+function renderWaveBreakdown(payload) {
+  const rows = waveBreakdown(payload);
+  if (!rows) return '';
+  const describe = (r) => `${r.label}: ${wavePlural(r.lines, 'line')} (${r.pct}%)`;
+  return `<div class="wave-breakdown" data-line-breakdown>
+    <div class="wave-breakdown-bar" role="img" aria-label="${esc(rows.map(describe).join(', '))}">${rows
+      .map(
+        (r) =>
+          `<span class="wave-breakdown-seg wave-breakdown-${r.key}" data-breakdown-segment="${r.key}" style="width: ${r.pct}%" title="${esc(describe(r))}"></span>`
+      )
+      .join('')}</div>
+    <ul class="wave-breakdown-legend">${rows
+      .map(
+        (r) =>
+          `<li><span class="wave-breakdown-swatch wave-breakdown-${r.key}"></span>${esc(r.label)} · ${esc(wavePlural(r.lines, 'line'))} (${esc(r.pct)}%)</li>`
+      )
+      .join('')}</ul>
+  </div>`;
+}
+
+function waveCallouts(payload) {
+  const brief = payload?.wave_brief;
+  const fromBrief = Array.isArray(brief?.human_judgment_callouts) ? brief.human_judgment_callouts : [];
+  let items = fromBrief.filter((x) => typeof x === 'string' && x.trim());
+  if (!items.length) {
+    const chapters = (payload?.by_risk || []).slice().sort((a, b) => (a.tier === 'must_read' ? -1 : b.tier === 'must_read' ? 1 : 0));
+    items = chapters.flatMap((ch) => ch?.context_card?.human_check_prompts || []).filter((x) => typeof x === 'string' && x.trim());
+  }
+  return [...new Set(items)].slice(0, 5);
+}
+
+function renderWaveExecBrief(resp, focus) {
+  const payload = resp.payload;
+  const summary = payload.summary || {};
+  const fileCount = waveNum(summary.files) || (payload.files || []).length;
+  const tickets = Array.isArray(summary.tickets) ? summary.tickets : [];
+  const stats = `${wavePlural(fileCount, 'file')} · +${waveNum(summary.added)}/-${waveNum(summary.removed)} · ${wavePlural(focus.length, 'focus file')}`;
+  const written = typeof payload.wave_brief?.executive_summary === 'string' ? payload.wave_brief.executive_summary.trim() : '';
+  const fallback =
+    `Wave ${payload.wave ?? '?'} changes ${wavePlural(fileCount, 'file')} (+${waveNum(summary.added)}/-${waveNum(summary.removed)})` +
+    `${tickets.length ? ` for ${tickets.length === 1 ? 'ticket' : 'tickets'} ${tickets.map((t) => `#${t}`).join(', ')}` : ''}. ` +
+    `${focus.length ? `${wavePlural(focus.length, 'high-risk file')} need${focus.length === 1 ? 's' : ''} a careful read in Step 2; the rest can be skimmed.` : 'No file is flagged high risk; a skim of Step 3 is enough.'}`;
+  const callouts = waveCallouts(payload);
+  return `<section class="wave-exec-brief" data-wave-exec-brief aria-label="Executive Wave Brief">
+    <div class="wave-brief-title">Executive Wave Brief</div>
+    <p class="wave-exec-summary">${esc(written || fallback)}</p>
+    <div class="wave-muted">${esc(stats)}</div>
+    ${renderWaveBreakdown(payload)}
+    <div class="wave-brief-title">Where your judgment matters</div>
+    ${
+      callouts.length
+        ? `<ul class="wave-callouts">${callouts.map((x) => `<li data-judgment-callout>${esc(wavePlain(x))}</li>`).join('')}</ul>`
+        : '<div class="wave-muted">No judgment calls were flagged for this wave.</div>'
+    }
+  </section>`;
+}
+
+// ---------------------------------------------------------------------------
 // Chapters
 // ---------------------------------------------------------------------------
 
-function renderWaveBrief(resp, vs, card, chapterKey, label) {
+function renderWaveBrief(resp, vs, card, chapterKey, label, surface) {
   const c = card || {};
   const list = (items, fmt) =>
     items && items.length ? `<ul>${items.map((x) => `<li>${fmt(x)}</li>`).join('')}</ul>` : '<div class="wave-muted">Nothing recorded.</div>';
@@ -338,7 +635,7 @@ function renderWaveBrief(resp, vs, card, chapterKey, label) {
       })
       .join('');
     const round = b.round ? ` round ${esc(b.round)}` : '';
-    return `<span class="pill mono">#${esc(b.ticket)}${round}</span> <span class="wave-muted">${esc(b.event)}${b.origin ? ` · ${esc(b.origin)}` : ''}</span> ${esc(b.reason || '')}${fixes}`;
+    return `<span class="pill mono">#${esc(b.ticket)}${round}</span> <span class="wave-muted">${esc(waveEnum(b.event))}${b.origin ? ` · ${esc(waveEnum(b.origin))}` : ''}</span> ${esc(b.reason || '')}${fixes}`;
   });
   return `<div class="wave-brief" data-reviewer-brief>
     <div class="wave-brief-col"><div class="wave-brief-title">What changed</div>${list(c.what_changed, (x) => esc(x))}</div>
@@ -348,14 +645,14 @@ function renderWaveBrief(resp, vs, card, chapterKey, label) {
       <button type="button" class="btn btn-secondary" data-chapter-comment="${waveAttr(chapterKey)}"${resp?.viewOnly ? ' disabled' : ''}>Comment on this chapter</button>
     </div>
     ${renderWaveCommentList(waveChapterComments(resp, label))}
-    ${renderWaveComposer(vs, { chapter: chapterKey })}
+    ${renderWaveComposer(vs, { chapter: chapterKey, surface })}
   </div>`;
 }
 
 function waveChecklistFor(payload, files) {
   const byTicket = payload?.acceptance?.tickets || {};
   const tickets = [...new Set(files.flatMap((f) => f.tickets || []))].sort((a, b) => a - b);
-  return tickets.flatMap((t) => (byTicket[String(t)] || []).map((ac) => ({ ...ac, ticket: t })));
+  return tickets.flatMap((t) => (waveOwn(byTicket, String(t)) || []).map((ac) => ({ ...ac, ticket: t })));
 }
 
 function renderWaveChecklist(items) {
@@ -371,17 +668,19 @@ function renderWaveChecklist(items) {
     .join('')}</ul>`;
 }
 
-function renderWaveFile(resp, vs, file, { compact = false } = {}) {
+function renderWaveFile(resp, vs, file, { compact = false, comments = true, surface = 'chapters' } = {}) {
   const diff = waveOwn(resp?.diffs, file.path);
   const signals = (file.risk_signals || []).map((s) => `<span class="pill mono">${esc(s)}</span>`).join(' ');
   const head = `<span class="mono">${esc(file.path)}</span> <span class="wave-muted">${esc(file.status || '')} +${esc(file.added ?? 0)}/-${esc(file.removed ?? 0)}</span> ${signals}`;
   const reasons = (file.risk_reasons || []).length ? `<div class="wave-muted">${(file.risk_reasons || []).map((r) => esc(r)).join(' ')}</div>` : '';
   const fileComments = renderWaveCommentList(waveCommentsFor(resp, file.path, undefined).filter((c) => !c.line));
+  const body = renderWaveDiff(resp, vs, file.path, diff, { comments, surface });
   if (compact) {
-    const open = Boolean(waveOwn(vs.openFiles, file.path)) || (vs.composer && vs.composer.file === file.path);
-    return `<details class="wave-file wave-file-compact" data-wave-file="${waveAttr(file.path)}"${open ? ' open' : ''}><summary>${head}</summary>${reasons}${fileComments}${renderWaveDiff(resp, vs, file.path, diff)}</details>`;
+    const composerHere = vs.composer && vs.composer.file === file.path && waveSurfaceMatch(vs.composer, surface);
+    const open = Boolean(waveOwn(vs.openFiles, file.path)) || composerHere;
+    return `<details class="wave-file wave-file-compact" data-wave-file="${waveAttr(file.path)}"${open ? ' open' : ''}><summary>${head}</summary>${reasons}${fileComments}${body}</details>`;
   }
-  return `<div class="wave-file"><div class="wave-file-head">${head}</div>${reasons}${fileComments}${renderWaveDiff(resp, vs, file.path, diff)}</div>`;
+  return `<div class="wave-file"><div class="wave-file-head">${head}</div>${reasons}${fileComments}${body}</div>`;
 }
 
 function waveFilesByPath(payload) {
@@ -390,11 +689,64 @@ function waveFilesByPath(payload) {
   return map;
 }
 
-function renderWaveRiskChapters(resp, vs) {
+// Step 2's files: the Must Read tier (the strict Focus Code filter), in the payload's order.
+function waveFocusFiles(payload) {
+  const byPath = waveFilesByPath(payload);
+  const chapter = (payload?.by_risk || []).find((ch) => ch && ch.tier === 'must_read');
+  if (chapter) return (chapter.files || []).map((p) => byPath.get(p) || { path: p });
+  return (payload?.files || []).filter((f) => f && f.tier === 'must_read');
+}
+
+function waveCategoryLabel(category) {
+  const hit = WAVE_BREAKDOWN.find(([key]) => key === category);
+  return hit ? hit[1] : '';
+}
+
+function waveFileSummary(file) {
+  if (typeof file.summary === 'string' && file.summary.trim()) return file.summary.trim();
+  if (typeof file.agent_unit?.summary === 'string' && file.agent_unit.summary.trim()) return file.agent_unit.summary.trim();
+  const status = waveOwn(WAVE_STATUS_WORDS, file.status) || 'Changed';
+  const area = waveCategoryLabel(file.category);
+  return `${status} ${area ? `${area.toLowerCase()} ` : ''}file.`;
+}
+
+function waveWhyFlagged(file) {
+  if (typeof file.why_flagged === 'string' && file.why_flagged.trim()) return file.why_flagged.trim();
+  const reasons = (file.risk_reasons || []).filter((r) => typeof r === 'string' && r.trim());
+  if (reasons.length) return reasons.join(' ');
+  const signals = (file.risk_signals || []).filter((s) => typeof s === 'string' && s);
+  if (signals.length) return signals.map((s) => s.replace(/_/g, ' ')).join(', ');
+  return 'Marked high risk.';
+}
+
+function renderWaveFocusCard(resp, vs, file) {
+  const path = file.path;
+  const reviewed = Boolean(waveOwn(vs.reviewed, path));
+  const composerHere = vs.composer && vs.composer.file === path && waveSurfaceMatch(vs.composer, 'focus');
+  const open = Boolean(composerHere) || (!reviewed && Boolean(waveOwn(vs.focusOpen, path)));
+  const signals = (file.risk_signals || []).map((s) => `<span class="pill mono">${esc(s)}</span>`).join(' ');
+  const fileComments = renderWaveCommentList(waveCommentsFor(resp, path, undefined).filter((c) => !c.line));
+  return `<article class="wave-focus-card" data-focus-file="${waveAttr(path)}" data-reviewed="${reviewed}">
+    <label class="wave-mark-reviewed"><input type="checkbox" data-mark-reviewed="${waveAttr(path)}"${reviewed ? ' checked' : ''} /> Mark Reviewed</label>
+    <details class="wave-file wave-focus-details" data-wave-file="${waveAttr(path)}" data-focus-details="1"${open ? ' open' : ''}>
+      <summary class="wave-focus-summary">
+        <span class="mono">${esc(path)}</span>
+        <span class="wave-muted">+${esc(waveNum(file.added))}/-${esc(waveNum(file.removed))}</span>
+        <span class="wave-focus-what">${esc(waveFileSummary(file))}</span>
+        <span class="wave-muted wave-focus-why">Why flagged: ${esc(wavePlain(waveWhyFlagged(file)))}</span>
+      </summary>
+      ${signals ? `<div>${signals}</div>` : ''}
+      ${fileComments}
+      ${renderWaveDiff(resp, vs, path, waveOwn(resp?.diffs, path), { surface: 'focus' })}
+    </details>
+  </article>`;
+}
+
+function renderWaveRiskChapters(resp, vs, tiers) {
   const payload = resp.payload;
   const byPath = waveFilesByPath(payload);
-  return (payload.by_risk || [])
-    .filter((ch) => (ch.files || []).length > 0)
+  const out = (payload.by_risk || [])
+    .filter((ch) => (ch.files || []).length > 0 && tiers.includes(waveTierTitle(ch.tier) ? ch.tier : 'skim'))
     .map((ch) => {
       const tier = waveTierTitle(ch.tier) ? ch.tier : 'skim';
       const key = `tier:${tier}`;
@@ -416,11 +768,12 @@ function renderWaveRiskChapters(resp, vs) {
           <span class="wave-muted">${files.length} file${files.length === 1 ? '' : 's'}</span>
           ${tier !== 'collapsed' ? `<button type="button" class="btn btn-secondary" data-chapter-toggle="${waveAttr(key)}">${expanded ? 'Collapse' : 'Expand'}</button>` : ''}
         </div>
-        ${renderWaveBrief(resp, vs, ch.context_card, tier, waveTierTitle(tier))}
+        ${renderWaveBrief(resp, vs, ch.context_card, tier, waveTierTitle(tier), 'chapters')}
         ${body}
       </section>`;
     })
     .join('');
+  return out || '<div class="wave-muted">Every changed file is in Step 2.</div>';
 }
 
 function renderWaveVirtualFiles(resp, vs) {
@@ -434,7 +787,7 @@ function renderWaveVirtualFiles(resp, vs) {
           .map(
             (b) => `<li><span class="mono">${esc(b.path)}</span> <span class="wave-muted">lines ${esc(b.start_line)}-${esc(b.end_line)} · ${esc(waveTierTitle(b.tier) || b.tier || '')}${b.agent_unit?.summary ? ` · ${esc(b.agent_unit.summary)}` : ''}</span>
               <button type="button" class="btn btn-secondary" data-chapter-comment="${waveAttr(`file:${b.path}`)}"${resp.viewOnly ? ' disabled' : ''}>Comment</button>
-              ${renderWaveComposer(vs, { chapter: `file:${b.path}` })}</li>`
+              ${renderWaveComposer(vs, { chapter: `file:${b.path}`, surface: 'chapters' })}</li>`
           )
           .join('');
         const lines = String(vf.content || '').split('\n');
@@ -463,7 +816,7 @@ function renderWaveVirtualFiles(resp, vs) {
           const mine = hunks.filter((h) => h.newStart <= end && h.newStart + Math.max(h.newCount, 1) - 1 >= start);
           return `<div class="wave-hunk" data-risk-hunk>
             <div class="wave-hunk-head"><span class="mono">${esc(sec.symbol)}</span> <span class="wave-muted">${esc(sec.kind)} · lines ${esc(start)}-${esc(end)} · ${esc(sec.changed_lines)} changed · risk ${esc(sec.risk_score)}</span></div>
-            ${mine.length ? renderWaveDiff(resp, vs, vf.path, 'x', { hunks: mine }) : ''}
+            ${mine.length ? renderWaveDiff(resp, vs, vf.path, 'x', { hunks: mine, surface: 'chapters' }) : ''}
           </div>`;
         })
         .join('');
@@ -487,7 +840,7 @@ function renderWaveTicketChapters(resp, vs) {
       const checklist = (ch.acceptance_checklist || []).map((ac) => ({ ...ac, ticket: ch.ticket }));
       return `<section class="wave-chapter wave-ticket" data-ticket-chapter="${waveAttr(key)}">
         <div class="wave-chapter-head"><strong>${ch.ticket ? `Ticket #${esc(ch.ticket)}` : 'Not linked to a ticket'}</strong><span class="wave-muted">${files.length} file${files.length === 1 ? '' : 's'}</span></div>
-        ${renderWaveBrief(resp, vs, ch.context_card, key, key)}
+        ${renderWaveBrief(resp, vs, ch.context_card, key, key, 'chapters')}
         ${renderWaveChecklist(checklist)}
         ${files.map((f) => renderWaveFile(resp, vs, f, { compact: true })).join('')}
       </section>`;
@@ -495,24 +848,141 @@ function renderWaveTicketChapters(resp, vs) {
     .join('');
 }
 
-function buildWaveReviewHtml(resp, viewState) {
-  const vs = viewState || defaultWaveReviewViewState();
-  if (!resp) return '<div class="wave-empty wave-muted">Loading the wave review…</div>';
-  if (!resp.ok || !resp.payload) {
-    return `<div class="wave-empty wave-error">${esc(resp.error || 'The wave review could not be loaded.')}</div>`;
-  }
+// ---------------------------------------------------------------------------
+// The four steps
+// ---------------------------------------------------------------------------
+
+function waveStepOpen(vs, step) {
+  if (vs.composer?.surface === step.key) return true;
+  if (Object.hasOwn(vs.steps || {}, step.key)) return Boolean(vs.steps[step.key]);
+  return step.open;
+}
+
+function waveWalkthrough(payload) {
+  const items = payload?.wave_brief?.preview_walkthrough;
+  const written = Array.isArray(items) ? items.filter((x) => typeof x === 'string' && x.trim()) : [];
+  if (written.length) return written;
+  return (payload?.files || [])
+    .filter((f) => f && (f.category === 'ui_components' || f.category === 'styling_assets'))
+    .slice(0, 5)
+    .map((f) => `Open the preview and check the screens that use ${f.path}.`);
+}
+
+function renderWaveStepTry(resp, vs) {
+  const href = safeHref(resp.strip?.previewUrl || '');
+  const preview =
+    href !== '#'
+      ? `<div class="wave-preview"><a class="btn btn-primary wave-preview-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open live preview</a> <span class="mono wave-muted">${esc(href)}</span></div>`
+      : '<div class="wave-muted">No live preview configured. Set wave_preview_url in coordinator.json to link one here.</div>';
+  const items = waveWalkthrough(resp.payload);
+  const list = items.length
+    ? `<ul class="wave-walkthrough">${items
+        .map(
+          (x, i) =>
+            `<li data-walkthrough-item><label><input type="checkbox" data-walkthrough-check="${i}"${waveOwn(vs.walkChecked, String(i)) ? ' checked' : ''} /> ${esc(x)}</label></li>`
+        )
+        .join('')}</ul>`
+    : '<div class="wave-muted">No walkthrough was recorded for this wave. Try the main flow the tickets describe.</div>';
+  return `${preview}<div class="wave-brief-title">Walkthrough</div>${list}`;
+}
+
+function renderWaveStepFocus(resp, vs, focus) {
+  const chapter = (resp.payload.by_risk || []).find((ch) => ch && ch.tier === 'must_read') || {};
+  const cards = focus.map((f) => renderWaveFocusCard(resp, vs, f)).join('');
+  return `<section class="wave-chapter wave-tier-must_read" data-tier="must_read" data-expanded="true">
+    <div class="wave-chapter-head">
+      <strong>${esc(chapter.title || 'Must Read')}</strong>
+      <span class="wave-muted">${wavePlural(focus.length, 'file')} · open a card to read its diff, then tick Mark Reviewed</span>
+    </div>
+    ${focus.length ? renderWaveBrief(resp, vs, chapter.context_card, 'must_read', 'Must Read', 'focus') : ''}
+    ${cards || '<div class="wave-muted">No high-risk files in this wave. Skim Step 3 if you want a closer look.</div>'}
+  </section>`;
+}
+
+function renderWaveStepChapters(resp, vs) {
+  const profile = resp.payload.workflow_profile === 'agent_optimized' ? 'agent_optimized' : 'traditional';
+  const modes = [
+    ['risk', 'By Risk Tier'],
+    ['virtual', profile === 'agent_optimized' ? 'Virtual File' : 'Risk Hunks'],
+    ['ticket', 'By Ticket'],
+  ];
   const chapters =
     vs.mode === 'virtual'
       ? renderWaveVirtualFiles(resp, vs)
       : vs.mode === 'ticket'
       ? renderWaveTicketChapters(resp, vs)
-      : renderWaveRiskChapters(resp, vs);
+      : renderWaveRiskChapters(resp, vs, ['skim', 'collapsed']);
+  return `<div class="wave-modes" role="tablist" aria-label="Wave Review view">
+      ${modes
+        .map(
+          ([key, label]) =>
+            `<button type="button" class="wave-mode-btn${vs.mode === key ? ' active' : ''}" data-wave-mode="${key}" role="tab" aria-selected="${vs.mode === key}">${label}</button>`
+        )
+        .join('')}
+    </div>
+    <div class="wave-chapters">${chapters}</div>`;
+}
+
+function waveIsTestFile(f) {
+  return Boolean(f) && (f.category === 'tests_fixtures' || (f.risk_signals || []).includes('test_file'));
+}
+
+function renderWaveStepTests(resp, vs) {
+  const payload = resp.payload;
+  const files = payload.files || [];
+  const testFiles = files.filter(waveIsTestFile);
+  const toggle = testFiles.length
+    ? `<button type="button" class="btn btn-secondary" data-test-diffs-toggle="1">${vs.testDiffsOpen ? 'Hide test diffs' : 'Expand test diffs'}</button>`
+    : '<div class="wave-muted">No test files changed in this wave.</div>';
+  const diffs = vs.testDiffsOpen ? testFiles.map((f) => renderWaveFile(resp, vs, f, { comments: false })).join('') : '';
+  return `<div class="wave-focus-badges">${waveVerifyBadge(resp)}${waveAdvBadge(resp)}</div>
+    <div class="wave-brief-title">Behavioral checklist</div>
+    ${renderWaveChecklist(waveChecklistFor(payload, files))}
+    ${toggle}
+    ${diffs}`;
+}
+
+function renderWaveSteps(resp, vs, focus) {
+  const bodies = {
+    try: () => renderWaveStepTry(resp, vs),
+    focus: () => renderWaveStepFocus(resp, vs, focus),
+    chapters: () => renderWaveStepChapters(resp, vs),
+    tests: () => renderWaveStepTests(resp, vs),
+  };
+  const outline = WAVE_STEPS.map(
+    (s) =>
+      `<button type="button" class="wave-outline-link" data-step-nav="${s.key}" data-open="${waveStepOpen(vs, s)}">${esc(s.short)}</button>`
+  ).join('');
+  const steps = WAVE_STEPS.map(
+    (s) => `<details class="wave-step" id="wave-step-${s.key}" data-step="${s.key}"${waveStepOpen(vs, s) ? ' open' : ''}>
+      <summary>${esc(s.title)}<span class="wave-muted wave-step-hint">${esc(s.hint)}</span></summary>
+      <div class="wave-step-body">${bodies[s.key]()}</div>
+    </details>`
+  ).join('');
+  return `<div class="wave-steps-layout">
+    <nav class="wave-outline" aria-label="Review steps">${outline}</nav>
+    <div class="wave-steps">${steps}</div>
+  </div>`;
+}
+
+function buildWaveReviewHtml(resp, viewState) {
+  const vs = waveFillView(viewState || defaultWaveReviewViewState());
+  if (!resp) return renderWaveHeadControls('Loading the wave review…', false);
+  if (!resp.ok || !resp.payload) return renderWaveHeadControls(resp.error || 'The wave review could not be loaded.', true);
+  const focus = waveFocusFiles(resp.payload);
+  const viewOnly = resp.viewOnly
+    ? `<div class="wave-viewonly-note">View-only: ${esc(resp.viewOnlyReason || 'this board cannot record a review for this project.')}</div>`
+    : '';
   const demo = resp.demo ? '<div class="wave-viewonly-note">Demo Mode: a sample wave; actions are simulated.</div>' : '';
+  const waveComments = renderWaveCommentList(waveChapterComments(resp, 'wave'));
+  const waveComposer = vs.composer && vs.composer.scope === 'wave' ? renderWaveComposer(vs, { chapter: 'wave' }) : '';
   return `<div class="wave-review">
-    <div class="wave-pinned">${renderWaveStrip(resp)}${renderWaveTopBar(resp, vs)}</div>
-    ${demo}
+    ${renderWaveFocusBar(resp, vs, focus)}
+    ${viewOnly}${demo}
+    ${waveComments || waveComposer ? `<div class="wave-wave-comments">${waveComments}${waveComposer}</div>` : ''}
     ${renderWaveSince(resp, vs)}
-    <div class="wave-chapters">${chapters}</div>
+    ${renderWaveExecBrief(resp, focus)}
+    ${renderWaveSteps(resp, vs, focus)}
   </div>`;
 }
 
@@ -535,7 +1005,9 @@ function renderWaveReview() {
   if (!root) return;
   const wr = ui.waveReview;
   const resp = wr.data || (wr.error ? { ok: false, error: wr.error } : null);
-  root.innerHTML = buildWaveReviewHtml(resp, waveView());
+  const vs = waveView();
+  if (resp?.ok && resp.payload) syncWaveReviewed(resp, vs);
+  root.innerHTML = buildWaveReviewHtml(resp, vs);
   wireWaveReviewRoot(root);
 }
 
@@ -544,6 +1016,10 @@ async function pollWaveReview({ force = false } = {}) {
   if (wr.loading && !force) return;
   wr.loading = true;
   wr.lastPollMs = Date.now();
+  // Only the latest poll may write: an older answer (same branch or not) is dropped.
+  const seq = (wr.pollSeq = (wr.pollSeq || 0) + 1);
+  const head = resolveWaveHead();
+  wr.head = head;
   try {
     const qs = new URLSearchParams();
     const scope = waveScopeFields();
@@ -552,9 +1028,10 @@ async function pollWaveReview({ force = false } = {}) {
     if (scope.conversationId) qs.set('conversationId', scope.conversationId);
     if (scope.workspaceUri) qs.set('workspaceUri', scope.workspaceUri);
     if (scope.workspaceUris) qs.set('workspaceUris', JSON.stringify(scope.workspaceUris));
-    qs.set('head', wr.head || 'preview/wave-1');
+    qs.set('head', head);
     const res = await apiFetch(`/api/wave-review?${qs.toString()}`);
     const body = await res.json();
+    if (wr.pollSeq !== seq) return;
     if (body && body.ok && body.payload) {
       wr.data = body;
       wr.error = '';
@@ -563,9 +1040,10 @@ async function pollWaveReview({ force = false } = {}) {
       if (!res.ok) wr.data = null;
     }
   } catch (err) {
+    if (wr.pollSeq !== seq) return;
     wr.error = err?.message || String(err);
   } finally {
-    wr.loading = false;
+    if (wr.pollSeq === seq) wr.loading = false;
   }
   if (ui.activeView === 'wave-review' && !waveView().composer && !waveReviewIsTyping()) renderWaveReview();
 }
@@ -575,7 +1053,8 @@ function waveReviewIsTyping() {
   const el = document.activeElement;
   const root = document.getElementById('wave-review-root');
   if (!el || !root || typeof root.contains !== 'function' || !root.contains(el)) return false;
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
+  if (el.tagName === 'INPUT') return el.type !== 'checkbox';
+  return el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
 }
 
 async function postWaveReviewAction(route, fields) {
@@ -655,6 +1134,13 @@ function waveComposerDraft() {
   return draft;
 }
 
+// The step a control sits in: `focus` for Step 2, `chapters` for the rest of the page.
+function waveSurfaceOf(el) {
+  const step = el?.closest ? el.closest('[data-step]') : null;
+  const key = step?.getAttribute ? step.getAttribute('data-step') : '';
+  return key === 'focus' ? 'focus' : 'chapters';
+}
+
 async function handleWaveReviewClick(e) {
   const t = e.target?.closest ? e.target.closest('button, a') : null;
   if (!t || t.tagName === 'A') return;
@@ -663,6 +1149,13 @@ async function handleWaveReviewClick(e) {
   if (ds.waveMode) {
     vs.mode = ds.waveMode;
     vs.composer = null;
+    renderWaveReview();
+  } else if (ds.stepNav) {
+    vs.steps[ds.stepNav] = true;
+    renderWaveReview();
+    document.getElementById(`wave-step-${ds.stepNav}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  } else if (ds.testDiffsToggle) {
+    vs.testDiffsOpen = !vs.testDiffsOpen;
     renderWaveReview();
   } else if (ds.fixDiffToggle) {
     const sha = waveAttrRead(ds.fixDiffToggle);
@@ -680,15 +1173,18 @@ async function handleWaveReviewClick(e) {
   } else if (ds.commentLine) {
     const raw = waveAttrRead(ds.commentLine);
     const idx = raw.lastIndexOf(':');
-    vs.composer = { file: raw.slice(0, idx), line: Number(raw.slice(idx + 1)), kind: 'fix' };
-    vs.openFiles[vs.composer.file] = true;
+    const surface = waveSurfaceOf(t);
+    vs.composer = { file: raw.slice(0, idx), line: Number(raw.slice(idx + 1)), kind: 'fix', surface };
+    if (surface === 'focus') vs.focusOpen[vs.composer.file] = true;
+    else vs.openFiles[vs.composer.file] = true;
     renderWaveReview();
   } else if (ds.chapterComment) {
     const key = waveAttrRead(ds.chapterComment);
     const ticket = /^#(\d+)$/.exec(key);
+    const surface = waveSurfaceOf(t);
     vs.composer = key.startsWith('file:')
-      ? { chapter: key, file: key.slice(5), kind: 'fix' }
-      : { chapter: key, kind: 'fix', ...(ticket ? { ticket: Number(ticket[1]) } : {}) };
+      ? { chapter: key, file: key.slice(5), kind: 'fix', surface }
+      : { chapter: key, kind: 'fix', surface, ...(ticket ? { ticket: Number(ticket[1]) } : {}) };
     renderWaveReview();
   } else if (ds.composerCancel) {
     vs.composer = null;
@@ -721,6 +1217,33 @@ async function handleWaveReviewClick(e) {
   }
 }
 
+function waveDataAttr(el, name, key) {
+  const viaAttr = el?.getAttribute ? el.getAttribute(name) : null;
+  if (viaAttr !== null && viaAttr !== undefined) return viaAttr;
+  const viaData = el?.dataset ? el.dataset[key] : undefined;
+  return viaData === undefined ? null : viaData;
+}
+
+function handleWaveReviewChange(e) {
+  const el = e.target;
+  if (!el) return;
+  if (el.id === 'wave-head-input') {
+    setWaveHead(el.value);
+    return;
+  }
+  if (el.id === 'wave-reviewer-input') {
+    ui.waveReview.reviewer = String(el.value || '').trim();
+    return;
+  }
+  const marked = waveDataAttr(el, 'data-mark-reviewed', 'markReviewed');
+  if (marked !== null) {
+    if (setWaveFileReviewed(waveAttrRead(marked), Boolean(el.checked))) renderWaveReview();
+    return;
+  }
+  const walk = waveDataAttr(el, 'data-walkthrough-check', 'walkthroughCheck');
+  if (walk !== null) waveView().walkChecked[String(walk)] = Boolean(el.checked);
+}
+
 function wireWaveReviewRoot(root) {
   if (ui.waveReview.rootWired || !root?.addEventListener) return;
   ui.waveReview.rootWired = true;
@@ -732,31 +1255,41 @@ function wireWaveReviewRoot(root) {
     'toggle',
     (e) => {
       const el = e.target;
-      const raw = el?.getAttribute ? el.getAttribute('data-wave-file') : null;
-      if (raw) waveView().openFiles[waveAttrRead(raw)] = Boolean(el.open);
+      if (!el?.getAttribute) return;
+      const vs = waveView();
+      const step = el.getAttribute('data-step');
+      if (step) {
+        vs.steps[step] = Boolean(el.open);
+        return;
+      }
+      const raw = el.getAttribute('data-wave-file');
+      if (!raw) return;
+      if (el.getAttribute('data-focus-details')) vs.focusOpen[waveAttrRead(raw)] = Boolean(el.open);
+      else vs.openFiles[waveAttrRead(raw)] = Boolean(el.open);
     },
     true
   );
-  root.addEventListener('change', (e) => {
-    if (e.target?.id === 'wave-head-input') {
-      const next = String(e.target.value || '').trim();
-      if (next && next !== ui.waveReview.head) {
-        ui.waveReview.head = next;
-        ui.waveReview.data = null;
-        waveView().composer = null;
-        renderWaveReview();
-        void pollWaveReview({ force: true });
-      }
-    } else if (e.target?.id === 'wave-reviewer-input') {
-      ui.waveReview.reviewer = String(e.target.value || '').trim();
-    }
+  root.addEventListener('change', handleWaveReviewChange);
+  // Enter in the branch box loads it, with or without a surrounding form.
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.target?.id !== 'wave-head-input') return;
+    e.preventDefault?.();
+    setWaveHead(e.target.value);
   });
 }
 
 // Called from the page's timer: refresh the open tab now and then, never while the
-// reviewer is typing a comment.
+// reviewer is typing a comment. A newer verify-wave receipt on another branch moves an
+// unpinned tab to that branch at once.
 function maybeRefreshWaveReview() {
   if (ui.activeView !== 'wave-review' || waveView().composer) return;
-  if (Date.now() - ui.waveReview.lastPollMs < WAVE_POLL_MS) return;
+  const wr = ui.waveReview;
+  if (!wr.headPinned && wr.head && resolveWaveHead() !== wr.head) {
+    wr.data = null;
+    wr.error = '';
+    void pollWaveReview({ force: true });
+    return;
+  }
+  if (Date.now() - wr.lastPollMs < WAVE_POLL_MS) return;
   void pollWaveReview();
 }

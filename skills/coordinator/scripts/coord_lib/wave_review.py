@@ -458,7 +458,7 @@ def _parse_agent_unit(text: str | None) -> dict[str, str] | None:
     if idx < 0:
         return None
     summary = first[idx + len(AGENT_UNIT_MARKER) :].strip()
-    for closer in ("*/", "-->", "--}}", "#}"):
+    for closer in ("*/", "-->", "--}}", "#}", '"""', "'''"):
         if summary.endswith(closer):
             summary = summary[: -len(closer)].rstrip()
     return {"summary": summary, "raw": first.strip()}

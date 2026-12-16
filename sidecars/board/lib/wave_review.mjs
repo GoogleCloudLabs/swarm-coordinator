@@ -839,9 +839,9 @@ export function buildDemoWaveReview() {
     { id: 'AC2', text: 'the retry never widens the token scope', tests: [], status: 'unmapped' },
   ];
   const files = [
-    { path: 'src/auth/session.py', old_path: null, status: 'M', added: 6, removed: 2, changed_lines: 8, binary: false, tier: 'must_read', risk_score: 40, risk_signals: ['sensitive_path'], risk_reasons: ['Sensitive path (auth).'], agent_unit: null, tickets: [412], commits: [DEMO_HEAD], hotspot: true },
-    { path: 'src/payments/retry.py', old_path: null, status: 'M', added: 14, removed: 3, changed_lines: 17, binary: false, tier: 'skim', risk_score: 0, risk_signals: [], risk_reasons: ['Production code with no high-risk signal.'], agent_unit: null, tickets: [412], commits: [DEMO_HEAD], hotspot: false },
-    { path: 'tests/test_retry.py', old_path: null, status: 'A', added: 22, removed: 0, changed_lines: 22, binary: false, tier: 'collapsed', risk_score: 0, risk_signals: ['test_file'], risk_reasons: ['Collapsed: test_file.'], agent_unit: null, tickets: [412], commits: [DEMO_HEAD], hotspot: false },
+    { path: 'src/auth/session.py', old_path: null, status: 'M', added: 6, removed: 2, changed_lines: 8, binary: false, tier: 'must_read', category: 'core_logic', risk_score: 40, risk_signals: ['sensitive_path'], risk_reasons: ['Sensitive path (auth).'], agent_unit: null, tickets: [412], commits: [DEMO_HEAD], hotspot: true, summary: 'Retries now ask for a read-only session token and log each one.', why_flagged: 'It decides what a retried payment may do with the customer session.' },
+    { path: 'src/payments/retry.py', old_path: null, status: 'M', added: 14, removed: 3, changed_lines: 17, binary: false, tier: 'skim', category: 'core_logic', risk_score: 0, risk_signals: [], risk_reasons: ['Production code with no high-risk signal.'], agent_unit: null, tickets: [412], commits: [DEMO_HEAD], hotspot: false, summary: 'A declined card is charged one more time before the order fails.', why_flagged: null },
+    { path: 'tests/test_retry.py', old_path: null, status: 'A', added: 22, removed: 0, changed_lines: 22, binary: false, tier: 'collapsed', category: 'tests_fixtures', risk_score: 0, risk_signals: ['test_file'], risk_reasons: ['Collapsed: test_file.'], agent_unit: null, tickets: [412], commits: [DEMO_HEAD], hotspot: false, summary: 'Covers the single retry and the read-only token.', why_flagged: null },
   ];
   const bug = {
     ticket: 412, event: 'ADV_CHANGES_NEEDED', round: 1, origin: 'CODE_BUG',
@@ -857,6 +857,28 @@ export function buildDemoWaveReview() {
     wave: 3,
     workflow_profile: 'traditional',
     summary: { files: 3, added: 42, removed: 5, must_read: 1, skim: 1, collapsed: 1, tickets: [412] },
+    line_breakdown: {
+      core_logic: { files: 2, added: 20, removed: 5, changed_lines: 25, pct: 53.2 },
+      ui_components: { files: 0, added: 0, removed: 0, changed_lines: 0, pct: 0 },
+      styling_assets: { files: 0, added: 0, removed: 0, changed_lines: 0, pct: 0 },
+      tests_fixtures: { files: 1, added: 22, removed: 0, changed_lines: 22, pct: 46.8 },
+    },
+    wave_brief: {
+      head_sha: DEMO_HEAD,
+      wave: 3,
+      executive_summary: 'Wave 3 retries a declined card once, using a read-only session token so a retry can never widen what the session may do.',
+      human_judgment_callouts: [
+        'Is one retry the right limit for a declined card, or should some decline codes never retry?',
+        'The token scope bug was caught and fixed in review; confirm the read-only token covers every retry path.',
+        'No test checks that the retry keeps the token read-only (AC2); decide whether that needs a test before merge.',
+      ],
+      preview_walkthrough: [
+        'Open the checkout page in the live preview.',
+        'Pay with the test card that declines once and confirm the order goes through on the retry.',
+        'Pay with the card that always declines and confirm the order fails after one retry.',
+      ],
+      file_summaries: {},
+    },
     files,
     lineage: [{ sha: DEMO_HEAD, parents: [DEMO_BASE], subject: 'Retry declined cards once (#412)', tickets: [412], is_merge: false, files: files.map((f) => f.path) }],
     acceptance: { tickets: { 412: ac }, verify_wave: { passed: true, head_oid: DEMO_HEAD, branch: 'preview/wave-3', ts: '', exit_code: 0, timed_out: false, duration_seconds: 96, stale: false }, gate_receipt: null },

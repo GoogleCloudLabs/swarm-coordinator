@@ -1,0 +1,43 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: 'Guided PR Review Link'
+description: 'Idempotently posts or updates an Open Guided Review link, diff breakdown, and optional wave_brief.json marker on a pull request.'
+
+inputs:
+  review_app_url:
+    description: 'Base URL of the hosted Guided PR Review web application (e.g. https://guided-review.example.com).'
+    required: true
+  wave_brief_path:
+    description: 'Optional path to Swarm Coordinator wave_brief.json to embed for agent-optimized wave PRs.'
+    required: false
+    default: '.agents/coordinator/runtime/wave_brief.json'
+  github_token:
+    description: 'GitHub token with pull-requests: write permission.'
+    required: false
+    default: '${{ github.token }}'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Post or update Guided PR Review comment
+      shell: bash
+      env:
+        REVIEW_APP_URL: ${{ inputs.review_app_url }}
+        WAVE_BRIEF_PATH: ${{ inputs.wave_brief_path }}
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        GITHUB_API_URL: ${{ github.api_url }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: '"${{ github.action_path }}/scripts/post_pr_link.sh"'

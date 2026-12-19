@@ -1,0 +1,10 @@
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+frontend/node_modules/
+frontend/dist/*
+!frontend/dist/.gitkeep
+.agents/coordinator/runtime/
+.agents/coordinator/coordinator.local.json

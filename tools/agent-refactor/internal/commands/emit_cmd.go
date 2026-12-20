@@ -1,0 +1,123 @@
+// AGENT_UNIT: Auto-registered 'emit' CLI subcommand materializing refactoring plan artifacts via emitters.
+package commands
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/GoogleCloudLabs/swarm-coordinator/tools/agent-refactor/internal/model"
+	"github.com/GoogleCloudLabs/swarm-coordinator/tools/agent-refactor/internal/planner"
+	"github.com/GoogleCloudLabs/swarm-coordinator/tools/agent-refactor/internal/registry"
+)
+
+const (
+	emitUsage          = "Usage: agent-refactor emit <repo> --out <dir> [--formats markdown,github-json,ratchet,graph,capsule] [--max-hotspots 5] [--max-leaves-per-hotspot 12]"
+	defaultEmitFormats = "markdown,github-json,ratchet,graph,capsule"
+)
+
+var _ model.Command = EmitCommand{}
+
+func init() {
+	registry.RegisterCommand(EmitCommand{})
+}
+
+// EmitCommand generates a migration plan and invokes selected auto-registered emitters.
+type EmitCommand struct{}
+
+// Name returns the CLI subcommand name.
+func (EmitCommand) Name() string {
+	return "emit"
+}
+
+// Summary returns a concise description for root help output.
+func (EmitCommand) Summary() string {
+	return "Emit refactoring backlog, ratchet baseline, and coordinator artifacts"
+}
+
+// Run executes the emit subcommand.
+func (EmitCommand) Run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("emit", flag.ContinueOnError)
+	outDir := fs.String("out", "", "output directory for generated artifacts (required)")
+	formatsRaw := fs.String("formats", defaultEmitFormats, "comma-separated emitter formats")
+	maxHotspots := fs.Int("max-hotspots", planner.DefaultMaxHotspots, "maximum hotspots to decompose")
+	maxLeaves := fs.Int("max-leaves-per-hotspot", planner.DefaultMaxLeavesPerHotspot, "maximum Phase 2 leaf tickets per hotspot")
+	commits := fs.Int("commits", defaultCommitWindow, "git commit history window for churn analysis")
+
+	pos, code, ok := parseCommandArgs(fs, args, stdout, stderr, emitUsage)
+	if !ok {
+		return code
+	}
+	if strings.TrimSpace(*outDir) == "" {
+		fmt.Fprintf(stderr, "error: --out is required\n%s\n", emitUsage)
+		return 2
+	}
+	if *maxHotspots <= 0 {
+		fmt.Fprintf(stderr, "error: --max-hotspots must be > 0 (got %d)\n%s\n", *maxHotspots, emitUsage)
+		return 2
+	}
+	if *maxLeaves <= 0 {
+		fmt.Fprintf(stderr, "error: --max-leaves-per-hotspot must be > 0 (got %d)\n%s\n", *maxLeaves, emitUsage)
+		return 2
+	}
+	if *commits <= 0 {
+		fmt.Fprintf(stderr, "error: --commits must be > 0 (got %d)\n%s\n", *commits, emitUsage)
+		return 2
+	}
+	selected, err := resolveEmitters(*formatsRaw)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n%s\n", err, emitUsage)
+		return 2
+	}
+	repo, code := resolveRepoArg(pos, stderr, emitUsage)
+	if code != 0 {
+		return code
+	}
+
+	report, err := scanAndScore(repo, *commits)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: scan failed: %v\n", err)
+		return 1
+	}
+	opts := planner.PlanOptions{MaxHotspots: *maxHotspots, MaxLeavesPerHotspot: *maxLeaves}
+	plan, err := planner.BuildPlanWithOptions(report, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: build plan failed: %v\n", err)
+		return 1
+	}
+
+	for _, em := range selected {
+		paths, err := em.Emit(plan, *outDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: emitter %q failed: %v\n", em.Name(), err)
+			return 1
+		}
+		for _, p := range paths {
+			fmt.Fprintln(stdout, p)
+		}
+	}
+	return 0
+}
+
+func resolveEmitters(raw string) ([]model.Emitter, error) {
+	seen := make(map[string]bool)
+	var out []model.Emitter
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name == "" || seen[name] {
+			continue
+		}
+		em, ok := registry.EmitterByName(name)
+		if !ok {
+			available := strings.Join(registry.Emitters(), ", ")
+			return nil, fmt.Errorf("unknown format %q (available: %s)", name, available)
+		}
+		seen[name] = true
+		out = append(out, em)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--formats must specify at least one emitter format")
+	}
+	return out, nil
+}

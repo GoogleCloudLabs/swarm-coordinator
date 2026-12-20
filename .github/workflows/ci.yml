@@ -40,12 +40,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.23"
+          cache: false
       - name: Run OSS hygiene gate
         run: python3 scripts/oss_hygiene.py
       - name: List the files in the checkout before the tests
         run: python3 scripts/checkout_guard.py snapshot --root "$PWD" --out "$RUNNER_TEMP/checkout-before.json"
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+      - name: Run Go unit tests
+        run: |
+          (cd tools/agent-refactor && go test -count=1 ./...)
+          (cd sidecars/guided-review && go test -count=1 ./...)
       - name: Run Node syntax and unit tests
         run: |
           node --check sidecars/board/main.mjs
@@ -70,12 +78,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.23"
+          cache: false
       - name: Run OSS hygiene gate
         run: python3 scripts/oss_hygiene.py
       - name: List the files in the checkout before the tests
         run: python3 scripts/checkout_guard.py snapshot --root "$PWD" --out "$RUNNER_TEMP/checkout-before.json"
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+      - name: Run Go unit tests
+        run: |
+          (cd tools/agent-refactor && go test -count=1 ./...)
+          (cd sidecars/guided-review && go test -count=1 ./...)
       - name: Run Node syntax and unit tests
         run: |
           node --check sidecars/board/main.mjs

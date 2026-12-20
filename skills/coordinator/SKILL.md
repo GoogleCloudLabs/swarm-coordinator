@@ -171,6 +171,6 @@ Coordinator ruling: <why no blocking defect remains>. Deferred to the nit backlo
 
 Shortcuts that are forbidden under pressure: a weak (`flash-lite`) model on a feature or on a review; one more developer on a family below 15% quota; skipping anything but Gate 2 for a docs fix; merging before `ci_settled_5m: true`; a fourth adversarial round for polish.
 
-**Stuck `swarm_wait` recovery.** Run a `monitor` worker or a timer to watch for the card's stuck-in-`swarm_wait` notice or `read_board` status showing a worker parked on `swarm_wait` with an old last post after a background command and ping `@<worker>` on the board automatically.
+**Mandatory stall monitor and bounce safety timer.** Always spawn a lightweight `monitor` worker on a fast operational model at wave start (using `swarm_monitor`) so stalled swarms are detected and nudged within ~5 minutes whenever all workers sit `waiting` with open tickets. When a Gate 2 or Gate 4 bounce round starts, also set a short safety timer (`schedule` with `TimerCondition: "any"`) so a dropped peer `@mention` wakes the Coordinator automatically instead of stalling idle. Watch for the card's stuck-in-`swarm_wait` notice or `read_board` status showing a worker parked on `swarm_wait` with an old last post after a background command and ping `@<worker>` on the board automatically.
 
 Read `<SKILL_DIR>/references/review-loops-and-red-flags.md` when a worker posts `LOOP_CAP_REACHED` or `REVIEW_CONFLICT`, or when you are tempted by one of those shortcuts: it gives the mandatory action for each.

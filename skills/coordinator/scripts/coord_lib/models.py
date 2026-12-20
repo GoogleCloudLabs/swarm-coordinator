@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from coord_lib.config import (
     DEFAULT_RUNTIME_REL,
     SCRIPT_DIR,
     _coerce_epoch_float,
+    _profiles,
     _runtime_context,
     _utc_now,
 )
@@ -517,6 +519,62 @@ def _upsert_runtime_member(
         return entry
 
 
+def _known_model_pct(m: dict[str, Any]) -> int | None:
+    pct_val = m.get("pct")
+    if isinstance(pct_val, (int, float)) and not isinstance(pct_val, bool):
+        return int(pct_val)
+    return None
+
+
+def _bucket_summary(entry: str, m: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "entry": entry,
+        "catalog_id": str(m.get("catalog_id") or ""),
+        "label": str(m.get("label") or m.get("catalog_id") or ""),
+        "vendor_family": str(m.get("vendor_family") or "Other"),
+        "quota_pool": str(m.get("quota_pool") or ""),
+        "pct": _known_model_pct(m),
+    }
+
+
+def _match_model_entry(
+    entry: str,
+    catalog: list[dict[str, Any]],
+    rank_key: Any,
+) -> list[dict[str, Any]]:
+    """Match a configured model ID, label, quota pool, or vendor family against `catalog`."""
+    wanted = (entry or "").strip().lower()
+    if not wanted:
+        return []
+    exact = [
+        (i, m)
+        for i, m in enumerate(catalog)
+        if wanted
+        in {
+            str(m.get("catalog_id") or "").strip().lower(),
+            str(m.get("label") or "").strip().lower(),
+        }
+    ]
+    if exact:
+        exact.sort(key=rank_key)
+        return [m for _, m in exact]
+    grouped = [
+        (i, m)
+        for i, m in enumerate(catalog)
+        if wanted
+        in {
+            str(m.get("quota_pool") or "").strip().lower(),
+            str(m.get("vendor_family") or "").strip().lower(),
+        }
+    ]
+    if not grouped:
+        return []
+    frontier = [(i, m) for i, m in grouped if m.get("tier") == "frontier"]
+    chosen_group = frontier if frontier else grouped
+    chosen_group.sort(key=rank_key)
+    return [m for _, m in chosen_group]
+
+
 def select_reviewer_model(
     models: list[dict[str, Any]],
     *,
@@ -524,8 +582,17 @@ def select_reviewer_model(
     role: str = "adv-rev",
     cross_family_review: bool = True,
     min_quota_pct: int = 15,
+    quota_fallback_models: list[str] | tuple[str, ...] | None = None,
+    quota_threshold_pct: int | None = None,
+    primary_model: str = "",
 ) -> dict[str, Any]:
-    """Select optimal model honoring cross-family review policy and operator quota overrides."""
+    """Select optimal model honoring cross-family policy and quota-bucket failover."""
+    threshold = int(quota_threshold_pct) if quota_threshold_pct is not None else int(min_quota_pct)
+    fb_entries = [
+        str(e).strip()
+        for e in (quota_fallback_models or [])
+        if isinstance(e, str) and str(e).strip()
+    ]
     dev_clean = (dev_model or "").strip().lower()
     dev_vendor = "Other"
     if dev_clean:
@@ -549,17 +616,11 @@ def select_reviewer_model(
     frontier = [m for m in candidates if m.get("tier") == "frontier"]
     pool = frontier if frontier else candidates
 
-    def known_pct(m: dict[str, Any]) -> int | None:
-        pct_val = m.get("pct")
-        if isinstance(pct_val, (int, float)) and not isinstance(pct_val, bool):
-            return int(pct_val)
-        return None
-
-    any_known_pct = any(known_pct(m) is not None for m in pool)
+    any_known_pct = any(_known_model_pct(m) is not None for m in pool)
 
     def rank_key(item_with_idx: tuple[int, dict[str, Any]]) -> tuple[float, int, int]:
         idx, m = item_with_idx
-        pct_val = known_pct(m)
+        pct_val = _known_model_pct(m)
         if pct_val is not None:
             eff_pct = float(pct_val)
         elif any_known_pct:
@@ -572,6 +633,7 @@ def select_reviewer_model(
     is_review_role = role in {"test-rev", "adv-rev", "adv-rerev"}
     override_active = not cross_family_review
     quota_fallback = False
+    bucket_fallback_active = False
     reason = ""
     chosen: dict[str, Any] | None = None
 
@@ -581,6 +643,11 @@ def select_reviewer_model(
             "cross_family_review": cross_family_review,
             "override_active": override_active,
             "quota_fallback": True,
+            "bucket_fallback_active": False,
+            "quota_threshold_pct": threshold,
+            "quota_fallback_models": fb_entries,
+            "healthy_fallback_buckets": [],
+            "depleted_buckets": [],
             "dev_model": dev_model,
             "dev_family": dev_vendor,
             "min_cross_family_quota_pct": min_quota_pct,
@@ -593,10 +660,66 @@ def select_reviewer_model(
             },
             "reason": "Language Server model catalog unavailable; falling back to subagent tier.",
             "cross_family_status": compute_cross_family_status(
-                models, cross_family_review=cross_family_review, min_quota_pct=min_quota_pct
+                models, cross_family_review=cross_family_review, min_quota_pct=threshold
             ),
             "models": models,
         }
+
+    low_pools = {
+        str(m.get("quota_pool") or "").strip().lower()
+        for m in models
+        if str(m.get("quota_pool") or "").strip()
+        and _known_model_pct(m) is not None
+        and _known_model_pct(m) < threshold
+    }
+    low_families = {
+        str(m.get("vendor_family"))
+        for m in pool
+        if _known_model_pct(m) is not None and _known_model_pct(m) < threshold
+    }
+
+    def is_healthy(m: dict[str, Any]) -> bool:
+        pool_key = str(m.get("quota_pool") or "").strip().lower()
+        if pool_key and pool_key in low_pools:
+            return False
+        pct_val = _known_model_pct(m)
+        if pct_val is None:
+            return str(m.get("vendor_family")) not in low_families
+        return pct_val >= threshold
+
+    healthy_fb_models: list[tuple[str, dict[str, Any]]] = []
+    depleted_fb_models: list[tuple[str, dict[str, Any]]] = []
+    seen_healthy_ids: set[str] = set()
+    seen_depleted_ids: set[str] = set()
+    first_fb_model: dict[str, Any] | None = None
+    for entry in fb_entries:
+        matched = _match_model_entry(entry, models, rank_key)
+        if not matched:
+            continue
+        if first_fb_model is None:
+            first_fb_model = matched[0]
+        healthy_matches = [m for m in matched if is_healthy(m)]
+        if healthy_matches:
+            pick = healthy_matches[0]
+            cid = str(pick.get("catalog_id") or "")
+            if cid and cid not in seen_healthy_ids:
+                seen_healthy_ids.add(cid)
+                healthy_fb_models.append((entry, pick))
+        else:
+            pick = matched[0]
+            cid = str(pick.get("catalog_id") or "")
+            if cid and cid not in seen_depleted_ids:
+                seen_depleted_ids.add(cid)
+                depleted_fb_models.append((entry, pick))
+
+    primary_ref = (primary_model or "").strip() or (dev_model.strip() if role == "dev" else "")
+    primary_matches = _match_model_entry(primary_ref, models, rank_key) if primary_ref else []
+    primary_obj = primary_matches[0] if primary_matches else None
+    if primary_obj is not None and not is_healthy(primary_obj):
+        p_cid = str(primary_obj.get("catalog_id") or "")
+        if p_cid and p_cid not in seen_depleted_ids:
+            seen_depleted_ids.add(p_cid)
+            depleted_fb_models.insert(0, (primary_ref, primary_obj))
 
     if cross_family_review and is_review_role and dev_vendor != "Unknown":
         opposite = [
@@ -604,42 +727,121 @@ def select_reviewer_model(
             for i, m in enumerate(pool)
             if m.get("vendor_family") not in {dev_vendor, "Other", "Unknown"}
         ]
-        # A family with a known pool under the floor is low; its models without a quota
-        # reading are not assumed healthy.
-        low_families = {
-            str(m.get("vendor_family"))
-            for _, m in opposite
-            if known_pct(m) is not None and known_pct(m) < min_quota_pct
-        }
-
-        def is_healthy(m: dict[str, Any]) -> bool:
-            pct_val = known_pct(m)
-            if pct_val is None:
-                return str(m.get("vendor_family")) not in low_families
-            return pct_val >= min_quota_pct
-
         healthy_opposite = [(i, m) for i, m in opposite if is_healthy(m)]
         if healthy_opposite:
-            healthy_opposite.sort(key=rank_key)
-            chosen = healthy_opposite[0][1]
+            healthy_opp_ids = {str(m.get("catalog_id") or "") for _, m in healthy_opposite}
+            fb_opp = [
+                m for _, m in healthy_fb_models if str(m.get("catalog_id") or "") in healthy_opp_ids
+            ]
+            if fb_opp:
+                chosen = fb_opp[0]
+                chosen_idx = next(
+                    (
+                        idx
+                        for idx, (_, m) in enumerate(healthy_fb_models)
+                        if m.get("catalog_id") == chosen.get("catalog_id")
+                    ),
+                    0,
+                )
+                if depleted_fb_models and chosen_idx >= 0:
+                    opp_depleted = any(
+                        m.get("vendor_family") not in {dev_vendor, "Other", "Unknown"}
+                        for _, m in depleted_fb_models
+                    )
+                    if opp_depleted:
+                        bucket_fallback_active = True
+                reason = (
+                    f"Selected healthy opposite-family bucket ({chosen['catalog_id']}, "
+                    f"{chosen.get('pct')}% >= {threshold}%) against {dev_vendor} developer."
+                )
+            else:
+                healthy_opposite.sort(key=rank_key)
+                chosen = healthy_opposite[0][1]
+                reason = (
+                    f"Selected opposite vendor family ({chosen['vendor_family']}) "
+                    f"against {dev_vendor} developer."
+                )
+        else:
+            quota_fallback = True
+            if healthy_fb_models:
+                chosen = healthy_fb_models[0][1]
+                bucket_fallback_active = True
+                reason = (
+                    f"Opposite vendor family quota below {threshold}% threshold; "
+                    f"auto-falling back to healthy bucket {chosen['catalog_id']} "
+                    f"({chosen.get('pct')}%)."
+                )
+            else:
+                ranked_all = sorted(enumerate(pool), key=rank_key)
+                chosen = ranked_all[0][1]
+                if fb_entries:
+                    bucket_fallback_active = True
+                if opposite:
+                    reason = (
+                        f"Opposite vendor family quota below {threshold}% floor; "
+                        f"auto-falling back to {chosen['catalog_id']} ({chosen.get('pct')}%)."
+                    )
+                else:
+                    reason = (
+                        f"No enabled non-{dev_vendor} frontier model in catalog; "
+                        f"falling back to {chosen['catalog_id']}."
+                    )
+    elif primary_obj is not None:
+        if is_healthy(primary_obj):
+            chosen = primary_obj
             reason = (
-                f"Selected opposite vendor family ({chosen['vendor_family']}) "
-                f"against {dev_vendor} developer."
+                f"Primary model bucket {chosen['catalog_id']} is healthy "
+                f"({chosen.get('pct')}% >= {threshold}% threshold)."
             )
         else:
             quota_fallback = True
-            ranked_all = sorted(enumerate(pool), key=rank_key)
-            chosen = ranked_all[0][1]
-            if opposite:
+            bucket_fallback_active = True
+            p_cid = str(primary_obj.get("catalog_id") or "")
+            alt_fb = [m for _, m in healthy_fb_models if str(m.get("catalog_id") or "") != p_cid]
+            if alt_fb:
+                chosen = alt_fb[0]
                 reason = (
-                    f"Opposite vendor family quota below {min_quota_pct}% floor; "
-                    f"auto-falling back to {chosen['catalog_id']} ({chosen.get('pct')}%)."
+                    f"Primary bucket {p_cid} ({primary_obj.get('pct')}%) dropped below "
+                    f"{threshold}% threshold; auto-falling back to healthy bucket "
+                    f"{chosen['catalog_id']} ({chosen.get('pct')}%)."
+                )
+            else:
+                healthy_pool = [(i, m) for i, m in enumerate(pool) if is_healthy(m)]
+                ranked = sorted(healthy_pool or list(enumerate(pool)), key=rank_key)
+                chosen = ranked[0][1]
+                reason = (
+                    f"Primary bucket {p_cid} ({primary_obj.get('pct')}%) and configured fallbacks "
+                    f"dropped below {threshold}% threshold; falling back to highest remaining "
+                    f"quota {chosen['catalog_id']} ({chosen.get('pct')}%)."
+                )
+    elif fb_entries:
+        if healthy_fb_models:
+            chosen = healthy_fb_models[0][1]
+            if first_fb_model is not None and not is_healthy(first_fb_model):
+                quota_fallback = True
+                bucket_fallback_active = True
+                reason = (
+                    f"Primary configured bucket {first_fb_model['catalog_id']} "
+                    f"({first_fb_model.get('pct')}%) dropped below {threshold}% threshold; "
+                    f"auto-falling back to healthy bucket {chosen['catalog_id']} "
+                    f"({chosen.get('pct')}%)."
                 )
             else:
                 reason = (
-                    f"No enabled non-{dev_vendor} frontier model in catalog; "
-                    f"falling back to {chosen['catalog_id']}."
+                    f"Selected healthy configured bucket {chosen['catalog_id']} "
+                    f"({chosen.get('pct')}% >= {threshold}% threshold)."
                 )
+        else:
+            ranked_all = sorted(enumerate(pool), key=rank_key)
+            chosen = ranked_all[0][1]
+            if depleted_fb_models:
+                quota_fallback = True
+                bucket_fallback_active = True
+            reason = (
+                f"All configured fallback buckets below {threshold}% threshold; "
+                f"falling back to highest remaining quota {chosen['catalog_id']} "
+                f"({chosen.get('pct')}%)."
+            )
     else:
         ranked_all = sorted(enumerate(pool), key=rank_key)
         chosen = ranked_all[0][1]
@@ -655,13 +857,18 @@ def select_reviewer_model(
         "cross_family_review": cross_family_review,
         "override_active": override_active,
         "quota_fallback": quota_fallback,
+        "bucket_fallback_active": bucket_fallback_active,
+        "quota_threshold_pct": threshold,
+        "quota_fallback_models": fb_entries,
+        "healthy_fallback_buckets": [_bucket_summary(e, m) for e, m in healthy_fb_models],
+        "depleted_buckets": [_bucket_summary(e, m) for e, m in depleted_fb_models],
         "dev_model": dev_model,
         "dev_family": dev_vendor,
         "min_cross_family_quota_pct": min_quota_pct,
         "recommended": chosen,
         "reason": reason,
         "cross_family_status": compute_cross_family_status(
-            models, cross_family_review=cross_family_review, min_quota_pct=min_quota_pct
+            models, cross_family_review=cross_family_review, min_quota_pct=threshold
         ),
         "models": models,
     }
@@ -745,6 +952,14 @@ def _extract_trailing_json(raw_stdout: str) -> dict[str, Any]:
 
 def cmd_models(args: argparse.Namespace) -> int:
     repo_root, cfg, _, _, _ = cli_attr("_runtime_context", _runtime_context)(args)
+    fb_models, q_threshold, q_errors = _profiles.resolve_quota_fallback_settings(cfg)
+    if q_errors:
+        err_msg = "; ".join(q_errors)
+        if args.json:
+            print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+        else:
+            print(f"models: {err_msg}", file=sys.stderr)
+        return 2
     cross_cfg = bool(cfg.get("cross_family_review", True))
     if getattr(args, "no_cross_family", False):
         cross_cfg = False
@@ -763,6 +978,9 @@ def cmd_models(args: argparse.Namespace) -> int:
         role=str(args.role or "adv-rev"),
         cross_family_review=cross_cfg,
         min_quota_pct=min_pct,
+        quota_fallback_models=fb_models,
+        quota_threshold_pct=q_threshold,
+        primary_model=str(getattr(args, "primary_model", "") or ""),
     )
     decision["agentapi_available"] = bool(
         cli_attr("_resolve_agentapi_bin", _resolve_agentapi_bin)()
@@ -775,6 +993,11 @@ def cmd_models(args: argparse.Namespace) -> int:
             f"Recommended ({args.role}): {rec['catalog_id']} "
             f"[{rec['vendor_family']}, quota={rec.get('pct')}%] — {decision['reason']}"
         )
+        if decision.get("bucket_fallback_active"):
+            print(
+                f"Quota bucket failover (<{decision['quota_threshold_pct']}%): "
+                f"routing to {rec['catalog_id']} ({rec.get('pct')}%)."
+            )
         status = decision["cross_family_status"]
         if status["state"] == "reserve":
             print(
@@ -825,6 +1048,9 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
     if not prompt_body:
         raise SystemExit("spawn-reviewer requires --prompt or --prompt-file")
 
+    fb_models, q_threshold, q_errors = _profiles.resolve_quota_fallback_settings(cfg)
+    if q_errors:
+        raise SystemExit("; ".join(q_errors))
     cross_cfg = bool(cfg.get("cross_family_review", True))
     if getattr(args, "no_cross_family", False):
         cross_cfg = False
@@ -840,8 +1066,21 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         role=role,
         cross_family_review=cross_cfg,
         min_quota_pct=min_pct,
+        quota_fallback_models=fb_models,
+        quota_threshold_pct=q_threshold,
     )
     selected_model = str(args.model or decision["recommended"]["catalog_id"]).strip()
+
+    graph_info = _profiles.detect_semantic_graph(repo_root, cfg)
+    graph_path = graph_info["semantic_graph_detected_path"]
+    graph_orientation = graph_info["semantic_graph_orientation"]
+    if (
+        graph_info["semantic_graph_present"]
+        and graph_path
+        and graph_orientation
+        and graph_path not in prompt_body
+    ):
+        prompt_body = f"## Turn-1 Semantic Graph Orientation\n{graph_orientation}\n\n{prompt_body}"
 
     coord_conv = (
         str(args.coordinator_conv or "").strip()
@@ -897,6 +1136,8 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
                 and decision.get("dev_family") == "Claude"
                 else "inherit"
             ),
+            "semantic_graph_path": graph_path,
+            "semantic_graph_orientation": graph_orientation,
             "decision": decision,
         }
         if args.json:
@@ -959,6 +1200,8 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         "cross_family_review": decision["cross_family_review"],
         "override_active": decision["override_active"],
         "quota_fallback": decision["quota_fallback"],
+        "semantic_graph_path": graph_path,
+        "semantic_graph_orientation": graph_orientation,
         "reason": decision["reason"],
     }
     if args.json:

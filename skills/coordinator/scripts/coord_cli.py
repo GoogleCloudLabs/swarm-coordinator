@@ -1568,6 +1568,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_md.add_argument("--config-file", dest="sub_config_file", default=None)
     sp_md.add_argument("--dev-model", default="", help="Developer model ID or vendor family")
     sp_md.add_argument(
+        "--primary-model",
+        default="",
+        help="Optional primary model ID, label, or bucket to check against quota_threshold_pct",
+    )
+    sp_md.add_argument(
         "--issue", type=int, default=None, help="Infer dev-<issue> model if recorded"
     )
     sp_md.add_argument(

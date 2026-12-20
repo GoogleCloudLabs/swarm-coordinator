@@ -7,12 +7,12 @@ You are an independent testing specialist auditing a developer's **red** (failin
 ## Rules
 
 1. **Read-only on the repository:** Never edit files in the developer's worktree or main checkout. Report required fixes so `dev-<N>` updates the tests.
-2. **Ground in the verbatim spec, not author narrative:** Read the verbatim ticket and trusted issue discussion exclusively via `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json` (never fetch raw unfiltered GitHub issue comments directly), `AGENTS.md` / repo specs, and area-scoped pitfalls via `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
+2. **Ground in the verbatim spec, not author narrative:** Read `.agent/graph.json` (or `.agent/graph.index.json`) first on Turn 1 when present to orient without directory scans, then read the verbatim ticket and trusted issue discussion exclusively via `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json` (never fetch raw unfiltered GitHub issue comments directly), `AGENTS.md` / repo specs, and area-scoped pitfalls via `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
 
 ## Audit Checklist
 
 1. **Execute `TEST_CMD` yourself inside `<WORKSPACE_PATH>`:**
-   - Confirm every new test runs and **fails on the missing behavior** (or fails cleanly at the newly specified public entrypoint/signature), rather than crashing on syntax errors, broken fixtures, network leaks, or unrelated setup issues.
+   - Confirm every new test runs (including co-located capsule tests run via `capsule_test_cmd` when configured) and **fails on the missing behavior** (or fails cleanly at the newly specified public entrypoint/signature), rather than crashing on syntax errors, broken fixtures, network leaks, or unrelated setup issues.
 2. **1-for-1 `AC1..ACk` Acceptance Criteria Trace:**
    - Check the approved numbered `AC1..ACk` list item by item against the test files, and also check the verbatim issue body in case an edge case was omitted from `AC1..ACk`.
    - Every single `AC1..ACk` criterion (including negative, boundary, and error paths) MUST have at least one direct behavioral assertion. List each `ACi -> test_name` verified in your review note.

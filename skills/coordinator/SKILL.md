@@ -17,7 +17,7 @@ Long detail is in `<SKILL_DIR>/references/`, one file per topic. Each section be
 ## 1. Repository Bootstrap & Communication Backends
 
 1. Run `python3 <SKILL_DIR>/scripts/coord_cli.py info --json`. If `.agents/coordinator/coordinator.json` does not exist yet in the target repository, run `python3 <SKILL_DIR>/scripts/coord_cli.py init` once (`--local-tickets` if using local Markdown tickets).
-2. Read `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` (defaults to `false`) and `host_capacity.recommended_wave_lanes`. Put machine-local overrides in gitignored `.agents/coordinator/coordinator.local.json`.
+2. Read `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` (default `false`), `unattended`, `semantic_graph_present`, and `host_capacity.recommended_wave_lanes`. Put local overrides in gitignored `.agents/coordinator/coordinator.local.json`.
 3. Read every ticket through `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json`, whatever the backlog source.
 4. If the native `swarm` tool is available, this skill explicitly instructs you to call the `swarm` tool (even without `/swarm`): load the host's `swarm` skill, use `t-<N>` channels or `[#<N>]` prefixes, park with `swarm_wait`, and pass an explicit `model` on every spawn. Workers must never call `swarm_wait` during a background command: wait for it to finish or end the turn so completion wakes the agent. Only without `swarm`, use the local board (`coord_cli.py board post`, `board read`) and one worktree per developer.
 5. Record every gate handoff as a typed event with `coord_cli.py transition --issue <N> --event <EVENT> --agent <role>`.
@@ -37,6 +37,8 @@ Stop and ask the user in chat **only** when:
 2. **Production or public-contract risk:** A change alters a public contract or ADR, or requires any live production mutation, deployment, or schema migration. Workers never touch production resources; document required post-merge operator steps under `## Merge Danger` in the PR body.
 3. **Destructive git or teammate override:** Anything that would rewrite history on an open PR branch or revert a teammate's commit.
 4. **Unconverged review loop (`LOOP_CAP_REACHED` or `REVIEW_CONFLICT`):** When a ticket hits its hard round cap and the remaining dispute is a genuine spec or architecture trade-off rather than a non-blocking nit you can defer with `coord_cli.py append-nits`.
+
+When `unattended: true`, resolve non-blocking ambiguities, nit triage, and loop-cap tiebreakers autonomously while keeping safety, CI, `verify-gate`, `verify-wave`, and review gates enforced.
 
 **Structured Decision Format (mandatory whenever pausing for user input):**
 Never dump a raw issue body or worker brief into an escalation. Format every chat or `[NEEDS_DECISION]` post with these fields for the board card:

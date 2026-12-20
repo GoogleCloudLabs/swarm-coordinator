@@ -35,7 +35,7 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json` (read issue body and trusted issue discussion exclusively from this command; never fetch raw unfiltered GitHub issue comments directly)
    - When `delivery_mode == "github_pr"` and a PR is open: `<gh_cli> pr view <PR> -R <gh_repo_arg> --json headRefOid,baseRefName,title,body,files`
    - `git -C <WORKSPACE_PATH> diff <base_branch>...<head_sha>` (or `git -C <WORKSPACE_PATH> diff origin/feat/<parent>...<head_sha>` during Depth-1 Local Pre-PR Staging; if re-invoked after a post-merge rebase resolved conflicts, delta-scope strictly to the rebased conflict hunks)
-   - Read `AGENTS.md` (if present) and area-scoped pitfalls via `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
+   - On Turn 1, when `.agent/graph.json` (or `.agent/graph.index.json`) is present in `<WORKSPACE_PATH>`, read it first to orient across units and contracts instead of scanning directories; then read `AGENTS.md` (if present) and area-scoped pitfalls via `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
 
 2. **Audit across three axes (with receipt-aware targeted testing):**
    - Inspect `head_gate_receipt` for the PR in `python3 <SKILL_DIR>/scripts/coord_cli.py prs --no-fetch --json` (or `.agents/coordinator/runtime/gate_receipts.jsonl`). When `head_gate_receipt.passed == true` on the exact `head_sha`, skip re-running the full multi-minute repository test suite that `verify-gate` already attested on `head_sha`; run fast targeted behavioral and edge-case tests on the touched modules instead so your turn focuses on finding subtle logic, spec, security, and concurrency defects.
@@ -108,7 +108,7 @@ When `coord_cli.py info --json` reports `workflow_profile == "agent_optimized"` 
 
 1. **Disconnected UI stubs or placeholder components:** Any interactive UI unit that uses hardcoded fake data, no-op callbacks, or isolated local dummy state instead of binding live to the repository's shared runtime state contract in `AGENTS.md`.
 2. **Unapproved `protected_wiring_files` edits:** Any modification to a path matching `protected_wiring_files` when the ticket is not explicitly scoped to central wiring (new routes, plugins, variants, and panels must use auto-discovery directories instead).
-3. **New barrel files:** Any added or renamed `index.ts`, `index.tsx`, or import/`__all__`-bearing `__init__.py` re-export file.
+3. **Central barrel files:** Any added or renamed `index.ts`, `index.tsx`, root/non-leaf `__init__.py`, cross-package/parent-relative `__init__.py`, or oversized `> max_unit_lines` re-export file. Small (`<=150L` / `<= max_unit_lines`) strangler-fig facades and Python leaf subpackage `__init__.py` direct-sibling re-exports are allowed during brownfield decomposition.
 4. **Oversized or unlabeled units:** Any production source file exceeding `max_unit_lines` lines, mixing unrelated responsibilities, or missing an accurate `AGENT_UNIT:` header on line 1 (line 2 after `#!`).
 
 ## Change Requests Say Why

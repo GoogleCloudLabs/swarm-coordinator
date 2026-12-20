@@ -51,12 +51,18 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   gate_budget_seconds: null,
   gate_budget_mode: 'warn',
   wave_gate_command: null,
+  semantic_graph_path: '.agent/graph.json',
+  semantic_graph_check_cmd: null,
+  capsule_test_cmd: null,
   workflow_profile: 'traditional',
   review_surface: 'github',
   protected_wiring_files: [],
   max_unit_lines: null,
   forbid_barrel_files: false,
   require_agent_unit_headers: false,
+  unattended: false,
+  quota_fallback_models: [],
+  quota_threshold_pct: null,
   scoped_gates: {},
   path_gates: {},
   max_parallel_gates: null,
@@ -129,9 +135,12 @@ export const SETTINGS_SECTIONS = Object.freeze([
       'review_surface',
       'base_branch',
       'auto_merge',
+      'unattended',
       'dry_run',
       'cross_family_review',
       'min_cross_family_quota_pct',
+      'quota_fallback_models',
+      'quota_threshold_pct',
       'settle_seconds',
       'merged_retention_hours',
     ],
@@ -173,6 +182,9 @@ export const SETTINGS_SECTIONS = Object.freeze([
       'gate_budget_seconds',
       'gate_budget_mode',
       'wave_gate_command',
+      'semantic_graph_path',
+      'semantic_graph_check_cmd',
+      'capsule_test_cmd',
       'protected_wiring_files',
       'max_unit_lines',
       'forbid_barrel_files',
@@ -239,6 +251,13 @@ const FIELD_DEFS = {
     description: 'When true, @pr-mgr squash-merges approved, settled, CLEAN PRs (or merges local_branch).',
     policy: true,
   },
+  unattended: {
+    label: 'Unattended wave mode',
+    type: 'boolean',
+    description:
+      'When true, Coordinator resolves non-blocking ambiguities and minor nit tiebreakers autonomously without pausing for interactive chat, while keeping all safety, CI, review, and auto_merge gates enforced.',
+    policy: true,
+  },
   dry_run: {
     label: 'Dry-run mode',
     type: 'boolean',
@@ -258,6 +277,24 @@ const FIELD_DEFS = {
     min: 0,
     max: 100,
     description: 'Quota floor (0–100%) below which opposite-family reviews fall back to same-family frontier models.',
+    policy: true,
+  },
+  quota_fallback_models: {
+    label: 'Quota fallback models',
+    type: 'string_array',
+    description:
+      'Ordered fallback model IDs/labels used by models and spawn-reviewer when the primary model bucket or quota pool drops below quota_threshold_pct.',
+    policy: true,
+  },
+  quota_threshold_pct: {
+    label: 'Quota failover threshold (%)',
+    type: 'number',
+    integer: true,
+    nullable: true,
+    min: 1,
+    max: 100,
+    description:
+      'Optional 1–100% remaining-quota threshold that triggers automatic quota_fallback_models failover (null = min_cross_family_quota_pct).',
     policy: true,
   },
   settle_seconds: {
@@ -393,6 +430,30 @@ const FIELD_DEFS = {
     description: 'Integration command verify-wave runs once on the combined wave branch, e.g. an E2E smoke test (null = skip).',
     policy: true,
   },
+  semantic_graph_path: {
+    label: 'Semantic graph path',
+    type: 'path',
+    nonEmpty: true,
+    nullable: false,
+    repoRelative: true,
+    description:
+      'Repo-relative path to the machine-readable semantic dependency graph (default .agent/graph.json; auto-detected for Turn-1 orientation).',
+    policy: true,
+  },
+  semantic_graph_check_cmd: {
+    label: 'Semantic graph check command',
+    type: 'nullable_string',
+    description:
+      'Optional freshness/lint command verify-wave runs fail-fast before wave_gate_command to ensure the semantic graph matches the wave branch (null = skip).',
+    policy: true,
+  },
+  capsule_test_cmd: {
+    label: 'Capsule test command',
+    type: 'nullable_string',
+    description:
+      'Optional per-capsule test template (e.g. "pytest {capsule}") surfaced in info and verify-gate when co-located units/<name>/ capsules are touched (null = unset).',
+    policy: true,
+  },
   protected_wiring_files: {
     label: 'Protected wiring files',
     type: 'string_array',
@@ -411,7 +472,8 @@ const FIELD_DEFS = {
   forbid_barrel_files: {
     label: 'Forbid barrel files',
     type: 'boolean',
-    description: 'When true, verify-gate fails a branch that adds index.ts, index.tsx or an importing __init__.py.',
+    description:
+      'When true, verify-gate fails a branch that adds index.ts, index.tsx, or a central/non-leaf re-export __init__.py (small leaf subpackage or strangler-fig facades <= max_unit_lines are allowed).',
     policy: true,
   },
   require_agent_unit_headers: {
@@ -730,6 +792,22 @@ function validateSingleField(key, rawVal) {
     }
     if (hasParentTraversal(trimmed)) {
       return { ok: false, error: 'Path must not contain ".." traversal segments.' };
+    }
+    if (def.repoRelative) {
+      if (
+        trimmed.includes('\\') ||
+        /^[/~]/.test(trimmed) ||
+        /^[a-zA-Z]:/.test(trimmed) ||
+        trimmed.endsWith('/')
+      ) {
+        return { ok: false, error: 'Path must be a clean repo-relative file path.' };
+      }
+      const normRel = trimmed.replace(/^(\.\/)+/, '');
+      const parts = normRel.split('/');
+      if (!normRel || parts.includes('.') || parts.includes('..') || parts.includes('')) {
+        return { ok: false, error: 'Path must be a clean repo-relative file path.' };
+      }
+      return { ok: true, value: normRel };
     }
     return { ok: true, value: trimmed };
   }

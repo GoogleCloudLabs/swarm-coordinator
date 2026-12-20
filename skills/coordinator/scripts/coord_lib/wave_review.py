@@ -1572,6 +1572,44 @@ def _scrub_portable_text(
     return out
 
 
+def _expand_root_prefixes(roots: Sequence[Path | None]) -> list[str]:
+    prefixes: list[str] = []
+
+    def _add(raw: str) -> None:
+        norm = raw.rstrip("/")
+        if not norm:
+            return
+        if norm not in prefixes:
+            prefixes.append(norm)
+        # macOS symlinks /var -> /private/var, /tmp -> /private/tmp, /etc -> /private/etc.
+        for priv_prefix in ("/private/var/", "/private/tmp/", "/private/etc/"):
+            if norm.startswith(priv_prefix):
+                alias = norm.removeprefix("/private")
+                if alias and alias not in prefixes:
+                    prefixes.append(alias)
+        for short_prefix in ("/var/", "/tmp/", "/etc/"):
+            if norm.startswith(short_prefix):
+                priv_alias = f"/private{norm}"
+                if priv_alias not in prefixes:
+                    prefixes.append(priv_alias)
+
+    for root in roots:
+        if root is None:
+            continue
+        raw_str = str(root)
+        _add(raw_str)
+        try:
+            _add(os.path.abspath(raw_str))
+        except OSError:
+            pass
+        try:
+            _add(str(root.resolve()))
+        except OSError:
+            pass
+    prefixes.sort(key=len, reverse=True)
+    return prefixes
+
+
 def sanitize_portable_bundle(
     bundle: dict[str, Any],
     *,
@@ -1579,19 +1617,7 @@ def sanitize_portable_bundle(
     extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Strip local filesystem paths, credentials, and runtime secrets from a review bundle."""
-    repo_prefixes: list[str] = []
-    roots_to_scrub: list[Path] = []
-    if repo_root is not None:
-        roots_to_scrub.append(repo_root)
-    for root in extra_roots:
-        if root is not None:
-            roots_to_scrub.append(root)
-    for root in roots_to_scrub:
-        for candidate in (str(root), str(root.resolve())):
-            norm = candidate.rstrip("/")
-            if norm and norm not in repo_prefixes:
-                repo_prefixes.append(norm)
-    repo_prefixes.sort(key=len, reverse=True)
+    repo_prefixes = _expand_root_prefixes([repo_root, *extra_roots])
 
     home_prefixes: list[str] = []
     try:
@@ -1879,6 +1905,7 @@ def build_wave_review_payload(
     head: str | None,
     wave: int | None,
     profile_override: str | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """The full `wave-review --json` payload. Raises ReviewError on bad refs."""
     base_ref, base_sha = _resolve_base(git_dir, cfg, base)
@@ -2053,7 +2080,10 @@ def build_wave_review_payload(
         ticket_ids=set(all_tickets),
         wave=wave,
         fix_files=fix_files,
-        extra_roots=(git_dir,) if git_dir and git_dir != repo_root else (),
+        extra_roots=(
+            *extra_roots,
+            *([git_dir] if git_dir and git_dir != repo_root else []),
+        ),
     )
     return {
         "ok": True,
@@ -2115,6 +2145,7 @@ def _print_text(payload: dict[str, Any]) -> None:
 
 def cmd_wave_review(args: argparse.Namespace) -> int:
     raw_dir = getattr(args, "sub_repo_dir", None) or getattr(args, "repo_dir", None)
+    raw_roots: tuple[Path, ...] = (Path(os.path.abspath(str(raw_dir))),) if raw_dir else ()
     start = Path(raw_dir).resolve() if raw_dir else None
     repo_root = discover_repo_root(start)
     git_dir = discover_worktree_root(start)
@@ -2139,6 +2170,7 @@ def cmd_wave_review(args: argparse.Namespace) -> int:
                 head=getattr(args, "head", None),
                 wave=wave,
                 profile_override=getattr(args, "workflow_profile", None),
+                extra_roots=raw_roots,
             )
     except (ReviewError, LedgerError, ValueError) as exc:
         error = {"ok": False, "error": str(exc)}

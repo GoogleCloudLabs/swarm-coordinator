@@ -143,6 +143,7 @@ def build_pr_review_bundle(
     pr_files: list[dict[str, Any]],
     linked_tickets: set[int],
     fallback_summary: str = "",
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Build a portable review-bundle.json dict for a Wave PR or traditional PR."""
     wave = wave_from_ref(head_branch)
@@ -206,7 +207,10 @@ def build_pr_review_bundle(
         wave=wave,
         fallback_summary=fallback_summary,
         fix_files=fix_files,
-        extra_roots=(repo_dir,) if repo_dir and repo_dir != repo_root else (),
+        extra_roots=(
+            *extra_roots,
+            *([repo_dir] if repo_dir and repo_dir != repo_root else []),
+        ),
     )
 
 
@@ -505,6 +509,7 @@ def publish_guided_review_handoff(
     existing_comment_id: int | None,
     *,
     repo_dir: Path | None = None,
+    extra_roots: Sequence[Path] = (),
     dry_run: bool = False,
     post_non_fatal: bool = False,
 ) -> dict[str, Any]:
@@ -530,10 +535,13 @@ def publish_guided_review_handoff(
             "bundle_written": False,
         }
 
-    extra_roots = (repo_dir,) if repo_dir is not None and repo_dir != repo_root else ()
+    all_extra_roots: tuple[Path, ...] = (
+        *extra_roots,
+        *([repo_dir] if repo_dir is not None and repo_dir != repo_root else []),
+    )
     bundle_written = False
     try:
-        bundle_written = write_review_bundle_file(repo_root, bundle, extra_roots=extra_roots)
+        bundle_written = write_review_bundle_file(repo_root, bundle, extra_roots=all_extra_roots)
     except Exception as exc:  # noqa: BLE001
         if not post_non_fatal:
             raise
@@ -553,7 +561,7 @@ def publish_guided_review_handoff(
             pr_num,
             bundle,
             repo_root=repo_root,
-            extra_roots=extra_roots,
+            extra_roots=all_extra_roots,
         )
         action, comment_id = upsert_guided_review_comment(
             remote,

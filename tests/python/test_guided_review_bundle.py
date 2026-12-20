@@ -152,6 +152,7 @@ class GuidedReviewBundleTests(unittest.TestCase):
         viewer_login: str | None = "leaddev",
         extra_args: list[str] | None = None,
         fail_on_guided_write: bool = False,
+        repo_dir_arg: Path | None = None,
     ) -> tuple[int, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
         sha = head_oid or git(self.repo, "rev-parse", "HEAD")
         files_payload = pr_files if pr_files is not None else self._pr_files_from_git()
@@ -216,7 +217,7 @@ class GuidedReviewBundleTests(unittest.TestCase):
 
         argv = [
             "--repo-dir",
-            str(self.repo),
+            str(repo_dir_arg or self.repo),
             "reading-guide",
             "--pr",
             str(pr_num),
@@ -1350,6 +1351,98 @@ class GuidedReviewBundleTests(unittest.TestCase):
         self.assertLessEqual(len(tiny_json), 512)
         parsed_tiny = json.loads(tiny_json)
         self.assertEqual(parsed_tiny["schema_version"], "1.0")
+
+    def test_round1_b2_macos_private_prefix_and_symlinked_repo_root_preserve_relative_paths(
+        self,
+    ) -> None:
+        mod = self._load_bundle_module()
+        # 1. macOS /var -> /private/var symlink spelling: resolved repo_root starts with
+        # /private/var/... while text references /var/... (and vice versa).
+        macos_resolved = Path("/private/var/folders/ab/cd1234/T/tmp-repo")
+        macos_bundle = {
+            "schema_version": "1.0",
+            "source": "wave_preview",
+            "repo": "acme-org/widget-api",
+            "pr_number": 42,
+            "base_ref": "main",
+            "head_ref": "preview/wave-2",
+            "title": "macOS path check",
+            "summary": (
+                "Checked /var/folders/ab/cd1234/T/tmp-repo/src/auth/session.py "
+                "and file:///var/folders/ab/cd1234/T/tmp-repo/src/payments/retry.py "
+                "and /private/var/folders/ab/cd1234/T/tmp-repo/src/billing/hooks.py"
+            ),
+            "focus_guide": [
+                "Inspect /var/folders/ab/cd1234/T/tmp-repo/src/auth/session.py",
+            ],
+            "files": [],
+            "hotspots": [],
+            "findings": [],
+        }
+        cleaned_mac = mod.sanitize_portable_bundle(macos_bundle, repo_root=macos_resolved)
+        self.assertIn("src/auth/session.py", cleaned_mac["summary"])
+        self.assertIn("src/payments/retry.py", cleaned_mac["summary"])
+        self.assertIn("src/billing/hooks.py", cleaned_mac["summary"])
+        self.assertNotIn("/var/folders/ab/cd1234", cleaned_mac["summary"])
+        self.assertNotIn("/private/var/folders/ab/cd1234", cleaned_mac["summary"])
+        mac_comment = mod.format_guided_review_comment(
+            "https://review.example.com",
+            "acme-org/widget-api",
+            42,
+            macos_bundle,
+            repo_root=macos_resolved,
+        )
+        self.assertIn("src/auth/session.py", mac_comment)
+        self.assertNotIn("/var/folders/ab/cd1234", mac_comment)
+
+        # 2. Real symlinked repo_root exercised end-to-end on Linux/macOS through CLI commands.
+        head_sha = self._seed_wave_branch()
+        write_config(
+            self.repo,
+            delivery_mode="wave_preview",
+            guided_review_url="https://review.example.com",
+        )
+        symlink_repo = self.repo.parent / "symlink-repo-alias"
+        symlink_repo.symlink_to(self.repo)
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        (rt / "wave_brief.json").write_text(
+            json.dumps(
+                {
+                    "head_sha": head_sha,
+                    "wave": 2,
+                    "executive_summary": (
+                        f"Checked {symlink_repo}/src/auth/session.py and "
+                        f"file://{symlink_repo}/src/payments/retry.py"
+                    ),
+                    "human_judgment_callouts": [
+                        f"Review {symlink_repo}/src/billing/hooks.py carefully."
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        _, payload, writes, _ = self._run_reading_guide(
+            pr_num=42,
+            head_oid=head_sha,
+            extra_args=["--post"],
+            repo_dir_arg=symlink_repo,
+        )
+        summary = payload["review_bundle"]["summary"]
+        self.assertIn("src/auth/session.py", summary)
+        self.assertIn("src/payments/retry.py", summary)
+        self.assertNotIn(str(symlink_repo), summary)
+        self.assertNotIn(str(self.repo), summary)
+        guided_body = next(w["body"] for w in writes if w["body"].lstrip().startswith(LINK_MARKER))
+        self.assertIn("src/auth/session.py", guided_body)
+        self.assertNotIn(str(symlink_repo), guided_body)
+
+        code_w, out_w, err_w = run_cli(
+            self.cli, ["--repo-dir", str(symlink_repo), "wave-review", "--wave", "2", "--json"]
+        )
+        self.assertEqual(code_w, 0, err_w)
+        wave_summary = json.loads(out_w)["review_bundle"]["summary"]
+        self.assertIn("src/auth/session.py", wave_summary)
+        self.assertNotIn(str(symlink_repo), wave_summary)
 
 
 if __name__ == "__main__":

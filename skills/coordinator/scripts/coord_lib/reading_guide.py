@@ -19,9 +19,11 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shlex
 import subprocess
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1659,6 +1661,7 @@ def build_reading_guide_data(
     pr_num: int,
     *,
     issue_override: int | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Collect structured reading-guide sections for one pull request."""
     pr_meta = _fetch_pr_metadata(remote, gh_cli, pr_num)
@@ -1966,6 +1969,7 @@ def build_reading_guide_data(
         pr_files=files,
         linked_tickets=linked_tickets,
         fallback_summary=review_notes.get("summary") or pr_title,
+        extra_roots=extra_roots,
     )
 
     data: dict[str, Any] = {
@@ -2262,6 +2266,7 @@ def publish_reading_guide(
     record_risk: bool = False,
     dry_run: bool = False,
     post_non_fatal: bool = False,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Build the reading guide and optionally persist the risk band and upsert on GitHub."""
     data = build_reading_guide_data(
@@ -2272,6 +2277,7 @@ def publish_reading_guide(
         repo_dir,
         pr_num,
         issue_override=issue_override,
+        extra_roots=extra_roots,
     )
     should_record = bool(record_risk) or (bool(post) and not bool(data.get("is_draft", True)))
     if should_record and not dry_run and isinstance(data.get("risk_band"), dict):
@@ -2314,6 +2320,7 @@ def publish_reading_guide(
             data["review_bundle"],
             data.get("existing_guided_review_comment_id"),
             repo_dir=repo_dir,
+            extra_roots=extra_roots,
             dry_run=dry_run,
             post_non_fatal=post_non_fatal,
         )
@@ -2331,6 +2338,8 @@ def publish_reading_guide(
 def cmd_reading_guide(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
     repo_dir = _resolve_repo_dir(args, repo_root)
+    raw_dir = getattr(args, "sub_repo_dir", None) or getattr(args, "repo_dir", None)
+    raw_roots: tuple[Path, ...] = (Path(os.path.abspath(str(raw_dir))),) if raw_dir else ()
     pr_num = int(args.pr)
     if pr_num <= 0:
         raise SystemExit("reading-guide requires --pr > 0")
@@ -2346,6 +2355,7 @@ def cmd_reading_guide(args: argparse.Namespace) -> int:
         issue_override=issue_override,
         record_risk=bool(getattr(args, "record", False)),
         dry_run=bool(cfg.get("dry_run", False)),
+        extra_roots=raw_roots,
     )
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))

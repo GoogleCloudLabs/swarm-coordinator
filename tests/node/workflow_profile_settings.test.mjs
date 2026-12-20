@@ -85,3 +85,48 @@ test('AC3: protected_wiring_files is a list of paths and the flags are booleans'
     assert.equal(validateSettingsPayload({ [key]: 'yes' }).ok, false, key);
   }
 });
+
+test('Level-2 agent-opt, unattended, and quota fallback settings carry defaults, sections, and validation parity', () => {
+  assert.equal(DEFAULT_COORDINATOR_CONFIG.semantic_graph_path, '.agent/graph.json');
+  assert.equal(DEFAULT_COORDINATOR_CONFIG.semantic_graph_check_cmd, null);
+  assert.equal(DEFAULT_COORDINATOR_CONFIG.capsule_test_cmd, null);
+  assert.equal(DEFAULT_COORDINATOR_CONFIG.unattended, false);
+  assert.deepEqual(DEFAULT_COORDINATOR_CONFIG.quota_fallback_models, []);
+  assert.equal(DEFAULT_COORDINATOR_CONFIG.quota_threshold_pct, null);
+
+  for (const key of ['semantic_graph_path', 'semantic_graph_check_cmd', 'capsule_test_cmd']) {
+    assert.equal(SETTINGS_SCHEMA.fields[key]?.section, 'gates', `${key} belongs in gates`);
+  }
+  for (const key of ['unattended', 'quota_fallback_models', 'quota_threshold_pct']) {
+    assert.equal(SETTINGS_SCHEMA.fields[key]?.section, 'delivery', `${key} belongs in delivery`);
+  }
+
+  const ok = validateSettingsPayload({
+    semantic_graph_path: './.agent/graph.index.json',
+    semantic_graph_check_cmd: 'python3 scripts/check_graph.py',
+    capsule_test_cmd: 'pytest {capsule}',
+    unattended: true,
+    quota_fallback_models: ['gemini-2.5-pro', 'claude-sonnet-4'],
+    quota_threshold_pct: 20,
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.normalized.semantic_graph_path, '.agent/graph.index.json');
+  assert.equal(ok.normalized.semantic_graph_check_cmd, 'python3 scripts/check_graph.py');
+  assert.equal(ok.normalized.capsule_test_cmd, 'pytest {capsule}');
+  assert.equal(ok.normalized.unattended, true);
+  assert.deepEqual(ok.normalized.quota_fallback_models, ['gemini-2.5-pro', 'claude-sonnet-4']);
+  assert.equal(ok.normalized.quota_threshold_pct, 20);
+
+  for (const badPath of ['', '  ', null, '/abs/graph.json', '~/graph.json', '../graph.json', '.agent/dir/', 'a\\b.json']) {
+    const res = validateSettingsPayload({ semantic_graph_path: badPath });
+    assert.equal(res.ok, false, `expected semantic_graph_path=${JSON.stringify(badPath)} to be rejected`);
+  }
+  for (const badThreshold of [0, -5, 101, 15.5, '20', true]) {
+    const res = validateSettingsPayload({ quota_threshold_pct: badThreshold });
+    assert.equal(res.ok, false, `expected quota_threshold_pct=${JSON.stringify(badThreshold)} to be rejected`);
+  }
+  assert.equal(validateSettingsPayload({ quota_threshold_pct: null }).ok, true);
+  assert.equal(validateSettingsPayload({ unattended: 'true' }).ok, false);
+  assert.equal(validateSettingsPayload({ quota_fallback_models: 'gemini-2.5-pro' }).ok, false);
+  assert.equal(validateSettingsPayload({ quota_fallback_models: [''] }).ok, false);
+});

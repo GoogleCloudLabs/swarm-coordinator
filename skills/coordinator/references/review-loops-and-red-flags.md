@@ -59,6 +59,20 @@ The Ready check reads this comment as the approval for that commit. `LOOP_RESOLV
 | *"Send a 4th adversarial review round for helper naming."* | **Halt at Round 3 (`LOOP_CAP_REACHED`).** Defer non-blocking polish via `coord_cli.py append-nits` and advance. |
 | *"A worker started background tests and has been quiet for minutes."* | Check `swarm{action: "status"}` and the board for a worker stuck in `swarm_wait` after a background command, and ping `@<worker>` on the board. |
 
+## Unattended Execution Mode (`unattended: true`)
+
+Set `"unattended": true` in gitignored `.agents/coordinator/coordinator.local.json` to eliminate prompt boilerplate for autonomous swarm runs:
+
+- **Resolved autonomously without pausing for operator input:**
+  - Non-blocking requirement or design ambiguities: choose the conservative, backwards-compatible, spec-grounded default and document the choice in the PR description and review notes.
+  - Minor nit triage: defer non-blocking polish via `coord_cli.py append-nits` without waiting for confirmation.
+  - Loop-cap tiebreakers (`LOOP_CAP_REACHED` / `REVIEW_CONFLICT`): when no unresolved `CODE_BUG`, core/security `WEAK_TESTS`, or contradictory `SPEC` blocker remains, inspect once and issue one binding `LOOP_RESOLVED` ruling (or bounce once with a concrete minimal fix direction).
+- **Hard gates that remain strictly enforced (never relaxed by `unattended: true`):**
+  - Zero production mutations, deployments, schema migrations, or breaking public-contract changes.
+  - Zero history rewrites on open PR branches and zero teammate branch overrides.
+  - Full CI checks, `verify-gate`, `verify-wave`, `promote-ready` blockers, `settle_seconds`, independent adversarial review LGTM, untrusted-thread escalation, bot PR `CONCERNS` holds, and `auto_merge: false` (merges stay held for human review unless `auto_merge: true` is explicitly configured).
+  - Never advance over an unresolved `CODE_BUG`, core/security `WEAK_TESTS`, or genuine contradictory `SPEC` blocker: pause only that ticket and keep sibling tickets moving.
+
 ## Stuck `swarm_wait` After a Background Command
 
 If a worker starts a background shell command and calls `swarm_wait` before posting on the board, a finished background command may not wake that worker. Run a `monitor` worker or a recurring timer to check the board card's stuck-in-`swarm_wait` notice or `read_board` status for any worker parked in `swarm_wait` with an old last post while it still owes a result, and automatically ping `@<worker>` on the board so they wake up and read the command result.

@@ -14,10 +14,13 @@ Where an agent should look first, so it does not have to crawl the whole tree.
 | Slot | Path(s) |
 | --- | --- |
 | Source roots | <!-- fill in, e.g. src/ --> |
-| Test roots | <!-- fill in, e.g. tests/ --> |
+| Capsule root | <!-- fill in, e.g. units/ (units/<name>/ or units/<domain>/<name>/) --> |
+| Test roots | <!-- fill in, e.g. tests/ and co-located tests in units/ --> |
+| Semantic graph index | <!-- fill in, e.g. .agent/graph.json (or .agent/graph.index.json + .agent/graphs/<domain>.json for >500 units) --> |
 | Entry points | <!-- fill in: main programs, servers, CLIs --> |
 | Code map | <!-- fill in, e.g. docs/code-map.md --> |
 | Protected wiring files | <!-- fill in: the same paths as protected_wiring_files in .agents/coordinator/coordinator.json --> |
+| Capsule test command | <!-- fill in: optional capsule_test_cmd from .agents/coordinator/coordinator.json --> |
 | Local check command | <!-- fill in: the gate_command from .agents/coordinator/coordinator.json --> |
 
 ## Unit rules
@@ -30,8 +33,10 @@ These match the agent-optimized settings in `.agents/coordinator/coordinator.jso
   `# AGENT_UNIT: parses widget order files`.
 - Keep each production file under `max_unit_lines` lines. Split a file before it grows past
   the cap.
-- Do not add re-export barrel files (`index.ts`, `index.tsx`, or an `__init__.py` that
-  imports). Import from the module that defines the name.
+- Do not add central re-export barrel files (`index.ts`, `index.tsx`, or root/non-leaf
+  `__init__.py` barrels). Import from the module that defines the name; during brownfield
+  decomposition, small `<=150L` strangler-fig facades and Python leaf subpackage `__init__.py`
+  direct-sibling re-exports are allowed.
 - Do not edit protected wiring files unless the ticket is about that wiring.
 
 ## Shared runtime state contract

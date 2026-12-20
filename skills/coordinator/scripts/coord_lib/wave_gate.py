@@ -12,13 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""`coord_cli.py verify-wave`: the wave-end integration gate.
+"""`coord_cli.py verify-wave`: the wave-end integration and semantic-graph gate.
 
-Runs `wave_gate_command` (an end-to-end smoke test, a full-app integration test or a
-production build) once on the combined wave branch, such as `preview/wave-<N>`, with the
-same time limit and process-group handling as `verify-gate`. Each run that reaches the
-command appends a receipt pinned to the commit it tested to
-`.agents/coordinator/runtime/wave_receipts.jsonl` in the main checkout.
+Runs optional `semantic_graph_check_cmd` (fail-fast freshness check) and `wave_gate_command`
+(an end-to-end smoke test, full-app integration test, or production build) once on the
+combined wave branch, such as `preview/wave-<N>`, with the same time limit and
+process-group handling as `verify-gate`. Each run that reaches a command appends a receipt
+pinned to the commit it tested to `.agents/coordinator/runtime/wave_receipts.jsonl` in the
+main checkout.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from coord_lib import cli_attr
-from coord_lib.config import _runtime_context, _utc_now
+from coord_lib.config import _profiles, _runtime_context, _utc_now
 from coord_lib.gate_settings import resolve_wave_gate_command
 from coord_lib.pr_enrichment import _default_worktree
 from coord_lib.transitions import _runtime_dir_path
@@ -93,9 +94,15 @@ def _emit(args: argparse.Namespace, payload: dict[str, Any], code: int) -> int:
             f"[verify-wave] {verdict} on {payload['branch'] or '(detached)'} "
             f"@ {payload['head_oid'][:12]} in {payload['duration_seconds']}s"
         )
+        graph_check = payload.get("semantic_graph_check")
+        if isinstance(graph_check, dict) and not graph_check.get("passed"):
+            print(
+                f"  semantic_graph_check FAILED (exit {graph_check.get('exit_code')}): "
+                f"{graph_check.get('command')}"
+            )
         if payload["timed_out"]:
             print(f"  wave gate timed out after {payload['timeout_seconds']}s")
-        if not payload["passed"]:
+        if not payload["passed"] and payload.get("output_tail"):
             print(payload["output_tail"])
     return code
 
@@ -117,7 +124,10 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
     command, cmd_error = resolve_wave_gate_command(cfg)
     if cmd_error:
         return _refuse(args, cmd_error)
-    if command is None:
+    _, graph_cmd, graph_errors = _profiles.resolve_semantic_graph_settings(cfg)
+    if graph_errors:
+        return _refuse(args, "; ".join(graph_errors))
+    if command is None and graph_cmd is None:
         payload = {
             "ok": True,
             "skipped": True,
@@ -149,25 +159,71 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
         )
 
     timeout_s = _resolve_gate_timeout_seconds(cfg, getattr(args, "timeout_seconds", None))
-    run = run_gate_command(command, cwd=target_wt, env=dict(os.environ), timeout_seconds=timeout_s)
-    end_head = _read_head_oid(target_wt)
-    if end_head != head:
-        return _refuse(
-            args,
-            f"HEAD moved from {head} to {end_head or '<unknown>'} while the wave gate ran; "
-            "no receipt recorded. Run verify-wave again.",
-            worktree=str(target_wt),
-            output_tail=run["output_tail"],
+    graph_check: dict[str, Any] | None = None
+    if graph_cmd is not None:
+        g_run = run_gate_command(
+            graph_cmd, cwd=target_wt, env=dict(os.environ), timeout_seconds=timeout_s
         )
-    passed = bool(run["exit_code"] == 0 and not run["timed_out"])
+        mid_head = _read_head_oid(target_wt)
+        if mid_head != head:
+            return _refuse(
+                args,
+                f"HEAD moved from {head} to {mid_head or '<unknown>'} while semantic_graph_check "
+                "ran; no receipt recorded. Run verify-wave again.",
+                worktree=str(target_wt),
+                output_tail=g_run["output_tail"],
+            )
+        graph_check = {
+            "command": graph_cmd,
+            "passed": bool(g_run["exit_code"] == 0 and not g_run["timed_out"]),
+            "exit_code": int(g_run["exit_code"]),
+            "duration_seconds": float(g_run["duration_seconds"]),
+            "timed_out": bool(g_run["timed_out"]),
+            "output_tail": str(g_run["output_tail"]),
+        }
+
+    wave_run: dict[str, Any] | None = None
+    if command is not None and (graph_check is None or graph_check["passed"]):
+        elapsed_g = float(graph_check["duration_seconds"]) if graph_check else 0.0
+        rem_timeout = max(1, int(round(timeout_s - elapsed_g)))
+        wave_run = run_gate_command(
+            command, cwd=target_wt, env=dict(os.environ), timeout_seconds=rem_timeout
+        )
+        end_head = _read_head_oid(target_wt)
+        if end_head != head:
+            return _refuse(
+                args,
+                f"HEAD moved from {head} to {end_head or '<unknown>'} while the wave gate ran; "
+                "no receipt recorded. Run verify-wave again.",
+                worktree=str(target_wt),
+                output_tail=wave_run["output_tail"],
+            )
+
+    if wave_run is not None:
+        passed = bool(wave_run["exit_code"] == 0 and not wave_run["timed_out"])
+        exit_code = int(wave_run["exit_code"])
+        timed_out = bool(wave_run["timed_out"])
+        output_tail = str(wave_run["output_tail"])
+    else:
+        assert graph_check is not None
+        passed = bool(graph_check["passed"])
+        exit_code = int(graph_check["exit_code"])
+        timed_out = bool(graph_check["timed_out"])
+        output_tail = str(graph_check["output_tail"])
+
+    total_duration = round(
+        (float(graph_check["duration_seconds"]) if graph_check else 0.0)
+        + (float(wave_run["duration_seconds"]) if wave_run else 0.0),
+        2,
+    )
     row = {
         "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "branch": branch,
         "head_oid": head,
         "passed": passed,
-        "exit_code": int(run["exit_code"]),
-        "duration_seconds": float(run["duration_seconds"]),
-        "timed_out": bool(run["timed_out"]),
+        "exit_code": exit_code,
+        "duration_seconds": total_duration,
+        "timed_out": timed_out,
     }
     receipts_path = _wave_receipts_path(repo_root)
     _append_wave_receipt(receipts_path, row)
@@ -176,10 +232,11 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
         "skipped": False,
         **row,
         "worktree": str(target_wt),
-        "command": command,
+        "command": command if command is not None else graph_cmd,
+        "semantic_graph_check": graph_check,
         "timeout_seconds": timeout_s,
         "receipt_recorded": True,
         "receipt_path": str(receipts_path),
-        "output_tail": run["output_tail"],
+        "output_tail": output_tail,
     }
     return _emit(args, payload, 0 if passed else 1)

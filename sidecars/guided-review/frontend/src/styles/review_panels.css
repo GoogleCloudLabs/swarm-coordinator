@@ -1,0 +1,56 @@
+/* AGENT_UNIT: Styling for ReviewActions bar, InlineCommentBox composer/list, and AskAgent slide-over drawer. */
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+.review-actions-panel, .inline-composer, .ask-agent-form, .ask-agent-body, .ask-agent-response, .ask-agent-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.decision-bar, .decision-buttons, .inline-composer-head, .inline-composer-actions,
+.staged-comment-edit, .staged-comment-view, .staged-comment-btns, .ask-agent-header, .ask-agent-citations {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.decision-summary { min-width: 200px; flex: 1 1 200px; }
+.btn-approve { border-color: var(--tone-green); color: var(--tone-green); font-weight: 600; }
+.btn-request-changes { border-color: var(--tone-red); color: var(--tone-red); font-weight: 600; }
+
+.inline-comment-box { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.inline-textarea, .ask-agent-input { width: 100%; resize: vertical; font-family: inherit; }
+.inline-line-preview { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.staged-comments-title { font-size: 0.8rem; font-weight: 600; }
+.staged-comments-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.staged-comment-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); }
+.staged-comment-view { flex: 1 1 auto; justify-content: space-between; }
+.staged-comment-body { font-size: 0.86rem; }
+
+.ask-agent-drawer { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ask-agent-header { justify-content: space-between; }
+.ask-agent-scope { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-agent-answer { margin: 0; font-size: 0.9rem; white-space: pre-wrap; }
+.citation-pill { background: var(--bg); color: var(--primary); cursor: pointer; }
+.citation-pill:hover { border-color: var(--primary); }
+.ask-agent-draft { padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
+.ask-agent-draft-text { margin: 0; font-size: 0.85rem; }
+
+.panel-feedback { font-size: 0.83rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); }
+.panel-feedback-ok { border-color: var(--tone-green); color: var(--tone-green); }
+.panel-feedback-err { border-color: var(--tone-red); color: var(--tone-red); }

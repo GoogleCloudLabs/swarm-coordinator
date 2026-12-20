@@ -1,0 +1,139 @@
+// AGENT_UNIT: Virtual File header parser, module grouper, and line-breakdown calculator.
+package classifier
+
+import (
+	"path"
+	"strings"
+
+	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/model"
+)
+
+const agentUnitMarker = "AGENT_UNIT:"
+
+var commentPrefixes = []string{"//", "#", "/*", "<!--", "--"}
+var commentClosers = []string{"*/", "-->", "--}}", "#}", `"""`, `'''`}
+var unitRoleSeparators = []string{" | ", " — ", " -- "}
+
+// ParseAgentUnitHeader extracts unit and role metadata from an AGENT_UNIT comment header
+// on line 1 (or line 2 immediately after a #! shebang).
+func ParseAgentUnitHeader(content string) (unit string, role string) {
+	if content == "" {
+		return "", ""
+	}
+	clean := strings.TrimPrefix(content, "\xef\xbb\xbf")
+	line1, rest, hasSecond := strings.Cut(clean, "\n")
+	target := strings.TrimRight(line1, "\r")
+	if strings.HasPrefix(target, "#!") {
+		if !hasSecond {
+			return "", ""
+		}
+		line2, _, _ := strings.Cut(rest, "\n")
+		target = strings.TrimRight(line2, "\r")
+	}
+
+	trimmed := strings.TrimSpace(target)
+	if !hasCommentPrefix(trimmed) {
+		return "", ""
+	}
+	idx := strings.Index(trimmed, agentUnitMarker)
+	if idx < 0 {
+		return "", ""
+	}
+	body := strings.TrimSpace(trimmed[idx+len(agentUnitMarker):])
+	for _, closer := range commentClosers {
+		if strings.HasSuffix(body, closer) {
+			body = strings.TrimSpace(strings.TrimSuffix(body, closer))
+		}
+	}
+	if body == "" {
+		return "", ""
+	}
+	for _, sep := range unitRoleSeparators {
+		if left, right, ok := strings.Cut(body, sep); ok {
+			left = strings.TrimSpace(left)
+			right = strings.TrimSpace(right)
+			if left != "" && right != "" {
+				return left, right
+			}
+		}
+	}
+	return body, ""
+}
+
+// AssignVirtualUnit populates VirtualUnit and AgentRole from headers or directory grouping.
+func AssignVirtualUnit(entry *model.FileEntry, content string) {
+	if entry == nil {
+		return
+	}
+	dir := directoryGroup(entry.Path)
+	unit, role := ParseAgentUnitHeader(content)
+	if unit != "" && role != "" {
+		entry.VirtualUnit = unit
+		entry.AgentRole = role
+		return
+	}
+	if unit != "" {
+		entry.VirtualUnit = dir
+		entry.AgentRole = unit
+		return
+	}
+	entry.VirtualUnit = dir
+	entry.AgentRole = ""
+}
+
+// ComputeBreakdown sums additions and deletions across prod, test, style, and other buckets.
+func ComputeBreakdown(files []model.FileEntry) model.LineBreakdown {
+	var b model.LineBreakdown
+	for _, f := range files {
+		add := max(0, f.Additions)
+		del := max(0, f.Deletions)
+		switch f.Tier {
+		case model.TierTests:
+			b.TestAdded += add
+			b.TestDeleted += del
+		case model.TierStyles:
+			b.StyleAdded += add
+			b.StyleDeleted += del
+		case model.TierGenerated:
+			b.OtherAdded += add
+			b.OtherDeleted += del
+		default:
+			p := normalizePath(f.Path)
+			switch {
+			case f.Tier == "" && isGeneratedOrLockfile(p):
+				b.OtherAdded += add
+				b.OtherDeleted += del
+			case f.Tier == "" && isTestPath(p):
+				b.TestAdded += add
+				b.TestDeleted += del
+			case f.Tier == "" && isStyleOrAsset(p):
+				b.StyleAdded += add
+				b.StyleDeleted += del
+			case isSourceFile(p):
+				b.ProdAdded += add
+				b.ProdDeleted += del
+			default:
+				b.OtherAdded += add
+				b.OtherDeleted += del
+			}
+		}
+	}
+	return b
+}
+
+func hasCommentPrefix(line string) bool {
+	for _, prefix := range commentPrefixes {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func directoryGroup(rawPath string) string {
+	p := normalizePath(rawPath)
+	if p == "" {
+		return "."
+	}
+	return path.Dir(p)
+}

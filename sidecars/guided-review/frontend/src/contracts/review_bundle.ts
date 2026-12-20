@@ -1,0 +1,95 @@
+// AGENT_UNIT: TypeScript data contracts mirroring internal/model/review_bundle.go and /api/me, /api/heads responses.
+export type RiskTier = 'must_read' | 'skim' | 'generated' | 'tests' | 'styles';
+
+export interface LineBreakdown {
+  prod_added: number;
+  prod_deleted: number;
+  test_added: number;
+  test_deleted: number;
+  style_added: number;
+  style_deleted: number;
+  other_added: number;
+  other_deleted: number;
+}
+
+export interface FileEntry {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  tier: RiskTier;
+  virtual_unit?: string;
+  agent_role?: string;
+  ticket_id?: string;
+  reasons?: string[];
+  patch?: string;
+}
+
+export interface ReviewFinding {
+  severity: string;
+  title: string;
+  detail: string;
+  file?: string;
+  ticket_id?: string;
+  resolved: boolean;
+}
+
+export interface ReviewBundle {
+  schema_version: string;
+  source: string;
+  repo: string;
+  pr_number?: number;
+  base_ref: string;
+  head_ref: string;
+  title: string;
+  summary: string;
+  focus_guide?: string[];
+  line_breakdown: LineBreakdown;
+  files: FileEntry[];
+  findings?: ReviewFinding[];
+}
+
+export type CommentSide = 'LEFT' | 'RIGHT';
+
+export interface ReviewComment {
+  path: string;
+  line?: number;
+  side?: CommentSide;
+  body: string;
+}
+
+export interface ReviewDecision {
+  action: 'approve' | 'request_changes' | 'comment' | 'request_fixes';
+  summary: string;
+  comments?: ReviewComment[];
+}
+
+export interface QARequest {
+  question: string;
+  focus_path?: string;
+  selection?: string;
+}
+
+export interface QACitation {
+  path: string;
+  start_line: number;
+  end_line: number;
+}
+
+export interface QAResponse {
+  answer: string;
+  citations?: QACitation[];
+  draft_comment?: string;
+}
+
+export interface MeResponse {
+  authenticated: boolean;
+  login: string;
+  mode: 'local' | 'hosted';
+}
+
+export interface HeadsResponse {
+  heads: string[];
+  default_base: string;
+  repo: string;
+}

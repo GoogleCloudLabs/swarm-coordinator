@@ -1,0 +1,127 @@
+# Deploying Guided PR Review on Cloud Run (and Local Mode)
+
+Guided PR Review ships as a single container image containing the Go HTTP server and the compiled React SPA. It supports two modes:
+
+- **Hosted Mode (`GUIDED_REVIEW_MODE=hosted`)** — Multi-user Cloud Run deployment using per-user GitHub OAuth cookies. Private PR diffs are fetched exclusively with each signed-in reviewer's own OAuth token (never cached across users), and local Git access (`provider=local`, `/api/heads`) is disabled.
+- **Local Mode (`GUIDED_REVIEW_MODE=local`)** — Single-developer local server reading diffs, `AGENT_UNIT:` headers, and `.agents/coordinator/runtime/wave_brief.json` directly from a local Git checkout.
+
+---
+
+## 1. Register a GitHub OAuth App
+
+Create an OAuth App on the GitHub host your reviewers use, setting the **Authorization callback URL** to:
+
+```text
+https://<your-cloud-run-service-url>/auth/callback
+```
+
+### Option A: Public `github.com`
+
+1. Open **GitHub Settings → Developer settings → OAuth Apps → New OAuth App**.
+2. Set:
+   - **Homepage URL:** `https://<your-cloud-run-service-url>`
+   - **Authorization callback URL:** `https://<your-cloud-run-service-url>/auth/callback`
+3. Copy the **Client ID** and generate a **Client Secret**.
+4. Leave `GITHUB_HOST=https://github.com` and `GITHUB_API_BASE=https://api.github.com` (the defaults).
+
+### Option B: GitHub Enterprise Server (GHES)
+
+1. Open `https://github.example.com/settings/developers` → **OAuth Apps → New OAuth App**.
+2. Set:
+   - **Homepage URL:** `https://<your-cloud-run-service-url>`
+   - **Authorization callback URL:** `https://<your-cloud-run-service-url>/auth/callback`
+3. Copy the **Client ID** and generate a **Client Secret**.
+4. Set `GITHUB_HOST=https://github.example.com`. When `GITHUB_API_BASE` is unset, the server automatically derives `https://github.example.com/api/v3` (or set `GITHUB_API_BASE=https://github.example.com/api/v3` explicitly).
+
+---
+
+## 2. Create Secrets in Secret Manager
+
+Generate a high-entropy `SESSION_SECRET` (used for AES-256-GCM session cookie encryption and HMAC-SHA256 OAuth state signing) and store sensitive credentials in Google Cloud Secret Manager:
+
+```bash
+openssl rand -base64 32 | gcloud secrets create guided-review-session-secret --data-file=-
+printf '%s' '<oauth-client-secret>' | gcloud secrets create guided-review-gh-client-secret --data-file=-
+printf '%s' '<gemini-api-key>' | gcloud secrets create guided-review-gemini-key --data-file=-
+```
+
+---
+
+## 3. Deploy to Cloud Run
+
+From the repository root, build and deploy directly from `Dockerfile`:
+
+```bash
+gcloud run deploy guided-pr-review \
+  --source . \
+  --region us-central1 \
+  --allow-unauthenticated \
+  --set-env-vars "GUIDED_REVIEW_MODE=hosted,GITHUB_HOST=https://github.com,GITHUB_API_BASE=https://api.github.com,GITHUB_CLIENT_ID=<your-client-id>,OAUTH_CALLBACK_URL=https://<your-cloud-run-service-url>/auth/callback,GEMINI_MODEL=gemini-2.5-flash,GUIDED_REVIEW_DIST_DIR=/app/frontend/dist" \
+  --set-secrets "GITHUB_CLIENT_SECRET=guided-review-gh-client-secret:latest,SESSION_SECRET=guided-review-session-secret:latest,GEMINI_API_KEY=guided-review-gemini-key:latest"
+```
+
+For GitHub Enterprise Server (`github.example.com`), replace `GITHUB_HOST` and `GITHUB_API_BASE`:
+
+```bash
+--set-env-vars "GUIDED_REVIEW_MODE=hosted,GITHUB_HOST=https://github.example.com,GITHUB_API_BASE=https://github.example.com/api/v3,GITHUB_CLIENT_ID=<your-ghes-client-id>,OAUTH_CALLBACK_URL=https://<your-cloud-run-service-url>/auth/callback,GEMINI_MODEL=gemini-2.5-flash,GUIDED_REVIEW_DIST_DIR=/app/frontend/dist"
+```
+
+> **Note:** On first deployment before you know the generated `*.run.app` URL, deploy once, copy the assigned service URL, register it as your OAuth App's `/auth/callback`, and update `OAUTH_CALLBACK_URL` via `gcloud run services update`.
+
+---
+
+## 4. Environment Variables Reference
+
+| Variable | Required | Default | Description |
+| --- | :---: | --- | --- |
+| `GUIDED_REVIEW_MODE` | Hosted: Yes | `local` (if `GITHUB_CLIENT_ID` unset) | Explicit runtime mode: `hosted` for Cloud Run or `local` for local Git repos. |
+| `GITHUB_HOST` | No | `https://github.com` | GitHub web host (e.g. `https://github.com` or `https://github.example.com`). |
+| `GITHUB_API_BASE` | No | `https://api.github.com` or `<GITHUB_HOST>/api/v3` | GitHub REST API base URL. Auto-derived from `GITHUB_HOST` when omitted. |
+| `GITHUB_CLIENT_ID` | Hosted: Yes | — | GitHub OAuth App Client ID. |
+| `GITHUB_CLIENT_SECRET` | Hosted: Yes | — | GitHub OAuth App Client Secret (mount from Secret Manager). |
+| `SESSION_SECRET` | Hosted: Yes | — | Secret key for AES-GCM encrypted session cookies and CSRF state HMAC. |
+| `OAUTH_CALLBACK_URL` | Recommended | GitHub App default | Full callback URL (`https://<service-url>/auth/callback`) sent as `redirect_uri`. |
+| `GEMINI_API_KEY` | No | Offline fallback | Gemini API key for grounded **Ask Agent** Q&A; when unset, uses deterministic offline summary fallback. |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID used by `POST /api/review/ask`. |
+| `GUIDED_REVIEW_DIST_DIR` | No | `frontend/dist` | Directory containing built Vite SPA assets (`/app/frontend/dist` inside the container). |
+| `GUIDED_REVIEW_REPO` | Local only | `.` | Path to the local Git repository served in Local Mode. |
+| `PORT` | Managed | `8080` | Port injected by Cloud Run; container entrypoint listens on `-addr :${PORT:-8080}`. |
+
+---
+
+## 5. Security Guarantees in Hosted Mode
+
+- **Per-user OAuth isolation:** Every `/api/review`, `/api/review/ask`, and `/api/review/submit` call authenticates against GitHub using the calling user's own encrypted `HttpOnly` session cookie. Private repository diffs are never cached across users.
+- **Permission-gated Ask Agent:** `POST /api/review/ask` validates repository/PR read access via the caller's token before invoking Gemini.
+- **No local filesystem exposure:** Requests specifying `provider=local` or `GET /api/heads` are rejected with `403 Forbidden` when `GUIDED_REVIEW_MODE=hosted`.
+
+---
+
+## 6. Running Locally Against Any Git Repository
+
+Build the frontend once so the Go server can serve the SPA:
+
+```bash
+(cd frontend && npm ci && npm run build)
+```
+
+### Run from a Compiled Binary
+
+```bash
+go build -o ./guided-review ./cmd/guided-review
+GUIDED_REVIEW_MODE=local GUIDED_REVIEW_REPO=/path/to/repo ./guided-review -addr :8080
+```
+
+### Run Directly with `go run`
+
+```bash
+GUIDED_REVIEW_MODE=local GUIDED_REVIEW_REPO=/path/to/repo go run ./cmd/guided-review -addr :8080
+```
+
+Or run against the current repository directory with default settings:
+
+```bash
+go run ./cmd/guided-review
+```
+
+Then open `http://localhost:8080` to browse local branches and `preview/wave-*` bundles, ask grounded questions, and append review decisions to `.agents/coordinator/runtime/wave_reviews.jsonl`.

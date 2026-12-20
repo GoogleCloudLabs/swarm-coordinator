@@ -1,0 +1,60 @@
+// AGENT_UNIT: Parses Guided PR Review URL routes and query parameters into provider/repo/ref targets.
+export interface ParsedReviewRoute {
+  provider: 'local' | 'github' | null;
+  repo: string;
+  refName: string;
+}
+
+const GITHUB_PR_PATH_RE = /^\/review\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]*)\/?$/;
+const LOCAL_PATH_RE = /^\/local(?:\/(.*))?$/;
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function parseReviewRoute(pathname: string, search = ''): ParsedReviewRoute {
+  const params = new URLSearchParams(search);
+  const queryRepo = (params.get('repo') ?? '').trim();
+  const queryRef = (params.get('ref') ?? '').trim();
+
+  const ghMatch = GITHUB_PR_PATH_RE.exec(pathname);
+  if (ghMatch) {
+    const owner = safeDecode(ghMatch[1]);
+    const name = safeDecode(ghMatch[2]);
+    return { provider: 'github', repo: `${owner}/${name}`, refName: ghMatch[3] };
+  }
+
+  const localMatch = LOCAL_PATH_RE.exec(pathname);
+  if (localMatch) {
+    const rawRef = (localMatch[1] ?? '').replace(/\/+$/, '');
+    const refName = rawRef ? safeDecode(rawRef) : queryRef;
+    return { provider: 'local', repo: queryRepo, refName };
+  }
+
+  const rawProvider = (params.get('provider') ?? '').trim().toLowerCase();
+  const provider = rawProvider === 'local' || rawProvider === 'github' ? rawProvider : null;
+  return { provider, repo: queryRepo, refName: queryRef };
+}
+
+export function buildReviewPath(provider: 'local' | 'github', repo: string, refName: string): string {
+  if (provider === 'github') {
+    const parts = repo.trim().split('/');
+    const cleanRef = refName.trim().replace(/^#/, '').replace(/^pull\//, '');
+    if (parts.length === 2 && parts[0] && parts[1] && /^[1-9][0-9]*$/.test(cleanRef)) {
+      return `/review/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/pull/${cleanRef}`;
+    }
+  }
+  if (provider === 'local' && refName.trim()) {
+    const encodedRef = refName
+      .trim()
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `/local/${encodedRef}`;
+  }
+  return '/';
+}

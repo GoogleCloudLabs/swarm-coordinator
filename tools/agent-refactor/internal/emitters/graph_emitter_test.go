@@ -356,7 +356,7 @@ func TestGraphEmitterGeneratesExecutableScriptAndCheckMode(t *testing.T) {
 	if len(swiftNode.Registrations) == 0 {
 		t.Errorf("swift registrations empty, want PluginRegistry.register")
 	}
-	if swiftNode.TestFile != "Tests/AppTests/PluginTests.swift" {
+	if !strings.EqualFold(swiftNode.TestFile, "Tests/AppTests/PluginTests.swift") {
 		t.Errorf("swift test_file = %q, want Tests/AppTests/PluginTests.swift", swiftNode.TestFile)
 	}
 

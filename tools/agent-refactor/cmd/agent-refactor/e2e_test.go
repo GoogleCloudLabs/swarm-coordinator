@@ -289,6 +289,19 @@ func TestLauncherShimAndGitIgnoreE2E(t *testing.T) {
 
 	beforeStatus := runGitFixture(t, root, "status", "--porcelain")
 
+	cacheDir := filepath.Join(root, ".cache")
+	cachedBin := filepath.Join(cacheDir, "agent-refactor")
+	_, cacheDirExistedErr := os.Stat(cacheDir)
+	_, cachedBinExistedErr := os.Stat(cachedBin)
+	t.Cleanup(func() {
+		if cachedBinExistedErr != nil {
+			_ = os.Remove(cachedBin)
+		}
+		if cacheDirExistedErr != nil {
+			_ = os.Remove(cacheDir)
+		}
+	})
+
 	// Invoke from a separate working directory to verify caller CWD independence.
 	callerDir := t.TempDir()
 	code, stdout, stderr := runExec(t, callerDir, shimPath, "--version")
@@ -299,7 +312,6 @@ func TestLauncherShimAndGitIgnoreE2E(t *testing.T) {
 		t.Errorf("scripts/agent-refactor --version stdout = %q, want %q", strings.TrimSpace(stdout), "agent-refactor 0.1.0")
 	}
 
-	cachedBin := filepath.Join(root, ".cache", "agent-refactor")
 	stat1, err := os.Stat(cachedBin)
 	if err != nil {
 		t.Fatalf("expected cached binary at %s: %v", cachedBin, err)

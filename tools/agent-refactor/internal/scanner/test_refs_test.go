@@ -1,3 +1,17 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package scanner_test
 
 import (
@@ -42,7 +56,7 @@ def test_api_routes():
 `,
 		"tests/test_pathlib_single_quotes.py": `from pathlib import Path
 def test_study_page():
-    src = (ROOT / 'pages' / 'StudyBuilderPage.tsx').read_text()
+    src = (ROOT / 'pages' / 'OrderBuilderPage.tsx').read_text()
     assert "StudyBuilder" in src
 `,
 		"tests/test_os_path_join.py": `import os
@@ -52,7 +66,7 @@ def test_join_client():
 `,
 		"tests/test_joinpath.py": `from pathlib import Path
 def test_joinpath_page():
-    p = SRC_DIR.joinpath('pages', 'StudyBuilderPage.tsx')
+    p = SRC_DIR.joinpath('pages', 'OrderBuilderPage.tsx')
     assert "export" in p.read_text()
 `,
 		"tests/test_multiline_join.py": `import os
@@ -74,7 +88,7 @@ def test_multiline_service():
 
 	hotspots := []string{
 		"dashboard/frontend/src/api/client.ts",
-		"dashboard/frontend/src/pages/StudyBuilderPage.tsx",
+		"dashboard/frontend/src/pages/OrderBuilderPage.tsx",
 		"backend/service.py",
 	}
 	got := scanner.FindTestFileRefs(root, files, hotspots)
@@ -92,8 +106,8 @@ def test_multiline_service():
 		"tests/test_joinpath.py",
 		"tests/test_pathlib_single_quotes.py",
 	}
-	if !slices.Equal(got["dashboard/frontend/src/pages/StudyBuilderPage.tsx"], wantPage) {
-		t.Errorf("StudyBuilderPage.tsx refs = %v, want %v", got["dashboard/frontend/src/pages/StudyBuilderPage.tsx"], wantPage)
+	if !slices.Equal(got["dashboard/frontend/src/pages/OrderBuilderPage.tsx"], wantPage) {
+		t.Errorf("OrderBuilderPage.tsx refs = %v, want %v", got["dashboard/frontend/src/pages/OrderBuilderPage.tsx"], wantPage)
 	}
 
 	wantService := []string{
@@ -432,19 +446,19 @@ src2 = open("dashboard/frontend/src/api/client.ts").read()
 func TestFindTestFileRefsPythonMonkeypatchAliases(t *testing.T) {
 	root := t.TempDir()
 	testFiles := map[string]string{
-		"tests/test_from_alias.py": `from sample_app.control_plane import study_state as ss_mod
+		"tests/test_from_alias.py": `from sample_app.control_plane import order_state as ss_mod
 
 def test_alias(monkeypatch):
     monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
 `,
-		"tests/test_from_direct.py": `from sample_app.control_plane import study_state
+		"tests/test_from_direct.py": `from sample_app.control_plane import order_state
 
 def test_direct(monkeypatch):
-    monkeypatch.setattr(study_state, "get_settings", lambda: {})
+    monkeypatch.setattr(order_state, "get_settings", lambda: {})
 `,
 		"tests/test_from_parens_multiline.py": `from sample_app.control_plane import (
     other_helper,
-    study_state as ss,
+    order_state as ss,
 )
 
 def test_multiline(monkeypatch):
@@ -454,33 +468,33 @@ def test_multiline(monkeypatch):
         lambda *a: None,
     )
 `,
-		"tests/test_import_as.py": `import sample_app.control_plane.study_state as ss_mod
+		"tests/test_import_as.py": `import sample_app.control_plane.order_state as ss_mod
 
 def test_delattr(monkeypatch):
     monkeypatch.delattr(ss_mod, "CACHE", raising=False)
 `,
-		"tests/test_import_dotted.py": `import sample_app.control_plane.study_state
+		"tests/test_import_dotted.py": `import sample_app.control_plane.order_state
 
 def test_dotted(monkeypatch):
-    monkeypatch.setattr(sample_app.control_plane.study_state, "get_settings", lambda: {})
+    monkeypatch.setattr(sample_app.control_plane.order_state, "get_settings", lambda: {})
 `,
 		"tests/test_parent_pkg_alias.py": `from sample_app import control_plane as cp
 
 def test_parent_alias(monkeypatch):
-    monkeypatch.setattr(cp.study_state, "get_settings", lambda: {})
+    monkeypatch.setattr(cp.order_state, "get_settings", lambda: {})
 `,
-		"src/sample_app/control_plane/test_relative_dot.py": `from . import study_state as ss
+		"src/sample_app/control_plane/test_relative_dot.py": `from . import order_state as ss
 
 def test_rel_dot(monkeypatch):
     monkeypatch.setattr(ss, "get_settings", lambda: {})
 `,
-		"src/sample_app/tests/test_relative_dotdot.py": `from ..control_plane import study_state as ss
+		"src/sample_app/tests/test_relative_dotdot.py": `from ..control_plane import order_state as ss
 
 def test_rel_dotdot(monkeypatch):
     monkeypatch.setattr(target=ss, name="get_settings", value=lambda: {})
 `,
 		"tests/test_local_import.py": `def test_local_scope(monkeypatch):
-    from sample_app.control_plane import study_state as ss
+    from sample_app.control_plane import order_state as ss
     def fake_get():
         return {}
     monkeypatch.setattr(ss, "get_settings", fake_get)
@@ -503,7 +517,7 @@ def test_targets(monkeypatch):
 	}
 
 	hotspots := []string{
-		"src/sample_app/control_plane/study_state.py",
+		"src/sample_app/control_plane/order_state.py",
 		"src/sample_app/control_plane/__init__.py",
 		"backend/service.py",
 		"app.py",
@@ -521,8 +535,8 @@ def test_targets(monkeypatch):
 		"tests/test_local_import.py",
 		"tests/test_parent_pkg_alias.py",
 	}
-	if !slices.Equal(got["src/sample_app/control_plane/study_state.py"], wantStudyState) {
-		t.Errorf("study_state.py refs = %v, want %v", got["src/sample_app/control_plane/study_state.py"], wantStudyState)
+	if !slices.Equal(got["src/sample_app/control_plane/order_state.py"], wantStudyState) {
+		t.Errorf("order_state.py refs = %v, want %v", got["src/sample_app/control_plane/order_state.py"], wantStudyState)
 	}
 
 	wantRootInit := []string{"tests/test_root_and_init.py"}
@@ -543,40 +557,40 @@ func TestFindTestFileRefsPythonMockPatchAndPatchObject(t *testing.T) {
 	testFiles := map[string]string{
 		"tests/test_patch_decorator.py": `from unittest.mock import patch
 
-@patch("sample_app.control_plane.study_state.get_settings")
+@patch("sample_app.control_plane.order_state.get_settings")
 def test_dec(mock_get):
     assert mock_get is not None
 `,
 		"tests/test_mock_patch_ctx.py": `from unittest import mock
 
 def test_ctx():
-    with mock.patch("sample_app.control_plane.study_state.get_settings", return_value={}):
+    with mock.patch("sample_app.control_plane.order_state.get_settings", return_value={}):
         pass
 `,
 		"tests/test_unittest_mock_patch.py": `import unittest.mock
 
-@unittest.mock.patch('sample_app.control_plane.study_state.StateStore.save')
+@unittest.mock.patch('sample_app.control_plane.order_state.StateStore.save')
 def test_class_method(mock_save):
     assert mock_save is not None
 `,
 		"tests/test_mocker_patch.py": `def test_mocker(mocker):
     mocker.patch(
-        target="sample_app.control_plane.study_state.get_settings",
+        target="sample_app.control_plane.order_state.get_settings",
         return_value={},
     )
 `,
 		"tests/test_patch_dict.py": `from unittest.mock import patch
 
 def test_dict():
-    with patch.dict("sample_app.control_plane.study_state.CACHE", {"k": "v"}):
+    with patch.dict("sample_app.control_plane.order_state.CACHE", {"k": "v"}):
         pass
 `,
 		"tests/test_monkeypatch_str.py": `def test_str_targets(monkeypatch):
-    monkeypatch.setattr("sample_app.control_plane.study_state.get_settings", lambda: {})
+    monkeypatch.setattr("sample_app.control_plane.order_state.get_settings", lambda: {})
     monkeypatch.delattr("backend.service.TOKEN", raising=False)
 `,
 		"tests/test_patch_object.py": `from unittest import mock
-from sample_app.control_plane import study_state as ss_mod
+from sample_app.control_plane import order_state as ss_mod
 
 def test_patch_obj():
     with mock.patch.object(ss_mod, "get_settings", return_value={}):
@@ -596,7 +610,7 @@ def test_mocker_obj(mocker):
 	}
 
 	hotspots := []string{
-		"src/sample_app/control_plane/study_state.py",
+		"src/sample_app/control_plane/order_state.py",
 		"backend/service.py",
 	}
 	got := scanner.FindTestFileRefs(root, files, hotspots)
@@ -610,8 +624,8 @@ def test_mocker_obj(mocker):
 		"tests/test_patch_object.py",
 		"tests/test_unittest_mock_patch.py",
 	}
-	if !slices.Equal(got["src/sample_app/control_plane/study_state.py"], wantStudyState) {
-		t.Errorf("study_state.py refs = %v, want %v", got["src/sample_app/control_plane/study_state.py"], wantStudyState)
+	if !slices.Equal(got["src/sample_app/control_plane/order_state.py"], wantStudyState) {
+		t.Errorf("order_state.py refs = %v, want %v", got["src/sample_app/control_plane/order_state.py"], wantStudyState)
 	}
 
 	wantService := []string{
@@ -628,26 +642,26 @@ func TestFindTestFileRefsPythonUnifiedIndexDedupAndSort(t *testing.T) {
 	root := t.TempDir()
 	testFiles := map[string]string{
 		"tests/test_z_patch.py": `from unittest.mock import patch
-@patch("sample_app.control_plane.study_state.get_settings")
+@patch("sample_app.control_plane.order_state.get_settings")
 def test_z(m):
     pass
 `,
-		"tests/test_m_monkeypatch.py": `from sample_app.control_plane import study_state as ss
+		"tests/test_m_monkeypatch.py": `from sample_app.control_plane import order_state as ss
 def test_m(monkeypatch):
     monkeypatch.setattr(ss, "get_settings", lambda: {})
 `,
 		"tests/test_b_both.py": `from pathlib import Path
 from unittest.mock import patch
-from sample_app.control_plane import study_state as ss
+from sample_app.control_plane import order_state as ss
 
 def test_both(monkeypatch):
-    src = Path("control_plane/study_state.py").read_text()
+    src = Path("control_plane/order_state.py").read_text()
     monkeypatch.setattr(ss, "get_settings", lambda: {})
-    with patch("sample_app.control_plane.study_state.save"):
+    with patch("sample_app.control_plane.order_state.save"):
         assert src
 `,
 		"tests/test_a_literal.py": `def test_a():
-    assert open("src/sample_app/control_plane/study_state.py").read()
+    assert open("src/sample_app/control_plane/order_state.py").read()
 `,
 	}
 
@@ -657,7 +671,7 @@ def test_both(monkeypatch):
 		files = append(files, model.FileMetrics{RelPath: rel, Language: "python", IsTest: true})
 	}
 
-	hotspots := []string{"src/sample_app/control_plane/study_state.py"}
+	hotspots := []string{"src/sample_app/control_plane/order_state.py"}
 	got := scanner.FindTestFileRefs(root, files, hotspots)
 
 	want := []string{
@@ -666,8 +680,8 @@ def test_both(monkeypatch):
 		"tests/test_m_monkeypatch.py",
 		"tests/test_z_patch.py",
 	}
-	if !slices.Equal(got["src/sample_app/control_plane/study_state.py"], want) {
-		t.Errorf("unified study_state.py refs = %v, want %v", got["src/sample_app/control_plane/study_state.py"], want)
+	if !slices.Equal(got["src/sample_app/control_plane/order_state.py"], want) {
+		t.Errorf("unified order_state.py refs = %v, want %v", got["src/sample_app/control_plane/order_state.py"], want)
 	}
 }
 
@@ -684,12 +698,12 @@ func TestFindTestFileRefsPythonMonkeypatchZeroFalsePositives(t *testing.T) {
 			rel:    "tests/test_unrelated_pkg_same_leaf.py",
 			lang:   "python",
 			isTest: true,
-			body: `from other_pkg.control_plane import study_state as ss_mod
+			body: `from other_pkg.control_plane import order_state as ss_mod
 from unittest import mock
 
 def test_other(monkeypatch):
     monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
-    with mock.patch("other_pkg.control_plane.study_state.get_settings"):
+    with mock.patch("other_pkg.control_plane.order_state.get_settings"):
         pass
 `,
 		},
@@ -697,14 +711,14 @@ def test_other(monkeypatch):
 			rel:    "tests/test_substring_module.py",
 			lang:   "python",
 			isTest: true,
-			body: `from sample_app.control_plane import study_state_helper as ssh
+			body: `from sample_app.control_plane import order_state_helper as ssh
 from unittest.mock import patch
 
 def test_substrings(monkeypatch):
     monkeypatch.setattr(ssh, "get_settings", lambda: {})
-    with patch("sample_app.control_plane.study_state_helper.get_settings"):
+    with patch("sample_app.control_plane.order_state_helper.get_settings"):
         pass
-    with patch("sample_app.control_plane.my_study_state.get_settings"):
+    with patch("sample_app.control_plane.my_order_state.get_settings"):
         pass
 `,
 		},
@@ -715,7 +729,7 @@ def test_substrings(monkeypatch):
 			body: `from unittest import mock
 
 def test_submodule_patch():
-    with mock.patch("sample_app.control_plane.study_state.get_settings"):
+    with mock.patch("sample_app.control_plane.order_state.get_settings"):
         pass
 `,
 		},
@@ -723,7 +737,7 @@ def test_submodule_patch():
 			rel:    "tests/test_import_only_no_patch.py",
 			lang:   "python",
 			isTest: true,
-			body: `from sample_app.control_plane import study_state as ss_mod
+			body: `from sample_app.control_plane import order_state as ss_mod
 from other_pkg import helper as h
 
 def test_no_patch_on_target(monkeypatch):
@@ -737,16 +751,16 @@ def test_no_patch_on_target(monkeypatch):
 			isTest: true,
 			body: `"""Example usage:
 monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
-patch("sample_app.control_plane.study_state.get_settings")
+patch("sample_app.control_plane.order_state.get_settings")
 """
-from sample_app.control_plane import study_state as ss_mod
+from sample_app.control_plane import order_state as ss_mod
 
 def test_commented(monkeypatch):
     '''
     monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
     '''
     # monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
-    x = 1  # mock.patch("sample_app.control_plane.study_state.get_settings")
+    x = 1  # mock.patch("sample_app.control_plane.order_state.get_settings")
     assert x == 1
 `,
 		},
@@ -755,8 +769,8 @@ def test_commented(monkeypatch):
 			lang:   "python",
 			isTest: true,
 			body: `def test_http_patch(client, router):
-    client.patch("/api/study_state.get_settings")
-    router.patch("sample_app.control_plane.study_state.get_settings")
+    client.patch("/api/order_state.get_settings")
+    router.patch("sample_app.control_plane.order_state.get_settings")
 `,
 		},
 		{
@@ -764,7 +778,7 @@ def test_commented(monkeypatch):
 			lang:   "python",
 			isTest: true,
 			body: `def test_one():
-    from sample_app.control_plane import study_state as mod
+    from sample_app.control_plane import order_state as mod
     assert mod is not None
 
 def test_two(monkeypatch):
@@ -773,7 +787,7 @@ def test_two(monkeypatch):
 
 class TestClassScope:
     def test_method_one(self):
-        from sample_app.control_plane import study_state as m
+        from sample_app.control_plane import order_state as m
         assert m is not None
 
     def test_method_two(self, monkeypatch):
@@ -785,7 +799,7 @@ class TestClassScope:
 			rel:    "src/sample_app/control_plane/non_test_helper.py",
 			lang:   "python",
 			isTest: false,
-			body: `from sample_app.control_plane import study_state as ss_mod
+			body: `from sample_app.control_plane import order_state as ss_mod
 
 def patch_it(monkeypatch):
     monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
@@ -808,7 +822,7 @@ def test_not_python_hotspot(monkeypatch):
 			rel:    "tests/test_positive_control.py",
 			lang:   "python",
 			isTest: true,
-			body: `from sample_app.control_plane import study_state as ss_mod
+			body: `from sample_app.control_plane import order_state as ss_mod
 
 def test_real_monkeypatch(monkeypatch):
     monkeypatch.setattr(ss_mod, "get_settings", lambda: {})
@@ -823,7 +837,7 @@ def test_real_monkeypatch(monkeypatch):
 	}
 
 	hotspots := []string{
-		"src/sample_app/control_plane/study_state.py",
+		"src/sample_app/control_plane/order_state.py",
 		"src/sample_app/control_plane/__init__.py",
 		"dashboard/frontend/src/api/client.ts",
 	}
@@ -833,8 +847,8 @@ def test_real_monkeypatch(monkeypatch):
 		"tests/test_positive_control.py",
 		"tests/test_submodule_not_init.py",
 	}
-	if !slices.Equal(got["src/sample_app/control_plane/study_state.py"], wantStudyState) {
-		t.Errorf("study_state.py refs = %v, want %v", got["src/sample_app/control_plane/study_state.py"], wantStudyState)
+	if !slices.Equal(got["src/sample_app/control_plane/order_state.py"], wantStudyState) {
+		t.Errorf("order_state.py refs = %v, want %v", got["src/sample_app/control_plane/order_state.py"], wantStudyState)
 	}
 	if refs := got["src/sample_app/control_plane/__init__.py"]; len(refs) != 0 {
 		t.Errorf("control_plane/__init__.py expected 0 refs, got %v", refs)

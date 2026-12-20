@@ -30,6 +30,10 @@ from pathlib import Path
 
 HEADER_EXTENSIONS = {
     ".py",
+    ".go",
+    ".ts",
+    ".tsx",
+    ".swift",
     ".mjs",
     ".js",
     ".css",

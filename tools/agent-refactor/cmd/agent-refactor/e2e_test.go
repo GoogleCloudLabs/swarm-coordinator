@@ -1,3 +1,17 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package main
 
 import (
@@ -175,6 +189,9 @@ func TestPluginManifestE2E(t *testing.T) {
 func TestSkillMarkdownE2E(t *testing.T) {
 	root := repoRootDir(t)
 	skillPath := filepath.Join(root, "skills", "agent-refactor", "SKILL.md")
+	if _, statErr := os.Stat(skillPath); statErr != nil {
+		skillPath = filepath.Join(root, "..", "..", "skills", "agent-refactor", "SKILL.md")
+	}
 	data, err := os.ReadFile(skillPath)
 	if err != nil {
 		t.Fatalf("read skills/agent-refactor/SKILL.md: %v", err)
@@ -956,10 +973,10 @@ func TestLevel2BrownfieldE2E(t *testing.T) {
 	}
 
 	const (
-		pyMonolithRel  = "src/control_plane/study_state.py"
-		pyMonkeyTest   = "tests/unit/test_study_state_monkeypatch.py"
+		pyMonolithRel  = "src/control_plane/order_state.py"
+		pyMonkeyTest   = "tests/unit/test_order_state_monkeypatch.py"
 		goMonolithRel  = "cmd/api/server.go"
-		wantPkgFilter  = `name.startswith("study_state_") and not name.startswith("test_") and name not in ("study_state_contracts", "study_state_registry")`
+		wantPkgFilter  = `name.startswith("order_state_") and not name.startswith("test_") and name not in ("order_state_contracts", "order_state_registry")`
 		wantCovOmitStr = `omit = ["*/test_*.py", "*_test.py"]`
 	)
 
@@ -1072,7 +1089,7 @@ func verifyLevel2PythonPlan(t *testing.T, plan model.MigrationPlan, pyMonolithRe
 		switch tk.Phase {
 		case 0:
 			for _, f := range tk.AssignedFiles {
-				if f == "tests/unit/test_study_state_characterization.py" {
+				if f == "tests/unit/test_order_state_characterization.py" {
 					sawP0TestsUnit = true
 				}
 				if strings.HasPrefix(f, "src/") && strings.Contains(f, "test_") {
@@ -1098,18 +1115,18 @@ func verifyLevel2PythonPlan(t *testing.T, plan model.MigrationPlan, pyMonolithRe
 				if strings.HasPrefix(f, "src/") && strings.Contains(f, "test_") {
 					t.Errorf("Phase 2 ticket %s placed Python test under src/: %q", tk.TicketID, f)
 				}
-				if strings.HasPrefix(f, "src/control_plane/study_state_") && strings.HasSuffix(f, "/") {
+				if strings.HasPrefix(f, "src/control_plane/order_state_") && strings.HasSuffix(f, "/") {
 					hasSubDir = true
 				}
-				if strings.HasPrefix(f, "src/control_plane/study_state_") && strings.HasSuffix(f, "/__init__.py") {
+				if strings.HasPrefix(f, "src/control_plane/order_state_") && strings.HasSuffix(f, "/__init__.py") {
 					hasInit = true
 				}
-				if strings.HasPrefix(f, "tests/unit/test_study_state_") && strings.HasSuffix(f, ".py") {
+				if strings.HasPrefix(f, "tests/unit/test_order_state_") && strings.HasSuffix(f, ".py") {
 					hasUnitTest = true
 				}
 			}
 			if !hasUnitTest {
-				t.Errorf("Phase 2 ticket %s missing tests/unit/test_study_state_*.py in %v", tk.TicketID, tk.AssignedFiles)
+				t.Errorf("Phase 2 ticket %s missing tests/unit/test_order_state_*.py in %v", tk.TicketID, tk.AssignedFiles)
 			} else {
 				sawP2TestsUnit = true
 			}
@@ -1131,7 +1148,7 @@ func verifyLevel2PythonPlan(t *testing.T, plan model.MigrationPlan, pyMonolithRe
 	}
 
 	if !sawP0TestsUnit {
-		t.Errorf("Python Phase 0 ticket missing tests/unit/test_study_state_characterization.py")
+		t.Errorf("Python Phase 0 ticket missing tests/unit/test_order_state_characterization.py")
 	}
 	if !sawP0CovOmit {
 		t.Errorf("Python Phase 0 ticket missing [tool.coverage.run] omit AC")
@@ -1189,10 +1206,10 @@ func verifyLevel2EmittedArtifacts(
 	var ghSubpkg, ghTestsUnit, ghFilterP1, ghFilterP3, ghMonkey, ghCovOmit bool
 	for _, iss := range issues {
 		for _, f := range iss.AssignedFiles {
-			if strings.HasPrefix(f, "src/control_plane/study_state_") && strings.HasSuffix(f, "/__init__.py") {
+			if strings.HasPrefix(f, "src/control_plane/order_state_") && strings.HasSuffix(f, "/__init__.py") {
 				ghSubpkg = true
 			}
-			if strings.HasPrefix(f, "tests/unit/test_study_state_") {
+			if strings.HasPrefix(f, "tests/unit/test_order_state_") {
 				ghTestsUnit = true
 			}
 		}
@@ -1232,10 +1249,10 @@ func verifyLevel2EmittedArtifacts(
 		if strings.Contains(text, "slim-facade-and-lock") && strings.Contains(text, pyMonkeyTest) && strings.Contains(text, wantPkgFilter) {
 			mdP3Monkey = true
 		}
-		if strings.Contains(text, "src/control_plane/study_state_") && strings.Contains(text, "/__init__.py") {
+		if strings.Contains(text, "src/control_plane/order_state_") && strings.Contains(text, "/__init__.py") {
 			mdSubpkg = true
 		}
-		if strings.Contains(text, "tests/unit/test_study_state_") {
+		if strings.Contains(text, "tests/unit/test_order_state_") {
 			mdTestsUnit = true
 		}
 	}
@@ -1469,11 +1486,11 @@ func buildLevel2MultiLangFixtureRepo(t *testing.T) (string, int, int) {
 	}, "\n")
 
 	monkeyTest := strings.Join([]string{
-		"from control_plane import study_state",
+		"from control_plane import order_state",
 		"",
-		"def test_study_state_monkeypatch(monkeypatch):",
-		`    monkeypatch.setattr(study_state, "sessions_alpha_flow", lambda v: v + 1)`,
-		"    assert study_state.sessions_alpha_flow(1) == 2",
+		"def test_order_state_monkeypatch(monkeypatch):",
+		`    monkeypatch.setattr(order_state, "sessions_alpha_flow", lambda v: v + 1)`,
+		"    assert order_state.sessions_alpha_flow(1) == 2",
 		"",
 	}, "\n")
 
@@ -1482,12 +1499,12 @@ func buildLevel2MultiLangFixtureRepo(t *testing.T) (string, int, int) {
 		"go.mod":                                     "module example.com/brownfield-level2\n\ngo 1.23\n",
 		"src/control_plane/__init__.py":              "",
 		"src/control_plane/config.py":                "DEFAULT_TIMEOUT = 30\n",
-		"src/control_plane/study_state.py":           pyV1,
-		"tests/unit/test_study_state_monkeypatch.py": monkeyTest,
+		"src/control_plane/order_state.py":           pyV1,
+		"tests/unit/test_order_state_monkeypatch.py": monkeyTest,
 		"internal/config/config.go":                  "package config\n\ntype Config struct{ Port string }\n",
 		"cmd/api/server.go":                          goMonolith,
 	}
-	dir := initRepoWithTwoCommits(t, files, "src/control_plane/study_state.py", pyV2)
+	dir := initRepoWithTwoCommits(t, files, "src/control_plane/order_state.py", pyV2)
 	return dir, countTextLines(pyV2), countTextLines(goMonolith)
 }
 

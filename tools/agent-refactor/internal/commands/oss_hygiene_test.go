@@ -568,7 +568,13 @@ func TestOSSHygienePublicDocs(t *testing.T) {
 	root := resolveModuleRoot(t)
 
 	for _, docRel := range []string{"README.md", "PRD.md", "AGENTS.md", "skills/agent-refactor/SKILL.md"} {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(docRel)))
+		docPath := filepath.Join(root, filepath.FromSlash(docRel))
+		if docRel == "skills/agent-refactor/SKILL.md" {
+			if _, statErr := os.Stat(docPath); statErr != nil {
+				docPath = filepath.Join(root, "..", "..", filepath.FromSlash(docRel))
+			}
+		}
+		data, err := os.ReadFile(docPath)
 		if err != nil {
 			t.Fatalf("read %s: %v", docRel, err)
 		}

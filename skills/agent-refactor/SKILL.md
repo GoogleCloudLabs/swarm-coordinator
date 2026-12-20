@@ -7,7 +7,7 @@ description: Scan a brownfield Git repository, review its Agent-Readiness Score 
 
 Use `agent-refactor` to turn a large, tightly coupled repository into small, independent production files (`<= 150` lines) that multiple coding agents can edit in parallel without file-lock collisions.
 
-Resolve `<PLUGIN_DIR>` to the directory containing this plugin's `plugin.json`. Run all commands through `<PLUGIN_DIR>/scripts/agent-refactor` (referred to below as `scripts/agent-refactor`). The launcher builds and caches `.cache/agent-refactor` automatically when Go sources change.
+Resolve `<PLUGIN_DIR>` to the directory containing this plugin's `plugin.json`. Run all commands through `<PLUGIN_DIR>/tools/agent-refactor/scripts/agent-refactor` (referred to below as `scripts/agent-refactor`). The launcher builds and caches `.cache/agent-refactor` automatically when Go sources change.
 
 ## Workflow
 

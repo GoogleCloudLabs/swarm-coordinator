@@ -1,3 +1,17 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package scanner_test
 
 import (
@@ -503,10 +517,10 @@ func TestCollectGitChurnAndScanRepo_EdgeCases(t *testing.T) {
 func TestComputeImportFanIn_PythonNestedSrcAndRoots(t *testing.T) {
 	files := []model.FileMetrics{
 		{
-			RelPath: "src/sample_app/control_plane/study_state.py", Language: "python", IsTest: false,
+			RelPath: "src/sample_app/control_plane/order_state.py", Language: "python", IsTest: false,
 			Analysis: &model.FileAnalysis{
-				RelPath: "src/sample_app/control_plane/study_state.py",
-				Imports: []string{"sample_app.control_plane.study_state"}, // self-import must not count
+				RelPath: "src/sample_app/control_plane/order_state.py",
+				Imports: []string{"sample_app.control_plane.order_state"}, // self-import must not count
 			},
 		},
 		{
@@ -514,8 +528,8 @@ func TestComputeImportFanIn_PythonNestedSrcAndRoots(t *testing.T) {
 			Analysis: &model.FileAnalysis{
 				RelPath: "src/sample_app/control_plane/runner.py",
 				Imports: []string{
-					"sample_app.control_plane.study_state",
-					"sample_app.control_plane.study_state", // duplicate import from same file
+					"sample_app.control_plane.order_state",
+					"sample_app.control_plane.order_state", // duplicate import from same file
 				},
 			},
 		},
@@ -523,14 +537,14 @@ func TestComputeImportFanIn_PythonNestedSrcAndRoots(t *testing.T) {
 			RelPath: "src/sample_app/analyst/agent.py", Language: "python", IsTest: false,
 			Analysis: &model.FileAnalysis{
 				RelPath: "src/sample_app/analyst/agent.py",
-				Imports: []string{"sample_app.control_plane.study_state"},
+				Imports: []string{"sample_app.control_plane.order_state"},
 			},
 		},
 		{
-			RelPath: "tests/test_study_state.py", Language: "python", IsTest: true,
+			RelPath: "tests/test_order_state.py", Language: "python", IsTest: true,
 			Analysis: &model.FileAnalysis{
-				RelPath: "tests/test_study_state.py",
-				Imports: []string{"sample_app.control_plane.study_state"}, // test importer must not count
+				RelPath: "tests/test_order_state.py",
+				Imports: []string{"sample_app.control_plane.order_state"}, // test importer must not count
 			},
 		},
 		{
@@ -585,13 +599,13 @@ func TestComputeImportFanIn_PythonNestedSrcAndRoots(t *testing.T) {
 	byPath := metricsByPath(files)
 
 	wantFanIn := map[string]int{
-		"src/sample_app/control_plane/study_state.py":             2,
+		"src/sample_app/control_plane/order_state.py":             2,
 		"src/sample_app/analyst/agent.py":                         1,
 		"skills/coordinator/scripts/coord_lib/worktrees_gates.py": 2,
 		"backend/api/auth.py":                                     1,
 		"dashboard/ui/charts.py":                                  1,
 		"scripts/pkg/mod.py":                                      1,
-		"tests/test_study_state.py":                               0,
+		"tests/test_order_state.py":                               0,
 	}
 	for rel, want := range wantFanIn {
 		if got := byPath[rel].ImportFanIn; got != want {
@@ -603,7 +617,7 @@ func TestComputeImportFanIn_PythonNestedSrcAndRoots(t *testing.T) {
 func TestComputeImportFanIn_PythonPackageInit(t *testing.T) {
 	files := []model.FileMetrics{
 		{RelPath: "src/sample_app/control_plane/__init__.py", Language: "python", IsTest: false},
-		{RelPath: "src/sample_app/control_plane/study_state.py", Language: "python", IsTest: false},
+		{RelPath: "src/sample_app/control_plane/order_state.py", Language: "python", IsTest: false},
 		{
 			RelPath: "src/pkg/sub/__init__.py", Language: "python", IsTest: false,
 			Analysis: &model.FileAnalysis{
@@ -634,7 +648,7 @@ func TestComputeImportFanIn_PythonPackageInit(t *testing.T) {
 
 	wantFanIn := map[string]int{
 		"src/sample_app/control_plane/__init__.py":    1,
-		"src/sample_app/control_plane/study_state.py": 0, // __init__.py matched; sibling module not inflated
+		"src/sample_app/control_plane/order_state.py": 0, // __init__.py matched; sibling module not inflated
 		"src/pkg/sub/__init__.py":                     2, // driver.py + consumer.py; not self
 		"src/pkg/sub/helper.py":                       1, // only via relative .helper from __init__.py
 		"src/ns_pkg/sub/leaf.py":                      1, // namespace package fallback when __init__.py is absent
@@ -649,12 +663,12 @@ func TestComputeImportFanIn_PythonPackageInit(t *testing.T) {
 func TestComputeImportFanIn_PythonSingleSegmentAndFalsePositiveGuards(t *testing.T) {
 	files := []model.FileMetrics{
 		// Same-dir sibling match
-		{RelPath: "dashboard/m3_views.py", Language: "python", IsTest: false},
+		{RelPath: "dashboard/report_views.py", Language: "python", IsTest: false},
 		{
 			RelPath: "dashboard/app.py", Language: "python", IsTest: false,
 			Analysis: &model.FileAnalysis{
 				RelPath: "dashboard/app.py",
-				Imports: []string{"m3_views"},
+				Imports: []string{"report_views"},
 			},
 		},
 		// Ancestor known root sibling match (backend/)
@@ -678,7 +692,7 @@ func TestComputeImportFanIn_PythonSingleSegmentAndFalsePositiveGuards(t *testing
 		},
 		// Negative false-positive targets that must stay at 0
 		{RelPath: "other/deep/nested/service.py", Language: "python", IsTest: false},
-		{RelPath: "src/unrelated/pkg/m3_views.py", Language: "python", IsTest: false},
+		{RelPath: "src/unrelated/pkg/report_views.py", Language: "python", IsTest: false},
 		{RelPath: "src/unrelated/pkg/os.py", Language: "python", IsTest: false},
 		{RelPath: "src/unrelated/pkg/json.py", Language: "python", IsTest: false},
 		{RelPath: "src/custom/responses.py", Language: "python", IsTest: false},
@@ -690,7 +704,7 @@ func TestComputeImportFanIn_PythonSingleSegmentAndFalsePositiveGuards(t *testing
 				RelPath: "app/main.py",
 				Imports: []string{
 					"service",           // must NOT match backend/service.py or other/deep/nested/service.py
-					"m3_views",          // must NOT match dashboard/m3_views.py or src/unrelated/pkg/m3_views.py
+					"report_views",          // must NOT match dashboard/report_views.py or src/unrelated/pkg/report_views.py
 					"os",                // must NOT match src/unrelated/pkg/os.py
 					"json",              // must NOT match src/unrelated/pkg/json.py
 					"fastapi.responses", // must NOT match src/custom/responses.py
@@ -711,12 +725,12 @@ func TestComputeImportFanIn_PythonSingleSegmentAndFalsePositiveGuards(t *testing
 	byPath := metricsByPath(files)
 
 	wantFanIn := map[string]int{
-		"dashboard/m3_views.py":                                   1,
+		"dashboard/report_views.py":                                   1,
 		"backend/service.py":                                      1,
 		"root_mod.py":                                             1,
 		"src/sample_app/__init__.py":                              1,
 		"other/deep/nested/service.py":                            0,
-		"src/unrelated/pkg/m3_views.py":                           0,
+		"src/unrelated/pkg/report_views.py":                           0,
 		"src/unrelated/pkg/os.py":                                 0,
 		"src/unrelated/pkg/json.py":                               0,
 		"src/custom/responses.py":                                 0,

@@ -1,3 +1,17 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package planner_test
 
 import (
@@ -1532,11 +1546,11 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 		}
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
-				RelPath:   "src/control_plane/study_state.py",
+				RelPath:   "src/control_plane/order_state.py",
 				Language:  "python",
 				LineCount: 2400,
 				Analysis: &model.FileAnalysis{
-					RelPath:   "src/control_plane/study_state.py",
+					RelPath:   "src/control_plane/order_state.py",
 					Language:  "python",
 					LineCount: 2400,
 					Symbols:   syms,
@@ -1548,7 +1562,7 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
 		}
-		p2 := phase2TicketsFor(plan.Tickets, "src/control_plane/study_state.py")
+		p2 := phase2TicketsFor(plan.Tickets, "src/control_plane/order_state.py")
 		if len(p2) != 4 {
 			t.Fatalf("expected 4 Phase 2 tickets, got %d: %+v", len(p2), p2)
 		}
@@ -1557,13 +1571,13 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 			hasSubpkgDir := false
 			hasInitPy := false
 			for _, af := range tk.AssignedFiles {
-				if strings.HasPrefix(af, "src/control_plane/study_state_") && strings.HasSuffix(af, "/") {
+				if strings.HasPrefix(af, "src/control_plane/order_state_") && strings.HasSuffix(af, "/") {
 					hasSubpkgDir = true
 				}
-				if strings.HasPrefix(af, "src/control_plane/study_state_") && strings.HasSuffix(af, "/__init__.py") {
+				if strings.HasPrefix(af, "src/control_plane/order_state_") && strings.HasSuffix(af, "/__init__.py") {
 					hasInitPy = true
 				}
-				if strings.HasPrefix(af, "src/control_plane/study_state_") && strings.HasSuffix(af, ".py") && !strings.HasSuffix(af, "/__init__.py") {
+				if strings.HasPrefix(af, "src/control_plane/order_state_") && strings.HasSuffix(af, ".py") && !strings.HasSuffix(af, "/__init__.py") {
 					t.Errorf("oversized Python leaf %s assigned flat module %q instead of subpackage", tk.TicketID, af)
 				}
 			}
@@ -1582,11 +1596,11 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 	t.Run("boundary_150L_stays_flat_while_151L_becomes_subpackage", func(t *testing.T) {
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
-				RelPath:   "src/pkg/study_state.py",
+				RelPath:   "src/pkg/order_state.py",
 				Language:  "python",
 				LineCount: 320,
 				Analysis: &model.FileAnalysis{
-					RelPath:   "src/pkg/study_state.py",
+					RelPath:   "src/pkg/order_state.py",
 					Language:  "python",
 					LineCount: 320,
 					Symbols: []model.SymbolInfo{
@@ -1602,35 +1616,35 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
 		}
-		p2 := phase2TicketsFor(plan.Tickets, "src/pkg/study_state.py")
+		p2 := phase2TicketsFor(plan.Tickets, "src/pkg/order_state.py")
 		if len(p2) != 2 {
 			t.Fatalf("expected 2 Phase 2 tickets, got %d: %+v", len(p2), p2)
 		}
 		var sawExactFlat, sawHeavySubpkg bool
 		for _, tk := range p2 {
-			if slices.Contains(tk.AssignedFiles, "src/pkg/study_state_exact.py") {
+			if slices.Contains(tk.AssignedFiles, "src/pkg/order_state_exact.py") {
 				sawExactFlat = true
 			}
-			if slices.Contains(tk.AssignedFiles, "src/pkg/study_state_heavy/") && slices.Contains(tk.AssignedFiles, "src/pkg/study_state_heavy/__init__.py") {
+			if slices.Contains(tk.AssignedFiles, "src/pkg/order_state_heavy/") && slices.Contains(tk.AssignedFiles, "src/pkg/order_state_heavy/__init__.py") {
 				sawHeavySubpkg = true
 			}
 		}
 		if !sawExactFlat {
-			t.Errorf("150L Python leaf should stay flat src/pkg/study_state_exact.py; tickets=%+v", p2)
+			t.Errorf("150L Python leaf should stay flat src/pkg/order_state_exact.py; tickets=%+v", p2)
 		}
 		if !sawHeavySubpkg {
-			t.Errorf("151L Python leaf should emit subpackage src/pkg/study_state_heavy/ + __init__.py; tickets=%+v", p2)
+			t.Errorf("151L Python leaf should emit subpackage src/pkg/order_state_heavy/ + __init__.py; tickets=%+v", p2)
 		}
 	})
 
 	t.Run("custom_max_unit_lines_controls_subpackage_threshold", func(t *testing.T) {
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
-				RelPath:   "src/pkg/study_state.py",
+				RelPath:   "src/pkg/order_state.py",
 				Language:  "python",
 				LineCount: 260,
 				Analysis: &model.FileAnalysis{
-					RelPath:   "src/pkg/study_state.py",
+					RelPath:   "src/pkg/order_state.py",
 					Language:  "python",
 					LineCount: 260,
 					Symbols: []model.SymbolInfo{
@@ -1645,16 +1659,16 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions(MaxUnitLines=100) unexpected error: %v", err)
 		}
-		p2 := phase2TicketsFor(plan.Tickets, "src/pkg/study_state.py")
+		p2 := phase2TicketsFor(plan.Tickets, "src/pkg/order_state.py")
 		if len(p2) != 2 {
 			t.Fatalf("expected 2 Phase 2 tickets, got %d: %+v", len(p2), p2)
 		}
 		var sawSmallFlat, sawMediumSubpkg bool
 		for _, tk := range p2 {
-			if slices.Contains(tk.AssignedFiles, "src/pkg/study_state_small.py") {
+			if slices.Contains(tk.AssignedFiles, "src/pkg/order_state_small.py") {
 				sawSmallFlat = true
 			}
-			if slices.Contains(tk.AssignedFiles, "src/pkg/study_state_medium/") && slices.Contains(tk.AssignedFiles, "src/pkg/study_state_medium/__init__.py") {
+			if slices.Contains(tk.AssignedFiles, "src/pkg/order_state_medium/") && slices.Contains(tk.AssignedFiles, "src/pkg/order_state_medium/__init__.py") {
 				sawMediumSubpkg = true
 				if !strings.Contains(tk.BodyMarkdown, "100") {
 					t.Errorf("custom MaxUnitLines=100 subpackage body should mention 100L cap: %q", tk.BodyMarkdown)
@@ -1669,11 +1683,11 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 	t.Run("root_level_python_subpackage_and_non_python_control", func(t *testing.T) {
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
-				RelPath:   "study_state.py",
+				RelPath:   "order_state.py",
 				Language:  "",
 				LineCount: 400,
 				Analysis: &model.FileAnalysis{
-					RelPath:   "study_state.py",
+					RelPath:   "order_state.py",
 					LineCount: 400,
 					Symbols: []model.SymbolInfo{
 						{Name: "job_a", Kind: "func", StartLine: 1, EndLine: 100, ClusterHint: "jobs_a"},
@@ -1715,12 +1729,12 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
 		}
-		pyP2 := phase2TicketsFor(plan.Tickets, "study_state.py")
+		pyP2 := phase2TicketsFor(plan.Tickets, "order_state.py")
 		if len(pyP2) != 1 {
 			t.Fatalf("expected 1 root Python Phase 2 ticket, got %d", len(pyP2))
 		}
-		if !slices.Contains(pyP2[0].AssignedFiles, "study_state_jobs/") || !slices.Contains(pyP2[0].AssignedFiles, "study_state_jobs/__init__.py") {
-			t.Fatalf("root Python subpackage AssignedFiles = %v, want study_state_jobs/ + study_state_jobs/__init__.py", pyP2[0].AssignedFiles)
+		if !slices.Contains(pyP2[0].AssignedFiles, "order_state_jobs/") || !slices.Contains(pyP2[0].AssignedFiles, "order_state_jobs/__init__.py") {
+			t.Fatalf("root Python subpackage AssignedFiles = %v, want order_state_jobs/ + order_state_jobs/__init__.py", pyP2[0].AssignedFiles)
 		}
 		goP2 := phase2TicketsFor(plan.Tickets, "internal/app/mega.go")
 		if len(goP2) != 1 {
@@ -1780,8 +1794,8 @@ func TestBuildPlanPythonTestsUnitPlacement(t *testing.T) {
 			switch tk.Phase {
 			case 0:
 				sawP0 = true
-				if !slices.Equal(tk.AssignedFiles, []string{"tests/unit/test_study_state_characterization.py"}) {
-					t.Errorf("Phase 0 AssignedFiles = %v, want [tests/unit/test_study_state_characterization.py]", tk.AssignedFiles)
+				if !slices.Equal(tk.AssignedFiles, []string{"tests/unit/test_order_state_characterization.py"}) {
+					t.Errorf("Phase 0 AssignedFiles = %v, want [tests/unit/test_order_state_characterization.py]", tk.AssignedFiles)
 				}
 			case 2:
 				sawP2 = true
@@ -1790,12 +1804,12 @@ func TestBuildPlanPythonTestsUnitPlacement(t *testing.T) {
 					if strings.HasPrefix(af, "src/") && strings.Contains(af, "test_") {
 						t.Errorf("Phase 2 ticket %s placed test under src/: %q", tk.TicketID, af)
 					}
-					if strings.HasPrefix(af, "tests/unit/test_study_state_") && strings.HasSuffix(af, ".py") {
+					if strings.HasPrefix(af, "tests/unit/test_order_state_") && strings.HasSuffix(af, ".py") {
 						foundTest = true
 					}
 				}
 				if !foundTest {
-					t.Errorf("Phase 2 ticket %s missing tests/unit/test_study_state_*.py in %v", tk.TicketID, tk.AssignedFiles)
+					t.Errorf("Phase 2 ticket %s missing tests/unit/test_order_state_*.py in %v", tk.TicketID, tk.AssignedFiles)
 				}
 			}
 		}
@@ -1809,35 +1823,35 @@ func TestBuildPlanPythonTestsUnitPlacement(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(root, "tests", "unit"), 0o755); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
 		}
-		report := planner.ScoreRepository(root, []model.FileMetrics{makePyFile("src/control_plane/study_state.py")}, planner.DefaultTargetLines)
+		report := planner.ScoreRepository(root, []model.FileMetrics{makePyFile("src/control_plane/order_state.py")}, planner.DefaultTargetLines)
 		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: 2})
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
 		}
-		assertTestsInTestsUnit(t, plan, "src/control_plane/study_state.py")
+		assertTestsInTestsUnit(t, plan, "src/control_plane/order_state.py")
 	})
 
 	t.Run("tests_unit_in_report_files_without_disk_dir", func(t *testing.T) {
 		report := planner.ScoreRepository("/tmp/nonexistent-py-tests-unit", []model.FileMetrics{
-			makePyFile("src/control_plane/study_state.py"),
+			makePyFile("src/control_plane/order_state.py"),
 			{RelPath: "tests/unit/test_existing.py", Language: "python", LineCount: 40, IsTest: true},
 		}, planner.DefaultTargetLines)
 		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: 2})
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
 		}
-		assertTestsInTestsUnit(t, plan, "src/control_plane/study_state.py")
+		assertTestsInTestsUnit(t, plan, "src/control_plane/order_state.py")
 	})
 
 	t.Run("pyproject_testpaths_tests_multiline", func(t *testing.T) {
 		root := t.TempDir()
 		writeTestRepoFile(t, root, "pyproject.toml", "[tool.pytest.ini_options]\ntestpaths = [\n  \"tests\",\n]\n")
-		report := planner.ScoreRepository(root, []model.FileMetrics{makePyFile("src/control_plane/study_state.py")}, planner.DefaultTargetLines)
+		report := planner.ScoreRepository(root, []model.FileMetrics{makePyFile("src/control_plane/order_state.py")}, planner.DefaultTargetLines)
 		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: 2})
 		if err != nil {
 			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
 		}
-		assertTestsInTestsUnit(t, plan, "src/control_plane/study_state.py")
+		assertTestsInTestsUnit(t, plan, "src/control_plane/order_state.py")
 	})
 
 	t.Run("two_hotspots_same_stem_deduplicated_in_tests_unit", func(t *testing.T) {
@@ -1870,14 +1884,14 @@ func TestBuildPlanPythonTestsUnitPlacement(t *testing.T) {
 
 	t.Run("no_tests_unit_keeps_adjacent_test_placement", func(t *testing.T) {
 		root := t.TempDir()
-		report := planner.ScoreRepository(root, []model.FileMetrics{makePyFile("src/pkg/study_state.py")}, planner.DefaultTargetLines)
+		report := planner.ScoreRepository(root, []model.FileMetrics{makePyFile("src/pkg/order_state.py")}, planner.DefaultTargetLines)
 		plan, err := planner.BuildPlan(report, 5)
 		if err != nil {
 			t.Fatalf("BuildPlan unexpected error: %v", err)
 		}
 		for _, tk := range plan.Tickets {
-			if tk.Phase == 0 && !slices.Equal(tk.AssignedFiles, []string{"src/pkg/test_study_state_characterization.py"}) {
-				t.Errorf("without tests/unit/, Phase 0 AssignedFiles = %v, want adjacent src/pkg/test_study_state_characterization.py", tk.AssignedFiles)
+			if tk.Phase == 0 && !slices.Equal(tk.AssignedFiles, []string{"src/pkg/test_order_state_characterization.py"}) {
+				t.Errorf("without tests/unit/, Phase 0 AssignedFiles = %v, want adjacent src/pkg/test_order_state_characterization.py", tk.AssignedFiles)
 			}
 			if tk.Phase == 2 {
 				for _, af := range tk.AssignedFiles {
@@ -1946,11 +1960,11 @@ func TestBuildPlanPythonCoverageOmitAC(t *testing.T) {
 			}
 			report := planner.ScoreRepository(root, []model.FileMetrics{
 				{
-					RelPath:   "src/control_plane/study_state.py",
+					RelPath:   "src/control_plane/order_state.py",
 					Language:  "python",
 					LineCount: 300,
 					Analysis: &model.FileAnalysis{
-						RelPath:   "src/control_plane/study_state.py",
+						RelPath:   "src/control_plane/order_state.py",
 						Language:  "python",
 						LineCount: 300,
 						Symbols: []model.SymbolInfo{
@@ -1977,7 +1991,7 @@ func TestBuildPlanPythonCoverageOmitAC(t *testing.T) {
 				}
 				joinedAC := strings.Join(tk.AcceptanceCriteria, "\n")
 				hasOmitAC := strings.Contains(joinedAC, wantOmit) && strings.Contains(joinedAC, wantSection)
-				if tk.TargetFile == "src/control_plane/study_state.py" {
+				if tk.TargetFile == "src/control_plane/order_state.py" {
 					sawPyP0 = true
 					if hasOmitAC != tc.wantAC {
 						t.Errorf("Python Phase 0 hasOmitAC=%v, want %v; AC=%v", hasOmitAC, tc.wantAC, tk.AcceptanceCriteria)
@@ -1995,15 +2009,15 @@ func TestBuildPlanPythonCoverageOmitAC(t *testing.T) {
 
 // AC4: Phase 1 and Phase 3 Python tickets specify the strict non-test <stem>_* pkgutil.iter_modules filter.
 func TestBuildPlanPythonPkgutilDiscoveryFilter(t *testing.T) {
-	wantFilter := `name.startswith("study_state_") and not name.startswith("test_") and name not in ("study_state_contracts", "study_state_registry")`
+	wantFilter := `name.startswith("order_state_") and not name.startswith("test_") and name not in ("order_state_contracts", "order_state_registry")`
 
 	report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 		{
-			RelPath:   "src/control_plane/study_state.py",
+			RelPath:   "src/control_plane/order_state.py",
 			Language:  "python",
 			LineCount: 360,
 			Analysis: &model.FileAnalysis{
-				RelPath:   "src/control_plane/study_state.py",
+				RelPath:   "src/control_plane/order_state.py",
 				Language:  "python",
 				LineCount: 360,
 				Symbols: []model.SymbolInfo{
@@ -2070,11 +2084,11 @@ func TestBuildPlanPythonBrownfieldDeterminismAndRaceSafety(t *testing.T) {
 	makeReport := func(list []model.SymbolInfo) model.ReadinessReport {
 		return planner.ScoreRepository(root, []model.FileMetrics{
 			{
-				RelPath:   "src/control_plane/study_state.py",
+				RelPath:   "src/control_plane/order_state.py",
 				Language:  "python",
 				LineCount: 400,
 				Analysis: &model.FileAnalysis{
-					RelPath:   "src/control_plane/study_state.py",
+					RelPath:   "src/control_plane/order_state.py",
 					Language:  "python",
 					LineCount: 400,
 					Symbols:   list,
@@ -2103,13 +2117,13 @@ func TestBuildPlanPythonBrownfieldDeterminismAndRaceSafety(t *testing.T) {
 	assertDAGTopologicalOrder(t, planA.Tickets)
 
 	// Confirm combined features are present in planA.
-	wantFilter := `name.startswith("study_state_") and not name.startswith("test_") and name not in ("study_state_contracts", "study_state_registry")`
+	wantFilter := `name.startswith("order_state_") and not name.startswith("test_") and name not in ("order_state_contracts", "order_state_registry")`
 	var sawCovOmit, sawSubpkg, sawTestsUnit, sawFilterP1, sawFilterP3 bool
 	for _, tk := range planA.Tickets {
 		acText := strings.Join(tk.AcceptanceCriteria, "\n")
 		switch tk.Phase {
 		case 0:
-			if slices.Equal(tk.AssignedFiles, []string{"tests/unit/test_study_state_characterization.py"}) {
+			if slices.Equal(tk.AssignedFiles, []string{"tests/unit/test_order_state_characterization.py"}) {
 				sawTestsUnit = true
 			}
 			if strings.Contains(acText, `omit = ["*/test_*.py", "*_test.py"]`) {
@@ -2120,9 +2134,9 @@ func TestBuildPlanPythonBrownfieldDeterminismAndRaceSafety(t *testing.T) {
 				sawFilterP1 = true
 			}
 		case 2:
-			if slices.Contains(tk.AssignedFiles, "src/control_plane/study_state_parse/") &&
-				slices.Contains(tk.AssignedFiles, "src/control_plane/study_state_parse/__init__.py") &&
-				slices.Contains(tk.AssignedFiles, "tests/unit/test_study_state_parse.py") {
+			if slices.Contains(tk.AssignedFiles, "src/control_plane/order_state_parse/") &&
+				slices.Contains(tk.AssignedFiles, "src/control_plane/order_state_parse/__init__.py") &&
+				slices.Contains(tk.AssignedFiles, "tests/unit/test_order_state_parse.py") {
 				sawSubpkg = true
 			}
 		case 3:

@@ -29,7 +29,10 @@ import (
 )
 
 func TestParseCLIArgs_ServeAndRootFlags(t *testing.T) {
-	repoDir := t.TempDir()
+	repoDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
 	origWD, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("getwd: %v", err)

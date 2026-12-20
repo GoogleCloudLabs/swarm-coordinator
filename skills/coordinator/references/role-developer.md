@@ -75,7 +75,7 @@ Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named
    - `TEST_CMD: <exact command to reproduce red failures>`
    - `AC_TRACE: <AC1..ACk -> test function mapping>`
    - Short snippet of the red failure output.
-4. Park and wait. If `test-rev-<N>` posts `TESTS_CHANGES_NEEDED`, update only the tests and re-ping `@test-rev-<N>` until `TESTS_APPROVED` is posted.
+4. Park and wait. If `test-rev-<N>` posts `TESTS_CHANGES_NEEDED`, update only the tests and re-ping `@test-rev-<N> @coordinator` (in every delivery mode, including `local_branch` and `wave_preview`) until `TESTS_APPROVED` is posted.
 
 ## Gate C — Green Implementation, `verify-gate` & Draft PR
 

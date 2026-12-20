@@ -30,13 +30,16 @@ from __future__ import annotations
 import argparse
 import ast
 import codecs
+import fnmatch
 import json
 import math
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import quote, urlsplit
 
 from coord_lib import cli_attr
 from coord_lib.config import (
@@ -47,6 +50,7 @@ from coord_lib.config import (
     discover_repo_root,
     discover_worktree_root,
     load_coordinator_config,
+    parse_git_remote_url,
     parse_iso_timestamp,
 )
 from coord_lib.path_policy import (
@@ -143,6 +147,101 @@ SENSITIVE_TOKENS = frozenset(
     }
 )  # fmt: skip
 WAVE_BRIEF_NAME = "wave_brief.json"
+REVIEW_BUNDLE_SCHEMA_VERSION = "1.0"
+PORTABLE_GENERATED_PATTERNS: tuple[str, ...] = (
+    "uv.lock",
+    "poetry.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "cargo.lock",
+    "go.sum",
+    "gemfile.lock",
+    "composer.lock",
+    "*.min.js",
+    "*.min.css",
+    "*_pb2.py",
+    "*.pb.go",
+    "*.snap",
+    "*.golden",
+    "*_generated.*",
+    "*.gen.go",
+)
+PORTABLE_SOURCE_SUFFIXES: frozenset[str] = frozenset(SOURCE_SUFFIXES) | frozenset(
+    {
+        ".go",
+        ".py",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".jsx",
+        ".ts",
+        ".tsx",
+        ".vue",
+        ".svelte",
+        ".rs",
+        ".rb",
+        ".java",
+        ".kt",
+        ".c",
+        ".cc",
+        ".cpp",
+        ".h",
+        ".hpp",
+        ".cs",
+        ".php",
+        ".swift",
+        ".scala",
+        ".sh",
+        ".bash",
+        ".sql",
+    }
+)
+PORTABLE_STATUS_MAP: dict[str, str] = {
+    "A": "added",
+    "M": "modified",
+    "D": "removed",
+    "R": "renamed",
+    "C": "copied",
+    "added": "added",
+    "modified": "modified",
+    "removed": "removed",
+    "deleted": "removed",
+    "renamed": "renamed",
+    "copied": "copied",
+}
+SENSITIVE_ENV_VARS: tuple[str, ...] = (
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GEMINI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "OAUTH_CLIENT_SECRET",
+    "SESSION_SECRET",
+)
+_UNIT_COMMENT_PREFIXES: tuple[str, ...] = ("//", "#", "/*", "<!--", "--")
+_UNIT_COMMENT_CLOSERS: tuple[str, ...] = ("*/", "-->", "--}}", "#}", '"""', "'''")
+_UNIT_ROLE_SEPARATORS: tuple[str, ...] = (" | ", " — ", " -- ")
+_REPO_SLUG_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
+_PRIVATE_KEY_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_URL_CREDS_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
+_BEARER_RE = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)
+_KNOWN_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}"
+    r"|AIza[0-9A-Za-z_-]{15,}|sk-[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16})\b"
+)
+_KV_SECRET_RE = re.compile(
+    r"(?i)\b(token|secret|password|passwd|api[_-]?key|access[_-]?key|client[_-]?secret)"
+    r"(\s*[:=]\s*)([^\s,'\";]+)"
+)
+_FILE_URI_RE = re.compile(r"file://[^\s,'\")\]}>]+", re.IGNORECASE)
+_ABS_POSIX_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])/(?:home|Users|usr|tmp|var|etc|opt|private|mnt|root|google)"
+    r"/[^\s,'\")\]}>]+"
+)
+_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s,'\")\]}>]+")
 _RAW_EVENT_TAG_RE = re.compile(
     r"\b(?:ADV_CHANGES_NEEDED|ADV_REVIEW_CLEAN|TESTS_CHANGES_NEEDED|TESTS_APPROVED|"
     r"WEAK_TESTS|BOUNCE|REOPENED|CODE_BUG)\b"
@@ -1104,6 +1203,637 @@ def _context_card(
     }
 
 
+def normalize_guided_review_url(raw: Any) -> str | None:
+    """Validate and normalize optional guided_review_url (http/https, no creds, no trailing '/')."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or any(ch.isspace() or ord(ch) < 32 for ch in text):
+        return None
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        return None
+    if not parsed.netloc or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    clean_path = parsed.path.rstrip("/")
+    return f"{scheme}://{parsed.netloc}{clean_path}"
+
+
+def build_guided_review_pr_url(
+    guided_review_url: Any, repo_slug: str, pr_number: int
+) -> str | None:
+    """Build `<guided_review_url>/review/<owner>/<repo>/pull/<pr_number>` or None on bad input."""
+    base = normalize_guided_review_url(guided_review_url)
+    if not base:
+        return None
+    slug = str(repo_slug or "").strip()
+    if not _REPO_SLUG_RE.match(slug):
+        return None
+    owner, repo = slug.split("/", 1)
+    if owner in {".", ".."} or repo in {".", ".."}:
+        return None
+    if not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
+        return None
+    return f"{base}/review/{quote(owner, safe='')}/{quote(repo, safe='')}/pull/{pr_number}"
+
+
+def _safe_repo_rel_path(raw: Any) -> str:
+    """Normalize a repo-relative POSIX path preserving leading dots; reject absolute/traversal."""
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip().replace("\\", "/")
+    if not text or any(ord(ch) < 32 for ch in text):
+        return ""
+    if text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        return ""
+    while text.startswith("./"):
+        text = text.removeprefix("./")
+    if not text or text.startswith("/"):
+        return ""
+    parts = [seg for seg in text.split("/") if seg]
+    if not parts or any(seg in {".", ".."} for seg in parts):
+        return ""
+    return "/".join(parts)
+
+
+def _parse_agent_unit_parts(text: str | None) -> tuple[str, str]:
+    """Extract (unit, role) from an AGENT_UNIT comment on line 1 (or line 2 after #!)."""
+    if not text:
+        return "", ""
+    clean = text.removeprefix("\ufeff")
+    lines = clean.splitlines()[:2]
+    target = lines[0] if lines else ""
+    if target.startswith("#!"):
+        target = lines[1] if len(lines) > 1 else ""
+    trimmed = target.strip()
+    if not any(trimmed.startswith(prefix) for prefix in _UNIT_COMMENT_PREFIXES):
+        return "", ""
+    idx = trimmed.find(AGENT_UNIT_MARKER)
+    if idx < 0:
+        return "", ""
+    body = trimmed[idx + len(AGENT_UNIT_MARKER) :].strip()
+    for closer in _UNIT_COMMENT_CLOSERS:
+        if body.endswith(closer):
+            body = body[: -len(closer)].strip()
+    if not body:
+        return "", ""
+    for sep in _UNIT_ROLE_SEPARATORS:
+        if sep in body:
+            left, right = body.split(sep, 1)
+            left, right = left.strip(), right.strip()
+            if left and right:
+                return left, right
+    return body, ""
+
+
+def _assign_virtual_unit(rel_path: str, text: str | None) -> tuple[str, str]:
+    """Return (virtual_unit, agent_role) matching guided-review's AssignVirtualUnit."""
+    parent = PurePosixPath(rel_path).parent.as_posix() if rel_path else "."
+    directory = parent or "."
+    unit, role = _parse_agent_unit_parts(text)
+    if unit and role:
+        return unit, role
+    if unit:
+        return directory, unit
+    return directory, ""
+
+
+def _portable_status(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if text in PORTABLE_STATUS_MAP:
+        return PORTABLE_STATUS_MAP[text]
+    lowered = text.lower()
+    if lowered in PORTABLE_STATUS_MAP:
+        return PORTABLE_STATUS_MAP[lowered]
+    return PORTABLE_STATUS_MAP.get(text[:1].upper(), "modified")
+
+
+def _is_portable_generated(path: str, cfg: dict[str, Any]) -> bool:
+    parts = [seg.lower() for seg in PurePosixPath(path).parts]
+    if not parts:
+        return False
+    name = parts[-1]
+    if "generated" in parts[:-1]:
+        return True
+    if any(fnmatch.fnmatch(name, pat) for pat in PORTABLE_GENERATED_PATTERNS):
+        return True
+    raw_gen = cfg.get("generated_file_globs")
+    if isinstance(raw_gen, list) and raw_gen:
+        return matches_any_pattern(path, [str(x) for x in raw_gen])
+    return False
+
+
+def _is_portable_source(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower() in PORTABLE_SOURCE_SUFFIXES
+
+
+def _portable_tier_and_reasons(
+    path: str,
+    *,
+    additions: int,
+    deletions: int,
+    cfg: dict[str, Any],
+    wiring: list[str],
+    hotspot: bool,
+    extra_reasons: list[str] | None = None,
+) -> tuple[str, list[str]]:
+    """Classify one file into must_read | skim | generated | tests | styles."""
+    if _is_portable_generated(path, cfg):
+        return "generated", []
+    if _is_test_path(path, cfg):
+        return "tests", []
+    if _is_style_or_asset(path):
+        return "styles", []
+
+    contracts = [str(x) for x in (cfg.get("shared_contract_patterns") or [])]
+    reasons: list[str] = []
+    if hotspot:
+        reasons.append("Adversarial or review hotspot (verified code bug fix or wave fix comment).")
+    if is_effective_sensitive_path(path, cfg):
+        reasons.append("Touches security, auth, secrets, schema, or CI/infrastructure path.")
+    if _is_portable_source(path) and bool(_tokens(path) & CONCURRENCY_TOKENS):
+        reasons.append("Touches concurrency, locking, queue, or async coordination logic.")
+    if _is_portable_source(path) and bool(_tokens(path) & STATE_TRANSITION_TOKENS):
+        reasons.append("Modifies state transition or state machine logic.")
+    if contracts and matches_any_pattern(path, contracts):
+        reasons.append("Changes shared contract or dependency manifest used across modules.")
+    if wiring and matches_any_pattern(path, wiring):
+        reasons.append("Modifies protected central wiring file.")
+    changed = max(0, additions) + max(0, deletions)
+    if _is_portable_source(path) and changed >= SOURCE_LINES_MEDIUM_MIN:
+        reasons.append(f"Large core logic diff ({changed} changed lines).")
+
+    tier = "must_read" if reasons else "skim"
+    for extra in extra_reasons or []:
+        cleaned = str(extra or "").strip()
+        if cleaned and cleaned not in reasons:
+            reasons.append(cleaned)
+    return tier, reasons
+
+
+def compute_portable_line_breakdown(files: list[dict[str, Any]]) -> dict[str, int]:
+    """Compute additions/deletions matching guided-review's model.LineBreakdown."""
+    totals = {
+        "prod_added": 0,
+        "prod_deleted": 0,
+        "test_added": 0,
+        "test_deleted": 0,
+        "style_added": 0,
+        "style_deleted": 0,
+        "other_added": 0,
+        "other_deleted": 0,
+    }
+    for entry in files:
+        add = max(0, int(entry.get("additions") or 0))
+        rem = max(0, int(entry.get("deletions") or 0))
+        tier = str(entry.get("tier") or "")
+        path = str(entry.get("path") or "")
+        if tier == "tests":
+            totals["test_added"] += add
+            totals["test_deleted"] += rem
+        elif tier == "styles":
+            totals["style_added"] += add
+            totals["style_deleted"] += rem
+        elif tier == "generated":
+            totals["other_added"] += add
+            totals["other_deleted"] += rem
+        elif _is_portable_source(path):
+            totals["prod_added"] += add
+            totals["prod_deleted"] += rem
+        else:
+            totals["other_added"] += add
+            totals["other_deleted"] += rem
+    return totals
+
+
+def _finding_severity(origin: str) -> str:
+    upper = origin.upper()
+    if upper == "CODE_BUG":
+        return "high"
+    if upper == "WEAK_TESTS":
+        return "low"
+    return "medium"
+
+
+def _match_file_in_reason(reason: str, file_paths: list[str]) -> str:
+    best = ""
+    for rel in file_paths:
+        if rel and len(rel) > len(best) and rel in reason:
+            best = rel
+    return best
+
+
+def collect_portable_findings_and_hotspots(
+    repo_root: Path,
+    *,
+    ticket_ids: set[int],
+    file_paths: list[str],
+    file_tickets: dict[str, list[int]],
+    cfg: dict[str, Any],
+    fix_files: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Collect deduplicated Gate 2/4 findings and CODE_BUG-only production hotspots."""
+    records = _all_transition_records(repo_root)
+    per_issue: dict[int, list[dict[str, Any]]] = {}
+    issue_order: list[int] = []
+    for rec in records:
+        try:
+            issue = int(rec.get("issue") or 0)
+        except (TypeError, ValueError):
+            continue
+        if issue <= 0:
+            continue
+        event = str(rec.get("event") or "").strip().upper()
+        origin = str(rec.get("origin") or "").strip().upper()
+        reason = str(rec.get("reason") or "").strip()
+        rec_file = _safe_repo_rel_path(str(rec.get("file") or ""))
+        if event == "REOPENED":
+            per_issue[issue] = []
+            continue
+        if event in {"ADV_CHANGES_NEEDED", "BOUNCE", "TESTS_CHANGES_NEEDED"}:
+            if issue not in per_issue:
+                issue_order.append(issue)
+                per_issue[issue] = []
+            per_issue[issue].append(
+                {
+                    "event": event,
+                    "origin": origin,
+                    "reason": reason,
+                    "file": rec_file,
+                    "resolved": False,
+                }
+            )
+        elif event in {"ADV_REVIEW_CLEAN", "MERGED", "WAVE_MERGED"}:
+            for item in per_issue.get(issue, ()):
+                item["resolved"] = True
+        elif event == "TESTS_APPROVED":
+            for item in per_issue.get(issue, ()):
+                if item["event"] == "TESTS_CHANGES_NEEDED":
+                    item["resolved"] = True
+
+    def _is_eligible_hotspot(rel: str) -> bool:
+        return bool(
+            rel
+            and not _is_portable_generated(rel, cfg)
+            and not _is_test_path(rel, cfg)
+            and not _is_style_or_asset(rel)
+        )
+
+    hotspots: set[str] = {p for p in (fix_files or set()) if _is_eligible_hotspot(p)}
+    findings: list[dict[str, Any]] = []
+    seen_idx: dict[tuple[str, str], int] = {}
+    for issue in issue_order:
+        if ticket_ids and issue not in ticket_ids:
+            continue
+        ticket_label = f"#{issue}"
+        for item in per_issue.get(issue, ()):
+            raw_reason = item["reason"]
+            detail = _sanitize_finding_text(raw_reason)
+            if not detail:
+                continue
+            matched_file = item["file"] or _match_file_in_reason(raw_reason, file_paths)
+            origin = item["origin"]
+            if origin == "CODE_BUG":
+                if matched_file and _is_eligible_hotspot(matched_file):
+                    hotspots.add(matched_file)
+                elif not matched_file:
+                    for rel, tlist in file_tickets.items():
+                        if issue in tlist and _is_eligible_hotspot(rel):
+                            hotspots.add(rel)
+            key = _finding_dedup_key(detail, origin)
+            if key in seen_idx:
+                idx = seen_idx[key]
+                findings[idx]["resolved"] = bool(findings[idx]["resolved"] or item["resolved"])
+                if not findings[idx].get("file") and matched_file:
+                    findings[idx]["file"] = matched_file
+                continue
+            seen_idx[key] = len(findings)
+            row: dict[str, Any] = {
+                "severity": _finding_severity(origin),
+                "title": origin or item["event"],
+                "detail": detail,
+                "ticket_id": ticket_label,
+                "resolved": bool(item["resolved"]),
+            }
+            if matched_file:
+                row["file"] = matched_file
+            findings.append(row)
+    return findings, hotspots
+
+
+def _scrub_portable_text(
+    text: str, *, repo_prefixes: list[str], home_prefixes: list[str], env_secrets: list[str]
+) -> str:
+    out = str(text or "")
+    for secret in env_secrets:
+        out = out.replace(secret, "[REDACTED]")
+    for prefix in repo_prefixes:
+        out = out.replace(f"file://{prefix}/", "")
+        out = out.replace(f"file://{prefix}", "[local-path]")
+        out = out.replace(f"{prefix}/", "")
+        out = out.replace(prefix, "[local-path]")
+    for home in home_prefixes:
+        out = out.replace(f"file://{home}", "[local-path]")
+        out = out.replace(home, "[local-path]")
+    out = _PRIVATE_KEY_RE.sub("[REDACTED]", out)
+    out = _URL_CREDS_RE.sub(r"\1[REDACTED]@", out)
+    out = _BEARER_RE.sub(r"\1 [REDACTED]", out)
+    out = _KNOWN_TOKEN_RE.sub("[REDACTED]", out)
+    out = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", out)
+    out = _FILE_URI_RE.sub("[local-path]", out)
+    out = _WIN_PATH_RE.sub("[local-path]", out)
+    out = _ABS_POSIX_PATH_RE.sub("[local-path]", out)
+    return out
+
+
+def sanitize_portable_bundle(
+    bundle: dict[str, Any], *, repo_root: Path | None = None
+) -> dict[str, Any]:
+    """Strip local filesystem paths, credentials, and runtime secrets from a review bundle."""
+    repo_prefixes: list[str] = []
+    if repo_root is not None:
+        for candidate in (str(repo_root), str(repo_root.resolve())):
+            norm = candidate.rstrip("/")
+            if norm and norm not in repo_prefixes:
+                repo_prefixes.append(norm)
+    repo_prefixes.sort(key=len, reverse=True)
+
+    home_prefixes: list[str] = []
+    try:
+        home_str = str(Path.home()).rstrip("/")
+        if home_str and home_str not in repo_prefixes:
+            home_prefixes.append(home_str)
+    except RuntimeError:
+        pass
+
+    env_secrets = sorted(
+        {
+            val.strip()
+            for var in SENSITIVE_ENV_VARS
+            if len((val := os.environ.get(var, "")).strip()) >= 6
+        },
+        key=len,
+        reverse=True,
+    )
+
+    def scrub(val: Any) -> str:
+        return _scrub_portable_text(
+            str(val or ""),
+            repo_prefixes=repo_prefixes,
+            home_prefixes=home_prefixes,
+            env_secrets=env_secrets,
+        )
+
+    clean_files: list[dict[str, Any]] = []
+    for raw_f in bundle.get("files") or []:
+        if not isinstance(raw_f, dict):
+            continue
+        rel = _safe_repo_rel_path(raw_f.get("path"))
+        if not rel:
+            continue
+        entry: dict[str, Any] = {
+            "path": rel,
+            "status": _portable_status(raw_f.get("status")),
+            "additions": max(0, int(raw_f.get("additions") or 0)),
+            "deletions": max(0, int(raw_f.get("deletions") or 0)),
+            "tier": str(raw_f.get("tier") or "skim"),
+        }
+        vunit = scrub(raw_f.get("virtual_unit") or "").strip()
+        if vunit:
+            entry["virtual_unit"] = vunit
+        role = scrub(raw_f.get("agent_role") or "").strip()
+        if role:
+            entry["agent_role"] = role
+        tid = scrub(raw_f.get("ticket_id") or "").strip()
+        if tid:
+            entry["ticket_id"] = tid
+        reasons = [r for r in (scrub(x).strip() for x in (raw_f.get("reasons") or [])) if r]
+        if reasons:
+            entry["reasons"] = list(dict.fromkeys(reasons))
+        clean_files.append(entry)
+
+    clean_hotspots = sorted(
+        {p for raw_h in (bundle.get("hotspots") or []) if (p := _safe_repo_rel_path(raw_h))}
+    )
+    clean_findings: list[dict[str, Any]] = []
+    for raw_find in bundle.get("findings") or []:
+        if not isinstance(raw_find, dict):
+            continue
+        detail = scrub(raw_find.get("detail") or "").strip()
+        if not detail:
+            continue
+        item: dict[str, Any] = {
+            "severity": str(raw_find.get("severity") or "medium"),
+            "title": scrub(raw_find.get("title") or "Finding").strip() or "Finding",
+            "detail": detail,
+            "resolved": bool(raw_find.get("resolved")),
+        }
+        f_rel = _safe_repo_rel_path(raw_find.get("file"))
+        if f_rel:
+            item["file"] = f_rel
+        tid = scrub(raw_find.get("ticket_id") or "").strip()
+        if tid:
+            item["ticket_id"] = tid
+        clean_findings.append(item)
+
+    clean_guide = [g for g in (scrub(x).strip() for x in (bundle.get("focus_guide") or [])) if g]
+    repo_val = scrub(bundle.get("repo") or "").strip()
+    if not _REPO_SLUG_RE.match(repo_val):
+        repo_val = "local/repo"
+
+    out: dict[str, Any] = {
+        "schema_version": REVIEW_BUNDLE_SCHEMA_VERSION,
+        "source": str(bundle.get("source") or "wave_preview"),
+        "repo": repo_val,
+        "base_ref": scrub(bundle.get("base_ref") or "main").strip() or "main",
+        "head_ref": scrub(bundle.get("head_ref") or "HEAD").strip() or "HEAD",
+        "title": scrub(bundle.get("title") or "").strip(),
+        "summary": scrub(bundle.get("summary") or "").strip(),
+        "focus_guide": clean_guide,
+        "line_breakdown": compute_portable_line_breakdown(clean_files)
+        if clean_files
+        else {
+            "prod_added": 0,
+            "prod_deleted": 0,
+            "test_added": 0,
+            "test_deleted": 0,
+            "style_added": 0,
+            "style_deleted": 0,
+            "other_added": 0,
+            "other_deleted": 0,
+        },
+        "files": clean_files,
+        "hotspots": clean_hotspots,
+        "findings": clean_findings,
+    }
+    pr_num = bundle.get("pr_number")
+    if isinstance(pr_num, int) and not isinstance(pr_num, bool) and pr_num > 0:
+        out["pr_number"] = pr_num
+    return out
+
+
+def _local_repo_slug(git_dir: Path) -> str:
+    code, out = _git(git_dir, "remote", "get-url", "origin")
+    if code == 0:
+        raw = out.decode("utf-8", errors="replace").strip()
+        if raw:
+            try:
+                return parse_git_remote_url(raw).repo_slug
+            except ValueError:
+                pass
+    return "local/repo"
+
+
+def _build_fallback_focus_guide(
+    head_ref: str,
+    files: list[dict[str, Any]],
+    breakdown: dict[str, int],
+    finding_count: int,
+) -> list[str]:
+    must_read = [f["path"] for f in files if f.get("tier") == "must_read"]
+    skim_files = [f for f in files if f.get("tier") == "skim"]
+    if must_read:
+        s1 = (
+            f"Step 1 (Must-Read): Inspect {len(must_read)} high-risk file(s) first: "
+            f"{', '.join(must_read[:3])}."
+        )
+    else:
+        s1 = "Step 1 (Must-Read): No high-risk must-read files flagged; confirm overall scope."
+    units = sorted({str(f.get("virtual_unit") or "") for f in skim_files if f.get("virtual_unit")})
+    where = ", ".join(units[:3]) if units else "changed packages"
+    s2 = f"Step 2 (Core Logic): Skim {len(skim_files)} production file(s) across {where}."
+    s3 = (
+        f"Step 3 (Tests & Findings): Check test changes "
+        f"(+{breakdown['test_added']}/-{breakdown['test_deleted']} lines) and "
+        f"{finding_count} automated finding(s)."
+    )
+    s4 = f"Step 4 (Sign-Off): Record approve, request_changes, or comment for {head_ref}."
+    return [s1, s2, s3, s4]
+
+
+def build_portable_review_bundle(
+    repo_root: Path,
+    cfg: dict[str, Any],
+    *,
+    source: str,
+    repo_slug: str,
+    base_ref: str,
+    head_ref: str,
+    head_sha: str,
+    title: str,
+    raw_files: list[dict[str, Any]],
+    file_texts: dict[str, str],
+    file_tickets: dict[str, list[int]],
+    ticket_ids: set[int],
+    pr_number: int | None = None,
+    wave: int | None = None,
+    fallback_summary: str = "",
+    fix_files: set[str] | None = None,
+) -> dict[str, Any]:
+    """Build a sanitized portable review-bundle.json dict matching guided-review's schema."""
+    values, errors = resolve_workflow_settings(cfg)
+    wiring = [] if "protected_wiring_files" in errors else list(values["protected_wiring_files"])
+    wave_brief = _load_wave_brief(repo_root, head_sha, wave) if head_sha else None
+    file_summaries = (wave_brief or {}).get("file_summaries") or {}
+
+    norm_paths = [p for raw in raw_files if (p := _safe_repo_rel_path(raw.get("path")))]
+    findings, hotspots = collect_portable_findings_and_hotspots(
+        repo_root,
+        ticket_ids=ticket_ids,
+        file_paths=norm_paths,
+        file_tickets=file_tickets,
+        cfg=cfg,
+        fix_files=fix_files,
+    )
+
+    entries: list[dict[str, Any]] = []
+    for raw in sorted(raw_files, key=lambda item: str(item.get("path") or "")):
+        rel = _safe_repo_rel_path(raw.get("path"))
+        if not rel:
+            continue
+        add = max(0, int(raw.get("additions") or 0))
+        rem = max(0, int(raw.get("deletions") or 0))
+        fs = file_summaries.get(rel) or {}
+        extra_reasons = [str(fs.get("why_flagged") or ""), str(fs.get("summary") or "")]
+        tier, reasons = _portable_tier_and_reasons(
+            rel,
+            additions=add,
+            deletions=rem,
+            cfg=cfg,
+            wiring=wiring,
+            hotspot=rel in hotspots,
+            extra_reasons=[r for r in extra_reasons if r],
+        )
+        vunit, role = _assign_virtual_unit(rel, file_texts.get(rel))
+        tickets_for_file = sorted(set(file_tickets.get(rel) or []))
+        entry: dict[str, Any] = {
+            "path": rel,
+            "status": _portable_status(raw.get("status")),
+            "additions": add,
+            "deletions": rem,
+            "tier": tier,
+            "virtual_unit": vunit,
+        }
+        if role:
+            entry["agent_role"] = role
+        if tickets_for_file:
+            entry["ticket_id"] = f"#{tickets_for_file[0]}"
+        if reasons:
+            entry["reasons"] = reasons
+        entries.append(entry)
+
+    breakdown = compute_portable_line_breakdown(entries)
+    must_count = sum(1 for f in entries if f["tier"] == "must_read")
+    skim_count = sum(1 for f in entries if f["tier"] == "skim")
+    other_count = len(entries) - must_count - skim_count
+    total_add = sum(f["additions"] for f in entries)
+    total_del = sum(f["deletions"] for f in entries)
+    default_summary = (
+        fallback_summary.strip()
+        or f"{len(entries)} file(s) changed (+{total_add}/-{total_del} lines) from "
+        f"{base_ref} to {head_ref}: {must_count} must-read, {skim_count} skim, "
+        f"{other_count} tests/styles/generated."
+    )
+    summary = (wave_brief or {}).get("executive_summary") or default_summary
+    raw_guide: list[str] = []
+    if wave_brief:
+        raw_guide = [
+            *wave_brief.get("human_judgment_callouts", []),
+            *wave_brief.get("preview_walkthrough", []),
+        ]
+    focus_guide = [s for s in raw_guide if s] or _build_fallback_focus_guide(
+        head_ref, entries, breakdown, len(findings)
+    )
+    bundle_title = title.strip() or (
+        f"Wave {wave} Review ({head_ref})"
+        if wave is not None
+        else f"Review: {head_ref} ({base_ref}..{head_ref})"
+    )
+    raw_bundle: dict[str, Any] = {
+        "schema_version": REVIEW_BUNDLE_SCHEMA_VERSION,
+        "source": source,
+        "repo": repo_slug,
+        "base_ref": base_ref,
+        "head_ref": head_ref,
+        "title": bundle_title,
+        "summary": summary,
+        "focus_guide": focus_guide,
+        "line_breakdown": breakdown,
+        "files": entries,
+        "hotspots": sorted(hotspots),
+        "findings": findings,
+    }
+    if pr_number is not None and pr_number > 0:
+        raw_bundle["pr_number"] = pr_number
+    return sanitize_portable_bundle(raw_bundle, repo_root=repo_root)
+
+
 def build_wave_review_payload(
     repo_root: Path,
     git_dir: Path,
@@ -1260,6 +1990,34 @@ def build_wave_review_payload(
         "summary",
         "why_flagged",
     )
+    review_bundle = build_portable_review_bundle(
+        repo_root,
+        cfg,
+        source="wave_preview"
+        if (wave is not None or str(cfg.get("delivery_mode") or "") == "wave_preview")
+        else "local",
+        repo_slug=_local_repo_slug(git_dir),
+        base_ref=base_ref,
+        head_ref=head_ref,
+        head_sha=head_sha,
+        title=f"Wave {wave} Review ({head_ref})"
+        if wave is not None
+        else f"Review: {head_ref} ({base_ref}..{head_ref})",
+        raw_files=[
+            {
+                "path": e["path"],
+                "status": e["status"],
+                "additions": e["added"],
+                "deletions": e["removed"],
+            }
+            for e in files
+        ],
+        file_texts=texts,
+        file_tickets={e["path"]: list(e["tickets"]) for e in files},
+        ticket_ids=set(all_tickets),
+        wave=wave,
+        fix_files=fix_files,
+    )
     return {
         "ok": True,
         "schema_version": SCHEMA_VERSION,
@@ -1268,6 +2026,7 @@ def build_wave_review_payload(
         "merge_base": merge_base,
         "wave": wave,
         "workflow_profile": profile,
+        "guided_review_url": normalize_guided_review_url(cfg.get("guided_review_url")),
         "summary": {
             "files": len(files),
             "added": sum(e["added"] for e in files),
@@ -1277,6 +2036,7 @@ def build_wave_review_payload(
         },
         "line_breakdown": line_breakdown,
         "wave_brief": wave_brief,
+        "review_bundle": review_bundle,
         "files": [{k: e[k] for k in public_keys} for e in files],
         "lineage": [
             {

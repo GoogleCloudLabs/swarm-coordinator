@@ -126,11 +126,20 @@ Appends wave review comments, approvals and fix requests, each pinned to the pre
 
 ### Structured Wave Review Payload
 
-Builds the offline `wave-review --json` payload for a wave or pull request branch: strict Focus Code risk tiers (`state_transition`, `CODE_BUG` hotspots only, keeping tests, fixtures, stylesheets and assets collapsed), 4-bucket `line_breakdown`, optional `wave_brief.json` loading, `AGENT_UNIT:` headers, ticket-to-commit lineage, the `AC1..ACk` checklist against gate and wave receipts, the `by_risk`, `by_ticket` and `virtual_files` groupings, and a context card per chapter. Routes the ledger flags to `wave_review_ledger.py`.
+Builds the offline `wave-review --json` payload and portable `review-bundle.json` model for a wave or pull request branch: strict Focus Code risk tiers (`state_transition`, `CODE_BUG` hotspots only, keeping tests, fixtures, stylesheets and assets collapsed), 4-bucket `line_breakdown`, optional `wave_brief.json` loading, `AGENT_UNIT:` headers, ticket-to-commit lineage, the `AC1..ACk` checklist against gate and wave receipts, the `by_risk`, `by_ticket` and `virtual_files` groupings, secret/path sanitization, and a context card per chapter. Routes the ledger flags to `wave_review_ledger.py`.
 
 - Starts at: `build_wave_review_payload`
 - Commands: `wave-review`
-- Tests: `tests/python/test_wave_review.py`, `tests/python/test_wave_review_ledger.py`
+- Tests: `tests/python/test_wave_review.py`, `tests/python/test_wave_review_ledger.py`, `tests/python/test_guided_review_bundle.py`
+
+## `skills/coordinator/scripts/coord_lib/guided_review_bundle.py`
+
+### Portable Review Bundle & Guided PR Review Handoff
+
+Builds scrubbed portable `review-bundle.json` artifacts for Wave PRs and traditional PRs, writes `.agents/coordinator/runtime/review-bundle.json` atomically, formats size-capped `<!-- guided-pr-review-link -->` comments with embedded single-line `<!-- guided-review-bundle: {...} -->` blocks, and upserts them idempotently on GitHub.
+
+- Starts at: `build_pr_review_bundle`
+- Tests: `tests/python/test_guided_review_bundle.py`
 
 ## `skills/coordinator/scripts/coord_lib/reviews.py`
 
@@ -435,10 +444,10 @@ Runs the `scorecard` and `audit-project-data` command-line outputs, inlines `sty
 
 ### Wave Review Routes
 
-Answers `GET /api/wave-review` from `coord_cli.py wave-review --json`, cached until the head commit or `transitions.jsonl`, `wave_reviews.jsonl` or `wave_receipts.jsonl` changes, and adds per-file diffs, fix-only diffs, the changes since the last review, the verification strip, `availableHeads` targets, and the `wave_brief.json` demo fixture. Handles `POST /api/wave-review/comment`, `/approve` and `/request-fixes`, refusing them on a view-only board, and tells the Coordinator about approvals and fix requests.
+Answers `GET /api/wave-review` from `coord_cli.py wave-review --json`, cached until the head commit, `wave_brief.json`, `transitions.jsonl`, `wave_reviews.jsonl`, `wave_receipts.jsonl`, or config changes, and adds `guidedReview` links (`guided_review_url` or local `guided-review serve`), `focusCounts`, verification strip, `sinceLastReview`, `availableHeads` targets, and Demo Mode data. Handles `POST /api/wave-review/comment`, `/approve` and `/request-fixes`, refusing them on a view-only board, and tells the Coordinator about approvals and fix requests.
 
 - Starts at: `waveReviewGet`
-- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
+- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`, `tests/node/guided_review_handoff.test.mjs`
 
 ## `sidecars/board/ui/helpers.js`
 
@@ -496,12 +505,12 @@ Opens, closes, and updates the slide-over ticket inspector drawer, including the
 
 ## `sidecars/board/ui/wave_review.js`
 
-### Wave Review Tab
+### Wave Review Status Card Tab
 
-Renders the Wave Review V2 tab (Focus Mode slim sticky header, smart `Head` selector and mode-aware read-only PR preview bar, Executive Wave Brief with 4-bucket `line_breakdown`, 4-step guided walkthrough across `Try the Solution`, `Focus Code` with `localStorage`-persisted `Mark Reviewed` tracking, `Virtual File Chapters`, and `Tests & Automated Proof`, plus `Changes Since Your Last Review` styled by `sidecars/board/wave_review.css`) with every server string escaped, and posts line and chapter comments, approvals, fix requests and deferred nits.
+Renders the slim Wave Review status summary card (smart `Head` selector, wave/PR status, `verify-wave` and `adv-rev-wave` receipts, Focus Code file counts, primary **Open Guided Review** handoff link to `guided_review_url` or local `guided-review serve`, and wave-level decision buttons styled by `sidecars/board/wave_review.css`) with every server string escaped and every URL validated.
 
 - Starts at: `buildWaveReviewHtml`
-- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`
+- Tests: `tests/node/wave_review_ui.test.mjs`, `tests/node/wave_review_actions.test.mjs`, `tests/node/guided_review_handoff.test.mjs`
 
 ## `sidecars/board/app.js`
 

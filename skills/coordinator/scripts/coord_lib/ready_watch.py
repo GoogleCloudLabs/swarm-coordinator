@@ -598,6 +598,14 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
                 "comment_id": guide_result.get("comment_id"),
                 "risk_band": guide_result.get("risk_band"),
             }
+            if isinstance(guide_result.get("guided_review"), dict):
+                payload["guided_review"] = guide_result["guided_review"]
+                if guide_result["guided_review"].get("error"):
+                    print(
+                        f"warning: guided-review comment upsert failed for PR #{pr_num}: "
+                        f"{guide_result['guided_review']['error']}",
+                        file=sys.stderr,
+                    )
             if guide_result.get("comment_error"):
                 payload["reading_guide_error"] = str(guide_result["comment_error"])
                 print(

@@ -48,6 +48,12 @@ from coord_lib.config import (
     run_gh_cli,
 )
 from coord_lib.escapes import classify_stored_escape
+from coord_lib.guided_review_bundle import (
+    build_guided_review_pr_url,
+    build_pr_review_bundle,
+    find_existing_guided_review_comment_id,
+    publish_guided_review_handoff,
+)
 from coord_lib.pr_enrichment import _resolve_repo_dir
 from coord_lib.risk_band import (
     escape_markdown_text,
@@ -1881,6 +1887,9 @@ def build_reading_guide_data(
         viewer_resolver=_viewer_login,
     )
     existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
+    existing_guided_comment_id = find_existing_guided_review_comment_id(
+        comments, remote, gh_cli, trusted_logins=trusted_logins
+    )
     risk_band = cli_attr("evaluate_risk_band", evaluate_risk_band)(
         repo_root,
         repo_slug=remote.repo_slug,
@@ -1937,6 +1946,27 @@ def build_reading_guide_data(
         pr_title=pr_title,
         review_notes=review_notes,
     )
+    linked_tickets: set[int] = set(closing_issues) | set(related_issues)
+    if issue_num is not None and issue_num > 0:
+        linked_tickets.add(issue_num)
+    guided_review_pr_url = build_guided_review_pr_url(
+        cfg.get("guided_review_url"), remote.repo_slug, pr_num
+    )
+    review_bundle = build_pr_review_bundle(
+        repo_root,
+        repo_dir,
+        cfg,
+        repo_slug=remote.repo_slug,
+        pr_num=pr_num,
+        base_branch=base_branch,
+        head_branch=head_branch,
+        head_oid=head_oid,
+        local_base_ref=local_base_ref,
+        pr_title=pr_title,
+        pr_files=files,
+        linked_tickets=linked_tickets,
+        fallback_summary=review_notes.get("summary") or pr_title,
+    )
 
     data: dict[str, Any] = {
         "pr": pr_num,
@@ -1946,6 +1976,9 @@ def build_reading_guide_data(
         "is_draft": bool(pr_meta.get("draft")),
         "marker": READING_GUIDE_MARKER,
         "existing_comment_id": existing_guide_comment_id,
+        "existing_guided_review_comment_id": existing_guided_comment_id,
+        "guided_review_url": guided_review_pr_url,
+        "review_bundle": review_bundle,
         "bottom_line": bottom_line,
         "risk_band": risk_band,
         "diff_readable": diff_readable,
@@ -2271,6 +2304,26 @@ def publish_reading_guide(
     data["posted"] = posted
     data["comment_action"] = action
     data["comment_id"] = comment_id
+    if post:
+        data["guided_review"] = publish_guided_review_handoff(
+            repo_root,
+            cfg,
+            remote,
+            gh_cli,
+            pr_num,
+            data["review_bundle"],
+            data.get("existing_guided_review_comment_id"),
+            dry_run=dry_run,
+            post_non_fatal=post_non_fatal,
+        )
+    else:
+        data["guided_review"] = {
+            "posted": False,
+            "comment_action": "none",
+            "comment_id": data.get("existing_guided_review_comment_id"),
+            "url": data.get("guided_review_url"),
+            "bundle_written": False,
+        }
     return data
 
 

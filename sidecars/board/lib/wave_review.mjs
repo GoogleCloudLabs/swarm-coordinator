@@ -55,6 +55,8 @@ const REVIEW_SURFACES = new Set(['github', 'coordinator_ui']);
 const HEADS_MAX_WAVES = 50;
 const HEADS_MAX_PRS = 100;
 const PR_TITLE_MAX_CHARS = 200;
+const LOCAL_GUIDED_REVIEW_ORIGIN = 'http://localhost:8080';
+const LOCAL_SERVE_CMD = 'guided-review serve --repo .';
 
 const waveReviewCache = new Map();
 
@@ -264,7 +266,7 @@ function unquoteGitPath(raw) {
 }
 
 // Split one `git diff` into per-file hunk text (from the first `@@` line on), keyed by the
-// new path (the old path for a deletion).
+// new path (the old path for a deletion). Exported for compatibility with main.mjs re-exports.
 export function splitUnifiedDiff(text) {
   const out = new Map();
   const blocks = String(text || '').split(/^diff --git /m).slice(1);
@@ -290,54 +292,136 @@ export function splitUnifiedDiff(text) {
   return out;
 }
 
-async function buildFileDiffs(root, payload) {
-  const diffs = {};
-  let truncated = false;
-  const files = Array.isArray(payload?.files) ? payload.files : [];
-  if (!files.length || !payload?.merge_base || !payload?.head?.sha) return { diffs, truncated };
-  const raw = await git(root, [
-    'diff', '--no-color', '--no-ext-diff', '-M', '-U3', '--src-prefix=a/', '--dst-prefix=b/',
-    payload.merge_base, payload.head.sha, '--',
-  ]);
-  if (raw === null) return { diffs, truncated };
-  const byPath = splitUnifiedDiff(raw);
-  let total = 0;
-  for (const file of files) {
-    const text = byPath.get(file.path) ?? (file.old_path ? byPath.get(file.old_path) : undefined);
-    if (text === undefined) continue;
-    if (text.length > FILE_DIFF_MAX_BYTES || total + text.length > ALL_DIFFS_MAX_BYTES) {
-      diffs[file.path] = null;
-      truncated = true;
-      continue;
-    }
-    total += text.length;
-    diffs[file.path] = text;
+// ---------------------------------------------------------------------------
+// Standalone Guided PR Review link & Focus Code summary (#193)
+// ---------------------------------------------------------------------------
+
+export function normalizeGuidedReviewUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!text || /[\s\u0000-\u001f\u007f]/.test(text)) return null;
+  if (!/^https?:\/\//i.test(text)) return null;
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    const authority = text.slice(text.indexOf('://') + 3).split(/[/?#]/, 1)[0];
+    if (authority.includes('@')) return null;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.protocol}//${parsed.host}${cleanPath}`;
+  } catch {
+    return null;
   }
-  return { diffs, truncated };
 }
 
-function fixCommitShas(payload) {
-  const shas = [];
-  const chapters = [...(payload?.by_risk || []), ...(payload?.by_ticket || [])];
-  for (const chapter of chapters) {
-    for (const bug of chapter?.context_card?.bugs_already_caught_by_swarm || []) {
-      for (const commit of bug?.fix_commits || []) {
-        const sha = String(commit?.sha || '');
-        if (/^[0-9a-f]{7,64}$/.test(sha) && !shas.includes(sha)) shas.push(sha);
-      }
-    }
-  }
-  return shas.slice(0, FIX_DIFF_MAX_COMMITS);
+function encodeRefSegments(ref) {
+  return String(ref || '')
+    .trim()
+    .replace(/^origin\//, '')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
 }
 
-async function buildFixDiffs(root, payload) {
-  const out = {};
-  for (const sha of fixCommitShas(payload)) {
-    const text = await git(root, ['show', '--no-color', '--no-ext-diff', '--format=', sha, '--']);
-    if (text === null) continue;
-    out[sha] = text.length > FIX_DIFF_MAX_BYTES ? `${text.slice(0, FIX_DIFF_MAX_BYTES)}\n… (diff cut short)\n` : text;
+function parseRepoSlugFromRemote(rawUrl) {
+  const text = String(rawUrl || '').trim();
+  if (!text) return null;
+  const scp = /^[^@\s]+@[^:\s]+:(.+)$/.exec(text);
+  let pathPart = '';
+  if (scp) {
+    pathPart = scp[1];
+  } else {
+    try {
+      pathPart = new URL(text).pathname;
+    } catch {
+      return null;
+    }
   }
-  return out;
+  const cleaned = pathPart.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
+  const parts = cleaned.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  const slug = `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  return /^[^/\s]+\/[^/\s]+$/.test(slug) ? slug : null;
+}
+
+function parseRepoSlugFromPrUrl(prUrl) {
+  const m = /^https?:\/\/[^/\s]+\/([^/\s]+)\/([^/\s]+)\/pull\/\d+/i.exec(String(prUrl || '').trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+function findMatchingOpenPr(root, headRef) {
+  const cleanHead = String(headRef || '').trim().replace(/^origin\//, '');
+  if (!cleanHead) return null;
+  let best = null;
+  for (const row of openPrRows(root)) {
+    if (!row || typeof row !== 'object') continue;
+    const pr = Number(row.number);
+    if (!Number.isInteger(pr) || pr < 1) continue;
+    const state = String(row.state ?? 'OPEN').trim().toUpperCase();
+    if (state && state !== 'OPEN') continue;
+    const ref = prHeadRef(row).replace(/^origin\//, '');
+    if (ref !== cleanHead) continue;
+    if (!best || pr > best.pr) {
+      best = {
+        pr,
+        ref,
+        title: oneLineText(row.title, PR_TITLE_MAX_CHARS),
+        url: httpUrlOrNull(row.url ?? row.html_url),
+      };
+    }
+  }
+  return best;
+}
+
+export function resolveGuidedReviewLink({ cfg = {}, headRef = '', matchedPr = null, repoSlug = null } = {}) {
+  const configuredUrl = normalizeGuidedReviewUrl(cfg?.guided_review_url);
+  const cleanHead = String(headRef || '').trim().replace(/^origin\//, '') || 'HEAD';
+  const encodedHead = encodeRefSegments(cleanHead) || 'HEAD';
+  const slug = String(repoSlug || '').trim() || null;
+  const prNumber = Number.isInteger(matchedPr?.pr) && matchedPr.pr > 0 ? matchedPr.pr : null;
+  if (configuredUrl && prNumber && slug && /^[^/\s]+\/[^/\s]+$/.test(slug)) {
+    const [owner, repo] = slug.split('/');
+    return {
+      configuredUrl,
+      openUrl: `${configuredUrl}/review/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pull/${prNumber}`,
+      source: 'configured_pr',
+      prNumber,
+      repoSlug: slug,
+      localServeCommand: LOCAL_SERVE_CMD,
+    };
+  }
+  if (configuredUrl) {
+    return {
+      configuredUrl,
+      openUrl: `${configuredUrl}/local/${encodedHead}`,
+      source: 'configured_local',
+      prNumber,
+      repoSlug: slug,
+      localServeCommand: LOCAL_SERVE_CMD,
+    };
+  }
+  return {
+    configuredUrl: null,
+    openUrl: `${LOCAL_GUIDED_REVIEW_ORIGIN}/local/${encodedHead}`,
+    source: 'local_serve',
+    prNumber,
+    repoSlug: slug,
+    localServeCommand: LOCAL_SERVE_CMD,
+  };
+}
+
+function buildFocusCounts(payload) {
+  const s = payload?.summary || {};
+  return {
+    mustRead: Number(s.must_read || 0),
+    skim: Number(s.skim || 0),
+    collapsed: Number(s.collapsed || 0),
+    total: Number(s.files || 0),
+    added: Number(s.added || 0),
+    removed: Number(s.removed || 0),
+    tickets: Array.isArray(s.tickets) ? [...s.tickets] : [],
+  };
 }
 
 function waveRows(rows, wave) {
@@ -672,15 +756,27 @@ export async function waveReviewGet(query = {}, ctx = {}) {
     mtimeOf(runtimeFile(root, 'transitions.jsonl')),
     mtimeOf(runtimeFile(root, 'wave_reviews.jsonl')),
     mtimeOf(runtimeFile(root, 'wave_receipts.jsonl')),
+    mtimeOf(runtimeFile(root, 'wave_brief.json')),
     ...configMtimes(root),
   ]);
-  // The Head selector's list is read fresh on every request (it is cheap), so a new
-  // branch or pull request shows up even while the review itself is served from cache.
+  // The Head selector's list and Guided Review link are read fresh on every request so a
+  // new branch, pull request, or URL config shows up immediately.
   const cfg = readProjectConfig(root);
   const heads = await headSelectorFields(root, cfg);
+  const matchedPr = findMatchingOpenPr(root, parsed.head);
+  const remoteSlug = parseRepoSlugFromPrUrl(matchedPr?.url) || parseRepoSlugFromRemote(await git(root, ['remote', 'get-url', 'origin']));
   const hit = headSha ? waveReviewCache.get(key) : null;
   if (hit && hit.fingerprint === fingerprint) {
-    return { status: 200, body: { ...hit.body, ...heads, cached: true, viewOnly: Boolean(viewOnlyReason), viewOnlyReason } };
+    const guidedReview = resolveGuidedReviewLink({
+      cfg,
+      headRef: hit.body?.payload?.head?.ref || parsed.head,
+      matchedPr,
+      repoSlug: remoteSlug || hit.body?.payload?.review_bundle?.repo || null,
+    });
+    return {
+      status: 200,
+      body: { ...hit.body, ...heads, matchedPr, guidedReview, cached: true, viewOnly: Boolean(viewOnlyReason), viewOnlyReason },
+    };
   }
 
   const payload = await runWaveReviewCli(root, 'payload', parsed, { viewOnly: true });
@@ -688,15 +784,18 @@ export async function waveReviewGet(query = {}, ctx = {}) {
     return { status: 422, body: { ok: false, error: String(payload.error || 'wave-review refused the request.'), ...heads } };
   }
   const rows = readJsonlRows(runtimeFile(root, 'wave_reviews.jsonl'));
-  const { diffs, truncated } = await buildFileDiffs(root, payload);
+  const guidedReview = resolveGuidedReviewLink({
+    cfg,
+    headRef: payload?.head?.ref || parsed.head,
+    matchedPr,
+    repoSlug: remoteSlug || payload?.review_bundle?.repo || null,
+  });
   const body = {
     ok: true,
     demo: false,
     payload,
     strip: buildStrip(root, payload, cfg),
-    diffs,
-    diffsTruncated: truncated,
-    fixDiffs: await buildFixDiffs(root, payload),
+    focusCounts: buildFocusCounts(payload),
     sinceLastReview: await buildSinceLastReview(root, payload, rows),
     autoMerge: cfg.auto_merge === true,
   };
@@ -706,7 +805,10 @@ export async function waveReviewGet(query = {}, ctx = {}) {
       waveReviewCache.delete(waveReviewCache.keys().next().value);
     }
   }
-  return { status: 200, body: { ...body, ...heads, cached: false, viewOnly: Boolean(viewOnlyReason), viewOnlyReason } };
+  return {
+    status: 200,
+    body: { ...body, ...heads, matchedPr, guidedReview, cached: false, viewOnly: Boolean(viewOnlyReason), viewOnlyReason },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,19 +1121,27 @@ export function buildDemoWaveReview() {
     ],
     autoMerge: false,
     payload,
+    focusCounts: buildFocusCounts(payload),
+    matchedPr: {
+      pr: 412,
+      ref: 'preview/wave-3',
+      title: 'Wave 3: Retry declined cards once (#412)',
+      url: 'https://github.com/acme-cloud/payment-router/pull/412',
+    },
+    guidedReview: {
+      configuredUrl: 'https://review.example.com',
+      openUrl: 'https://review.example.com/review/acme-cloud/payment-router/pull/412',
+      source: 'configured_pr',
+      prNumber: 412,
+      repoSlug: 'acme-cloud/payment-router',
+      localServeCommand: LOCAL_SERVE_CMD,
+    },
     strip: {
       previewUrl: 'https://preview.example.com/wave-3',
       verifyWave: { passed: true, stale: false, timedOut: false, headOid: DEMO_HEAD, ts: '', durationSeconds: 96, tests: { passed: 184, failed: 0, skipped: 2 } },
       protectedWiringEdits: 0,
       advRevWave: { agent: 'adv-rev-wave-3', verdict: 'LGTM', event: 'ADV_REVIEW_CLEAN', headOid: DEMO_HEAD, ts: '', reason: '' },
     },
-    diffs: {
-      'src/auth/session.py': '@@ -10,4 +10,8 @@ def token_for(user):\n     scope = "read"\n-    return issue(user, scope)\n+    if user.is_service:\n+        scope = "read"\n+    token = issue(user, scope)\n+    audit(user, token)\n+    return token\n',
-      'src/payments/retry.py': '@@ -1,3 +1,6 @@\n def charge(card):\n-    return gateway.charge(card)\n+    result = gateway.charge(card)\n+    if result.declined:\n+        result = gateway.charge(card)\n+    return result\n',
-      'tests/test_retry.py': '@@ -0,0 +1,3 @@\n+def test_ac1_retry_once():\n+    assert charge(declined_card()).attempts == 2\n+\n',
-    },
-    diffsTruncated: false,
-    fixDiffs: { [DEMO_FIX]: '@@ -12 +12 @@\n-    token = issue(user, "write")\n+    token = issue(user, "read")\n' },
     sinceLastReview: null,
   };
 }

@@ -19,9 +19,11 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shlex
 import subprocess
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -48,6 +50,12 @@ from coord_lib.config import (
     run_gh_cli,
 )
 from coord_lib.escapes import classify_stored_escape
+from coord_lib.guided_review_bundle import (
+    build_guided_review_pr_url,
+    build_pr_review_bundle,
+    find_existing_guided_review_comment_id,
+    publish_guided_review_handoff,
+)
 from coord_lib.pr_enrichment import _resolve_repo_dir
 from coord_lib.risk_band import (
     escape_markdown_text,
@@ -1653,6 +1661,7 @@ def build_reading_guide_data(
     pr_num: int,
     *,
     issue_override: int | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Collect structured reading-guide sections for one pull request."""
     pr_meta = _fetch_pr_metadata(remote, gh_cli, pr_num)
@@ -1881,6 +1890,9 @@ def build_reading_guide_data(
         viewer_resolver=_viewer_login,
     )
     existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
+    existing_guided_comment_id = find_existing_guided_review_comment_id(
+        comments, remote, gh_cli, trusted_logins=trusted_logins
+    )
     risk_band = cli_attr("evaluate_risk_band", evaluate_risk_band)(
         repo_root,
         repo_slug=remote.repo_slug,
@@ -1937,6 +1949,28 @@ def build_reading_guide_data(
         pr_title=pr_title,
         review_notes=review_notes,
     )
+    linked_tickets: set[int] = set(closing_issues) | set(related_issues)
+    if issue_num is not None and issue_num > 0:
+        linked_tickets.add(issue_num)
+    guided_review_pr_url = build_guided_review_pr_url(
+        cfg.get("guided_review_url"), remote.repo_slug, pr_num
+    )
+    review_bundle = build_pr_review_bundle(
+        repo_root,
+        repo_dir,
+        cfg,
+        repo_slug=remote.repo_slug,
+        pr_num=pr_num,
+        base_branch=base_branch,
+        head_branch=head_branch,
+        head_oid=head_oid,
+        local_base_ref=local_base_ref,
+        pr_title=pr_title,
+        pr_files=files,
+        linked_tickets=linked_tickets,
+        fallback_summary=review_notes.get("summary") or pr_title,
+        extra_roots=extra_roots,
+    )
 
     data: dict[str, Any] = {
         "pr": pr_num,
@@ -1946,6 +1980,9 @@ def build_reading_guide_data(
         "is_draft": bool(pr_meta.get("draft")),
         "marker": READING_GUIDE_MARKER,
         "existing_comment_id": existing_guide_comment_id,
+        "existing_guided_review_comment_id": existing_guided_comment_id,
+        "guided_review_url": guided_review_pr_url,
+        "review_bundle": review_bundle,
         "bottom_line": bottom_line,
         "risk_band": risk_band,
         "diff_readable": diff_readable,
@@ -2229,6 +2266,7 @@ def publish_reading_guide(
     record_risk: bool = False,
     dry_run: bool = False,
     post_non_fatal: bool = False,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Build the reading guide and optionally persist the risk band and upsert on GitHub."""
     data = build_reading_guide_data(
@@ -2239,6 +2277,7 @@ def publish_reading_guide(
         repo_dir,
         pr_num,
         issue_override=issue_override,
+        extra_roots=extra_roots,
     )
     should_record = bool(record_risk) or (bool(post) and not bool(data.get("is_draft", True)))
     if should_record and not dry_run and isinstance(data.get("risk_band"), dict):
@@ -2271,12 +2310,36 @@ def publish_reading_guide(
     data["posted"] = posted
     data["comment_action"] = action
     data["comment_id"] = comment_id
+    if post:
+        data["guided_review"] = publish_guided_review_handoff(
+            repo_root,
+            cfg,
+            remote,
+            gh_cli,
+            pr_num,
+            data["review_bundle"],
+            data.get("existing_guided_review_comment_id"),
+            repo_dir=repo_dir,
+            extra_roots=extra_roots,
+            dry_run=dry_run,
+            post_non_fatal=post_non_fatal,
+        )
+    else:
+        data["guided_review"] = {
+            "posted": False,
+            "comment_action": "none",
+            "comment_id": data.get("existing_guided_review_comment_id"),
+            "url": data.get("guided_review_url"),
+            "bundle_written": False,
+        }
     return data
 
 
 def cmd_reading_guide(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, _ = _runtime_context(args)
     repo_dir = _resolve_repo_dir(args, repo_root)
+    raw_dir = getattr(args, "sub_repo_dir", None) or getattr(args, "repo_dir", None)
+    raw_roots: tuple[Path, ...] = (Path(os.path.abspath(str(raw_dir))),) if raw_dir else ()
     pr_num = int(args.pr)
     if pr_num <= 0:
         raise SystemExit("reading-guide requires --pr > 0")
@@ -2292,6 +2355,7 @@ def cmd_reading_guide(args: argparse.Namespace) -> int:
         issue_override=issue_override,
         record_risk=bool(getattr(args, "record", False)),
         dry_run=bool(cfg.get("dry_run", False)),
+        extra_roots=raw_roots,
     )
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))

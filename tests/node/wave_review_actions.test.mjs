@@ -474,10 +474,15 @@ test('AC10: the top bar has the three actions, and they are disabled on a view-o
   assert.match(ro, /view-only/i);
 });
 
-test('AC10: every diff line has a line comment control and every chapter a chapter composer', () => {
+test('AC10: slim status card omits embedded diff composers and exposes a wave-level nit composer toggle', () => {
   const html = render(minimalResponse());
-  assert.match(html, /data-comment-line="src\/auth\/session\.py:2"/);
-  assert.match(html, /data-chapter-comment="must_read"/);
+  assert.doesNotMatch(html, /data-comment-line=/);
+  assert.doesNotMatch(html, /data-chapter-comment=/);
+  assert.doesNotMatch(html, /id="wave-nit-input"/);
+  const open = renderWith(minimalResponse(), 'nitComposerOpen: true');
+  assert.match(open, /id="wave-nit-input"/);
+  assert.match(open, /data-nit-submit="1"/);
+  assert.match(open, /data-nit-cancel="1"/);
 });
 
 test('AC10: the action functions post to the write routes with the wave, the head sha seen and the page scope', async () => {
@@ -508,7 +513,7 @@ test('AC10: the action functions post to the write routes with the wave, the hea
   assert.equal(byUrl['/api/wave-review/request-fixes'].summary, 'please fix');
 });
 
-test('AC11: the tab highlights Changes Since Your Last Review with escaped interdiff content', () => {
+test('AC11: the slim status card surfaces a compact Changes Since Last Review badge without rendering embedded diffs', () => {
   const html = render(
     minimalResponse({
       sinceLastReview: {
@@ -520,11 +525,11 @@ test('AC11: the tab highlights Changes Since Your Last Review with escaped inter
     })
   );
   assert.match(html, /data-since-last-review/);
-  assert.match(html, /Changes Since Your Last Review/);
+  assert.match(html, /Changes since last review/);
   assert.ok(html.includes(SHA1.slice(0, 7)) && html.includes(SHA2.slice(0, 7)));
-  assert.match(html, /src\/payments\/retry\.py/);
-  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(html, /1 file/);
   assert.doesNotMatch(html, /<script/i);
+  assert.doesNotMatch(html, /wave-diff-line/);
   const quiet = render(minimalResponse());
   assert.doesNotMatch(quiet, /data-since-last-review/);
 });
@@ -627,49 +632,38 @@ function renderWith(resp, vsCode) {
   return harness.run(`buildWaveReviewHtml(__resp, { ...defaultWaveReviewViewState(), ${vsCode} })`);
 }
 
-test('B2: opening a line composer inside a compact file keeps that file open (Skim, Collapsed, By Ticket)', () => {
+test('B2: slim status card shows Focus Code counts and Must Read paths without embedded file diff drawers', () => {
   const resp = tieredResponse();
-  const skim = renderWith(resp, "composer: { file: 'src/payments/retry.py', line: 2, kind: 'fix' }");
-  assert.match(skim, /<details[^>]*data-wave-file="src\/payments\/retry\.py"[^>]*\sopen/);
-  assert.match(skim, /data-composer/);
-  const collapsed = renderWith(resp, "expanded: { 'tier:collapsed': true }, composer: { file: 'tests/test_retry.py', line: 1, kind: 'fix' }");
-  assert.match(collapsed, /<details[^>]*data-wave-file="tests\/test_retry\.py"[^>]*\sopen/);
-  const byTicket = renderWith(resp, "mode: 'ticket', composer: { file: 'tests/test_retry.py', line: 1, kind: 'fix' }");
-  assert.match(byTicket, /<details[^>]*data-wave-file="tests\/test_retry\.py"[^>]*\sopen/);
-  // A file the reviewer opened by hand stays open across a refresh; others stay shut.
-  const remembered = renderWith(resp, "openFiles: { 'src/payments/retry.py': true }");
-  assert.match(remembered, /<details[^>]*data-wave-file="src\/payments\/retry\.py"[^>]*\sopen/);
-  const closed = renderWith(resp, '');
-  assert.doesNotMatch(closed, /<details[^>]*data-wave-file="src\/payments\/retry\.py"[^>]*\sopen/);
+  resp.payload.summary = { files: 3, added: 3, removed: 0, must_read: 1, skim: 1, collapsed: 1, tickets: [501, 502] };
+  const html = renderWith(resp, '');
+  assert.match(html, /data-focus-count="must_read"[^>]*>[\s\S]*?1/);
+  assert.match(html, /data-focus-count="skim"[^>]*>[\s\S]*?1/);
+  assert.match(html, /data-focus-count="collapsed"[^>]*>[\s\S]*?1/);
+  assert.match(html, /src\/auth\/session\.py/);
+  assert.doesNotMatch(html, /<details[^>]*data-wave-file=/);
+  assert.doesNotMatch(html, /wave-diff-line/);
 });
 
-test('B3: a chapter comment shows only in its chapter and a whole-wave comment shows once', () => {
-  const comments = [
-    { seq: 1, action: 'comment', comment_kind: 'fix', file: null, line: null, ticket: null, body: '[Must Read] check auth scope', head_sha: SHA2 },
-    { seq: 2, action: 'comment', comment_kind: 'question', file: null, line: null, ticket: null, body: 'overall: why one PR?', head_sha: SHA2 },
-    { seq: 3, action: 'comment', comment_kind: 'fix', file: null, line: null, ticket: 502, body: '[#502] add the missing AC2 test', head_sha: SHA2 },
-  ];
-  const resp = tieredResponse(comments);
-  const count = (html, text) => html.split(text).length - 1;
-  const risk = renderWith(resp, '');
-  assert.equal(count(risk, 'check auth scope'), 1);
-  assert.equal(count(risk, 'overall: why one PR?'), 1);
-  const mustRead = risk.slice(risk.indexOf('data-tier="must_read"'), risk.indexOf('data-tier="skim"'));
-  assert.ok(mustRead.includes('check auth scope'));
-  const byTicket = renderWith(resp, "mode: 'ticket'");
-  assert.equal(count(byTicket, 'add the missing AC2 test'), 1);
-  const t502 = byTicket.slice(byTicket.indexOf('data-ticket-chapter="#502"'));
-  assert.ok(t502.includes('add the missing AC2 test'));
-  assert.equal(count(byTicket, 'overall: why one PR?'), 1);
-});
-
-test('B3: a ticket chapter comment carries the ticket number', async () => {
+test('B3: Defer to Nit Backlog click toggles the wave-level nit composer', async () => {
   const harness = loadWaveReviewUi();
   harness.sandbox.__resp = tieredResponse();
-  harness.run("ui.waveReview.data = __resp; ui.waveReview.view = { ...defaultWaveReviewViewState(), mode: 'ticket', composer: { chapter: '#502', kind: 'fix', ticket: 502 } };");
-  harness.elements.set('wave-composer-text', { value: 'add the AC2 test' });
-  harness.elements.set('wave-composer-kind', { value: 'fix' });
-  const draft = harness.run('waveComposerDraft()');
-  assert.equal(draft.ticket, 502);
-  assert.equal(draft.body, '[#502] add the AC2 test');
+  const root = { innerHTML: '', addEventListener() {}, contains: () => false };
+  harness.elements.set('wave-review-root', root);
+  harness.run('ui.waveReview.data = __resp; renderWaveReview();');
+  assert.doesNotMatch(root.innerHTML, /id="wave-nit-input"/);
+  await harness.run("handleWaveReviewClick({ target: { closest: () => ({ id: 'wave-btn-defer-nit', tagName: 'BUTTON', dataset: {} }) } })");
+  assert.match(root.innerHTML, /id="wave-nit-input"/);
+  await harness.run("handleWaveReviewClick({ target: { closest: () => ({ id: '', tagName: 'BUTTON', dataset: { nitCancel: '1' } }) } })");
+  assert.doesNotMatch(root.innerHTML, /id="wave-nit-input"/);
+});
+
+test('B3: submitWaveComment still forwards an explicit ticket number to POST /api/wave-review/comment', async () => {
+  const harness = loadWaveReviewUi();
+  harness.sandbox.__resp = tieredResponse();
+  harness.run("ui.workspaceUri = 'file:///tmp/project-a'; ui.waveReview.data = __resp;");
+  await harness.run("submitWaveComment({ body: '[#502] add the AC2 test', kind: 'fix', ticket: 502 })");
+  const post = harness.calls.find((c) => c.opts?.method === 'POST' && c.url === '/api/wave-review/comment');
+  assert.ok(post, 'expected POST /api/wave-review/comment');
+  assert.equal(post.body.ticket, 502);
+  assert.equal(post.body.body, '[#502] add the AC2 test');
 });

@@ -159,7 +159,8 @@ swarm-coordinator/
 ├── scripts/checkout_guard.py  # Fails the run when a test writes into the checkout
 ├── scripts/build_tarball.py   # Builds the release tarball and stamps its commit id
 ├── scripts/pr_issue_check.py  # Fails a pull request that links no ready issue
-├── sidecars/board/            # Node.js ESM inlined Kanban + Scorecard sidecar
+├── sidecars/board/            # Node.js ESM inlined Kanban + Scorecard + Wave status sidecar
+├── sidecars/guided-review/    # Standalone Guided PR Review web app (Hosted OAuth + Local Mode)
 ├── skills/coordinator/        # 6-Gate coordinator skill + role briefs + CLI
 └── tests/                     # Python + Node.js unit suites
 ```
@@ -275,7 +276,7 @@ You can also name them: "Take issues 12, 15 and 18 through the gates." Each tick
 
 The board has buttons for the common ones.
 
-**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them as you would any pull request. By default (`"auto_merge": false`), a clean pull request waits for you to merge it. When `"delivery_mode": "wave_preview"` is paired with `"review_surface": "coordinator_ui"`, waves pause for your review in the board's **Wave Review** tab: a Focus Mode guided walkthrough with an Executive Wave Brief and 4-bucket line-breakdown bar, `Try the Solution`, `Focus Code` with `Mark Reviewed` tracking, `Virtual File Chapters`, and `Tests & Automated Proof`. The tab's smart `Head` selector works on both `preview/wave-*` branches and open pull request branches; any non-`preview/wave-*` head opens as a read-only `PR Preview (read-only)` (with wave-merge actions hidden, line comments disabled, and an `Open PR #N on GitHub` link when matched) unless `delivery_mode` is `"wave_preview"` and `review_surface` is `"coordinator_ui"`; see [Workflow Profiles and Wave Review](docs/wave-review.md).
+**Review what comes out.** Finished work arrives as pull requests marked ready. They are listed in the human review queue on the board. Review them on GitHub or open them in the standalone **Guided PR Review** web app (`sidecars/guided-review/`). When `"guided_review_url"` is set in `.agents/coordinator/coordinator.json` (or `.agents/coordinator/coordinator.local.json`), `coord_cli.py reading-guide --post` and `promote-ready` emit a scrubbed portable `review-bundle.json` and post an idempotent **Open Guided Review** link on both Wave PRs and traditional PRs. By default (`"auto_merge": false`), a clean pull request waits for you to merge it. In the board's **Wave Review** tab, a slim status summary card shows Wave status, `verify-wave` receipts, Focus Code file counts, and an **Open Guided Review** button linking to `guided_review_url` or local `guided-review serve --repo .`, alongside wave-level approve/fix actions for `preview/wave-*` branches; see [Workflow Profiles and Wave Review](docs/wave-review.md).
 
 **Keep going.** A merge can free tickets that were waiting on it. Ask again:
 
@@ -317,6 +318,7 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | `"gate_budget_seconds"` | A time budget in seconds for one local check run. Empty (`null`) by default. A slower run is flagged as `budget_exceeded`, and with `"gate_budget_mode": "fail"` it fails the check. The Scorecard shows how long check runs take, ticket by ticket. |
 | `"wave_gate_command"` | A command `verify-wave` runs once on the combined wave branch, such as an end-to-end smoke test. Empty (`null`) by default, which skips it. |
 | `"wave_preview_url"` | Optional `http://` or `https://` URL template (using `{wave}`) shown as a Live preview link in the board's **Wave Review** tab. |
+| `"guided_review_url"` | Optional `http://` or `https://` base URL of the standalone Guided PR Review web app (e.g. `https://review.example.com` or `http://localhost:8080`). Emits portable `review-bundle.json` with an **Open Guided Review** PR comment and links the sidecar's **Wave Review** tab (falls back locally to `guided-review serve`). |
 | `"ci"` | Set to `"none"` if your repo has no CI. The local check result then stands in for it. |
 | `"default_reviewers"` | People to ask for review before a merge, for example `["teammate"]`. Empty by default. |
 | `"auto_merge"` | `false` by default, so clean pull requests wait for you to merge them. Set to `true` to merge clean, settled pull requests automatically. |

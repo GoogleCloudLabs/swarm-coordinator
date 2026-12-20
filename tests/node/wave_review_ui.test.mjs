@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Issue #180: the read-only Wave Review tab. GET /api/wave-review runs
+// Issue #180 / #193: the slim Wave Review status tab. GET /api/wave-review runs
 // `coord_cli.py wave-review --json` for the page's project, caches the answer until the
-// head commit or the runtime files change, and adds what the tab needs on top (per-file
-// diffs and the pinned verification strip). The tab renders every string escaped.
+// head commit or runtime files change, and returns status summary metadata (Focus Code
+// counts, verification strip, and Open Guided Review link) without embedded diffs.
 
 import './_isolate.mjs';
 import assert from 'node:assert/strict';
@@ -59,7 +59,7 @@ function waveQuery(dir, extra = {}) {
 // AC1: GET /api/wave-review
 // ---------------------------------------------------------------------------
 
-test('AC1: GET /api/wave-review returns the agent_optimized CLI payload plus per-file diffs', async () => {
+test('AC1: GET /api/wave-review returns the agent_optimized CLI payload with focusCounts and guidedReview (no embedded diffs)', async () => {
   const { dir, headSha } = makeWaveRepo({ name: 'agentopt', profile: 'agent_optimized' });
   await withServer(dir, async (base) => {
     const { status, body } = await getJson(base, '/api/wave-review', waveQuery(dir));
@@ -76,9 +76,12 @@ test('AC1: GET /api/wave-review returns the agent_optimized CLI payload plus per
     assert.ok(body.payload.by_risk[0].files.includes('src/auth/session.py'));
     assert.ok(Array.isArray(body.payload.virtual_files) && body.payload.virtual_files.length > 0);
     assert.equal(typeof body.payload.virtual_files[0].content, 'string');
-    // Diffs the CLI payload does not carry, read by the board from git.
-    assert.match(body.diffs['src/payments/retry.py'], /^\+def retry_banner\(\):$/m);
-    assert.match(body.diffs['src/auth/session.py'], /^\+    return "read write"$/m);
+    // #193: slim status response returns Focus Code counts and handoff link instead of embedded diffs.
+    assert.equal(body.diffs, undefined);
+    assert.equal(body.fixDiffs, undefined);
+    assert.equal(body.focusCounts.mustRead, 1);
+    assert.equal(body.focusCounts.total, 3);
+    assert.match(body.guidedReview.openUrl, /^http:\/\/localhost:8080\/local\/preview\/wave-1$/);
     assert.equal(body.viewOnly, false);
   });
 });
@@ -252,7 +255,7 @@ test('AC2: strip counts protected wiring edits and drops unsafe or missing previ
   });
 });
 
-test('AC2: Reviewer Brief fix-only interdiffs are served for commits the swarm made after a finding', async () => {
+test('AC2: CLI payload still records swarm fix commits while GET /api/wave-review omits embedded fixDiffs', async () => {
   const { dir } = makeWaveRepo({ name: 'fixdiff' });
   const rt = runtimeDirOf(dir);
   appendJsonl(path.join(rt, 'transitions.jsonl'), {
@@ -272,7 +275,7 @@ test('AC2: Reviewer Brief fix-only interdiffs are served for commits the swarm m
     const caught = bugs.find((b) => b.reason === 'retry banner leaks markup');
     assert.ok(caught, JSON.stringify(bugs));
     assert.ok(caught.fix_commits.some((c) => c.sha === fixSha));
-    assert.match(body.fixDiffs[fixSha], /^\+    return "retry"$/m);
+    assert.equal(body.fixDiffs, undefined);
   });
 });
 
@@ -403,75 +406,30 @@ function renderHtml(resp, viewState = null) {
   return harness.run('buildWaveReviewHtml(__resp, __vs || defaultWaveReviewViewState())');
 }
 
-function chapterTag(html, tier) {
-  const m = html.match(new RegExp(`<section[^>]*data-tier="${tier}"[^>]*>`));
-  assert.ok(m, `missing chapter for ${tier}`);
-  return m[0];
-}
-
-test('AC3: default view is By Risk Tier with Must Read open, Skim compact and Collapsed folded behind the AC checklist', () => {
+test('AC3: slim status card shows Focus Code counts, Must Read file list, and Open Guided Review CTA without embedded diff viewers', () => {
   const html = renderHtml(sampleResponse('agent_optimized'));
-  assert.match(html, /data-wave-mode="risk"[^>]*class="[^"]*\bactive\b|class="[^"]*\bactive\b[^"]*"[^>]*data-wave-mode="risk"/);
-  assert.match(html, />By Risk Tier</);
-  assert.match(html, />Virtual File</);
-  assert.match(html, />By Ticket</);
-  assert.doesNotMatch(html, />Risk Hunks</);
-
-  assert.match(chapterTag(html, 'must_read'), /data-expanded="true"/);
-  assert.match(chapterTag(html, 'skim'), /data-compact="true"/);
-  const collapsed = chapterTag(html, 'collapsed');
-  assert.match(collapsed, /data-expanded="false"/);
-  const afterCollapsed = html.slice(html.indexOf(collapsed));
-  assert.match(afterCollapsed, /data-ac-checklist/);
-  assert.match(afterCollapsed, /AC1/);
-  assert.match(afterCollapsed, /AC2/);
-  assert.match(afterCollapsed, /retries &lt;em&gt;once&lt;\/em&gt;/);
+  assert.match(html, /data-wave-status-card="1"/);
+  assert.match(html, /Wave 1/);
+  assert.match(html, /awaiting review/);
+  assert.match(html, /data-focus-count="must_read"[^>]*>[\s\S]*?1/);
+  assert.match(html, /data-focus-count="skim"[^>]*>[\s\S]*?1/);
+  assert.match(html, /data-focus-count="collapsed"[^>]*>[\s\S]*?1/);
+  assert.match(html, /id="wave-open-guided-review"/);
+  assert.match(html, />Open Guided Review</);
+  assert.doesNotMatch(html, /data-wave-mode=|data-reviewer-brief|wave-diff-line|data-step=/);
 });
 
-test('AC3: traditional repos label the second mode Risk Hunks and render section hunks', () => {
-  const resp = sampleResponse('traditional');
-  const html = renderHtml(resp);
-  assert.match(html, />Risk Hunks</);
-  assert.doesNotMatch(html, />Virtual File</);
-  const harness = loadWaveReviewUi();
-  harness.sandbox.__resp = resp;
-  const hunks = harness.run("buildWaveReviewHtml(__resp, { ...defaultWaveReviewViewState(), mode: 'virtual' })");
-  assert.match(hunks, /data-risk-hunk/);
-  assert.match(hunks, /&lt;svg onload=alert\(3\)&gt;/);
+test('AC3: slim status card renders both agent_optimized and traditional payloads cleanly', () => {
+  for (const profile of ['agent_optimized', 'traditional']) {
+    const html = renderHtml(sampleResponse(profile));
+    assert.match(html, /data-wave-status-card="1"/, profile);
+    assert.match(html, /3 files/, profile);
+    assert.match(html, /\+7\/-1/, profile);
+    assert.doesNotMatch(html, /undefined|NaN|>null</, profile);
+  }
 });
 
-test('AC3: Virtual File and By Ticket modes render their chapters', () => {
-  const resp = sampleResponse('agent_optimized');
-  const harness = loadWaveReviewUi();
-  harness.sandbox.__resp = resp;
-  const vf = harness.run("buildWaveReviewHtml(__resp, { ...defaultWaveReviewViewState(), mode: 'virtual' })");
-  assert.match(vf, /data-virtual-file="vf:src"/);
-  assert.match(vf, /&lt;script&gt;alert\(2\)&lt;\/script&gt;/);
-  const byTicket = harness.run("buildWaveReviewHtml(__resp, { ...defaultWaveReviewViewState(), mode: 'ticket' })");
-  assert.match(byTicket, /data-ticket-chapter="#501"/);
-  assert.match(byTicket, /data-ac-checklist/);
-});
-
-test('AC3: every chapter has a Reviewer Brief with what changed, what reviewers caught and what to verify', () => {
-  const resp = sampleResponse('agent_optimized');
-  const html = renderHtml(resp);
-  const briefs = html.match(/data-reviewer-brief/g) || [];
-  assert.equal(briefs.length, 3);
-  assert.match(html, /What changed/);
-  assert.match(html, /Already caught by reviewers/);
-  assert.match(html, /What you should verify/);
-  assert.match(html, new RegExp(`data-fix-diff-toggle="${SHA3}"`));
-  // The fix-only interdiff is hidden until toggled.
-  assert.doesNotMatch(html, /&lt;b&gt;new&lt;\/b&gt;/);
-  const harness = loadWaveReviewUi();
-  harness.sandbox.__resp = resp;
-  const open = harness.run(
-    `buildWaveReviewHtml(__resp, { ...defaultWaveReviewViewState(), fixDiffOpen: { '${SHA3}': true } })`
-  );
-  assert.match(open, /&lt;b&gt;new&lt;\/b&gt;/);
-});
-
-test('AC3: the pinned verification strip shows preview, verify-wave, wiring and adv-rev-wave', () => {
+test('AC3: verification badges show live preview link, verify-wave, wiring and adv-rev-wave', () => {
   const safe = sampleResponse('agent_optimized', {
     strip: {
       previewUrl: 'https://preview.example.test/wave-1',
@@ -481,7 +439,7 @@ test('AC3: the pinned verification strip shows preview, verify-wave, wiring and 
     },
   });
   const html = renderHtml(safe);
-  assert.match(html, /data-wave-strip/);
+  assert.match(html, /wave-status-badges/);
   assert.match(html, /href="https:\/\/preview\.example\.test\/wave-1"/);
   assert.match(html, /12 passed/);
   assert.match(html, /42s/);
@@ -494,34 +452,37 @@ test('AC3: the pinned verification strip shows preview, verify-wave, wiring and 
 // AC4: escaping and theme
 // ---------------------------------------------------------------------------
 
-test('AC4: diff, path, comment, brief and URL text is escaped (no XSS)', () => {
+test('AC4: path, brief, badge and URL text is escaped (no XSS)', () => {
   for (const profile of ['agent_optimized', 'traditional']) {
-    for (const mode of ['risk', 'virtual', 'ticket']) {
-      const harness = loadWaveReviewUi();
-      harness.sandbox.__resp = sampleResponse(profile, {
-        sinceLastReview: {
-          fromSha: SHA1, toSha: SHA2,
-          files: [{ path: EVIL_PATH, added: 1, removed: 0 }],
-          diff: '+<script>alert(7)</script>\n',
-        },
-      });
-      const html = harness.run(
-        `buildWaveReviewHtml(__resp, { ...defaultWaveReviewViewState(), mode: '${mode}', fixDiffOpen: { '${SHA3}': true } })`
-      );
-      const where = `${profile}/${mode}`;
-      assert.doesNotMatch(html, /<script/i, where);
-      assert.doesNotMatch(html, /<img/i, where);
-      assert.doesNotMatch(html, /<iframe/i, where);
-      assert.doesNotMatch(html, /<svg/i, where);
-      assert.doesNotMatch(html, /<(b|i|u|em)>/i, where);
-      assert.doesNotMatch(html, /<[a-z]+[^>]*\son(error|load)=/i, where);
-      assert.doesNotMatch(html, /href="javascript:/i, where);
-      assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/, where);
-    }
+    const resp = sampleResponse(profile, {
+      guidedReview: {
+        configuredUrl: null,
+        openUrl: 'javascript:alert(9)',
+        source: 'local_serve',
+        localServeCommand: 'guided-review serve --repo .',
+      },
+      sinceLastReview: {
+        fromSha: SHA1, toSha: SHA2,
+        files: [{ path: EVIL_PATH, added: 1, removed: 0 }],
+        diff: '+<script>alert(7)</script>\n',
+      },
+    });
+    resp.payload.wave_brief = {
+      head_sha: SHA2,
+      wave: 1,
+      executive_summary: 'Summary <script>alert(6)</script> <b>bold</b>',
+    };
+    const html = renderHtml(resp);
+    assert.doesNotMatch(html, /<script/i, profile);
+    assert.doesNotMatch(html, /<img/i, profile);
+    assert.doesNotMatch(html, /<iframe/i, profile);
+    assert.doesNotMatch(html, /<svg/i, profile);
+    assert.doesNotMatch(html, /<(b|i|u|em)>/i, profile);
+    assert.doesNotMatch(html, /<[a-z]+[^>]*\son(error|load)=/i, profile);
+    assert.doesNotMatch(html, /href="javascript:/i, profile);
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/, profile);
+    assert.match(html, /&lt;script&gt;alert\(6\)&lt;\/script&gt;/, profile);
   }
-  const risk = renderHtml(sampleResponse('agent_optimized'));
-  assert.match(risk, /&lt;script&gt;alert\(6\)&lt;\/script&gt;/);
-  assert.match(risk, /&lt;img src=y onerror=alert\(4\)&gt;/);
 });
 
 test('AC4: Wave Review styles use the sidecar theme variables and no fixed colors', () => {
@@ -643,28 +604,8 @@ function slice(html, startMarker, endMarker) {
   return html.slice(start, end > start ? end : undefined);
 }
 
-function focusBar(html) {
-  return slice(html, 'data-wave-focus-bar', '</section>');
-}
-
-function execBrief(html) {
-  return slice(html, 'data-wave-exec-brief', '</section>');
-}
-
-function stepTag(html, step) {
-  const m = html.match(new RegExp(`<details[^>]*data-step="${step}"[^>]*>`));
-  assert.ok(m, `missing step ${step}`);
-  return m[0];
-}
-
-function stepBody(html, step) {
-  const order = ['try', 'focus', 'chapters', 'tests'];
-  const next = order[order.indexOf(step) + 1];
-  return slice(html, `data-step="${step}"`, next ? `data-step="${next}"` : null);
-}
-
-function defaultV2State() {
-  return { mode: 'risk', fixDiffOpen: {}, expanded: {}, openFiles: {}, composer: null, sinceOpen: true };
+function statusCard(html) {
+  return slice(html, 'data-wave-status-card', '</section>');
 }
 
 const BREAKDOWN = {
@@ -799,23 +740,15 @@ test('#185 AC2: the branch input stays on screen when the wave cannot be loaded'
     cap.root.innerHTML.indexOf('id="wave-head-input"') < cap.root.innerHTML.indexOf('No branch'),
     'the 422 error sits beneath the controls'
   );
-  assert.doesNotMatch(cap.root.innerHTML, /data-wave-exec-brief/, 'the stale wave is not shown under the error');
+  assert.doesNotMatch(cap.root.innerHTML, /data-wave-status-card/, 'the stale wave is not shown under the error');
 });
 
-// #186 ---------------------------------------------------------------------
+// #186 / #193 ---------------------------------------------------------------
 
-test('#186 AC1/AC3: Reviewer Brief columns contain long text instead of overlapping', () => {
+test('#186 AC1/AC3: slim status summary wraps long text cleanly and uses responsive count grid', () => {
   const css = readWaveCss();
-  const col = cssBodies(css, '.wave-brief-col');
-  assert.match(col, /min-width:\s*0/);
-  assert.match(col, /overflow-wrap:\s*anywhere/);
-  assert.match(col, /word-break:\s*break-word/);
-  assert.match(cssBodies(css, '.wave-brief'), /minmax\(\s*min\(\s*220px,\s*100%\s*\),\s*1fr\s*\)/);
-  assert.match(cssBodies(css, '.wave-brief li'), /overflow-wrap:\s*anywhere/);
-  assert.match(cssBodies(css, '.wave-fix-commit'), /overflow-wrap:\s*anywhere/);
-  const fixDiff = cssBodies(css, '.wave-fix-commit .wave-diff');
-  assert.match(fixDiff, /overflow-x:\s*auto/);
-  assert.match(fixDiff, /max-width:\s*100%/);
+  assert.match(cssBodies(css, '.wave-status-summary'), /overflow-wrap:\s*anywhere/);
+  assert.match(cssBodies(css, '.wave-focus-counts'), /grid-template-columns:\s*repeat\(\s*auto-fit,\s*minmax\(\s*150px,\s*1fr\s*\)\s*\)/);
 });
 
 test('#186/#188: wave_review.css is linked, served as text/css and inlined into the page', async () => {
@@ -827,13 +760,13 @@ test('#186/#188: wave_review.css is linked, served as text/css and inlined into 
   assert.ok(css.startsWith('/*') && css.includes('Copyright 2026 Google LLC'), 'wave_review.css needs the license header');
   const page = serverMod.buildBoardHtml();
   assert.doesNotMatch(page, /href="\/wave_review\.css"/);
-  assert.ok(page.includes('.wave-brief-col'), 'buildBoardHtml inlines wave_review.css');
+  assert.ok(page.includes('.wave-status-card'), 'buildBoardHtml inlines wave_review.css');
   const { dir } = makeWaveRepo({ name: 'cssroute' });
   await withServer(dir, async (base) => {
     const res = await fetch(`${base}/wave_review.css`);
     assert.equal(res.status, 200);
     assert.match(res.headers.get('content-type') || '', /text\/css/);
-    assert.match(await res.text(), /\.wave-focus-bar/);
+    assert.match(await res.text(), /\.wave-status-card/);
   });
 });
 
@@ -850,265 +783,35 @@ test('#188 AC1: the Wave Review tab puts the page in Focus Mode and other tabs l
   for (const id of ['#telemetry-strip', '#global-directive-form', '#archived-swarm-banner']) {
     assert.match(cssBodies(css, `body.wave-focus-mode ${id}`), /display:\s*none/, `${id} hides in Focus Mode`);
   }
-  assert.match(cssBodies(css, '.wave-focus-bar'), /position:\s*sticky/);
+  assert.match(cssBodies(css, '.wave-status-card'), /background:\s*var\(--card\)/);
 });
 
-test('#188 AC1: the slim focus bar holds head, verify-wave, wiring, progress and the three actions', () => {
+test('#188/#193: slim status card holds head, verify-wave, wiring, Focus Code counts, Open Guided Review CTA, and wave actions', () => {
   const html = renderHtml(v2Response());
-  const bar = focusBar(html);
-  assert.match(bar, /id="wave-head-input"/);
-  assert.match(bar, /Wave 1/);
-  assert.match(bar, /verify-wave passed/);
-  assert.match(bar, /0 protected wiring edits/);
-  assert.match(bar, /data-focus-progress[^>]*>[^<]*0 \/ 1 Focus Reviewed/);
-  assert.match(bar, /id="wave-btn-approve"[^>]*>Approve &amp; Merge Wave/);
-  assert.match(bar, /id="wave-btn-send-fix"[^>]*>Send Fix to Swarm/);
-  assert.match(bar, /id="wave-btn-defer-nit"[^>]*>Defer to Nit Backlog/);
+  const card = statusCard(html);
+  assert.match(card, /id="wave-head-input"/);
+  assert.match(card, /Wave 1/);
+  assert.match(card, /verify-wave passed/);
+  assert.match(card, /0 protected wiring edits/);
+  assert.match(card, /data-focus-count="must_read"[^>]*>[\s\S]*?1/);
+  assert.match(card, /id="wave-open-guided-review"/);
+  assert.match(card, /id="wave-btn-approve"[^>]*>Approve &amp; Merge Wave/);
+  assert.match(card, /id="wave-btn-send-fix"[^>]*>Send Fix to Swarm/);
+  assert.match(card, /id="wave-btn-defer-nit"[^>]*>Defer to Nit Backlog/);
 });
 
-// #188 AC2: Executive Wave Brief --------------------------------------------
+test('#188 AC2: status summary uses escaped wave_brief executive_summary and falls back to plain-English counts when absent', () => {
+  const withBrief = statusCard(renderHtml(v2Response({ brief: true })));
+  assert.match(withBrief, /Retries a declined card &lt;em&gt;once&lt;\/em&gt;\./);
+  assert.doesNotMatch(withBrief, /<em>/);
 
-test('#188 AC2: the Executive Wave Brief shows the summary, plain-English callouts and no raw ledger tokens', () => {
-  const card = execBrief(renderHtml(v2Response()));
-  assert.match(card, /Retries a declined card &lt;em&gt;once&lt;\/em&gt;\./);
-  assert.match(card, /confirm the fix holds/);
-  assert.match(card, /the retry test only checks the happy path/);
-  assert.match(card, /Decide whether &lt;b&gt;three&lt;\/b&gt; tries/);
-  assert.doesNotMatch(card, /ADV_CHANGES_NEEDED|WEAK_TESTS|CODE_BUG/);
-  assert.equal((card.match(/data-judgment-callout\b/g) || []).length, 3);
+  const noBrief = statusCard(renderHtml(v2Response({ brief: false })));
+  assert.match(noBrief, /3 files/);
+  assert.match(noBrief, /\+7\/-1/);
+  assert.doesNotMatch(noBrief, /undefined|NaN|>null</);
 });
 
-test('#188 AC2: without wave_brief.json the brief falls back to plain English and still renders cleanly', () => {
-  const html = renderHtml(v2Response({ brief: false }));
-  const card = execBrief(html);
-  assert.match(card, /3 files/);
-  assert.match(card, /\+7\/-1/);
-  assert.match(card, /Confirm &lt;iframe src=y&gt; is fine/, 'callouts fall back to the Must Read prompts');
-  assert.doesNotMatch(card, /ADV_CHANGES_NEEDED|WEAK_TESTS|CODE_BUG/);
-  assert.doesNotMatch(html, /undefined|>null</);
-  // An older payload with none of the #187 fields renders too.
-  const legacy = renderHtml(sampleResponse('agent_optimized'));
-  assert.match(legacy, /data-wave-exec-brief/);
-  assert.doesNotMatch(legacy, /undefined|NaN|>null</);
-});
-
-test('#188 AC2: the stacked line-breakdown bar has four labelled segments with lines and percentages', () => {
-  const card = execBrief(renderHtml(v2Response()));
-  assert.match(card, /data-line-breakdown/);
-  const segs = [...card.matchAll(/data-breakdown-segment="([a-z_]+)"[^>]*style="width:\s*([\d.]+)%/g)].map((m) => [m[1], Number(m[2])]);
-  assert.deepEqual(segs, [
-    ['tests_fixtures', 62.5],
-    ['styling_assets', 0],
-    ['ui_components', 0],
-    ['core_logic', 37.5],
-  ]);
-  for (const label of ['Tests &amp; Fixtures', 'Styling / CSS', 'UI Components', 'Core Logic &amp; Server']) {
-    assert.ok(card.includes(label), `missing ${label}`);
-  }
-  assert.match(card, /5 lines/);
-  assert.match(card, /62\.5%/);
-  assert.match(card, /3 lines/);
-
-  const evil = v2Response();
-  evil.payload.line_breakdown = { ...BREAKDOWN, core_logic: { ...BREAKDOWN.core_logic, pct: '50%;background:url(x)' } };
-  const evilCard = execBrief(renderHtml(evil));
-  assert.doesNotMatch(evilCard, /url\(/);
-  assert.match(evilCard, /data-breakdown-segment="core_logic"[^>]*style="width:\s*0%/);
-});
-
-// #188 AC3: four steps --------------------------------------------------------
-
-test('#188 AC3: four collapsible steps with a sticky outline; Steps 1-2 open, Steps 3-4 folded', () => {
-  const html = renderHtml(v2Response());
-  assert.match(html, /<nav[^>]*class="[^"]*wave-outline/);
-  for (const step of ['try', 'focus', 'chapters', 'tests']) {
-    assert.match(html, new RegExp(`data-step-nav="${step}"`));
-  }
-  assert.match(stepTag(html, 'try'), /\sopen/);
-  assert.match(stepTag(html, 'focus'), /\sopen/);
-  assert.doesNotMatch(stepTag(html, 'chapters'), /\sopen/);
-  assert.doesNotMatch(stepTag(html, 'tests'), /\sopen/);
-  assert.ok(html.indexOf('data-step="try"') < html.indexOf('data-step="focus"'));
-  assert.ok(html.indexOf('data-step="focus"') < html.indexOf('data-step="chapters"'));
-  assert.ok(html.indexOf('data-step="chapters"') < html.indexOf('data-step="tests"'));
-  const opened = renderHtml(v2Response(), { ...defaultV2State(), steps: { chapters: true, try: false } });
-  assert.match(stepTag(opened, 'chapters'), /\sopen/);
-  assert.doesNotMatch(stepTag(opened, 'try'), /\sopen/);
-  assert.match(cssBodies(readWaveCss(), '.wave-outline'), /position:\s*sticky/);
-});
-
-test('#188 AC3 Step 1: Try the Solution shows the live preview and the walkthrough checklist', () => {
-  const resp = v2Response({
-    strip: {
-      previewUrl: 'https://preview.example.test/wave-1',
-      verifyWave: null,
-      protectedWiringEdits: 0,
-      advRevWave: null,
-    },
-  });
-  const step = stepBody(renderHtml(resp), 'try');
-  assert.match(step, /href="https:\/\/preview\.example\.test\/wave-1"/);
-  assert.match(step, /Open the checkout page/);
-  assert.match(step, /Decline a card &lt;script&gt;x&lt;\/script&gt; and watch it retry/);
-  assert.equal((step.match(/data-walkthrough-item/g) || []).length, 2);
-  const none = stepBody(renderHtml(v2Response({ brief: false })), 'try');
-  assert.match(none, /No live preview configured/);
-});
-
-test('#188 AC3 Step 2: Focus Code lists only high-risk files as collapsed one-line cards', () => {
-  const html = renderHtml(v2Response());
-  const step = stepBody(html, 'focus');
-  const cards = step.match(/data-focus-file="[^"]*"/g) || [];
-  assert.equal(cards.length, 1, 'only the Must Read file is a focus card');
-  assert.ok(!step.includes('data-focus-file="src/payments/retry.py"'));
-  const details = step.match(/<details[^>]*data-wave-file="[^"]*"[^>]*>/);
-  assert.ok(details, 'the focus card folds its diff in a <details>');
-  assert.doesNotMatch(details[0], /\sopen/, 'focus cards start collapsed');
-  const card = slice(step, 'data-focus-file', '</article>');
-  const summary = slice(card, '<summary', '</summary>');
-  assert.match(summary, /src\/&lt;img src=x onerror=alert\(1\)&gt;\.py/);
-  assert.match(summary, /\+2\/-1/);
-  assert.match(summary, /Narrows the &lt;b&gt;token&lt;\/b&gt; scope\./);
-  assert.match(summary, /Touches &lt;i&gt;auth&lt;\/i&gt; session code\./);
-  assert.match(step, /<input[^>]*type="checkbox"[^>]*data-mark-reviewed=/);
-  assert.match(step, /Mark Reviewed/);
-  // The Must Read Reviewer Brief and chapter comment live in Step 2.
-  assert.match(step, /data-tier="must_read"/);
-  assert.match(step, /data-chapter-comment="must_read"/);
-});
-
-test('#188 AC3 Step 2: a focus card opens for its composer, and Mark Reviewed dims and closes it', () => {
-  const resp = v2Response();
-  const composing = renderHtml(resp, {
-    ...defaultV2State(),
-    mode: 'ticket',
-    steps: { chapters: true },
-    composer: { file: EVIL_PATH, line: 2, kind: 'fix', surface: 'focus' },
-  });
-  const step = stepBody(composing, 'focus');
-  assert.match(step, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/);
-  assert.equal((composing.match(/class="wave-composer"/g) || []).length, 1, 'one composer, even with By Ticket open');
-
-  const reviewed = renderHtml(resp, { ...defaultV2State(), reviewed: { [EVIL_PATH]: true }, focusOpen: { [EVIL_PATH]: true } });
-  const done = stepBody(reviewed, 'focus');
-  assert.match(done, /data-focus-file="[^"]*"[^>]*data-reviewed="true"|data-reviewed="true"[^>]*data-focus-file=/);
-  assert.doesNotMatch(done, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/, 'a reviewed card collapses');
-  assert.match(done, /<input[^>]*data-mark-reviewed=[^>]*\schecked/);
-  assert.match(focusBar(reviewed), /1 \/ 1 Focus Reviewed/);
-});
-
-test('#188 AC3 Step 2: a composer opened in Step 3 renders only there', () => {
-  const html = renderHtml(v2Response(), {
-    ...defaultV2State(),
-    mode: 'ticket',
-    steps: { chapters: true },
-    composer: { file: EVIL_PATH, line: 2, kind: 'fix', surface: 'chapters' },
-  });
-  assert.equal((html.match(/class="wave-composer"/g) || []).length, 1);
-  assert.ok(stepBody(html, 'chapters').includes('data-composer'));
-});
-
-test('#188 AC3 Step 3: Virtual File / Risk Hunks and By Ticket views live in the folded deep-dive step', () => {
-  const html = renderHtml(v2Response());
-  const step = stepBody(html, 'chapters');
-  assert.match(step, /data-wave-mode="risk"/);
-  assert.match(step, />Virtual File</);
-  assert.match(step, />By Ticket</);
-  assert.match(step, /data-tier="skim"/);
-  assert.match(step, /data-tier="collapsed"/);
-  assert.match(step, /data-reviewer-brief/);
-  const trad = stepBody(renderHtml(sampleResponse('traditional')), 'chapters');
-  assert.match(trad, />Risk Hunks</);
-});
-
-test('#188 AC3 Step 4: Tests & Automated Proof shows the AC checklist and verify-wave proof, test diffs behind a toggle', () => {
-  const resp = v2Response();
-  const step = stepBody(renderHtml(resp), 'tests');
-  assert.match(step, /data-ac-checklist/);
-  assert.match(step, /AC1/);
-  assert.match(step, /AC2/);
-  assert.match(step, /verify-wave passed/);
-  assert.match(step, /12 passed/);
-  assert.match(step, /data-test-diffs-toggle[^>]*>Expand test diffs/);
-  assert.doesNotMatch(step, /assert True/);
-  const open = stepBody(renderHtml(resp, { ...defaultV2State(), testDiffsOpen: true }), 'tests');
-  assert.match(open, /assert True/);
-  assert.match(open, /data-test-diffs-toggle[^>]*>Hide test diffs/);
-});
-
-// #188 AC4: persistence and safety ------------------------------------------
-
-test('#188 AC4: Mark Reviewed persists per (workspaceUri, headSha) and resets when the head moves', async () => {
-  const store = fakeStore();
-  const boot = (resp, ws = 'file:///tmp/proj-a') => {
-    const harness = loadWaveReviewUi({ search: '?view=wave-review' });
-    harness.sandbox.window.localStorage = store;
-    const cap = captureRoot(harness);
-    harness.sandbox.__resp = resp;
-    harness.run(`ui.workspaceUri = ${JSON.stringify(ws)}; ui.waveReview.data = __resp; renderWaveReview();`);
-    return { harness, ...cap };
-  };
-
-  const a = boot(v2Response());
-  assert.match(a.root.innerHTML, /0 \/ 1 Focus Reviewed/);
-  a.fire('change', {
-    id: '',
-    checked: true,
-    dataset: { markReviewed: encodeURI(EVIL_PATH) },
-    getAttribute: (n) => (n === 'data-mark-reviewed' ? encodeURI(EVIL_PATH) : null),
-  });
-  assert.match(a.root.innerHTML, /1 \/ 1 Focus Reviewed/);
-  assert.match(a.root.innerHTML, /data-reviewed="true"/);
-  const saved = JSON.parse(store.getItem('waveReviewMarks'));
-  assert.deepEqual(saved['file:///tmp/proj-a'], { headSha: SHA2, files: [EVIL_PATH] });
-
-  // A reload of the same wave head keeps the mark.
-  const b = boot(v2Response());
-  assert.match(b.root.innerHTML, /1 \/ 1 Focus Reviewed/);
-
-  // Another project keeps its own marks.
-  const other = boot(v2Response(), 'file:///tmp/proj-b');
-  assert.match(other.root.innerHTML, /0 \/ 1 Focus Reviewed/);
-
-  // A new head commit starts the review over.
-  const moved = v2Response();
-  moved.payload.head = { ref: 'preview/wave-1', sha: SHA3 };
-  const c = boot(moved);
-  assert.match(c.root.innerHTML, /0 \/ 1 Focus Reviewed/);
-  c.harness.run(`setWaveFileReviewed(${JSON.stringify(EVIL_PATH)}, true)`);
-  assert.deepEqual(JSON.parse(store.getItem('waveReviewMarks'))['file:///tmp/proj-a'], { headSha: SHA3, files: [EVIL_PATH] });
-  c.harness.run(`setWaveFileReviewed(${JSON.stringify(EVIL_PATH)}, false)`);
-  assert.deepEqual(JSON.parse(store.getItem('waveReviewMarks'))['file:///tmp/proj-a'], { headSha: SHA3, files: [] });
-});
-
-test('#188 AC4: V2 keeps the interdiff banner, the #182 actions and escapes everything', () => {
-  for (const brief of [true, false]) {
-    for (const mode of ['risk', 'virtual', 'ticket']) {
-      const resp = v2Response({
-        brief,
-        sinceLastReview: { fromSha: SHA1, toSha: SHA2, files: [{ path: EVIL_PATH, added: 1, removed: 0 }], diff: '+<script>alert(7)</script>\n' },
-      });
-      const html = renderHtml(resp, {
-        ...defaultV2State(),
-        mode,
-        steps: { chapters: true, tests: true },
-        testDiffsOpen: true,
-        fixDiffOpen: { [SHA3]: true },
-        focusOpen: { [EVIL_PATH]: true },
-      });
-      const where = `brief=${brief}/${mode}`;
-      assert.match(html, /data-since-last-review/, where);
-      assert.match(html, /data-comment-line=/, where);
-      assert.doesNotMatch(html, /<script/i, where);
-      assert.doesNotMatch(html, /<img/i, where);
-      assert.doesNotMatch(html, /<iframe/i, where);
-      assert.doesNotMatch(html, /<(b|i|u|em)>/i, where);
-      assert.doesNotMatch(html, /href="javascript:/i, where);
-    }
-  }
-});
-
-test('#188 AC5: Demo Mode serves the #187 fields and renders the guided walkthrough', async () => {
+test('#188 AC5: Demo Mode serves the #187 fields and renders the slim status card with Open Guided Review handoff', async () => {
   const srv = await startTestServer(createBoardRequestHandler({ stateOpts: { noRefresh: true } }));
   try {
     const { status, body } = await getJson(srv.baseUrl, '/api/wave-review', { demo: '1' });
@@ -1127,10 +830,12 @@ test('#188 AC5: Demo Mode serves the #187 fields and renders the guided walkthro
       assert.equal(typeof f.summary, 'string', f.path);
     }
     assert.ok(p.files.some((f) => f.tier === 'must_read' && typeof f.why_flagged === 'string' && f.why_flagged));
+    assert.equal(body.diffs, undefined);
+    assert.equal(body.fixDiffs, undefined);
     const html = renderHtml(body);
-    assert.match(html, /data-wave-focus-bar/);
-    assert.match(html, /data-line-breakdown/);
-    assert.doesNotMatch(execBrief(html), /ADV_CHANGES_NEEDED|WEAK_TESTS|CODE_BUG/);
+    assert.match(html, /data-wave-status-card="1"/);
+    assert.match(html, /id="wave-open-guided-review"/);
+    assert.doesNotMatch(html, /wave-diff-line|data-step=/);
   } finally {
     await srv.close();
   }
@@ -1193,37 +898,29 @@ test('B1: a stale answer for the old branch neither writes nor clears loading fo
   assert.equal(harness.run('ui.waveReview.loading'), false);
 });
 
-test('B2: plain-English rewriting touches only ledger words, never constants or paths', () => {
+test('B2: status pill renders human-readable enum labels while preserving constants and paths in summaries', () => {
   const resp = v2Response();
-  resp.payload.wave_brief.human_judgment_callouts = [
-    'Check AGENT_UNIT header parsing in docs/MIGRATION_GUIDE.md',
-    'Verify COORD_VIEW_ONLY=1 and HTTP_PROXY are unset.',
-    'src/auth/session.py touches CODE_BUG territory',
-  ];
-  resp.payload.files[0].why_flagged = 'src/auth/session.py reads SESSION_SCOPE_DEFAULT.';
+  resp.payload.wave_brief.executive_summary = 'Check AGENT_UNIT parsing in docs/MIGRATION_GUIDE.md and COORD_VIEW_ONLY=1.';
   resp.payload.review_status.state = 'APPROVED';
-  resp.payload.by_risk[0].context_card.bugs_already_caught_by_swarm[0].event = 'BOUNCE';
-  resp.payload.by_risk[0].context_card.bugs_already_caught_by_swarm[0].origin = 'SPEC';
   const html = renderHtml(resp);
-  const card = execBrief(html);
-  assert.ok(card.includes('Check AGENT_UNIT header parsing in docs/MIGRATION_GUIDE.md'));
-  assert.ok(card.includes('Verify COORD_VIEW_ONLY=1 and HTTP_PROXY are unset.'));
-  assert.ok(card.includes('src/auth/session.py touches code bug territory'));
-  assert.ok(html.includes('Why flagged: src/auth/session.py reads SESSION_SCOPE_DEFAULT.'));
-  assert.match(focusBar(html), /<span class="pill">approved<\/span>/);
-  assert.match(stepBody(html, 'focus'), /bounced · spec gap/);
-  assert.doesNotMatch(html, /\bAPPROVED\b|>BOUNCE|· SPEC\b/);
+  const card = statusCard(html);
+  assert.ok(card.includes('Check AGENT_UNIT parsing in docs/MIGRATION_GUIDE.md and COORD_VIEW_ONLY=1.'));
+  assert.match(card, /<span class="pill mono wave-state-pill">approved<\/span>/);
+  assert.doesNotMatch(card, /\bAPPROVED\b/);
 });
 
-test('B3: the Step 1 preview button keeps the primary button colors', () => {
+test('B3: the Open Guided Review CTA keeps the primary button colors without wave_review.css overriding color', () => {
   const resp = v2Response({
-    strip: { previewUrl: 'https://preview.example.test/wave-1', verifyWave: null, protectedWiringEdits: 0, advRevWave: null },
+    guidedReview: {
+      configuredUrl: 'https://review.example.com',
+      openUrl: 'https://review.example.com/review/acme-org/app/pull/42',
+      source: 'configured_pr',
+    },
   });
-  const link = stepBody(renderHtml(resp), 'try').match(/<a [^>]*href="https:\/\/preview\.example\.test\/wave-1"[^>]*>/);
+  const link = statusCard(renderHtml(resp)).match(/<a [^>]*id="wave-open-guided-review"[^>]*>/);
   assert.ok(link);
   const cls = link[0].match(/class="([^"]*)"/)[1].split(/\s+/);
   assert.ok(cls.includes('btn') && cls.includes('btn-primary'), cls.join(' '));
-  // No Wave Review rule that applies to this link sets a text color over .btn-primary.
   const css = readWaveCss();
   for (const c of cls) {
     assert.doesNotMatch(cssBodies(css, `.${c}`), /(^|[^-])color:/, `.${c} must not set color`);
@@ -1254,15 +951,12 @@ test('B4: Enter in #wave-head-input loads the branch once, and retries a branch 
   assert.deepEqual(headParams(harness), ['preview/wave-6', 'preview/wave-6'], 'Enter retries the failed branch');
 });
 
-test('B5: commenting on a reviewed focus card keeps it open with the composer', () => {
-  const html = renderHtml(v2Response(), {
-    ...defaultV2State(),
-    reviewed: { [EVIL_PATH]: true },
-    composer: { file: EVIL_PATH, line: 2, kind: 'fix', surface: 'focus' },
-  });
-  const step = stepBody(html, 'focus');
-  assert.match(step, /<details[^>]*data-wave-file="[^"]*"[^>]*\sopen/);
-  assert.equal((step.match(/class="wave-composer"/g) || []).length, 1);
+test('B5: slim nit composer state renders cleanly inside the status card when opened', () => {
+  const html = renderHtml(v2Response(), { nitComposerOpen: true });
+  const card = statusCard(html);
+  assert.match(card, /id="wave-nit-input"/);
+  assert.match(card, /data-nit-submit="1"/);
+  assert.doesNotMatch(card, /wave-diff-line/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1539,10 +1233,11 @@ function prPreviewResponse(extra = {}) {
   return waveAt('feat/42-auth-fix', { availableHeads: HEADS, deliveryMode: 'github_pr', reviewSurface: 'github', ...extra });
 }
 
-test('#189 AC3: a PR branch on a github review surface is a read-only PR preview with an Open PR link', async () => {
+test('#189 AC3: a PR branch on a github review surface is a read-only PR preview with Open Guided Review and Open PR links', async () => {
   const html = renderHtml(prPreviewResponse());
-  const bar = focusBar(html);
+  const bar = statusCard(html);
   assert.match(bar, /PR Preview \(read-only\)/);
+  assert.match(bar, /id="wave-open-guided-review"/);
   const link = bar.match(/<a [^>]*>Open PR #42 on GitHub<\/a>/);
   assert.ok(link, bar);
   assert.match(link[0], /href="https:\/\/github\.com\/acme-org\/heads\/pull\/42"/);
@@ -1551,14 +1246,13 @@ test('#189 AC3: a PR branch on a github review surface is a read-only PR preview
   assert.doesNotMatch(html, /id="wave-btn-approve"/, 'no Approve & Merge Wave on a PR preview');
   assert.doesNotMatch(html, /id="wave-btn-send-fix"/, 'no Send Fix to Swarm on a PR preview');
   assert.doesNotMatch(html, /id="wave-btn-defer-nit"/, 'no Defer to Nit Backlog on a PR preview');
-  assert.match(html, /data-step="try"/, 'the guided walkthrough stays');
-  assert.match(html, /data-step="focus"/);
-  assert.match(html, /class="wave-line-comment"[^>]*disabled/, 'line comments are off on a read-only preview');
+  assert.match(html, /data-focus-count="must_read"/);
+  assert.doesNotMatch(html, /wave-line-comment|wave-diff-line/);
 
   // local_branch delivery with a github review surface reads the same way.
-  assert.match(focusBar(renderHtml(prPreviewResponse({ deliveryMode: 'local_branch' }))), /PR Preview \(read-only\)/);
+  assert.match(statusCard(renderHtml(prPreviewResponse({ deliveryMode: 'local_branch' }))), /PR Preview \(read-only\)/);
   // github_pr delivery even with the coordinator_ui surface.
-  assert.match(focusBar(renderHtml(prPreviewResponse({ reviewSurface: 'coordinator_ui' }))), /PR Preview \(read-only\)/);
+  assert.match(statusCard(renderHtml(prPreviewResponse({ reviewSurface: 'coordinator_ui' }))), /PR Preview \(read-only\)/);
 
   // The action functions refuse too, so nothing is written to the wave ledger.
   const harness = loadWaveReviewUi();
@@ -1571,11 +1265,11 @@ test('#189 AC3: a PR branch on a github review surface is a read-only PR preview
 });
 
 test('#189 AC3: wave branches and coordinator_ui wave repos keep the wave actions and no PR badge', () => {
-  const wave = focusBar(renderHtml(waveAt('preview/wave-3', { availableHeads: HEADS, deliveryMode: 'github_pr', reviewSurface: 'github' })));
+  const wave = statusCard(renderHtml(waveAt('preview/wave-3', { availableHeads: HEADS, deliveryMode: 'github_pr', reviewSurface: 'github' })));
   assert.match(wave, /id="wave-btn-approve"/);
   assert.match(wave, /id="wave-btn-send-fix"/);
   assert.doesNotMatch(wave, /PR Preview/);
-  const ui = focusBar(renderHtml(waveAt('feat/42-auth-fix', { availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' })));
+  const ui = statusCard(renderHtml(waveAt('feat/42-auth-fix', { availableHeads: HEADS, deliveryMode: 'wave_preview', reviewSurface: 'coordinator_ui' })));
   assert.match(ui, /id="wave-btn-approve"/);
   assert.doesNotMatch(ui, /PR Preview/);
 });
@@ -1595,8 +1289,8 @@ test('#189 AC4: PR titles, refs and URLs are escaped in the dropdown and link; j
   assert.doesNotMatch(html, /<script>alert\(2\)/);
   assert.doesNotMatch(html, /<b>bold<\/b>/);
   assert.doesNotMatch(html, /<u>38<\/u>/);
-  assert.match(focusBar(html), /PR Preview \(read-only\)/);
-  assert.doesNotMatch(focusBar(html), /Open PR #39 on GitHub/, 'no link for an unsafe URL');
+  assert.match(statusCard(html), /PR Preview \(read-only\)/);
+  assert.doesNotMatch(statusCard(html), /Open PR #39 on GitHub/, 'no link for an unsafe URL');
   const select = headSelect(html);
   assert.ok(select.includes('&lt;svg/onload=alert(39)&gt;'), `PR #39 title escaped in the dropdown: ${select}`);
   assert.ok(select.includes('value="feat/&quot;&gt;&lt;script&gt;alert(2)&lt;/script&gt;"'), `PR #38 ref escaped in the option value: ${select}`);
@@ -1605,8 +1299,8 @@ test('#189 AC4: PR titles, refs and URLs are escaped in the dropdown and link; j
 
   // PR #38: an http(s) URL with markup in it is linked, attribute-escaped.
   const html38 = renderHtml(waveAt(evilRef, extra));
-  const link = focusBar(html38).match(/<a [^>]*>Open PR #38 on GitHub<\/a>/);
-  assert.ok(link, focusBar(html38));
+  const link = statusCard(html38).match(/<a [^>]*>Open PR #38 on GitHub<\/a>/);
+  assert.ok(link, statusCard(html38));
   assert.ok(link[0].includes('href="https://github.com/acme-org/heads/pull/38?a=&quot;&gt;&lt;b&gt;"'), link[0]);
   assert.doesNotMatch(html38, /"><b>/);
   assert.doesNotMatch(html38, /<script>alert\(2\)/);

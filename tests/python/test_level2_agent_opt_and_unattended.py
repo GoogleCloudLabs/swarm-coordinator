@@ -24,6 +24,7 @@ import ast
 import importlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -247,6 +248,90 @@ class SemanticGraphConfigAndDetectionTests(_RepoCase):
             w for w in info["config_warnings"] if "semantic_graph" in w or ".agent/graph.json" in w
         ]
         self.assertTrue(warnings, info["config_warnings"])
+
+        # JSON scalar (non-object/array) also fails closed with a warning.
+        graph_file.write_text('"just-a-string"', encoding="utf-8")
+        scalar_info = self._info()
+        self.assertIs(scalar_info["semantic_graph_present"], False)
+        self.assertTrue(
+            [w for w in scalar_info["config_warnings"] if "semantic_graph" in w],
+            scalar_info["config_warnings"],
+        )
+
+    def test_ac1_ac2_b1_symlink_escape_and_invalid_graph_paths_fail_closed(self) -> None:
+        # 1. File symlink escaping repo_root must fail closed with warning and no orientation.
+        outside_dir = Path(tempfile.mkdtemp(prefix="coord-outside-graph-"))
+        self.addCleanup(shutil.rmtree, outside_dir, True)
+        outside_file = outside_dir / "outside_creds.json"
+        outside_file.write_text(json.dumps({"secret": "do-not-read"}), encoding="utf-8")
+
+        agent_dir = self.repo / ".agent"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        link_file = agent_dir / "graph.json"
+        link_file.symlink_to(outside_file)
+
+        esc_info = self._info()
+        self.assertIs(esc_info["semantic_graph_present"], False)
+        self.assertIsNone(esc_info["semantic_graph_detected_path"])
+        self.assertIsNone(esc_info["semantic_graph_orientation"])
+        self.assertTrue(
+            [w for w in esc_info["config_warnings"] if "outside" in w or "symlink" in w],
+            esc_info["config_warnings"],
+        )
+
+        # 2. Broken symlink fails closed with warning.
+        link_file.unlink()
+        link_file.symlink_to(outside_dir / "nonexistent.json")
+        broken_info = self._info()
+        self.assertIs(broken_info["semantic_graph_present"], False)
+        self.assertTrue(
+            [w for w in broken_info["config_warnings"] if "semantic_graph_path" in w],
+            broken_info["config_warnings"],
+        )
+
+        # 3. Directory symlink escaping repo_root fails closed.
+        shutil.rmtree(agent_dir)
+        outside_sub = outside_dir / "agent_dir"
+        outside_sub.mkdir()
+        (outside_sub / "graph.json").write_text(json.dumps({"units": []}), encoding="utf-8")
+        agent_dir.symlink_to(outside_sub)
+        dir_esc_info = self._info()
+        self.assertIs(dir_esc_info["semantic_graph_present"], False)
+        self.assertIsNone(dir_esc_info["semantic_graph_detected_path"])
+        self.assertTrue(
+            [w for w in dir_esc_info["config_warnings"] if "outside" in w or "symlink" in w],
+            dir_esc_info["config_warnings"],
+        )
+        agent_dir.unlink()
+
+        # 4. Control chars, drive prefixes, and empty/dot segments warn in info and refuse
+        #    verify-wave with exit 2 (matching settings.mjs).
+        bad_paths = [
+            ".agent/\x00graph.json",
+            ".agent/\ngraph.json",
+            ".agent/\tgraph.json",
+            "C:/evil.json",
+            "C:evil.json",
+            ".agent//graph.json",
+            ".agent/./graph.json",
+        ]
+        for bad_path in bad_paths:
+            with self.subTest(semantic_graph_path=bad_path):
+                write_config(self.repo, semantic_graph_path=bad_path)
+                info = self._info()
+                self.assertTrue(
+                    [w for w in info["config_warnings"] if "semantic_graph_path" in w],
+                    f"{bad_path!r} produced no warning: {info['config_warnings']}",
+                )
+                code, out, err = run_cli(
+                    self.cli,
+                    ["--repo-dir", str(self.repo), "verify-wave", "--branch", "main", "--json"],
+                )
+                self.assertEqual(code, 2, f"{bad_path!r}: out={out} err={err}")
+                payload = json.loads(out)
+                self.assertIs(payload["ok"], False)
+                self.assertIs(payload["receipt_recorded"], False)
+                self.assertIn("semantic_graph_path", payload.get("error") or "")
 
     def test_ac2_spawn_reviewer_auto_injects_turn1_graph_orientation(self) -> None:
         def fake_rpc(method: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1414,6 +1499,168 @@ class UnattendedAndQuotaFallbackTests(_RepoCase):
         self.assertEqual(legacy["recommended"]["catalog_id"], "claude-sonnet-4")
         self.assertIs(legacy["quota_fallback"], False)
         self.assertIs(legacy.get("bucket_fallback_active"), False)
+
+    def test_ac10_b2_cross_family_priority_order_avoids_false_positive_failover(self) -> None:
+        # #1 opposite-family choice (gemini-2.5-pro=90%) is healthy while lower-priority
+        # #2 backup (gpt-4o=5%) is depleted -> must NOT flag bucket_fallback_active.
+        _write_local_config(
+            self.repo,
+            cross_family_review=True,
+            quota_fallback_models=["claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"],
+            quota_threshold_pct=25,
+        )
+        with mock.patch.object(
+            self.cli,
+            "_call_ls_rpc",
+            side_effect=self._catalog_rpc(claude_frac=0.85, gemini_frac=0.90, openai_frac=0.05),
+        ):
+            code_ok, out_ok, err_ok = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "models",
+                    "--role",
+                    "adv-rev",
+                    "--dev-model",
+                    "claude-sonnet-4",
+                    "--json",
+                ],
+            )
+            code_txt, out_txt, err_txt = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "models",
+                    "--role",
+                    "adv-rev",
+                    "--dev-model",
+                    "claude-sonnet-4",
+                ],
+            )
+        self.assertEqual(code_ok, 0, err_ok)
+        self.assertEqual(code_txt, 0, err_txt)
+        pay_ok = json.loads(out_ok)
+        self.assertEqual(pay_ok["recommended"]["catalog_id"], "gemini-2.5-pro")
+        self.assertIs(pay_ok["bucket_fallback_active"], False)
+        self.assertIs(pay_ok["quota_fallback"], False)
+        self.assertNotIn("failover active", out_txt.lower())
+
+        # Flip priority: #1 opposite choice (gemini-2.5-pro=5%) depleted, #2 (gpt-4o=90%) healthy
+        # -> MUST flag bucket_fallback_active=True and pick gpt-4o.
+        with mock.patch.object(
+            self.cli,
+            "_call_ls_rpc",
+            side_effect=self._catalog_rpc(claude_frac=0.85, gemini_frac=0.05, openai_frac=0.90),
+        ):
+            code_fb, out_fb, err_fb = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "models",
+                    "--role",
+                    "adv-rev",
+                    "--dev-model",
+                    "claude-sonnet-4",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code_fb, 0, err_fb)
+        pay_fb = json.loads(out_fb)
+        self.assertEqual(pay_fb["recommended"]["catalog_id"], "gpt-4o")
+        self.assertIs(pay_fb["bucket_fallback_active"], True)
+        self.assertIs(pay_fb["quota_fallback"], True)
+
+    def test_ac10_b3_fallback_branches_prefer_healthy_pool_over_depleted_shared_pool(self) -> None:
+        shared_pool_models = [
+            {
+                "catalog_id": "claude-sonnet-4",
+                "label": "Claude Sonnet 4",
+                "vendor_family": "Claude",
+                "tier": "frontier",
+                "pct": 10,
+                "quota_pool": "3P",
+            },
+            {
+                "catalog_id": "gpt-4o",
+                "label": "GPT-4o",
+                "vendor_family": "OpenAI",
+                "tier": "frontier",
+                "pct": 90,
+                "quota_pool": "3P",
+            },
+            {
+                "catalog_id": "gemini-2.5-pro",
+                "label": "Gemini 2.5 Pro",
+                "vendor_family": "Gemini",
+                "tier": "frontier",
+                "pct": 80,
+                "quota_pool": "Gemini",
+            },
+        ]
+
+        # 1. fb_entries all-depleted branch (dev role): claude & gpt-4o share depleted "3P" pool;
+        #    must pick healthy "Gemini" pool instead of gpt-4o (90% but trapped in depleted "3P").
+        dev_decision = self.cli.select_reviewer_model(
+            shared_pool_models,
+            role="dev",
+            quota_fallback_models=["claude-sonnet-4"],
+            quota_threshold_pct=25,
+        )
+        self.assertEqual(dev_decision["recommended"]["catalog_id"], "gemini-2.5-pro")
+        self.assertIs(dev_decision["quota_fallback"], True)
+        self.assertIs(dev_decision["bucket_fallback_active"], True)
+
+        # 2. Cross-family all-opposite-depleted branch: dev is Gemini, both opposite-family models
+        #    share depleted "3P" pool -> must prefer healthy Gemini pool over depleted-pool gpt-4o.
+        rev_decision = self.cli.select_reviewer_model(
+            shared_pool_models,
+            dev_model="gemini-2.5-pro",
+            role="adv-rev",
+            cross_family_review=True,
+            quota_fallback_models=["claude-sonnet-4"],
+            quota_threshold_pct=25,
+        )
+        self.assertEqual(rev_decision["recommended"]["catalog_id"], "gemini-2.5-pro")
+        self.assertIs(rev_decision["quota_fallback"], True)
+        self.assertIs(rev_decision["bucket_fallback_active"], True)
+
+        # 3. Healthy unknown-quota model (pct=None) in healthy family beats depleted shared pool.
+        unknown_healthy_models = [
+            {
+                "catalog_id": "claude-sonnet-4",
+                "label": "Claude Sonnet 4",
+                "vendor_family": "Claude",
+                "tier": "frontier",
+                "pct": 10,
+                "quota_pool": "3P",
+            },
+            {
+                "catalog_id": "gpt-4o",
+                "label": "GPT-4o",
+                "vendor_family": "OpenAI",
+                "tier": "frontier",
+                "pct": 95,
+                "quota_pool": "3P",
+            },
+            {
+                "catalog_id": "gemini-2.5-pro",
+                "label": "Gemini 2.5 Pro",
+                "vendor_family": "Gemini",
+                "tier": "frontier",
+                "pct": None,
+                "quota_pool": "Gemini",
+            },
+        ]
+        unk_decision = self.cli.select_reviewer_model(
+            unknown_healthy_models,
+            role="dev",
+            quota_fallback_models=["claude-sonnet-4"],
+            quota_threshold_pct=25,
+        )
+        self.assertEqual(unk_decision["recommended"]["catalog_id"], "gemini-2.5-pro")
 
 
 # ---------------------------------------------------------------------------

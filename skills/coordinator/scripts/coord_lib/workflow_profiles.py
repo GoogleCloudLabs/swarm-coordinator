@@ -164,12 +164,24 @@ def _resolve_semantic_graph_path(raw: Any) -> tuple[Any, str | None]:
     error = "semantic_graph_path must be null or a safe non-blank repo-relative path"
     if not isinstance(raw, str) or not raw.strip():
         return raw, f"{error} (got {raw!r})."
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return raw, f"{error} (got {raw!r})."
     cleaned = raw.strip()
-    if cleaned.startswith(("/", "~")) or "\\" in cleaned:
+    if (
+        cleaned.startswith(("/", "~"))
+        or "\\" in cleaned
+        or cleaned.endswith("/")
+        or (len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":")
+    ):
         return raw, f"{error} (got {raw!r})."
     norm = strip_dot_slash(cleaned)
-    parts = PurePosixPath(norm).parts if norm else ()
-    if not norm or norm.startswith("/") or norm.endswith("/") or ".." in parts or "." in parts:
+    raw_parts = norm.split("/") if norm else []
+    if (
+        not norm
+        or norm.startswith("/")
+        or norm.endswith("/")
+        or any(part in ("", ".", "..") for part in raw_parts)
+    ):
         return raw, f"{error} (got {raw!r})."
     return norm, None
 
@@ -278,22 +290,37 @@ def resolve_quota_fallback_settings(
 
 
 def _read_json_graph_file(repo_root: Path, rel_path: str) -> tuple[bool, str | None]:
-    """Return `(is_valid_present, warning)`. Corrupt or unreadable existing files fail closed."""
+    """Return `(is_valid_present, warning)`. Escapes, bad symlinks, or corrupt JSON fail closed."""
     target = repo_root / rel_path
     if not target.exists() and not target.is_symlink():
         return False, None
-    if not target.is_file():
+    try:
+        root_real = repo_root.resolve(strict=True)
+        target_real = target.resolve(strict=True)
+        target_real.relative_to(root_real)
+    except (OSError, ValueError):
+        return (
+            False,
+            f"semantic_graph_path {rel_path!r} resolves outside the repository or is a broken "
+            "symlink; refusing to read.",
+        )
+    if not target_real.is_file():
         return (
             False,
             f"semantic_graph_path {rel_path!r} exists but is not a readable regular file.",
         )
     try:
-        json.loads(target.read_text(encoding="utf-8"))
+        parsed = json.loads(target_real.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return (
             False,
             f"semantic_graph_path {rel_path!r} exists but could not be read or parsed as JSON "
             f"({exc}).",
+        )
+    if not isinstance(parsed, (dict, list)):
+        return (
+            False,
+            f"semantic_graph_path {rel_path!r} must contain a JSON object or array.",
         )
     return True, None
 

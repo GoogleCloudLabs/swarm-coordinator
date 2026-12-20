@@ -687,12 +687,12 @@ def select_reviewer_model(
             return str(m.get("vendor_family")) not in low_families
         return pct_val >= threshold
 
-    healthy_fb_models: list[tuple[str, dict[str, Any]]] = []
-    depleted_fb_models: list[tuple[str, dict[str, Any]]] = []
+    healthy_fb_entries: list[tuple[int, str, dict[str, Any]]] = []
+    depleted_fb_entries: list[tuple[int, str, dict[str, Any]]] = []
     seen_healthy_ids: set[str] = set()
     seen_depleted_ids: set[str] = set()
     first_fb_model: dict[str, Any] | None = None
-    for entry in fb_entries:
+    for fb_idx, entry in enumerate(fb_entries):
         matched = _match_model_entry(entry, models, rank_key)
         if not matched:
             continue
@@ -704,13 +704,13 @@ def select_reviewer_model(
             cid = str(pick.get("catalog_id") or "")
             if cid and cid not in seen_healthy_ids:
                 seen_healthy_ids.add(cid)
-                healthy_fb_models.append((entry, pick))
+                healthy_fb_entries.append((fb_idx, entry, pick))
         else:
             pick = matched[0]
             cid = str(pick.get("catalog_id") or "")
             if cid and cid not in seen_depleted_ids:
                 seen_depleted_ids.add(cid)
-                depleted_fb_models.append((entry, pick))
+                depleted_fb_entries.append((fb_idx, entry, pick))
 
     primary_ref = (primary_model or "").strip() or (dev_model.strip() if role == "dev" else "")
     primary_matches = _match_model_entry(primary_ref, models, rank_key) if primary_ref else []
@@ -719,7 +719,7 @@ def select_reviewer_model(
         p_cid = str(primary_obj.get("catalog_id") or "")
         if p_cid and p_cid not in seen_depleted_ids:
             seen_depleted_ids.add(p_cid)
-            depleted_fb_models.insert(0, (primary_ref, primary_obj))
+            depleted_fb_entries.insert(0, (-1, primary_ref, primary_obj))
 
     if cross_family_review and is_review_role and dev_vendor != "Unknown":
         opposite = [
@@ -731,40 +731,56 @@ def select_reviewer_model(
         if healthy_opposite:
             healthy_opp_ids = {str(m.get("catalog_id") or "") for _, m in healthy_opposite}
             fb_opp = [
-                m for _, m in healthy_fb_models if str(m.get("catalog_id") or "") in healthy_opp_ids
+                (fb_idx, m)
+                for fb_idx, _, m in healthy_fb_entries
+                if str(m.get("catalog_id") or "") in healthy_opp_ids
             ]
             if fb_opp:
-                chosen = fb_opp[0]
-                chosen_idx = next(
-                    (
-                        idx
-                        for idx, (_, m) in enumerate(healthy_fb_models)
-                        if m.get("catalog_id") == chosen.get("catalog_id")
-                    ),
-                    0,
+                chosen_fb_idx, chosen = fb_opp[0]
+                opp_depleted_earlier = any(
+                    dep_idx < chosen_fb_idx
+                    and m.get("vendor_family") not in {dev_vendor, "Other", "Unknown"}
+                    for dep_idx, _, m in depleted_fb_entries
                 )
-                if depleted_fb_models and chosen_idx >= 0:
-                    opp_depleted = any(
-                        m.get("vendor_family") not in {dev_vendor, "Other", "Unknown"}
-                        for _, m in depleted_fb_models
+                if opp_depleted_earlier:
+                    bucket_fallback_active = True
+                    quota_fallback = True
+                    reason = (
+                        f"Higher-priority opposite-family bucket below {threshold}% threshold; "
+                        f"auto-falling back to healthy opposite-family bucket "
+                        f"{chosen['catalog_id']} ({chosen.get('pct')}%) against "
+                        f"{dev_vendor} developer."
                     )
-                    if opp_depleted:
-                        bucket_fallback_active = True
-                reason = (
-                    f"Selected healthy opposite-family bucket ({chosen['catalog_id']}, "
-                    f"{chosen.get('pct')}% >= {threshold}%) against {dev_vendor} developer."
-                )
+                else:
+                    reason = (
+                        f"Selected healthy opposite-family bucket ({chosen['catalog_id']}, "
+                        f"{chosen.get('pct')}% >= {threshold}%) against {dev_vendor} developer."
+                    )
             else:
                 healthy_opposite.sort(key=rank_key)
                 chosen = healthy_opposite[0][1]
-                reason = (
-                    f"Selected opposite vendor family ({chosen['vendor_family']}) "
-                    f"against {dev_vendor} developer."
+                opp_depleted_any = any(
+                    m.get("vendor_family") not in {dev_vendor, "Other", "Unknown"}
+                    for _, _, m in depleted_fb_entries
                 )
+                if opp_depleted_any:
+                    bucket_fallback_active = True
+                    quota_fallback = True
+                    reason = (
+                        f"Configured opposite-family bucket(s) below {threshold}% threshold; "
+                        f"auto-falling back to healthy opposite-family model "
+                        f"{chosen['catalog_id']} ({chosen.get('pct')}%) against "
+                        f"{dev_vendor} developer."
+                    )
+                else:
+                    reason = (
+                        f"Selected opposite vendor family ({chosen['vendor_family']}) "
+                        f"against {dev_vendor} developer."
+                    )
         else:
             quota_fallback = True
-            if healthy_fb_models:
-                chosen = healthy_fb_models[0][1]
+            if healthy_fb_entries:
+                chosen = healthy_fb_entries[0][2]
                 bucket_fallback_active = True
                 reason = (
                     f"Opposite vendor family quota below {threshold}% threshold; "
@@ -772,7 +788,8 @@ def select_reviewer_model(
                     f"({chosen.get('pct')}%)."
                 )
             else:
-                ranked_all = sorted(enumerate(pool), key=rank_key)
+                healthy_pool = [(i, m) for i, m in enumerate(pool) if is_healthy(m)]
+                ranked_all = sorted(healthy_pool or list(enumerate(pool)), key=rank_key)
                 chosen = ranked_all[0][1]
                 if fb_entries:
                     bucket_fallback_active = True
@@ -797,7 +814,9 @@ def select_reviewer_model(
             quota_fallback = True
             bucket_fallback_active = True
             p_cid = str(primary_obj.get("catalog_id") or "")
-            alt_fb = [m for _, m in healthy_fb_models if str(m.get("catalog_id") or "") != p_cid]
+            alt_fb = [
+                m for _, _, m in healthy_fb_entries if str(m.get("catalog_id") or "") != p_cid
+            ]
             if alt_fb:
                 chosen = alt_fb[0]
                 reason = (
@@ -815,8 +834,8 @@ def select_reviewer_model(
                     f"quota {chosen['catalog_id']} ({chosen.get('pct')}%)."
                 )
     elif fb_entries:
-        if healthy_fb_models:
-            chosen = healthy_fb_models[0][1]
+        if healthy_fb_entries:
+            chosen = healthy_fb_entries[0][2]
             if first_fb_model is not None and not is_healthy(first_fb_model):
                 quota_fallback = True
                 bucket_fallback_active = True
@@ -832,9 +851,10 @@ def select_reviewer_model(
                     f"({chosen.get('pct')}% >= {threshold}% threshold)."
                 )
         else:
-            ranked_all = sorted(enumerate(pool), key=rank_key)
+            healthy_pool = [(i, m) for i, m in enumerate(pool) if is_healthy(m)]
+            ranked_all = sorted(healthy_pool or list(enumerate(pool)), key=rank_key)
             chosen = ranked_all[0][1]
-            if depleted_fb_models:
+            if depleted_fb_entries:
                 quota_fallback = True
                 bucket_fallback_active = True
             reason = (
@@ -860,8 +880,8 @@ def select_reviewer_model(
         "bucket_fallback_active": bucket_fallback_active,
         "quota_threshold_pct": threshold,
         "quota_fallback_models": fb_entries,
-        "healthy_fallback_buckets": [_bucket_summary(e, m) for e, m in healthy_fb_models],
-        "depleted_buckets": [_bucket_summary(e, m) for e, m in depleted_fb_models],
+        "healthy_fallback_buckets": [_bucket_summary(e, m) for _, e, m in healthy_fb_entries],
+        "depleted_buckets": [_bucket_summary(e, m) for _, e, m in depleted_fb_entries],
         "dev_model": dev_model,
         "dev_family": dev_vendor,
         "min_cross_family_quota_pct": min_quota_pct,

@@ -1,0 +1,8 @@
+/bin/
+/dist/
+.cache/
+*.exe
+*.test
+*.out
+.agents/coordinator/runtime/
+.agents/coordinator/coordinator.local.json

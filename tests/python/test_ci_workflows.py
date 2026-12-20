@@ -280,7 +280,9 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 f"line {number + 1}: a setup step is skipped under some condition",
             )
         self.assertEqual(
-            checked, 4, "expected Python and Node setup steps in both verify and verify-macos"
+            checked,
+            6,
+            "expected Python, Node, and Go setup steps in both verify and verify-macos",
         )
         self.assertNotIn("preinstalled", text.lower())
 

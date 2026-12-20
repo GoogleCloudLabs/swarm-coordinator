@@ -2313,6 +2313,7 @@ def publish_reading_guide(
             pr_num,
             data["review_bundle"],
             data.get("existing_guided_review_comment_id"),
+            repo_dir=repo_dir,
             dry_run=dry_run,
             post_non_fatal=post_non_fatal,
         )

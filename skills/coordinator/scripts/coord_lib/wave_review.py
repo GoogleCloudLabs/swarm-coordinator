@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -223,10 +224,16 @@ _UNIT_COMMENT_PREFIXES: tuple[str, ...] = ("//", "#", "/*", "<!--", "--")
 _UNIT_COMMENT_CLOSERS: tuple[str, ...] = ("*/", "-->", "--}}", "#}", '"""', "'''")
 _UNIT_ROLE_SEPARATORS: tuple[str, ...] = (" | ", " — ", " -- ")
 _REPO_SLUG_RE = re.compile(r"^[^/\s]+/[^/\s]+$")
+_REPO_SLUG_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+PORTABLE_ALLOWED_SOURCES: frozenset[str] = frozenset({"wave_preview", "github", "local"})
+PORTABLE_ALLOWED_TIERS: frozenset[str] = frozenset(
+    {"must_read", "skim", "tests", "styles", "generated"}
+)
+PORTABLE_ALLOWED_SEVERITIES: frozenset[str] = frozenset({"high", "medium", "low"})
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
 )
-_URL_CREDS_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@", re.IGNORECASE)
+_URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://)([^/\s@?#]+)@", re.IGNORECASE)
 _BEARER_RE = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)
 _KNOWN_TOKEN_RE = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}"
@@ -238,7 +245,7 @@ _KV_SECRET_RE = re.compile(
 )
 _FILE_URI_RE = re.compile(r"file://[^\s,'\")\]}>]+", re.IGNORECASE)
 _ABS_POSIX_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_.:/-])/(?:home|Users|usr|tmp|var|etc|opt|private|mnt|root|google)"
+    r"(?<![A-Za-z0-9_.:/-])/(?:home|Users|Volumes|usr|tmp|var|etc|opt|private|mnt|root|google)"
     r"/[^\s,'\")\]}>]+"
 )
 _WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[^\s,'\")\]}>]+")
@@ -1225,6 +1232,16 @@ def normalize_guided_review_url(raw: Any) -> str | None:
     return f"{scheme}://{parsed.netloc}{clean_path}"
 
 
+def _is_valid_repo_slug(slug: str) -> bool:
+    if not _REPO_SLUG_RE.match(slug):
+        return False
+    owner, repo = slug.split("/", 1)
+    for part in (owner, repo):
+        if not part or part in {".", ".."} or ".." in part or not _REPO_SLUG_SEG_RE.match(part):
+            return False
+    return True
+
+
 def build_guided_review_pr_url(
     guided_review_url: Any, repo_slug: str, pr_number: int
 ) -> str | None:
@@ -1233,11 +1250,9 @@ def build_guided_review_pr_url(
     if not base:
         return None
     slug = str(repo_slug or "").strip()
-    if not _REPO_SLUG_RE.match(slug):
+    if not _is_valid_repo_slug(slug):
         return None
     owner, repo = slug.split("/", 1)
-    if owner in {".", ".."} or repo in {".", ".."}:
-        return None
     if not isinstance(pr_number, int) or isinstance(pr_number, bool) or pr_number <= 0:
         return None
     return f"{base}/review/{quote(owner, safe='')}/{quote(repo, safe='')}/pull/{pr_number}"
@@ -1477,9 +1492,12 @@ def collect_portable_findings_and_hotspots(
                 if item["event"] == "TESTS_CHANGES_NEEDED":
                     item["resolved"] = True
 
+    file_path_set = {p for p in file_paths if p}
+
     def _is_eligible_hotspot(rel: str) -> bool:
         return bool(
             rel
+            and (not file_path_set or rel in file_path_set)
             and not _is_portable_generated(rel, cfg)
             and not _is_test_path(rel, cfg)
             and not _is_style_or_asset(rel)
@@ -1487,9 +1505,11 @@ def collect_portable_findings_and_hotspots(
 
     hotspots: set[str] = {p for p in (fix_files or set()) if _is_eligible_hotspot(p)}
     findings: list[dict[str, Any]] = []
+    if not ticket_ids:
+        return findings, hotspots
     seen_idx: dict[tuple[str, str], int] = {}
     for issue in issue_order:
-        if ticket_ids and issue not in ticket_ids:
+        if issue not in ticket_ids:
             continue
         ticket_label = f"#{issue}"
         for item in per_issue.get(issue, ()):
@@ -1553,12 +1573,21 @@ def _scrub_portable_text(
 
 
 def sanitize_portable_bundle(
-    bundle: dict[str, Any], *, repo_root: Path | None = None
+    bundle: dict[str, Any],
+    *,
+    repo_root: Path | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Strip local filesystem paths, credentials, and runtime secrets from a review bundle."""
     repo_prefixes: list[str] = []
+    roots_to_scrub: list[Path] = []
     if repo_root is not None:
-        for candidate in (str(repo_root), str(repo_root.resolve())):
+        roots_to_scrub.append(repo_root)
+    for root in extra_roots:
+        if root is not None:
+            roots_to_scrub.append(root)
+    for root in roots_to_scrub:
+        for candidate in (str(root), str(root.resolve())):
             norm = candidate.rstrip("/")
             if norm and norm not in repo_prefixes:
                 repo_prefixes.append(norm)
@@ -1597,12 +1626,14 @@ def sanitize_portable_bundle(
         rel = _safe_repo_rel_path(raw_f.get("path"))
         if not rel:
             continue
+        raw_tier = str(raw_f.get("tier") or "").strip().lower()
+        tier_val = raw_tier if raw_tier in PORTABLE_ALLOWED_TIERS else "skim"
         entry: dict[str, Any] = {
             "path": rel,
             "status": _portable_status(raw_f.get("status")),
             "additions": max(0, int(raw_f.get("additions") or 0)),
             "deletions": max(0, int(raw_f.get("deletions") or 0)),
-            "tier": str(raw_f.get("tier") or "skim"),
+            "tier": tier_val,
         }
         vunit = scrub(raw_f.get("virtual_unit") or "").strip()
         if vunit:
@@ -1628,8 +1659,10 @@ def sanitize_portable_bundle(
         detail = scrub(raw_find.get("detail") or "").strip()
         if not detail:
             continue
+        raw_sev = str(raw_find.get("severity") or "").strip().lower()
+        sev_val = raw_sev if raw_sev in PORTABLE_ALLOWED_SEVERITIES else "medium"
         item: dict[str, Any] = {
-            "severity": str(raw_find.get("severity") or "medium"),
+            "severity": sev_val,
             "title": scrub(raw_find.get("title") or "Finding").strip() or "Finding",
             "detail": detail,
             "resolved": bool(raw_find.get("resolved")),
@@ -1644,12 +1677,14 @@ def sanitize_portable_bundle(
 
     clean_guide = [g for g in (scrub(x).strip() for x in (bundle.get("focus_guide") or [])) if g]
     repo_val = scrub(bundle.get("repo") or "").strip()
-    if not _REPO_SLUG_RE.match(repo_val):
+    if not _is_valid_repo_slug(repo_val):
         repo_val = "local/repo"
+    raw_source = str(bundle.get("source") or "").strip().lower()
+    source_val = raw_source if raw_source in PORTABLE_ALLOWED_SOURCES else "wave_preview"
 
     out: dict[str, Any] = {
         "schema_version": REVIEW_BUNDLE_SCHEMA_VERSION,
-        "source": str(bundle.get("source") or "wave_preview"),
+        "source": source_val,
         "repo": repo_val,
         "base_ref": scrub(bundle.get("base_ref") or "main").strip() or "main",
         "head_ref": scrub(bundle.get("head_ref") or "HEAD").strip() or "HEAD",
@@ -1735,6 +1770,7 @@ def build_portable_review_bundle(
     wave: int | None = None,
     fallback_summary: str = "",
     fix_files: set[str] | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> dict[str, Any]:
     """Build a sanitized portable review-bundle.json dict matching guided-review's schema."""
     values, errors = resolve_workflow_settings(cfg)
@@ -1831,7 +1867,7 @@ def build_portable_review_bundle(
     }
     if pr_number is not None and pr_number > 0:
         raw_bundle["pr_number"] = pr_number
-    return sanitize_portable_bundle(raw_bundle, repo_root=repo_root)
+    return sanitize_portable_bundle(raw_bundle, repo_root=repo_root, extra_roots=extra_roots)
 
 
 def build_wave_review_payload(
@@ -2017,6 +2053,7 @@ def build_wave_review_payload(
         ticket_ids=set(all_tickets),
         wave=wave,
         fix_files=fix_files,
+        extra_roots=(git_dir,) if git_dir and git_dir != repo_root else (),
     )
     return {
         "ok": True,

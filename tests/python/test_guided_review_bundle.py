@@ -1126,6 +1126,231 @@ class GuidedReviewBundleTests(unittest.TestCase):
         self.assertNotIn("inline diff with `+` line comments", wave_doc)
         self.assertIn("docs/code-map.md", readme)
 
+    def test_round1_b1_unlinked_pr_does_not_leak_historical_findings_or_out_of_pr_hotspots(
+        self,
+    ) -> None:
+        # Seed historical transitions.jsonl rows from unrelated past issues (#101, #202).
+        rt = self.repo / ".agents" / "coordinator" / "runtime"
+        rt.mkdir(parents=True, exist_ok=True)
+        historical = [
+            {
+                "seq": 1,
+                "ts": "2026-12-01T00:00:00Z",
+                "issue": 101,
+                "event": "ADV_CHANGES_NEEDED",
+                "origin": "CODE_BUG",
+                "round": 1,
+                "file": "src/payments/legacy.py",
+                "reason": "CODE_BUG: Old issue 101 bug in src/payments/legacy.py.",
+            },
+            {
+                "seq": 2,
+                "ts": "2026-12-02T00:00:00Z",
+                "issue": 202,
+                "event": "ADV_CHANGES_NEEDED",
+                "origin": "CODE_BUG",
+                "round": 1,
+                "file": "src/auth/old_guard.py",
+                "reason": "CODE_BUG: Old issue 202 bug in src/auth/old_guard.py.",
+            },
+        ]
+        (rt / "transitions.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in historical) + "\n",
+            encoding="utf-8",
+        )
+        write_config(
+            self.repo,
+            delivery_mode="github_pr",
+            guided_review_url="https://review.example.com",
+        )
+        # Unlinked traditional PR (no Closes #N in body, no ticket IDs in commit messages).
+        git(self.repo, "checkout", "-b", "docs/readme-update")
+        (self.repo / "README.md").write_text("# Updated docs\n", encoding="utf-8")
+        git(self.repo, "add", "README.md")
+        git(self.repo, "commit", "-m", "docs: update README")
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+
+        _, payload, _, _ = self._run_reading_guide(
+            pr_num=77,
+            head_ref="docs/readme-update",
+            head_oid=head_sha,
+            pr_title="docs: update README",
+            pr_body="Plain docs tweak with no linked ticket.",
+        )
+        bundle = payload["review_bundle"]
+        self.assertEqual(bundle["findings"], [], "Unlinked PR must not inherit historical findings")
+        self.assertEqual(bundle["hotspots"], [], "Unlinked PR must not inherit historical hotspots")
+
+        # Linked PR for #101 whose changed files do NOT include src/payments/legacy.py must NOT
+        # put out-of-PR file src/payments/legacy.py into hotspots.
+        mod = self._load_bundle_module()
+        linked_bundle = mod.build_portable_review_bundle(
+            self.repo,
+            {"delivery_mode": "github_pr"},
+            source="github",
+            repo_slug="acme-org/widget-api",
+            base_ref="main",
+            head_ref="feat/101-other",
+            head_sha=head_sha,
+            title="Touch unrelated file (#101)",
+            raw_files=[
+                {"path": "src/other.py", "status": "modified", "additions": 3, "deletions": 0}
+            ],
+            file_texts={},
+            file_tickets={"src/other.py": [101]},
+            ticket_ids={101},
+            pr_number=78,
+        )
+        self.assertNotIn("src/payments/legacy.py", linked_bundle["hotspots"])
+
+    def test_round1_b2_scrubs_all_uri_credentials_custom_repo_roots_volumes_and_allowlists(
+        self,
+    ) -> None:
+        mod = self._load_bundle_module()
+        custom_root = Path("/workspace/custom-ci-dir")
+        custom_worktree = Path("/srv/linked-worktree-99")
+        dirty = {
+            "schema_version": "1.0",
+            "source": "bad-source-secret-leak",
+            "repo": "../evil",
+            "pr_number": 42,
+            "base_ref": "main",
+            "head_ref": "feat/test",
+            "title": (
+                "Check https://test-pat-placeholder@github.com/org/repo "
+                "and https://:test-empty-pass@api.example.com/v1"
+            ),
+            "summary": (
+                "DB postgres://admin:test-db-pass@db.local/prod "
+                "cache redis://:test-redis-pass@cache.local:6379/0 "
+                "ssh://deploy:test-ssh-pass@host.local/repo.git "
+                "mac /Volumes/Data/secrets.txt "
+                "ci /workspace/custom-ci-dir/src/a.py "
+                "wt /srv/linked-worktree-99/src/b.py "
+                "keep https://example.com/help?contact=support@example.com"
+            ),
+            "focus_guide": ["Inspect /workspace/custom-ci-dir/src/a.py"],
+            "files": [
+                {
+                    "path": "src/a.py",
+                    "status": "modified",
+                    "additions": 2,
+                    "deletions": 1,
+                    "tier": "injected-tier-secret",
+                }
+            ],
+            "hotspots": [],
+            "findings": [
+                {
+                    "severity": "injected-severity-secret",
+                    "title": "Finding",
+                    "detail": "Look at /Volumes/Data/secrets.txt",
+                    "resolved": False,
+                }
+            ],
+        }
+        cleaned = mod.sanitize_portable_bundle(
+            dirty, repo_root=custom_root, extra_roots=(custom_worktree,)
+        )
+        self.assertEqual(cleaned["source"], "wave_preview")
+        self.assertEqual(cleaned["repo"], "local/repo")
+        self.assertEqual(cleaned["files"][0]["tier"], "skim")
+        self.assertEqual(cleaned["findings"][0]["severity"], "medium")
+        serialized = json.dumps(cleaned)
+        for forbidden in (
+            "test-pat-placeholder",
+            "test-empty-pass",
+            "test-db-pass",
+            "test-redis-pass",
+            "test-ssh-pass",
+            "/Volumes/Data",
+            "/workspace/custom-ci-dir",
+            "/srv/linked-worktree-99",
+            "bad-source-secret-leak",
+            "injected-tier-secret",
+            "injected-severity-secret",
+        ):
+            self.assertNotIn(forbidden, serialized, f"Leaked {forbidden!r} in sanitized bundle")
+        self.assertIn("src/a.py", cleaned["summary"])
+        self.assertIn("src/b.py", cleaned["summary"])
+        self.assertIn("https://example.com/help?contact=support@example.com", cleaned["summary"])
+
+        # format_guided_review_comment passes repo_root & extra_roots through to sanitizer.
+        comment = mod.format_guided_review_comment(
+            "https://review.example.com",
+            "acme-org/widget-api",
+            42,
+            dirty,
+            repo_root=custom_root,
+            extra_roots=(custom_worktree,),
+        )
+        self.assertNotIn("/workspace/custom-ci-dir", comment)
+        self.assertNotIn("/srv/linked-worktree-99", comment)
+        self.assertNotIn("test-pat-placeholder", comment)
+
+    def test_round1_b3_compact_comment_enforces_budget_under_oversized_summary_guide_and_hotspots(
+        self,
+    ) -> None:
+        mod = self._load_bundle_module()
+        huge_summary = "Oversized summary sentence. " * 3000  # ~84,000 chars
+        huge_guide = [f"Step {i}: " + ("guidance " * 300) for i in range(25)]
+        huge_hotspots = [f"src/pkg_{i:04d}/module_{i:04d}.py" for i in range(1500)]
+        huge_files = [
+            {
+                "path": f"src/pkg_{i:04d}/module_{i:04d}.py",
+                "status": "modified",
+                "additions": 2,
+                "deletions": 1,
+                "tier": "must_read" if i < 3 else "skim",
+                "reasons": ["reason " * 40] * 5,
+            }
+            for i in range(600)
+        ]
+        huge_findings = [
+            {
+                "severity": "high" if i < 5 else "medium",
+                "title": f"Finding {i} " + ("T" * 500),
+                "detail": f"Detail {i} " + ("D" * 1000),
+                "resolved": False,
+            }
+            for i in range(40)
+        ]
+        bundle = {
+            "schema_version": "1.0",
+            "source": "wave_preview",
+            "repo": "acme-org/widget-api",
+            "pr_number": 99,
+            "base_ref": "main",
+            "head_ref": "preview/wave-9",
+            "title": "Huge PR " + ("X" * 1000),
+            "summary": huge_summary,
+            "focus_guide": huge_guide,
+            "files": huge_files,
+            "hotspots": huge_hotspots,
+            "findings": huge_findings,
+        }
+        comment = mod.format_guided_review_comment(
+            "https://review.example.com", "acme-org/widget-api", 99, bundle
+        )
+        self.assertLessEqual(
+            len(comment),
+            mod.MAX_PR_COMMENT_CHARS,
+            f"Comment length {len(comment)} exceeded cap {mod.MAX_PR_COMMENT_CHARS}",
+        )
+        _, decoded = _extract_embedded_bundle_from_comment(comment)
+        self.assertEqual(decoded["schema_version"], "1.0")
+        self.assertEqual(decoded["line_breakdown"]["prod_added"], 1200)
+        # Must-read files should be preserved ahead of skim files when summary/guide trimmed first.
+        self.assertTrue(
+            any(f["path"] == "src/pkg_0000/module_0000.py" for f in decoded["files"]),
+            "Must-read file should be retained when narrative fields are compacted first",
+        )
+        # Tight budget exercises every compaction stage including final string truncation.
+        tiny_json = mod._compact_bundle_for_comment(mod.sanitize_portable_bundle(bundle), 512)
+        self.assertLessEqual(len(tiny_json), 512)
+        parsed_tiny = json.loads(tiny_json)
+        self.assertEqual(parsed_tiny["schema_version"], "1.0")
+
 
 if __name__ == "__main__":
     unittest.main()

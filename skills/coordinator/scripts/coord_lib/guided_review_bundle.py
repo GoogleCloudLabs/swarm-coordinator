@@ -20,6 +20,7 @@ import copy
 import json
 import os
 import tempfile
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -205,12 +206,56 @@ def build_pr_review_bundle(
         wave=wave,
         fallback_summary=fallback_summary,
         fix_files=fix_files,
+        extra_roots=(repo_dir,) if repo_dir and repo_dir != repo_root else (),
     )
 
 
 def _encode_embedded_bundle(bundle: dict[str, Any]) -> str:
     encoded = json.dumps(bundle, separators=(",", ":"), ensure_ascii=False)
     return encoded.replace("-->", "--\\u003e")
+
+
+def _shrink_list_to_fit(
+    shrunk: dict[str, Any], key: str, items: list[Any], budget: int
+) -> str | None:
+    """Binary-search longest prefix of items fitting within budget; return JSON if fits."""
+    empty_encoded = _encode_embedded_bundle({**shrunk, key: []})
+    if len(empty_encoded) > budget:
+        shrunk[key] = []
+        return None
+    lo, hi = 0, len(items)
+    best = empty_encoded
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = _encode_embedded_bundle({**shrunk, key: items[:mid]})
+        if len(candidate) <= budget:
+            lo = mid
+            best = candidate
+        else:
+            hi = mid - 1
+    shrunk[key] = items[:lo]
+    return best
+
+
+def _shrink_str_to_fit(shrunk: dict[str, Any], key: str, budget: int) -> str | None:
+    """Binary-search longest prefix of a string field fitting within budget."""
+    text = str(shrunk.get(key) or "")
+    empty_encoded = _encode_embedded_bundle({**shrunk, key: ""})
+    if len(empty_encoded) > budget:
+        shrunk[key] = ""
+        return None
+    lo, hi = 0, len(text)
+    best = empty_encoded
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        candidate = _encode_embedded_bundle({**shrunk, key: text[:mid]})
+        if len(candidate) <= budget:
+            lo = mid
+            best = candidate
+        else:
+            hi = mid - 1
+    shrunk[key] = text[:lo]
+    return best
 
 
 def _compact_bundle_for_comment(bundle: dict[str, Any], budget: int) -> str:
@@ -227,20 +272,36 @@ def _compact_bundle_for_comment(bundle: dict[str, Any], budget: int) -> str:
     if len(raw) <= budget:
         return raw
 
-    # 2. Drop reasons from non-must_read files and trim findings details.
+    # 2. Trim verbose narrative fields and non-must_read reasons before dropping files.
     for entry in shrunk.get("files") or []:
         if entry.get("tier") != "must_read":
             entry.pop("reasons", None)
     for finding in shrunk.get("findings") or []:
+        if isinstance(finding.get("title"), str):
+            finding["title"] = finding["title"][:120]
         if isinstance(finding.get("detail"), str):
             finding["detail"] = finding["detail"][:240]
+    if isinstance(shrunk.get("focus_guide"), list):
+        shrunk["focus_guide"] = [str(g)[:240] for g in shrunk["focus_guide"][:12]]
+    if isinstance(shrunk.get("summary"), str) and len(shrunk["summary"]) > 2000:
+        shrunk["summary"] = shrunk["summary"][:2000]
+    if isinstance(shrunk.get("title"), str) and len(shrunk["title"]) > 256:
+        shrunk["title"] = shrunk["title"][:256]
     raw = _encode_embedded_bundle(shrunk)
     if len(raw) <= budget:
         return raw
 
-    # 3. Drop reasons on remaining files and keep highest-severity findings.
+    # 3. Drop remaining file reasons, cap hotspots to 50, and cap findings to highest-severity 25.
     for entry in shrunk.get("files") or []:
         entry.pop("reasons", None)
+    hotspots = shrunk.get("hotspots") or []
+    if len(hotspots) > 50:
+        must_paths = {
+            f.get("path") for f in (shrunk.get("files") or []) if f.get("tier") == "must_read"
+        }
+        priority = [h for h in hotspots if h in must_paths]
+        others = [h for h in hotspots if h not in must_paths]
+        shrunk["hotspots"] = (priority + others)[:50]
     findings = shrunk.get("findings") or []
     if len(findings) > 25:
         high = [f for f in findings if f.get("severity") == "high"]
@@ -250,14 +311,26 @@ def _compact_bundle_for_comment(bundle: dict[str, Any], budget: int) -> str:
     if len(raw) <= budget:
         return raw
 
-    # 4. Keep must_read files first if still over budget.
+    # 4. Binary-search files (must_read first), then hotspots, findings, and focus_guide.
     files = shrunk.get("files") or []
-    must_read = [f for f in files if f.get("tier") == "must_read"]
-    rest = [f for f in files if f.get("tier") != "must_read"]
-    kept = list(must_read) + rest
-    while kept and len(_encode_embedded_bundle({**shrunk, "files": kept})) > budget:
-        kept.pop()
-    shrunk["files"] = kept
+    ordered_files = [f for f in files if f.get("tier") == "must_read"] + [
+        f for f in files if f.get("tier") != "must_read"
+    ]
+    fitted = _shrink_list_to_fit(shrunk, "files", ordered_files, budget)
+    if fitted is not None:
+        return fitted
+
+    for list_key in ("hotspots", "findings", "focus_guide"):
+        fitted = _shrink_list_to_fit(shrunk, list_key, list(shrunk.get(list_key) or []), budget)
+        if fitted is not None:
+            return fitted
+
+    # 5. Final cap on narrative string fields so total comment never exceeds GitHub limits.
+    for str_key in ("summary", "title", "head_ref", "base_ref"):
+        fitted = _shrink_str_to_fit(shrunk, str_key, budget)
+        if fitted is not None:
+            return fitted
+
     return _encode_embedded_bundle(shrunk)
 
 
@@ -266,12 +339,15 @@ def format_guided_review_comment(
     repo_slug: str,
     pr_number: int,
     bundle: dict[str, Any],
+    *,
+    repo_root: Path | None = None,
+    extra_roots: Sequence[Path] = (),
 ) -> str:
     """Format the idempotent Guided PR Review comment matching sidecars/guided-review."""
     review_url = build_guided_review_pr_url(guided_review_url, repo_slug, pr_number)
     if not review_url:
         raise ValueError("Valid guided_review_url, repo_slug, and positive pr_number are required.")
-    clean = sanitize_portable_bundle(bundle)
+    clean = sanitize_portable_bundle(bundle, repo_root=repo_root, extra_roots=extra_roots)
     bd = clean.get("line_breakdown") or compute_portable_line_breakdown(clean.get("files") or [])
     row_specs = (
         ("Production", "prod_added", "prod_deleted"),
@@ -291,7 +367,7 @@ def format_guided_review_comment(
         "| --- | ---: | ---: |\n"
         f"{rows}\n"
     )
-    overhead = len(header) + len(GUIDED_REVIEW_BUNDLE_PREFIX) + len(GUIDED_REVIEW_BUNDLE_SUFFIX) + 2
+    overhead = len(header) + len(GUIDED_REVIEW_BUNDLE_PREFIX) + len(GUIDED_REVIEW_BUNDLE_SUFFIX) + 1
     budget = max(512, MAX_PR_COMMENT_CHARS - overhead)
     compact_json = _compact_bundle_for_comment(clean, budget)
     return f"{header}{GUIDED_REVIEW_BUNDLE_PREFIX}{compact_json}{GUIDED_REVIEW_BUNDLE_SUFFIX}\n"
@@ -388,14 +464,19 @@ def upsert_guided_review_comment(
     return action, comment_id
 
 
-def write_review_bundle_file(repo_root: Path, bundle: dict[str, Any]) -> bool:
+def write_review_bundle_file(
+    repo_root: Path,
+    bundle: dict[str, Any],
+    *,
+    extra_roots: Sequence[Path] = (),
+) -> bool:
     """Atomically write `.agents/coordinator/runtime/review-bundle.json` unless view-only."""
     if str(os.environ.get("COORD_VIEW_ONLY") or "").strip() == "1":
         return False
     runtime_dir = repo_root / DEFAULT_RUNTIME_REL
     runtime_dir.mkdir(parents=True, exist_ok=True)
     target = runtime_dir / REVIEW_BUNDLE_NAME
-    clean = sanitize_portable_bundle(bundle, repo_root=repo_root)
+    clean = sanitize_portable_bundle(bundle, repo_root=repo_root, extra_roots=extra_roots)
     payload = json.dumps(clean, indent=2, ensure_ascii=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".review-bundle-", suffix=".tmp", dir=str(runtime_dir))
     tmp_path = Path(tmp_name)
@@ -423,6 +504,7 @@ def publish_guided_review_handoff(
     bundle: dict[str, Any],
     existing_comment_id: int | None,
     *,
+    repo_dir: Path | None = None,
     dry_run: bool = False,
     post_non_fatal: bool = False,
 ) -> dict[str, Any]:
@@ -448,9 +530,10 @@ def publish_guided_review_handoff(
             "bundle_written": False,
         }
 
+    extra_roots = (repo_dir,) if repo_dir is not None and repo_dir != repo_root else ()
     bundle_written = False
     try:
-        bundle_written = write_review_bundle_file(repo_root, bundle)
+        bundle_written = write_review_bundle_file(repo_root, bundle, extra_roots=extra_roots)
     except Exception as exc:  # noqa: BLE001
         if not post_non_fatal:
             raise
@@ -464,7 +547,14 @@ def publish_guided_review_handoff(
         }
 
     try:
-        body = format_guided_review_comment(base_url, remote.repo_slug, pr_num, bundle)
+        body = format_guided_review_comment(
+            base_url,
+            remote.repo_slug,
+            pr_num,
+            bundle,
+            repo_root=repo_root,
+            extra_roots=extra_roots,
+        )
         action, comment_id = upsert_guided_review_comment(
             remote,
             gh_cli,

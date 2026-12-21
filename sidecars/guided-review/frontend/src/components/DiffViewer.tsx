@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Interactive unified diff renderer with clickable line numbers and staged comment indicators.
+// AGENT_UNIT: Interactive unified diff renderer with Shift-click range selection and staged comment indicators.
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide } from '../contracts/review_bundle';
 import { parseUnifiedDiff } from '../lib/diff_parser';
+import { clickTarget, extendSelection, isRowSelected } from '../lib/line_selection';
+import { LineRangeActionBar } from './LineRangeActionBar';
 
 export interface DiffViewerProps {
   path: string;
@@ -65,15 +67,13 @@ export function DiffViewer({
           ) : null}
 
           {hunk.lines.map((line, lineIdx) => {
-            const side: CommentSide = line.type === 'del' ? 'LEFT' : 'RIGHT';
-            const targetLine = line.type === 'del' ? line.oldLine : (line.newLine ?? line.oldLine);
-            const clickable = Boolean(targetLine && line.type !== 'meta');
-            const isSelected = Boolean(
-              clickable &&
-                selectedLine &&
-                selectedLine.path === path &&
-                selectedLine.line === targetLine &&
-                (selectedLine.side ?? 'RIGHT') === side,
+            const target = clickTarget(line);
+            const side: CommentSide = target?.side ?? 'RIGHT';
+            const targetLine = target?.line;
+            const clickable = Boolean(target);
+            const isSelected = isRowSelected(selectedLine, path, line);
+            const showActions = Boolean(
+              isSelected && selectedLine && targetLine === selectedLine.line && side === (selectedLine.side ?? 'RIGHT'),
             );
             const highlightSide =
               selectedLine && selectedLine.path === path && selectedLine.line === highlightedLine
@@ -109,7 +109,10 @@ export function DiffViewer({
                       type="button"
                       className="diff-line-select"
                       aria-label={selectLabel}
-                      onClick={() => onSelectLine({ path, line: targetLine, side, text: line.text })}
+                      onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
+                      onClick={(e) =>
+                        onSelectLine(extendSelection(selectedLine, path, { hunk: hunkIdx, line: targetLine, side, text: line.text }, e.shiftKey, hunks))
+                      }
                     >
                       +
                     </button>
@@ -119,6 +122,7 @@ export function DiffViewer({
                   <span className="diff-line-no mono">{targetLine ?? ''}</span>
                   <code className="mono diff-code">{line.text}</code>
                 </div>
+                {showActions && selectedLine ? <LineRangeActionBar selection={selectedLine} onSelectLine={onSelectLine} /> : null}
 
                 {lineComments.length > 0 ? (
                   <ul className="diff-inline-comments">

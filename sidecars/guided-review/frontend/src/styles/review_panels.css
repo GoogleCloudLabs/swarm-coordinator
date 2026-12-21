@@ -54,3 +54,8 @@
 .panel-feedback { font-size: 0.83rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); }
 .panel-feedback-ok { border-color: var(--tone-green); color: var(--tone-green); }
 .panel-feedback-err { border-color: var(--tone-red); color: var(--tone-red); }
+
+.line-range-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 8px 6px 48px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.line-range-actions .btn { font-size: 0.78rem; padding: 2px 8px; }
+.line-range-context { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
+.line-range-snippet { margin: 0; max-height: 160px; overflow: auto; font-size: 0.78rem; white-space: pre; }

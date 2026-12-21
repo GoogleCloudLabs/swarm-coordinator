@@ -16,7 +16,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PanelMeta, ReviewPanelProps } from '../contracts/panel_contract';
 import type { QACitation, QAResponse } from '../contracts/review_bundle';
+import { LineRangeContext } from '../components/LineRangeActionBar';
 import { askReviewAgent } from '../lib/interaction_api';
+import { locationLabel, rangeStart, selectionContext } from '../lib/line_selection';
 import '../styles/review_panels.css';
 
 export const panelMeta: PanelMeta = { id: 'ask-agent', slot: 'drawer', order: 10 };
@@ -36,6 +38,8 @@ export default function AskAgentPanel({
   const [error, setError] = useState('');
   const [stagedNotice, setStagedNotice] = useState('');
   const reqSeq = useRef(0);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const askIntent = selectedLine?.intent === 'ask';
 
   useEffect(() => {
     reqSeq.current += 1;
@@ -46,8 +50,17 @@ export default function AskAgentPanel({
     setStagedNotice('');
   }, [provider, repo, refName]);
 
+  // "Ask Agent about lines X–Y" opens the drawer and focuses the question box.
+  useEffect(() => {
+    if (askIntent) setOpen(true);
+  }, [askIntent, selectedLine]);
+  useEffect(() => {
+    if (open && askIntent) inputRef.current?.focus();
+  }, [open, askIntent, selectedLine]);
+
   const focusPath = selectedLine?.path ?? activeFile ?? '';
-  const selection = selectedLine ? (selectedLine.text?.trim() ? selectedLine.text : `Line ${selectedLine.line}`) : '';
+  const selection = selectionContext(selectedLine);
+  const showContext = Boolean(selectedLine && (askIntent || rangeStart(selectedLine) < selectedLine.line));
 
   const handleAsk = async (e: FormEvent) => {
     e.preventDefault();
@@ -88,9 +101,7 @@ export default function AskAgentPanel({
   };
 
   const draftComment = response?.draft_comment?.trim() ?? '';
-  const scopeLabel = selectedLine
-    ? `${selectedLine.path}:${selectedLine.line}${selectedLine.side === 'LEFT' ? ' (LEFT)' : ''}`
-    : activeFile || `${repo || bundle.repo} · ${refName}`;
+  const scopeLabel = selectedLine ? locationLabel(selectedLine) : activeFile || `${repo || bundle.repo} · ${refName}`;
 
   return (
     <section className={`ask-agent-drawer${open ? ' is-open' : ''}`} data-testid="ask-agent-drawer">
@@ -108,8 +119,10 @@ export default function AskAgentPanel({
 
       {open ? (
         <div className="ask-agent-body">
+          {showContext && selectedLine ? <LineRangeContext selection={selectedLine} /> : null}
           <form className="ask-agent-form" onSubmit={(e) => void handleAsk(e)}>
             <textarea
+              ref={inputRef}
               aria-label="Ask about this PR"
               className="input-compact ask-agent-input"
               rows={3}

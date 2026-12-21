@@ -86,10 +86,12 @@ type ReviewBundle struct {
 
 // ReviewComment represents an inline review comment submitted by a human reviewer.
 type ReviewComment struct {
-	Path string `json:"path"`
-	Line int    `json:"line,omitempty"`
-	Side string `json:"side,omitempty"`
-	Body string `json:"body"`
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	StartSide string `json:"start_side,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Side      string `json:"side,omitempty"`
+	Body      string `json:"body"`
 }
 
 // ReviewDecision is a top-level review action (approve, request_changes, comment).

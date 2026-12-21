@@ -22,9 +22,17 @@ export interface StagedComment extends ReviewComment {
 
 export interface SelectedLine {
   path: string;
+  /** Last line of the selection (the only line for a single-line selection). */
   line: number;
+  /** First line of a multi-line range on the same side and hunk; absent for one line. */
+  startLine?: number;
+  /** Line a Shift-click range grows from (the last plain-clicked line). */
+  anchorLine?: number;
   side?: CommentSide;
+  /** Selected diff row text, newline-joined for a range. */
   text?: string;
+  /** Set by the range action bar so the Ask Agent drawer or comment box takes focus. */
+  intent?: 'ask' | 'comment';
 }
 
 export interface PanelMeta {

@@ -81,19 +81,16 @@ func handleReviewAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Every non-local provider needs an allowed session, then a token from the caller's bucket.
 	token := ""
-	switch provider {
-	case "github":
-		sess, ok := ReadSessionFromRequest(r)
-		if !ok || strings.TrimSpace(sess.Token) == "" {
-			writeQAError(w, http.StatusUnauthorized, "authentication required")
+	if provider == modeLocal {
+		repo = qaFirstNonEmpty(repo, LocalRepoPath())
+	} else {
+		sess, ok := requireAllowedSession(w, r, repo, writeQAError)
+		if !ok || !allowQARequest(w, sess.Login) {
 			return
 		}
 		token = sess.Token
-	case modeLocal:
-		if repo == "" {
-			repo = LocalRepoPath()
-		}
 	}
 
 	// Strict permission gate: verify caller can read the target bundle BEFORE invoking the Q&A model.

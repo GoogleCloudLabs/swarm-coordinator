@@ -13,9 +13,10 @@
 // limitations under the License.
 
 // AGENT_UNIT: Inline comment composer for selected diff lines and pending staged comments list.
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide, ReviewComment } from '../contracts/review_bundle';
+import { commentLocation, locationLabel, rangeComment } from '../lib/line_selection';
 
 export interface InlineCommentBoxProps {
   selectedLine: SelectedLine | null;
@@ -33,10 +34,15 @@ export function InlineCommentBox({
   const [draft, setDraft] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     setDraft('');
-  }, [selectedLine?.path, selectedLine?.line, selectedLine?.side]);
+  }, [selectedLine?.path, selectedLine?.line, selectedLine?.startLine, selectedLine?.side]);
+
+  useEffect(() => {
+    if (selectedLine?.intent === 'comment') textareaRef.current?.focus();
+  }, [selectedLine]);
 
   if (!selectedLine && stagedComments.length === 0) return null;
 
@@ -45,12 +51,7 @@ export function InlineCommentBox({
     if (!selectedLine) return;
     const trimmed = draft.trim();
     if (!trimmed) return;
-    onStageComment({
-      path: selectedLine.path,
-      line: selectedLine.line,
-      ...(selectedLine.side ? { side: selectedLine.side } : {}),
-      body: trimmed,
-    });
+    onStageComment(rangeComment(selectedLine, trimmed));
     setDraft('');
     onClearSelectedLine();
   };
@@ -68,17 +69,15 @@ export function InlineCommentBox({
       {selectedLine ? (
         <form className="inline-composer" onSubmit={handleStage}>
           <div className="inline-composer-head">
-            <span className="pill mono">
-              {selectedLine.path}:{selectedLine.line}
-              {selectedLine.side === 'LEFT' ? ' (LEFT)' : ''}
-            </span>
+            <span className="pill mono">{locationLabel(selectedLine)}</span>
             {selectedLine.text ? <code className="inline-line-preview mono muted">{selectedLine.text}</code> : null}
           </div>
           <textarea
+            ref={textareaRef}
             aria-label="Inline comment"
             className="input-compact inline-textarea"
             rows={2}
-            placeholder={`Comment on ${selectedLine.path}:${selectedLine.line}…`}
+            placeholder={`Comment on ${locationLabel(selectedLine)}…`}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
           />
@@ -100,7 +99,7 @@ export function InlineCommentBox({
           <div className="staged-comments-title muted">Pending staged comments ({stagedComments.length})</div>
           <ul className="staged-comments-list">
             {stagedComments.map((c) => {
-              const loc = c.line != null ? `${c.path}:${c.line}${c.side === 'LEFT' ? ' (LEFT)' : ''}` : c.path;
+              const loc = commentLocation(c);
               const isEditing = editingId === c.id;
               return (
                 <li key={c.id} className="staged-comment-item">

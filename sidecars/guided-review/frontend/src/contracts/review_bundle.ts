@@ -67,6 +67,9 @@ export type CommentSide = 'LEFT' | 'RIGHT';
 
 export interface ReviewComment {
   path: string;
+  /** First line of a multi-line comment; sent only when it is below `line`. */
+  start_line?: number;
+  start_side?: CommentSide;
   line?: number;
   side?: CommentSide;
   body: string;

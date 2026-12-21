@@ -41,6 +41,12 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
   const storeKey = `${repo}::${refName}`;
   const loadedKey = useRef<string | null>(null);
   const skipSave = useRef(false);
+  const clearOnUnmount = useRef(onClearComments);
+  clearOnUnmount.current = onClearComments;
+
+  // App keeps staged comments while this panel is gone (failed load, logout). They are already saved under
+  // their own ref, so drop them from memory on unmount; the next mount restores whatever its ref saved.
+  useEffect(() => () => clearOnUnmount.current(), []);
 
   // Swap staged comments when the repo or ref changes, and restore saved ones on first load (refresh).
   useEffect(() => {

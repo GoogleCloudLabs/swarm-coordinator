@@ -148,8 +148,12 @@ describe('#219 AC5/AC6/AC9: focus ring, target sizes, text floor, reduced motion
     expect(CSS).not.toMatch(/\.diff-line-select[^{]*\{[^}]*(?<!min-)width:\s*(1\d|2[0-3]|\d)px/);
     expect(CSS).toMatch(/\.line-range-actions \.btn[^{]*\{[^}]*min-height:\s*(2[4-9]|[3-9]\d)px/);
     expect(CSS).toMatch(/\.btn[^{]*\{[^}]*min-height:\s*(3[2-9]|[4-9]\d)px/);
-    const coarse = CSS.match(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
-    expect(coarse).toMatch(/min-height:\s*44px/);
+    const coarseBlocks = [...CSS.matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
+    const coarseRules = [...coarseBlocks.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].split(',').map((s) => s.trim()), body: m[2] }));
+    const coarseMin = (selector: string) => coarseRules.some((r) => r.sel.includes(selector) && /min-height:\s*(4[4-9]|[5-9]\d)px/.test(r.body));
+    for (const selector of ['.btn', '.mark-reviewed-label', '.guide-item-label', '.diff-line-select', '.line-range-actions .btn', '.input-compact']) {
+      expect(coarseMin(selector), `${selector} is at least 44px tall on a coarse pointer`).toBe(true);
+    }
   });
   it('keeps mono text in rem units with no em compounding and diff text at 12px or more', () => {
     expect(CSS).not.toMatch(/\.mono\s*\{[^}]*font-size:\s*[\d.]+em/);

@@ -49,6 +49,9 @@ function makeBundle(): ReviewBundle {
   };
 }
 
+/** When set, the next /api/review call fails once, like a transient server error on reload. */
+let failNextReview = false;
+
 function bundleFor(ref: string): ReviewBundle {
   return { ...makeBundle(), head_ref: ref, title: `Review ${ref}` };
 }
@@ -63,6 +66,7 @@ async function renderApp(ref = 'feat/auth') {
     if (url.startsWith('/api/heads')) return jsonResponse({ heads: [], default_base: 'main', repo: 'acme/widget' });
     if (url.startsWith('/api/review/submit')) return jsonResponse({ ok: true });
     const asked = new URL(url, 'http://localhost').searchParams.get('ref') || ref;
+    if (failNextReview) { failNextReview = false; return jsonResponse({ error: 'temporary 500' }, 500); }
     return jsonResponse(bundleFor(asked));
   });
   const view = render(<App />);
@@ -98,7 +102,7 @@ function baseProps(overrides: Partial<ReviewPanelProps> = {}): ReviewPanelProps 
   };
 }
 
-beforeEach(() => { window.localStorage.clear(); window.history.replaceState({}, '', '/'); });
+beforeEach(() => { failNextReview = false; window.localStorage.clear(); window.history.replaceState({}, '', '/'); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('#218 AC1/AC2: comment box lives under the selected line', () => {
@@ -150,6 +154,19 @@ describe('#218 AC3/AC4/AC7: staged comments are kept per repository and ref', ()
     expect(within(bar()).getByText(/1 staged/i)).toBeInTheDocument();
     openAuthDiff();
     expect(within(screen.getByTestId('diff-viewer')).getByText('note on ref A')).toBeInTheDocument();
+  });
+
+  it('does not carry ref A comments to ref B after a failed reload of ref A unmounts the review panel', async () => {
+    await renderApp('feat/a');
+    stageOnLine6('leak check on ref A');
+    failNextReview = true;
+    fireEvent.click(screen.getByRole('button', { name: /^Load$/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/temporary 500/);
+    await loadRef('feat/b');
+    expect(within(screen.getByTestId('panel-slot-bar')).queryByText(/staged/i)).not.toBeInTheDocument();
+    expect(screen.queryByText('leak check on ref A')).not.toBeInTheDocument();
+    await loadRef('feat/a');
+    expect(within(screen.getByTestId('panel-slot-bar')).getByText(/1 staged/i)).toBeInTheDocument();
   });
 
   it('restores staged comments after the App remounts (page refresh) on the same ref', async () => {

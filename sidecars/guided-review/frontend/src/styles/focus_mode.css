@@ -172,7 +172,7 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 }
 
 @media (pointer: coarse) {
-  .btn, .input-compact, .step-outline-link, .mode-tab, .step-card > summary, .mark-reviewed-label, .file-card-toggle { min-height: 44px; }
+  .btn, .input-compact, .step-outline-link, .mode-tab, .step-card > summary, .mark-reviewed-label, .guide-item-label, .file-card-toggle { min-height: 44px; }
   .diff-line-select { min-width: 44px; min-height: 44px; flex-basis: 44px; }
   .diff-line-btn-gap { flex-basis: 44px; }
 }

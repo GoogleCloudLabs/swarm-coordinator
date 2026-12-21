@@ -13,8 +13,10 @@
 // limitations under the License.
 
 // AGENT_UNIT: View mode switcher and chapter renderer supporting By Risk Tier, Virtual File, and By Ticket modes.
+import { useRef, type KeyboardEvent } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry } from '../contracts/review_bundle';
+import { unitTitle } from '../lib/display_labels';
 import { groupByTicket, groupByVirtualUnit, type ViewMode } from '../lib/file_grouping';
 import { FileDiffCard } from './FileDiffCard';
 import { RiskTierSection } from './RiskTierSection';
@@ -44,19 +46,21 @@ const VIEW_MODES: Array<{ key: ViewMode; label: string }> = [
 
 export function FileChaptersView(props: FileChaptersViewProps) {
   const {
-    files,
-    mode,
-    onModeChange,
-    expandedFiles,
-    reviewedFiles,
-    activeFile,
-    selectedLine,
-    highlightedLine,
-    stagedComments,
-    onToggleExpand,
-    onToggleReviewed,
-    onSelectLine,
+    files, mode, onModeChange, expandedFiles, reviewedFiles, activeFile, selectedLine, highlightedLine, stagedComments,
+    onToggleExpand, onToggleReviewed, onSelectLine,
   } = props;
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Tabs keyboard pattern: arrows wrap, Home and End jump, and moving focus also selects the tab.
+  const handleTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const current = VIEW_MODES.findIndex((m) => m.key === mode);
+    const last = VIEW_MODES.length - 1;
+    const next = { ArrowRight: current === last ? 0 : current + 1, ArrowLeft: current === 0 ? last : current - 1, Home: 0, End: last }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    onModeChange(VIEW_MODES[next].key);
+    tabRefs.current[next]?.focus();
+  };
 
   const renderCard = (file: FileEntry) => (
     <FileDiffCard
@@ -77,20 +81,26 @@ export function FileChaptersView(props: FileChaptersViewProps) {
   return (
     <section className="chapters-view" data-testid="file-chapters-view">
       <div className="view-mode-tabs" role="tablist" aria-label="Review view mode">
-        {VIEW_MODES.map((item) => (
+        {VIEW_MODES.map((item, idx) => (
           <button
             key={item.key}
+            ref={(el) => { tabRefs.current[idx] = el; }}
             type="button"
             role="tab"
+            id={`view-tab-${item.key}`}
             aria-selected={mode === item.key}
+            aria-controls="view-mode-panel"
+            tabIndex={mode === item.key ? 0 : -1}
             className={`mode-tab${mode === item.key ? ' is-active' : ''}`}
             onClick={() => onModeChange(item.key)}
+            onKeyDown={handleTabKey}
           >
             {item.label}
           </button>
         ))}
       </div>
 
+      <div role="tabpanel" id="view-mode-panel" aria-labelledby={`view-tab-${mode}`} className="view-mode-panel">
       {mode === 'risk' ? <RiskTierSection {...props} /> : null}
 
       {mode === 'virtual' ? (
@@ -102,7 +112,7 @@ export function FileChaptersView(props: FileChaptersViewProps) {
               data-testid={`virtual-unit-${group.unit}`}
             >
               <div className="tier-chapter-head">
-                <h3 className="mono">=== AGENT_UNIT {group.unit} ===</h3>
+                <h3>{unitTitle(group.unit)}</h3>
                 <span className="muted mono">
                   {group.files.length} {group.files.length === 1 ? 'file' : 'files'} · +{group.additions}/-
                   {group.deletions}
@@ -133,6 +143,7 @@ export function FileChaptersView(props: FileChaptersViewProps) {
           ))}
         </div>
       ) : null}
+      </div>
     </section>
   );
 }

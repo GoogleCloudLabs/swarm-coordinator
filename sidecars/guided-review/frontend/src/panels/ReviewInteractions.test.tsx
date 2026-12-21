@@ -18,8 +18,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import type { ReviewPanelProps, StagedComment } from '../contracts/panel_contract';
 import type { HeadsResponse, MeResponse, QAResponse, ReviewBundle } from '../contracts/review_bundle';
+import { DiffViewer } from '../components/DiffViewer';
+import { ReviewActionsContext } from '../lib/review_actions_context';
 import AskAgentPanel, { panelMeta as askAgentMeta } from './AskAgent.panel';
 import ReviewActionsPanel, { panelMeta as reviewActionsMeta } from './ReviewActions.panel';
+
+/** Opens the Finish review panel inside `scope` (the whole screen by default) and returns it. */
+function openFinish(scope: HTMLElement = document.body): HTMLElement {
+  const existing = within(scope).queryByRole('dialog', { name: /Finish review/i });
+  if (existing) return existing;
+  fireEvent.click(within(scope).getByRole('button', { name: /Finish review/i }));
+  return within(scope).getByRole('dialog', { name: /Finish review/i });
+}
+
+const AUTH_PATCH = '@@ -5,2 +5,3 @@ func Auth() {\n ok := true\n+verifyToken()\n }';
+const LEFT_PATCH = '@@ -5,2 +5,1 @@ func Auth() {\n-oldVerify()\n ok := true';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -127,9 +140,10 @@ describe('AC1: Panel auto-discovery and slot contracts', () => {
     expect(await screen.findByText('PR #42 Auth Hardening')).toBeInTheDocument();
 
     const barSlot = screen.getByTestId('panel-slot-bar');
-    expect(within(barSlot).getByRole('button', { name: /^Approve$/i })).toBeInTheDocument();
-    expect(within(barSlot).getByRole('button', { name: /^Request Changes$/i })).toBeInTheDocument();
-    expect(within(barSlot).getByRole('button', { name: /^Comment Only$/i })).toBeInTheDocument();
+    const dialog = openFinish(barSlot);
+    expect(within(dialog).getByRole('button', { name: /^Approve$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Request Changes$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Comment Only$/i })).toBeInTheDocument();
 
     const drawerSlot = screen.getByTestId('panel-slot-drawer');
     expect(within(drawerSlot).getByRole('button', { name: /Ask Agent/i })).toBeInTheDocument();
@@ -141,16 +155,15 @@ describe('AC2 & AC3: Inline comment composer and staged comment management', () 
     const onStageComment = vi.fn();
     const onClearSelectedLine = vi.fn();
     render(
-      <ReviewActionsPanel
-        {...makePanelProps({
-          selectedLine: { path: 'internal/core/auth.go', line: 12, text: '+verifyToken()' },
-          onStageComment,
-          onClearSelectedLine,
-        })}
-      />,
+      <ReviewActionsContext.Provider value={{ onStageComment, onClearSelectedLine }}>
+        <DiffViewer
+          path="internal/core/auth.go" patch={AUTH_PATCH} stagedComments={[]} onSelectLine={vi.fn()}
+          selectedLine={{ path: 'internal/core/auth.go', line: 6, side: 'RIGHT', text: '+verifyToken()' }}
+        />
+      </ReviewActionsContext.Provider>,
     );
 
-    expect(screen.getByText(/internal\/core\/auth\.go:12/)).toBeInTheDocument();
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(/internal\/core\/auth\.go:6/);
     const input = screen.getByLabelText(/Inline comment/i);
 
     // Whitespace-only input must not stage
@@ -163,7 +176,8 @@ describe('AC2 & AC3: Inline comment composer and staged comment management', () 
     fireEvent.click(screen.getByRole('button', { name: /Stage Comment/i }));
     expect(onStageComment).toHaveBeenCalledWith({
       path: 'internal/core/auth.go',
-      line: 12,
+      line: 6,
+      side: 'RIGHT',
       body: 'Validate token expiry before return',
     });
     expect(onClearSelectedLine).toHaveBeenCalledTimes(1);
@@ -188,6 +202,7 @@ describe('AC2 & AC3: Inline comment composer and staged comment management', () 
         {...makePanelProps({ stagedComments, onJumpToFile, onUpdateComment, onRemoveComment })}
       />,
     );
+    openFinish();
 
     expect(screen.getByText('Check nil token')).toBeInTheDocument();
     expect(screen.getByText('Avoid logging cookie')).toBeInTheDocument();
@@ -227,15 +242,13 @@ describe('AC2 & AC3: Inline comment composer and staged comment management', () 
       { id: 'c-general', path: 'internal/core/auth.go', body: 'Document rotation policy' },
     ];
 
-    render(
-      <ReviewActionsPanel
-        {...makePanelProps({
-          selectedLine: { path: 'internal/core/auth.go', line: 5, side: 'LEFT', text: '-oldVerify()' },
-          stagedComments,
-          onStageComment,
-          onJumpToFile,
-        })}
-      />,
+    const diff = render(
+      <ReviewActionsContext.Provider value={{ onStageComment, onClearSelectedLine: vi.fn() }}>
+        <DiffViewer
+          path="internal/core/auth.go" patch={LEFT_PATCH} stagedComments={[]} onSelectLine={vi.fn()}
+          selectedLine={{ path: 'internal/core/auth.go', line: 5, side: 'LEFT', text: '-oldVerify()' }}
+        />
+      </ReviewActionsContext.Provider>,
     );
 
     fireEvent.change(screen.getByLabelText(/Inline comment/i), { target: { value: 'Restore fallback' } });
@@ -246,7 +259,10 @@ describe('AC2 & AC3: Inline comment composer and staged comment management', () 
       side: 'LEFT',
       body: 'Restore fallback',
     });
+    diff.unmount();
 
+    render(<ReviewActionsPanel {...makePanelProps({ stagedComments, onJumpToFile })} />);
+    openFinish();
     fireEvent.click(screen.getByRole('button', { name: /internal\/core\/auth\.go:5 \(LEFT\)/i }));
     expect(onJumpToFile).toHaveBeenCalledWith('internal/core/auth.go', 5, 'LEFT');
 
@@ -269,14 +285,16 @@ describe('AC4 & AC5: Live review decision submission and error preservation', ()
 
     render(<ReviewActionsPanel {...makePanelProps({ stagedComments, onClearComments })} />);
 
-    const summaryInput = screen.getByLabelText(/Review summary/i);
-    fireEvent.change(summaryInput, { target: { value: 'Looks solid overall.' } });
+    openFinish();
+    fireEvent.change(screen.getByLabelText(/Review summary/i), { target: { value: 'Looks solid overall.' } });
     fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
 
     await waitFor(() => {
       expect(onClearComments).toHaveBeenCalledTimes(1);
     });
     expect(screen.getByRole('status')).toHaveTextContent(/approve|submitted/i);
+    openFinish();
+    const summaryInput = screen.getByLabelText(/Review summary/i);
     expect(summaryInput).toHaveValue('');
 
     const [firstUrl, firstInit] = fetchMock.mock.calls[0];
@@ -295,18 +313,20 @@ describe('AC4 & AC5: Live review decision submission and error preservation', ()
     expect('id' in firstBody.comments[0]).toBe(false);
 
     // Request Changes
+    openFinish();
     await waitFor(() => expect(screen.getByRole('button', { name: /^Request Changes$/i })).toBeEnabled());
     fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
-    fireEvent.change(summaryInput, { target: { value: 'Please add expiry check.' } });
+    fireEvent.change(screen.getByLabelText(/Review summary/i), { target: { value: 'Please add expiry check.' } });
     fireEvent.click(screen.getByRole('button', { name: /^Request Changes$/i }));
     expect(await screen.findByRole('status')).toHaveTextContent(/request changes submitted/i);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).action).toBe('request_changes');
 
     // Comment Only
+    openFinish();
     await waitFor(() => expect(screen.getByRole('button', { name: /^Comment Only$/i })).toBeEnabled());
     fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }));
-    fireEvent.change(summaryInput, { target: { value: 'Leaving a quick note.' } });
+    fireEvent.change(screen.getByLabelText(/Review summary/i), { target: { value: 'Leaving a quick note.' } });
     fireEvent.click(screen.getByRole('button', { name: /^Comment Only$/i }));
     expect(await screen.findByRole('status')).toHaveTextContent(/comment submitted/i);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -322,6 +342,7 @@ describe('AC4 & AC5: Live review decision submission and error preservation', ()
 
     render(<ReviewActionsPanel {...makePanelProps({ stagedComments, onClearComments })} />);
 
+    openFinish();
     const summaryInput = screen.getByLabelText(/Review summary/i);
     fireEvent.change(summaryInput, { target: { value: 'Needs rework' } });
     fireEvent.click(screen.getByRole('button', { name: /^Request Changes$/i }));
@@ -545,6 +566,7 @@ describe('AC9: Target reset and end-to-end App auto-discovered interaction flow'
       </>,
     );
 
+    openFinish();
     fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
     expect(await screen.findByRole('status')).toBeInTheDocument();
 
@@ -589,21 +611,22 @@ describe('AC9: Target reset and end-to-end App auto-discovered interaction flow'
     render(<App />);
     expect(await screen.findByText('PR #42 Auth Hardening')).toBeInTheDocument();
 
-    // 1. Expand diff and click line 6 -> opens inline comment box
-    fireEvent.click(screen.getByRole('button', { name: /Toggle diff for internal\/core\/auth\.go/i }));
+    // 1. The first Must Read diff (auth.go) is already open; click line 6 -> inline comment box under the line
+    expect(screen.getByRole('button', { name: /Toggle diff for internal\/core\/auth\.go/i })).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: /Select line 6 in internal\/core\/auth\.go/i }));
 
     fireEvent.change(screen.getByLabelText(/Inline comment/i), { target: { value: 'Check nil' } });
     fireEvent.click(screen.getByRole('button', { name: /Stage Comment/i }));
 
-    // 2. Edit staged comment and submit Request Changes
+    // 2. Edit staged comment in the Finish review panel and submit Request Changes
     const barSlot = screen.getByTestId('panel-slot-bar');
-    fireEvent.click(within(barSlot).getByRole('button', { name: /^Edit$/i }));
-    fireEvent.change(within(barSlot).getByLabelText(/Edit comment/i), { target: { value: 'Check nil and expiry' } });
-    fireEvent.click(within(barSlot).getByRole('button', { name: /^Save$/i }));
+    const dialog = openFinish(barSlot);
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Edit$/i }));
+    fireEvent.change(within(dialog).getByLabelText(/Edit comment/i), { target: { value: 'Check nil and expiry' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Save$/i }));
 
-    fireEvent.change(within(barSlot).getByLabelText(/Review summary/i), { target: { value: 'Fix auth check' } });
-    fireEvent.click(within(barSlot).getByRole('button', { name: /^Request Changes$/i }));
+    fireEvent.change(within(dialog).getByLabelText(/Review summary/i), { target: { value: 'Fix auth check' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Request Changes$/i }));
 
     await waitFor(() => {
       expect(within(barSlot).getByRole('status')).toHaveTextContent(/request changes|submitted/i);
@@ -634,8 +657,9 @@ describe('AC9: Target reset and end-to-end App auto-discovered interaction flow'
     expect(await screen.findByText(/assertOK/)).toBeInTheDocument();
     expect(screen.getByTestId('diff-line-internal/core/auth_test.go-2')).toHaveAttribute('data-highlighted', 'true');
 
-    // 4. One-click Stage as GitHub Comment -> appears in pending comments in bar
+    // 4. One-click Stage as GitHub Comment -> appears in pending comments in the Finish review panel
     fireEvent.click(within(drawerSlot).getByRole('button', { name: /Stage as GitHub Comment/i }));
-    expect(within(barSlot).getByText('Add expiry assertion to TestAuth.')).toBeInTheDocument();
+    expect(within(barSlot).getByText(/1 staged/i)).toBeInTheDocument();
+    expect(within(openFinish(barSlot)).getByText('Add expiry assertion to TestAuth.')).toBeInTheDocument();
   });
 });

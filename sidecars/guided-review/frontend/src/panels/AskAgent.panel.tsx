@@ -15,23 +15,25 @@
 // AGENT_UNIT: Auto-discovered slide-over Ask Agent Q&A drawer with clickable citations and one-click comment staging.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PanelMeta, ReviewPanelProps } from '../contracts/panel_contract';
-import type { QACitation, QAResponse } from '../contracts/review_bundle';
+import type { QAResponse } from '../contracts/review_bundle';
+import { AskAgentResponse } from '../components/AskAgentResponse';
 import { LineRangeContext } from '../components/LineRangeActionBar';
 import { askReviewAgent } from '../lib/interaction_api';
+import { repoDisplayName } from '../lib/display_labels';
 import { locationLabel, rangeStart, selectionContext } from '../lib/line_selection';
 import '../styles/review_panels.css';
 
 export const panelMeta: PanelMeta = { id: 'ask-agent', slot: 'drawer', order: 10 };
 
-function formatCitation(c: QACitation): string {
-  if (c.start_line <= 0) return c.path;
-  return c.end_line > c.start_line ? `${c.path}:${c.start_line}-${c.end_line}` : `${c.path}:${c.start_line}`;
+/** Open by default only on wide screens; below 1280px the panel stacks above the review and starts collapsed. */
+function startsOpen(): boolean {
+  return typeof window.matchMedia !== 'function' || window.matchMedia('(min-width: 1280px)').matches;
 }
 
 export default function AskAgentPanel({
   bundle, provider, repo, refName, activeFile, selectedLine, onStageComment, onJumpToFile,
 }: ReviewPanelProps) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(startsOpen);
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<QAResponse | null>(null);
@@ -100,8 +102,7 @@ export default function AskAgentPanel({
     setStagedNotice('Draft comment staged.');
   };
 
-  const draftComment = response?.draft_comment?.trim() ?? '';
-  const scopeLabel = selectedLine ? locationLabel(selectedLine) : activeFile || `${repo || bundle.repo} · ${refName}`;
+  const scopeLabel = selectedLine ? locationLabel(selectedLine) : activeFile || `${repoDisplayName(repo || bundle.repo)} · ${refName}`;
 
   return (
     <section className={`ask-agent-drawer${open ? ' is-open' : ''}`} data-testid="ask-agent-drawer">
@@ -114,7 +115,7 @@ export default function AskAgentPanel({
         >
           {open ? 'Hide Ask Agent' : 'Ask Agent'}
         </button>
-        <span className="pill mono ask-agent-scope">{scopeLabel}</span>
+        <span className="pill mono ask-agent-scope" data-testid="ask-agent-scope" title={scopeLabel}>{scopeLabel}</span>
       </div>
 
       {open ? (
@@ -138,32 +139,7 @@ export default function AskAgentPanel({
           {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
 
           {response ? (
-            <div className="ask-agent-response">
-              <p className="ask-agent-answer">{response.answer}</p>
-              {response.citations && response.citations.length > 0 ? (
-                <div className="ask-agent-citations">
-                  {response.citations.map((c, idx) => (
-                    <button
-                      key={`${c.path}-${c.start_line}-${c.end_line}-${idx}`}
-                      type="button"
-                      className="pill mono citation-pill"
-                      onClick={() => onJumpToFile(c.path, c.start_line > 0 ? c.start_line : undefined)}
-                    >
-                      {formatCitation(c)}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              {draftComment ? (
-                <div className="ask-agent-draft">
-                  <p className="ask-agent-draft-text">{draftComment}</p>
-                  <button type="button" className="btn btn-primary" onClick={handleStageDraft}>
-                    Stage as GitHub Comment
-                  </button>
-                </div>
-              ) : null}
-              {stagedNotice ? <div className="panel-feedback panel-feedback-ok" role="status">{stagedNotice}</div> : null}
-            </div>
+            <AskAgentResponse response={response} stagedNotice={stagedNotice} onJumpToFile={onJumpToFile} onStageDraft={handleStageDraft} />
           ) : null}
         </div>
       ) : null}

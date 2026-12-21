@@ -288,8 +288,8 @@ describe('App live API, routing, auth, Mark Reviewed persistence, and panels (AC
     const drawerPanels = within(drawer).getAllByTestId(/^panel-(first|second)$/);
     expect(drawerPanels.map((el) => el.getAttribute('data-testid'))).toEqual(['panel-first', 'panel-second']);
 
-    // Expand file diff card and click line 6 -> updates selectedLine in panels
-    fireEvent.click(screen.getByRole('button', { name: /Toggle diff for internal\/core\/auth\.go/i }));
+    // The first Must Read diff (auth.go) opens on load (#220); click line 6 -> updates selectedLine in panels
+    expect(screen.getByRole('button', { name: /Toggle diff for internal\/core\/auth\.go/i })).toHaveAttribute('aria-expanded', 'true');
     fireEvent.click(screen.getByRole('button', { name: /Select line 6 in internal\/core\/auth\.go/i }));
     expect(screen.getByTestId('panel-first-sel')).toHaveTextContent('internal/core/auth.go:6');
 

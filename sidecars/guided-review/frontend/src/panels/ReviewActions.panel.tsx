@@ -12,20 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Auto-discovered sticky review actions bar with inline comment staging and live decision submission.
+// AGENT_UNIT: Auto-discovered header review bar: staged count, per-ref staged persistence, and the Finish review panel.
 import { useEffect, useRef, useState } from 'react';
-import { InlineCommentBox } from '../components/InlineCommentBox';
+import { FinishReviewPanel, type SubmitAction } from '../components/FinishReviewPanel';
 import type { PanelMeta, ReviewPanelProps } from '../contracts/panel_contract';
+import { effectiveTier } from '../lib/file_grouping';
 import { submitReviewDecision } from '../lib/interaction_api';
+import { loadReviewedFiles } from '../lib/reviewed_storage';
+import { loadStagedComments, saveStagedComments } from '../lib/staged_storage';
 import '../styles/review_panels.css';
 
-export const panelMeta: PanelMeta = {
-  id: 'review-actions',
-  slot: 'bar',
-  order: 10,
-};
-
-type SubmitAction = 'approve' | 'request_changes' | 'comment';
+export const panelMeta: PanelMeta = { id: 'review-actions', slot: 'bar', order: 10 };
 
 const ACTION_LABEL: Record<SubmitAction, string> = {
   approve: 'Approve',
@@ -33,36 +30,59 @@ const ACTION_LABEL: Record<SubmitAction, string> = {
   comment: 'Comment',
 };
 
-export default function ReviewActionsPanel({
-  provider,
-  repo,
-  refName,
-  selectedLine,
-  stagedComments,
-  onStageComment,
-  onUpdateComment,
-  onRemoveComment,
-  onClearComments,
-  onJumpToFile,
-  onClearSelectedLine,
-}: ReviewPanelProps) {
+export default function ReviewActionsPanel(props: ReviewPanelProps) {
+  const { bundle, provider, repo, refName, stagedComments, onStageComment, onClearComments } = props;
+  const [open, setOpen] = useState(false);
   const [summary, setSummary] = useState('');
   const [submitting, setSubmitting] = useState<SubmitAction | null>(null);
-  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
   const reqSeq = useRef(0);
+  const storeKey = `${repo}::${refName}`;
+  const loadedKey = useRef<string | null>(null);
+  const skipSave = useRef(false);
+  const clearOnUnmount = useRef(onClearComments);
+  clearOnUnmount.current = onClearComments;
 
+  // App keeps staged comments while this panel is gone (failed load, logout). They are already saved under
+  // their own ref, so drop them from memory on unmount; the next mount restores whatever its ref saved.
+  useEffect(() => () => clearOnUnmount.current(), []);
+
+  // Swap staged comments when the repo or ref changes, and restore saved ones on first load (refresh).
   useEffect(() => {
     reqSeq.current += 1;
     setSummary('');
     setSubmitting(null);
-    setFeedback(null);
-  }, [provider, repo, refName]);
+    setNotice('');
+    setError('');
+    setOpen(false);
+    const firstLoad = loadedKey.current === null;
+    loadedKey.current = storeKey;
+    skipSave.current = true;
+    if (!firstLoad) onClearComments();
+    if (firstLoad && stagedComments.length > 0) return;
+    for (const c of loadStagedComments(repo, refName)) onStageComment(c);
+    // Only a repo or ref change re-runs this; staged comment edits are saved by the effect below.
+  }, [storeKey]);
+
+  useEffect(() => {
+    if (skipSave.current) {
+      skipSave.current = false;
+      return;
+    }
+    saveStagedComments(repo, refName, stagedComments);
+  }, [stagedComments]);
+
+  const mustRead = bundle.files.filter((f) => effectiveTier(f) === 'must_read');
+  const reviewed = open ? loadReviewedFiles(repo || bundle.repo, bundle.head_ref) : {};
+  const unreadMustRead = mustRead.filter((f) => !reviewed[f.path]).length;
 
   const handleDecision = async (action: SubmitAction) => {
     if (submitting !== null) return;
     const seq = ++reqSeq.current;
     setSubmitting(action);
-    setFeedback(null);
+    setError('');
+    setNotice('');
     const comments = stagedComments.map(({ path, start_line, start_side, line, side, body }) => ({
       path,
       ...(line !== undefined && start_line !== undefined && start_line < line
@@ -73,24 +93,16 @@ export default function ReviewActionsPanel({
       body,
     }));
     try {
-      await submitReviewDecision({
-        provider,
-        repo,
-        ref: refName,
-        action,
-        summary: summary.trim(),
-        comments,
-      });
+      await submitReviewDecision({ provider, repo, ref: refName, action, summary: summary.trim(), comments });
       if (seq !== reqSeq.current) return;
       onClearComments();
+      saveStagedComments(repo, refName, []);
       setSummary('');
-      setFeedback({ kind: 'ok', text: `${ACTION_LABEL[action]} submitted.` });
+      setOpen(false);
+      setNotice(`${ACTION_LABEL[action]} submitted.`);
     } catch (err) {
       if (seq !== reqSeq.current) return;
-      setFeedback({
-        kind: 'err',
-        text: err instanceof Error ? err.message : String(err),
-      });
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (seq === reqSeq.current) setSubmitting(null);
     }
@@ -99,63 +111,30 @@ export default function ReviewActionsPanel({
   return (
     <section className="review-actions-panel" data-testid="review-actions-panel" aria-label="Review actions">
       <div className="decision-bar">
-        <input
-          aria-label="Review summary"
-          className="input-compact decision-summary"
-          type="text"
-          placeholder="Overall review summary…"
-          value={summary}
-          onChange={(e) => setSummary(e.target.value)}
-        />
+        {notice ? <span className="panel-feedback panel-feedback-ok" role="status">{notice}</span> : null}
         {stagedComments.length > 0 ? (
-          <span className="pill mono staged-count-pill">{stagedComments.length} staged</span>
+          <span className="pill staged-count-pill">{stagedComments.length} staged</span>
         ) : null}
-        <div className="decision-buttons">
-          <button
-            type="button"
-            className="btn btn-approve"
-            disabled={submitting !== null}
-            onClick={() => void handleDecision('approve')}
-          >
-            Approve
-          </button>
-          <button
-            type="button"
-            className="btn btn-request-changes"
-            disabled={submitting !== null}
-            onClick={() => void handleDecision('request_changes')}
-          >
-            Request Changes
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={submitting !== null}
-            onClick={() => void handleDecision('comment')}
-          >
-            Comment Only
-          </button>
-        </div>
+        <button type="button" className="btn btn-primary" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen((v) => !v)}>
+          Finish review
+        </button>
       </div>
-
-      {feedback ? (
-        <div
-          className={feedback.kind === 'err' ? 'panel-feedback panel-feedback-err' : 'panel-feedback panel-feedback-ok'}
-          role={feedback.kind === 'err' ? 'alert' : 'status'}
-        >
-          {feedback.text}
-        </div>
+      {open ? (
+        <FinishReviewPanel
+          summary={summary}
+          onSummaryChange={setSummary}
+          stagedComments={stagedComments}
+          unreadMustRead={unreadMustRead}
+          totalMustRead={mustRead.length}
+          submitting={submitting}
+          error={error}
+          onDecision={(a) => void handleDecision(a)}
+          onClose={() => setOpen(false)}
+          onUpdateComment={props.onUpdateComment}
+          onRemoveComment={props.onRemoveComment}
+          onJumpToFile={props.onJumpToFile}
+        />
       ) : null}
-
-      <InlineCommentBox
-        selectedLine={selectedLine}
-        stagedComments={stagedComments}
-        onStageComment={onStageComment}
-        onUpdateComment={onUpdateComment}
-        onRemoveComment={onRemoveComment}
-        onJumpToFile={onJumpToFile}
-        onClearSelectedLine={onClearSelectedLine}
-      />
     </section>
   );
 }

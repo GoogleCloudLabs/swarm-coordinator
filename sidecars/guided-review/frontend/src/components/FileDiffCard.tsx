@@ -15,6 +15,7 @@
 // AGENT_UNIT: Collapsed-by-default file diff card with Mark Reviewed toggle and expandable unified diff.
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry } from '../contracts/review_bundle';
+import type { ContextSource } from '../lib/context_gaps';
 import { showUnitPill, ticketLabel } from '../lib/display_labels';
 import type { DiffLayout } from '../lib/display_prefs';
 import { DiffViewer } from './DiffViewer';
@@ -25,6 +26,7 @@ export interface FileDiffCardProps {
   reviewed: boolean;
   isActive: boolean;
   diffLayout?: DiffLayout;
+  contextSource?: ContextSource;
   selectedLine: SelectedLine | null;
   highlightedLine?: number | null;
   stagedComments: StagedComment[];
@@ -39,6 +41,7 @@ export function FileDiffCard({
   reviewed,
   isActive,
   diffLayout = 'unified',
+  contextSource,
   selectedLine,
   highlightedLine,
   stagedComments,
@@ -101,6 +104,7 @@ export function FileDiffCard({
             patch={file.patch}
             movedBlocks={file.moved_blocks}
             diffLayout={diffLayout}
+            contextSource={contextSource}
             selectedLine={selectedLine}
             highlightedLine={isActive ? highlightedLine : null}
             stagedComments={stagedComments}

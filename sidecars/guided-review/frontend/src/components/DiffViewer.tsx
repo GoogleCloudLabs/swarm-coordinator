@@ -16,9 +16,11 @@
 import { useMemo, useState } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { MovedBlock } from '../contracts/review_bundle';
+import { computeHunkGapBefore, type ContextSource } from '../lib/context_gaps';
 import { parseUnifiedDiff } from '../lib/diff_parser';
 import type { DiffLayout } from '../lib/display_prefs';
 import { formatMovedRange, segmentHunkLines } from '../lib/moved_blocks';
+import { ContextGapBar } from './ContextGapBar';
 import { DiffLineRow } from './DiffLineRow';
 import { SplitDiffHunk } from './SplitDiffViewer';
 
@@ -27,6 +29,8 @@ export interface DiffViewerProps {
   patch?: string;
   movedBlocks?: MovedBlock[];
   diffLayout?: DiffLayout;
+  contextSource?: ContextSource;
+  onLoadContext?: (startLine: number, endLine: number) => Promise<string[] | null>;
   selectedLine: SelectedLine | null;
   highlightedLine?: number | null;
   stagedComments: StagedComment[];
@@ -34,7 +38,8 @@ export interface DiffViewerProps {
 }
 
 export function DiffViewer({
-  path, patch, movedBlocks, diffLayout = 'unified', selectedLine, highlightedLine, stagedComments, onSelectLine,
+  path, patch, movedBlocks, diffLayout = 'unified', contextSource, onLoadContext,
+  selectedLine, highlightedLine, stagedComments, onSelectLine,
 }: DiffViewerProps) {
   const [showRaw, setShowRaw] = useState(false);
   const [expandedMoves, setExpandedMoves] = useState<Record<string, boolean>>({});
@@ -71,12 +76,19 @@ export function DiffViewer({
       ) : null}
 
       {hunks.map((hunk, hunkIdx) => {
+        const gap = computeHunkGapBefore(hunks, hunkIdx);
         const segments = showRaw
           ? hunk.lines.map((line, lineIdx) => ({ kind: 'line' as const, item: { line, lineIdx } }))
           : segmentHunkLines(hunk.lines, movedBlocks, hunkIdx);
 
         return (
           <div key={`${hunk.header}-${hunkIdx}`} className="diff-hunk">
+            {gap ? (
+              <ContextGapBar
+                {...shared} gap={gap} hunkIdx={hunkIdx} useSplit={useSplit}
+                contextSource={contextSource} onLoadContext={onLoadContext}
+              />
+            ) : null}
             {hunk.header ? (
               <div className="diff-line diff-line-hunk">
                 <span className="diff-line-btn-gap" />

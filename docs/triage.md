@@ -19,6 +19,7 @@ An issue has a kind too (`bug`, `enhancement`, `documentation`). It has one area
 | Area | What it covers |
 | --- | --- |
 | `area:board` | The board page and the process that serves it. |
+| `area:guided-review` | The Guided PR Review sidecar, its backend and its frontend. |
 | `area:scorecard` | The Scorecard and the figures on it. |
 | `area:cli` | The command-line tool, `coord_cli.py`. |
 | `area:skill` | The coordinator skill, its reference files and the role briefs. |

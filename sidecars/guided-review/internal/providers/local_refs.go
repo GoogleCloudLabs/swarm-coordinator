@@ -138,14 +138,12 @@ func resolveCommit(ctx context.Context, repo, ref string) (string, error) {
 }
 
 func parseWaveNumber(ref string) int {
-	trimmed := strings.TrimPrefix(strings.TrimSpace(ref), "origin/")
-	rest, ok := strings.CutPrefix(trimmed, "preview/wave-")
+	rest, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(ref), "origin/"), "preview/wave-")
 	if !ok || rest == "" {
 		return 0
 	}
-	n, err := strconv.Atoi(rest)
-	if err != nil || n <= 0 {
-		return 0
+	if n, err := strconv.Atoi(rest); err == nil && n > 0 {
+		return n
 	}
-	return n
+	return 0
 }

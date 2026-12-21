@@ -33,12 +33,6 @@ type embeddedFileMeta struct {
 	Reasons     []string `json:"reasons"`
 }
 
-type embeddedFileSummary struct {
-	Summary    string `json:"summary"`
-	WhyFlagged string `json:"why_flagged"`
-	TicketID   string `json:"ticket_id"`
-}
-
 type embeddedBundlePayload struct {
 	Summary               string                     `json:"summary"`
 	Overview              string                     `json:"overview"`
@@ -57,11 +51,8 @@ func extractEmbeddedBundle(comments []ghIssueComment) *embeddedBundlePayload {
 	for i := len(comments) - 1; i >= 0; i-- {
 		body := comments[i].Body
 		for idx, raw := range [2]string{cutBetween(body, bundleCommentPrefix, "-->"), cutBetween(body, "```json", "```")} {
-			if raw == "" || (idx == 1 && !strings.Contains(body, "wave_brief.json")) {
-				continue
-			}
 			var payload embeddedBundlePayload
-			if json.Unmarshal([]byte(raw), &payload) == nil {
+			if raw != "" && (idx == 0 || strings.Contains(body, "wave_brief.json")) && json.Unmarshal([]byte(raw), &payload) == nil {
 				return &payload
 			}
 		}
@@ -82,16 +73,14 @@ func indexEmbeddedMeta(embedded *embeddedBundlePayload) (map[string]embeddedFile
 	indexEmbeddedTickets(embedded.Tickets, fileMeta)
 	indexFileSummaries(embedded.FileSummaries, fileMeta)
 	for _, f := range embedded.Files {
-		key := normalizeEmbeddedPath(f.Path)
-		if key == "" {
-			continue
+		if key := normalizeEmbeddedPath(f.Path); key != "" {
+			m := fileMeta[key]
+			m.TicketID = cmp.Or(strings.TrimSpace(f.TicketID), m.TicketID)
+			m.VirtualUnit = cmp.Or(strings.TrimSpace(f.VirtualUnit), m.VirtualUnit)
+			m.AgentRole = cmp.Or(strings.TrimSpace(f.AgentRole), m.AgentRole)
+			m.Reasons = mergeFileReasons(m.Reasons, f.Reasons)
+			fileMeta[key] = m
 		}
-		m := fileMeta[key]
-		m.TicketID = cmp.Or(strings.TrimSpace(f.TicketID), m.TicketID)
-		m.VirtualUnit = cmp.Or(strings.TrimSpace(f.VirtualUnit), m.VirtualUnit)
-		m.AgentRole = cmp.Or(strings.TrimSpace(f.AgentRole), m.AgentRole)
-		m.Reasons = mergeFileReasons(m.Reasons, f.Reasons)
-		fileMeta[key] = m
 	}
 	return fileMeta, hotspots
 }
@@ -103,12 +92,10 @@ func indexEmbeddedTickets(raw json.RawMessage, fileMeta map[string]embeddedFileM
 	}
 	for tid, t := range byID {
 		for _, p := range t.Files {
-			if key := normalizeEmbeddedPath(p); key != "" {
+			if key := normalizeEmbeddedPath(p); key != "" && (fileMeta[key].TicketID == "" || tid < fileMeta[key].TicketID) {
 				m := fileMeta[key]
-				if m.TicketID == "" || tid < m.TicketID {
-					m.TicketID = tid
-					fileMeta[key] = m
-				}
+				m.TicketID = tid
+				fileMeta[key] = m
 			}
 		}
 	}
@@ -121,16 +108,21 @@ func indexFileSummaries(summaries map[string]json.RawMessage, fileMeta map[strin
 			continue
 		}
 		m := fileMeta[key]
-		var obj embeddedFileSummary
+		var obj struct {
+			Summary    string `json:"summary"`
+			WhyFlagged string `json:"why_flagged"`
+			TicketID   string `json:"ticket_id"`
+		}
 		var plain string
 		if json.Unmarshal(rawVal, &obj) == nil {
 			m.TicketID = cmp.Or(strings.TrimSpace(obj.TicketID), m.TicketID)
 			m.Reasons = mergeFileReasons(m.Reasons, []string{obj.WhyFlagged, obj.Summary})
-			fileMeta[key] = m
 		} else if json.Unmarshal(rawVal, &plain) == nil {
 			m.Reasons = mergeFileReasons(m.Reasons, []string{plain})
-			fileMeta[key] = m
+		} else {
+			continue
 		}
+		fileMeta[key] = m
 	}
 }
 

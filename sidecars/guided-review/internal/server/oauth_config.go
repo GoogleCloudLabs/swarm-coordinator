@@ -32,19 +32,11 @@ const (
 
 // OAuthConfig holds hosted GitHub OAuth and local-mode configuration.
 type OAuthConfig struct {
-	GitHubHost    string
-	GitHubAPIBase string
-	ClientID      string
-	ClientSecret  string
-	SessionSecret string
-	Mode          string
-	LocalRepoPath string
-	CallbackURL   string
+	GitHubHost, GitHubAPIBase, ClientID, ClientSecret, SessionSecret string
+	Mode, LocalRepoPath, CallbackURL                                 string
 	// Hosted-mode access allowlists (empty means unrestricted) and /api/review/ask rate limit.
-	AllowedGitHubUsers []string
-	AllowedGitHubOrgs  []string
-	AllowedRepos       []string
-	QARateLimitPerMin  int
+	AllowedGitHubUsers, AllowedGitHubOrgs, AllowedRepos []string
+	QARateLimitPerMin                                   int
 }
 
 var (
@@ -52,28 +44,20 @@ var (
 	oauthCfg   OAuthConfig
 )
 
-func init() {
-	SetOAuthConfig(LoadOAuthConfigFromEnv())
-}
+func init() { SetOAuthConfig(LoadOAuthConfigFromEnv()) }
 
 // LoadOAuthConfigFromEnv reads OAuthConfig from process environment variables.
 func LoadOAuthConfigFromEnv() OAuthConfig {
-	cfg := OAuthConfig{
-		GitHubHost:    os.Getenv("GITHUB_HOST"),
-		GitHubAPIBase: os.Getenv("GITHUB_API_BASE"),
-		ClientID:      os.Getenv("GITHUB_CLIENT_ID"),
-		ClientSecret:  os.Getenv("GITHUB_CLIENT_SECRET"),
-		SessionSecret: os.Getenv("SESSION_SECRET"),
-		Mode:          os.Getenv("GUIDED_REVIEW_MODE"),
-		LocalRepoPath: os.Getenv("GUIDED_REVIEW_REPO"),
-		CallbackURL:   os.Getenv("OAUTH_CALLBACK_URL"),
-
+	return normalizeOAuthConfig(OAuthConfig{
+		GitHubHost: os.Getenv("GITHUB_HOST"), GitHubAPIBase: os.Getenv("GITHUB_API_BASE"),
+		ClientID: os.Getenv("GITHUB_CLIENT_ID"), ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"),
+		SessionSecret: os.Getenv("SESSION_SECRET"), Mode: os.Getenv("GUIDED_REVIEW_MODE"),
+		LocalRepoPath: os.Getenv("GUIDED_REVIEW_REPO"), CallbackURL: os.Getenv("OAUTH_CALLBACK_URL"),
 		AllowedGitHubUsers: parseAccessList(os.Getenv("ALLOWED_GITHUB_USERS")),
 		AllowedGitHubOrgs:  parseAccessList(os.Getenv("ALLOWED_GITHUB_ORGS")),
 		AllowedRepos:       parseAccessList(os.Getenv("ALLOWED_REPOS")),
 		QARateLimitPerMin:  parseQARateLimit(os.Getenv("QA_RATE_LIMIT_PER_MIN")),
-	}
-	return normalizeOAuthConfig(cfg)
+	})
 }
 
 func normalizeOAuthConfig(cfg OAuthConfig) OAuthConfig {
@@ -81,7 +65,6 @@ func normalizeOAuthConfig(cfg OAuthConfig) OAuthConfig {
 	if cfg.GitHubHost == "" {
 		cfg.GitHubHost = defaultGitHubHost
 	}
-
 	cfg.GitHubAPIBase = strings.TrimRight(strings.TrimSpace(cfg.GitHubAPIBase), "/")
 	if cfg.GitHubAPIBase == "" {
 		if isPublicGitHubHost(cfg.GitHubHost) {
@@ -90,26 +73,17 @@ func normalizeOAuthConfig(cfg OAuthConfig) OAuthConfig {
 			cfg.GitHubAPIBase = cfg.GitHubHost + "/api/v3"
 		}
 	}
-
-	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
-	cfg.ClientSecret = strings.TrimSpace(cfg.ClientSecret)
-	cfg.SessionSecret = strings.TrimSpace(cfg.SessionSecret)
-	cfg.CallbackURL = strings.TrimSpace(cfg.CallbackURL)
-
+	cfg.ClientID, cfg.ClientSecret = strings.TrimSpace(cfg.ClientID), strings.TrimSpace(cfg.ClientSecret)
+	cfg.SessionSecret, cfg.CallbackURL = strings.TrimSpace(cfg.SessionSecret), strings.TrimSpace(cfg.CallbackURL)
 	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
-	switch mode {
-	case modeLocal, modeHosted:
+	if mode == modeLocal || mode == modeHosted {
 		cfg.Mode = mode
-	default:
-		if cfg.ClientID == "" {
-			cfg.Mode = modeLocal
-		} else {
-			cfg.Mode = modeHosted
-		}
+	} else if cfg.ClientID == "" {
+		cfg.Mode = modeLocal
+	} else {
+		cfg.Mode = modeHosted
 	}
-
-	cfg.LocalRepoPath = strings.TrimSpace(cfg.LocalRepoPath)
-	if cfg.LocalRepoPath == "" {
+	if cfg.LocalRepoPath = strings.TrimSpace(cfg.LocalRepoPath); cfg.LocalRepoPath == "" {
 		cfg.LocalRepoPath = defaultLocalRepoPath
 	}
 	return normalizeAccessConfig(cfg)
@@ -137,14 +111,10 @@ func GetOAuthConfig() OAuthConfig {
 }
 
 // IsLocalMode reports whether the server is running in local Git mode.
-func IsLocalMode() bool {
-	return GetOAuthConfig().Mode == modeLocal
-}
+func IsLocalMode() bool { return GetOAuthConfig().Mode == modeLocal }
 
 // LocalRepoPath returns the configured local repository path.
-func LocalRepoPath() string {
-	return GetOAuthConfig().LocalRepoPath
-}
+func LocalRepoPath() string { return GetOAuthConfig().LocalRepoPath }
 
 func (c OAuthConfig) isHostedConfigured() bool {
 	return c.ClientID != "" && c.ClientSecret != "" && c.SessionSecret != ""

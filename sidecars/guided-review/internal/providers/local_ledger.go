@@ -16,9 +16,7 @@
 package providers
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -29,25 +27,6 @@ import (
 
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/model"
 )
-
-type ledgerRow struct {
-	Seq         int    `json:"seq"`
-	TS          string `json:"ts"`
-	Wave        int    `json:"wave"`
-	Action      string `json:"action"`
-	HeadRef     string `json:"head_ref"`
-	HeadSHA     string `json:"head_sha"`
-	Reviewer    string `json:"reviewer,omitempty"`
-	Summary     string `json:"summary,omitempty"`
-	CommentKind string `json:"comment_kind,omitempty"`
-	File        string `json:"file,omitempty"`
-	StartLine   int    `json:"start_line,omitempty"`
-	StartSide   string `json:"start_side,omitempty"`
-	Line        int    `json:"line,omitempty"`
-	Side        string `json:"side,omitempty"`
-	Body        string `json:"body,omitempty"`
-	Blocking    *bool  `json:"blocking,omitempty"`
-}
 
 // SubmitDecision appends a file-locked JSONL decision and comment rows to wave_reviews.jsonl.
 func (p *LocalProvider) SubmitDecision(ctx context.Context, _ string, repo, ref string, d model.ReviewDecision) error {
@@ -75,21 +54,17 @@ func (p *LocalProvider) SubmitDecision(ctx context.Context, _ string, repo, ref 
 
 func normalizeDecisionAction(raw string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "approve":
-		return "approve", nil
+	case "approve", "comment":
+		return strings.ToLower(strings.TrimSpace(raw)), nil
 	case "request_changes", "request_fixes":
 		return "request_fixes", nil
-	case "comment":
-		return "comment", nil
 	}
 	return "", fmt.Errorf("invalid review action %q: expected approve, request_changes, or comment", raw)
 }
 
 func resolveLocalReviewer(ctx context.Context, repoDir string) string {
-	if out, err := runGitCmd(ctx, repoDir, "config", "user.name"); err == nil {
-		return firstNonEmpty(string(out), os.Getenv("USER"), "local-reviewer")
-	}
-	return firstNonEmpty(os.Getenv("USER"), "local-reviewer")
+	out, _ := runGitCmd(ctx, repoDir, "config", "user.name")
+	return firstNonEmpty(string(out), os.Getenv("USER"), "local-reviewer")
 }
 
 func appendLockedLedgerRows(path string, wave int, action, headRef, headSHA, reviewer string, d model.ReviewDecision) error {
@@ -109,59 +84,15 @@ func appendLockedLedgerRows(path string, wave int, action, headRef, headSHA, rev
 	if err != nil {
 		return fmt.Errorf("read ledger: %w", err)
 	}
-	var buf bytes.Buffer
-	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
-		buf.WriteByte('\n')
-	}
-	for _, row := range buildLedgerRows(maxLedgerSeq(existing), wave, action, headRef, headSHA, reviewer, time.Now().UTC().Format(time.RFC3339), d) {
-		enc, mErr := json.Marshal(row)
-		if mErr != nil {
-			return fmt.Errorf("marshal ledger row: %w", mErr)
-		}
-		buf.Write(enc)
-		buf.WriteByte('\n')
+	buf, err := marshalLedgerChunk(existing, buildLedgerRows(maxLedgerSeq(existing), wave, action, headRef, headSHA, reviewer, time.Now().UTC().Format(time.RFC3339), d))
+	if err != nil {
+		return err
 	}
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		return fmt.Errorf("seek ledger: %w", err)
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	if _, err := f.Write(buf); err != nil {
 		return fmt.Errorf("write ledger: %w", err)
 	}
 	return f.Sync()
-}
-
-func maxLedgerSeq(raw []byte) int {
-	maxSeq := 0
-	for _, line := range bytes.Split(raw, []byte("\n")) {
-		var rec struct {
-			Seq int `json:"seq"`
-		}
-		if len(bytes.TrimSpace(line)) > 0 && json.Unmarshal(line, &rec) == nil && rec.Seq > maxSeq {
-			maxSeq = rec.Seq
-		}
-	}
-	return maxSeq
-}
-
-func buildLedgerRows(seq, wave int, action, headRef, headSHA, reviewer, ts string, d model.ReviewDecision) []ledgerRow {
-	rows := make([]ledgerRow, 0, len(d.Comments)+1)
-	for _, c := range d.Comments {
-		seq++
-		kind, blocking := "nit", false
-		if action == "request_fixes" {
-			kind, blocking = "fix", true
-		}
-		row := ledgerRow{Seq: seq, TS: ts, Wave: wave, Action: "comment", HeadRef: headRef, HeadSHA: headSHA, Reviewer: reviewer, CommentKind: kind, File: normalizeRelPath(c.Path), Line: c.Line, Side: commentSideForLine(c.Line, c.Side), Body: strings.TrimSpace(c.Body), Blocking: &blocking}
-		row.StartLine, row.StartSide = commentRange(c)
-		rows = append(rows, row)
-	}
-	if summary := strings.TrimSpace(d.Summary); action != "comment" || len(d.Comments) == 0 || summary != "" {
-		seq++
-		row := ledgerRow{Seq: seq, TS: ts, Wave: wave, Action: action, HeadRef: headRef, HeadSHA: headSHA, Reviewer: reviewer, Summary: summary}
-		if action == "comment" {
-			row.Body, row.CommentKind = summary, "nit"
-		}
-		rows = append(rows, row)
-	}
-	return rows
 }

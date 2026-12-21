@@ -16,10 +16,7 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -118,47 +115,6 @@ func handleAPIMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeMeJSON(w, false, "", modeHosted)
-}
-
-func exchangeAndLookupUser(ctx context.Context, cfg OAuthConfig, code string) (SessionData, error) {
-	tokHdrs := map[string]string{"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"}
-	tok, err := doGitHubJSON(ctx, http.MethodPost, cfg.GitHubHost+"/login/oauth/access_token", strings.NewReader(cfg.tokenForm(code)), tokHdrs)
-	errStr, _ := tok["error"].(string)
-	accessToken, _ := tok["access_token"].(string)
-	if err != nil || errStr != "" || accessToken == "" {
-		return SessionData{}, errors.New("token exchange failed")
-	}
-	userHdrs := map[string]string{"Authorization": "Bearer " + accessToken, "Accept": "application/vnd.github+json", "User-Agent": "guided-pr-review"}
-	user, err := doGitHubJSON(ctx, http.MethodGet, cfg.GitHubAPIBase+"/user", nil, userHdrs)
-	login, _ := user["login"].(string)
-	if err != nil || strings.TrimSpace(login) == "" {
-		return SessionData{}, errors.New("user lookup failed")
-	}
-	sess := SessionData{Token: accessToken, Login: login}
-	return sess, nil
-}
-
-func doGitHubJSON(ctx context.Context, method, endpoint string, body io.Reader, hdrs map[string]string) (map[string]any, error) {
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range hdrs {
-		req.Header.Set(k, v)
-	}
-	resp, err := oauthHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, errors.New("unexpected upstream status")
-	}
-	out := map[string]any{}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func writeMeJSON(w http.ResponseWriter, authenticated bool, login, mode string) {

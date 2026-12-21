@@ -33,16 +33,13 @@ var (
 )
 
 func init() {
-	registry.RegisterRoute("static_spa", func(mux *http.ServeMux) {
-		mux.HandleFunc("GET /", handleStaticSPA)
-	})
+	registry.RegisterRoute("static_spa", func(mux *http.ServeMux) { mux.HandleFunc("GET /", handleStaticSPA) })
 }
 
 // SetDistDir overrides the static asset directory; empty resets to GUIDED_REVIEW_DIST_DIR or frontend/dist.
 func SetDistDir(dir string) {
-	cleaned := strings.TrimSpace(dir)
 	distDirMu.Lock()
-	distDirOverride = cleaned
+	distDirOverride = strings.TrimSpace(dir)
 	distDirMu.Unlock()
 }
 
@@ -64,14 +61,9 @@ func handleStaticSPA(w http.ResponseWriter, r *http.Request) {
 		writeReviewError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if hasPathTraversal(r.URL.Path, r.URL.RawPath) {
+	if hasPathTraversal(r.URL.Path, r.URL.RawPath) || (!serveDiskSPA(w, r) && !serveEmbeddedSPA(w, r)) {
 		http.NotFound(w, r)
-		return
 	}
-	if serveDiskSPA(w, r) || serveEmbeddedSPA(w, r) {
-		return
-	}
-	http.NotFound(w, r)
 }
 
 func serveDiskSPA(w http.ResponseWriter, r *http.Request) bool {
@@ -140,12 +132,7 @@ func hasPathTraversal(path, rawPath string) bool {
 		strings.Contains(path, "\\") || strings.Contains(strings.ToLower(rawPath), "%5c") {
 		return true
 	}
-	for _, seg := range strings.Split(path, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	for _, seg := range strings.Split(strings.ToLower(rawPath), "/") {
+	for _, seg := range strings.Split(strings.ToLower(path+"/"+rawPath), "/") {
 		if seg == ".." || seg == "%2e%2e" || seg == ".%2e" || seg == "%2e." {
 			return true
 		}

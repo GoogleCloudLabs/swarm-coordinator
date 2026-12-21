@@ -72,7 +72,6 @@ export function App({ panels }: AppProps) {
       setStatus({ loading: false, error: err instanceof Error ? err.message : String(err), authRequired: err instanceof ApiError && err.status === 401 });
     }
   };
-
   useEffect(() => {
     let active = true;
     void bootstrapSession(parseReviewRoute(window.location.pathname, window.location.search)).then((res) => {
@@ -97,14 +96,12 @@ export function App({ panels }: AppProps) {
     const nextSel = line !== undefined ? (side ? { path, line, side } : { path, line }) : null;
     setSel({ activeFile: path, selectedLine: nextSel, highlightedLine: line ?? null });
   };
-
   const handleLogout = () => {
     void logoutSession().then((nextMe) => {
       setMe(nextMe);
       if (target.provider === 'github') { setBundle(null); setStatus({ loading: false, error: '', authRequired: true }); }
     }).catch((err) => setStatus((prev) => ({ ...prev, error: err instanceof Error ? err.message : String(err) })));
   };
-
   const panelProps: ReviewPanelProps | null = bundle ? {
     bundle, provider: target.provider, repo: bundle.repo || target.repo, refName: target.refName || bundle.head_ref,
     mode: me?.mode ?? (target.provider === 'local' ? 'local' : 'hosted'), authenticated: Boolean(me?.authenticated),
@@ -115,39 +112,31 @@ export function App({ panels }: AppProps) {
     onClearComments: () => setStagedComments([]), onJumpToFile: handleJumpToFile,
     onClearSelectedLine: () => setSel((prev) => ({ ...prev, selectedLine: null, highlightedLine: null })),
   } : null;
-
   const renderSlot = (slot: 'bar' | 'section' | 'drawer') =>
     panelProps ? panelsForSlot(ordered, slot).map(({ panelMeta, default: Panel }) => <Panel key={panelMeta.id} {...panelProps} />) : null;
-
   const reviewedCount = bundle ? bundle.files.filter((f) => Boolean(reviewedFiles[f.path])).length : 0;
-
   return (
     <main className="guided-app" data-testid="guided-review-app">
-      <FocusHeader
-        bundle={bundle} me={me} provider={target.provider} repo={target.repo} refName={target.refName} heads={heads}
-        reviewedCount={reviewedCount} totalFiles={bundle?.files.length ?? 0}
-        onLoadTarget={(p, r, rf) => void loadBundle(p, r, rf, true)} onLogout={handleLogout} barPanels={renderSlot('bar')}
-      />
+      <FocusHeader bundle={bundle} me={me} provider={target.provider} repo={target.repo} refName={target.refName} heads={heads} reviewedCount={reviewedCount} totalFiles={bundle?.files.length ?? 0} onLoadTarget={(p, r, rf) => void loadBundle(p, r, rf, true)} onLogout={handleLogout} barPanels={renderSlot('bar')} />
       {status.loading ? <div className="status-banner muted">Loading review…</div> : null}
-      {status.authRequired ? <section className="status-banner auth-prompt"><p>Authentication required to review this repository with your own OAuth permissions.</p></section>
-        : status.error ? <div className="status-banner error-banner" role="alert">{status.error}</div> : null}
+      {status.authRequired ? <section className="status-banner auth-prompt"><p>Authentication required to review this repository with your own OAuth permissions.</p></section> : status.error ? <div className="status-banner error-banner" role="alert">{status.error}</div> : null}
       {bundle ? (
         <div className="review-workspace">
           <div className="review-main">
             <ExecutiveBrief bundle={bundle} />
             <div className="panel-slot-section" data-testid="panel-slot-section">{renderSlot('section')}</div>
             <ReviewActionsContext.Provider value={panelProps}>
-            <WalkthroughShell
-              bundle={bundle} viewMode={viewMode} onViewModeChange={setViewMode} openSteps={openSteps}
-              onToggleStep={(k, open) => setOpenSteps((prev) => ({ ...prev, [k]: open }))}
-              expandedFiles={expandedFiles} expandedBuckets={expandedBuckets} reviewedFiles={reviewedFiles}
-              activeFile={sel.activeFile} selectedLine={sel.selectedLine} highlightedLine={sel.highlightedLine} stagedComments={stagedComments}
-              onToggleBucket={(b) => setExpandedBuckets((prev) => ({ ...prev, [b]: !prev[b] }))}
-              onToggleExpand={(p) => { setSel((prev) => ({ ...prev, activeFile: p })); setExpandedFiles((prev) => ({ ...prev, [p]: !prev[p] })); }}
-              onToggleReviewed={handleToggleReviewed}
-              onSelectLine={(s) => setSel({ activeFile: s.path, selectedLine: s, highlightedLine: s.line })}
-              onJumpToFile={handleJumpToFile}
-            />
+              <WalkthroughShell
+                bundle={bundle} viewMode={viewMode} onViewModeChange={setViewMode} openSteps={openSteps}
+                onToggleStep={(k, open) => setOpenSteps((prev) => ({ ...prev, [k]: open }))}
+                expandedFiles={expandedFiles} expandedBuckets={expandedBuckets} reviewedFiles={reviewedFiles}
+                activeFile={sel.activeFile} selectedLine={sel.selectedLine} highlightedLine={sel.highlightedLine} stagedComments={stagedComments}
+                onToggleBucket={(b) => setExpandedBuckets((prev) => ({ ...prev, [b]: !prev[b] }))}
+                onToggleExpand={(p) => { setSel((prev) => ({ ...prev, activeFile: p })); setExpandedFiles((prev) => ({ ...prev, [p]: !prev[p] })); }}
+                onToggleReviewed={handleToggleReviewed}
+                onSelectLine={(s) => setSel({ activeFile: s.path, selectedLine: s, highlightedLine: s.line })}
+                onJumpToFile={handleJumpToFile}
+              />
             </ReviewActionsContext.Provider>
           </div>
           <aside className="panel-slot-drawer" data-testid="panel-slot-drawer">{renderSlot('drawer')}</aside>
@@ -156,5 +145,4 @@ export function App({ panels }: AppProps) {
     </main>
   );
 }
-
 export default App;

@@ -27,9 +27,7 @@ import (
 
 func collectDiffFiles(ctx context.Context, repo, diffBase, headSHA string) ([]model.FileEntry, error) {
 	runDiff := func(extra ...string) ([]byte, error) {
-		args := append([]string{"diff", "--no-color", "--no-ext-diff", "-M"}, extra...)
-		args = append(args, diffBase, headSHA, "--")
-		return runGitCmd(ctx, repo, args...)
+		return runGitCmd(ctx, repo, append(append([]string{"diff", "--no-color", "--no-ext-diff", "-M"}, extra...), diffBase, headSHA, "--")...)
 	}
 	nsOut, err := runDiff("--name-status", "-z")
 	if err != nil {
@@ -44,13 +42,11 @@ func collectDiffFiles(ctx context.Context, repo, diffBase, headSHA string) ([]mo
 		return nil, err
 	}
 	statuses, order := parseNameStatusZ(nsOut)
-	stats := parseNumstatZ(numOut)
-	patches := splitUnifiedPatches(string(patchOut))
+	stats, patches := parseNumstatZ(numOut), splitUnifiedPatches(string(patchOut))
 	files := make([]model.FileEntry, 0, len(order))
 	for _, p := range order {
-		st := stats[p]
+		st, content := stats[p], ""
 		entry := model.FileEntry{Path: p, Status: statuses[p], Additions: st[0], Deletions: st[1], Patch: patches[p]}
-		content := ""
 		if entry.Status != "deleted" {
 			if blob, bErr := runGitCmd(ctx, repo, "show", headSHA+":"+p); bErr == nil && !bytes.ContainsRune(blob, 0) {
 				content = string(blob)
@@ -85,9 +81,10 @@ func parseNameStatusZ(raw []byte) (map[string]string, []string) {
 	return statuses, order
 }
 
+var gitStatusMap = map[byte]string{'A': "added", 'D': "deleted", 'R': "renamed", 'C': "copied"}
+
 func mapGitStatus(c byte) string {
-	statusMap := map[byte]string{'A': "added", 'D': "deleted", 'R': "renamed", 'C': "copied"}
-	if s, ok := statusMap[c]; ok {
+	if s, ok := gitStatusMap[c]; ok {
 		return s
 	}
 	return "modified"
@@ -105,8 +102,7 @@ func parseNumstatZ(raw []byte) map[string][2]int {
 		del, _ := strconv.Atoi(parts[1])
 		p := parts[2]
 		if p == "" && i+2 < len(tokens) {
-			p = string(tokens[i+2])
-			i += 2
+			p, i = string(tokens[i+2]), i+2
 		}
 		stats[normalizeRelPath(p)] = [2]int{add, del}
 	}
@@ -135,11 +131,9 @@ func patchPath(patch string) string {
 		}
 		if rest, ok := strings.CutPrefix(line, "rename to "); ok {
 			return normalizeRelPath(unquoteGitPath(rest))
-		}
-		if rest, ok := strings.CutPrefix(line, "+++ b/"); ok {
+		} else if rest, ok := strings.CutPrefix(line, "+++ b/"); ok {
 			return normalizeRelPath(unquoteGitPath(rest))
-		}
-		if rest, ok := strings.CutPrefix(line, "--- a/"); ok && fallback == "" {
+		} else if rest, ok := strings.CutPrefix(line, "--- a/"); ok && fallback == "" {
 			fallback = normalizeRelPath(unquoteGitPath(rest))
 		}
 	}
@@ -147,8 +141,7 @@ func patchPath(patch string) string {
 }
 
 func unquoteGitPath(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+	if s = strings.TrimSpace(s); len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
 		if u, err := strconv.Unquote(s); err == nil {
 			return u
 		}

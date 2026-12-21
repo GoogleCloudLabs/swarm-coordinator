@@ -30,6 +30,11 @@ const DefaultMaxHotspots = 5
 // DefaultMaxLeavesPerHotspot caps Phase 2 leaf tickets emitted per hotspot monolith.
 const DefaultMaxLeavesPerHotspot = 12
 
+const (
+	defaultMinLeavesPerHotspot = 3
+	leafLinesPerTicket         = 500
+)
+
 // PlanOptions configures hotspot, Phase 2 leaf, and unit-line caps for BuildPlanWithOptions.
 type PlanOptions struct {
 	MaxHotspots, MaxLeavesPerHotspot, MaxUnitLines int
@@ -37,13 +42,12 @@ type PlanOptions struct {
 
 // BuildPlan transforms a ReadinessReport into a validated, phased strangler-fig MigrationPlan.
 func BuildPlan(report model.ReadinessReport, maxHotspots int) (model.MigrationPlan, error) {
-	return BuildPlanWithOptions(report, PlanOptions{MaxHotspots: maxHotspots, MaxLeavesPerHotspot: DefaultMaxLeavesPerHotspot, MaxUnitLines: DefaultTargetLines})
+	return BuildPlanWithOptions(report, PlanOptions{MaxHotspots: maxHotspots, MaxUnitLines: DefaultTargetLines})
 }
 
-// BuildPlanWithOptions transforms a ReadinessReport into a MigrationPlan using explicit caps.
+// BuildPlanWithOptions transforms a ReadinessReport into a MigrationPlan using explicit or size-scaled caps.
 func BuildPlanWithOptions(report model.ReadinessReport, opts PlanOptions) (model.MigrationPlan, error) {
 	opts.MaxHotspots = decomposerPositiveOr(opts.MaxHotspots, DefaultMaxHotspots)
-	opts.MaxLeavesPerHotspot = decomposerPositiveOr(opts.MaxLeavesPerHotspot, DefaultMaxLeavesPerHotspot)
 	opts.MaxUnitLines = decomposerPositiveOr(opts.MaxUnitLines, DefaultTargetLines)
 	fileIndex, ratchet := decomposerIndexAndRatchet(report.Files, report.Hotspots)
 	selected := decomposerSelectHotspots(report, opts.MaxHotspots, fileIndex)
@@ -122,8 +126,16 @@ func decomposerSelectHotspots(report model.ReadinessReport, maxHotspots int, fil
 	return selected
 }
 
+func decomposerLeafBudget(lines int) int {
+	return min(DefaultMaxLeavesPerHotspot, max(defaultMinLeavesPerHotspot, lines/leafLinesPerTicket))
+}
+
 func decomposerEmitHotspot(idx int, target, lang string, lines int, opts PlanOptions, analysis *model.FileAnalysis, pyRepo decomposerPyRepo, usedPhase0, usedPhase2 map[string]bool) []model.RefactorTicket {
-	p, leaves := decomposerProfileFor(lang, target), decomposerProposeLeaves(lines, opts.MaxLeavesPerHotspot, analysis)
+	maxLeaves := opts.MaxLeavesPerHotspot
+	if maxLeaves <= 0 {
+		maxLeaves = decomposerLeafBudget(lines)
+	}
+	p, leaves := decomposerProfileFor(lang, target), decomposerProposeLeaves(lines, maxLeaves, analysis)
 	p0ID, p1ID, p3ID, charFile := fmt.Sprintf("h%d-p0", idx), fmt.Sprintf("h%d-p1", idx), fmt.Sprintf("h%d-p3", idx), decomposerFormatPath(target, p.charFmt, p.pascal)
 	p0AC := []string{fmt.Sprintf("Lock behavior of %s in %s", target, charFile), fmt.Sprintf("Record %d-line ratchet ceiling for %s", lines, target)}
 	p1AC, p1Body := []string{fmt.Sprintf("Introduce %s (%s)", p.seamName, p.seamDetails), fmt.Sprintf("Keep each contract/registry file <= %d lines", opts.MaxUnitLines)}, fmt.Sprintf("Phase 1 seam for `%s`. Extract shared contracts and %s (%s).", target, p.seamName, p.seamDetails)

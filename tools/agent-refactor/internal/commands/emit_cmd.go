@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	emitUsage          = "Usage: agent-refactor emit <repo> --out <dir> [--formats markdown,github-json,ratchet,graph,capsule] [--max-hotspots 5] [--max-leaves-per-hotspot 12]"
+	emitUsage          = "Usage: agent-refactor emit <repo> --out <dir> [--formats markdown,github-json,ratchet,graph,capsule] [--max-hotspots 5] [--max-leaves-per-hotspot <N>]"
 	defaultEmitFormats = "markdown,github-json,ratchet,graph,capsule"
 )
 
@@ -56,13 +56,19 @@ func (EmitCommand) Run(args []string, stdout, stderr io.Writer) int {
 	outDir := fs.String("out", "", "output directory for generated artifacts (required)")
 	formatsRaw := fs.String("formats", defaultEmitFormats, "comma-separated emitter formats")
 	maxHotspots := fs.Int("max-hotspots", planner.DefaultMaxHotspots, "maximum hotspots to decompose")
-	maxLeaves := fs.Int("max-leaves-per-hotspot", planner.DefaultMaxLeavesPerHotspot, "maximum Phase 2 leaf tickets per hotspot")
+	maxLeaves := fs.Int("max-leaves-per-hotspot", 0, "maximum Phase 2 leaf tickets per hotspot; omit to scale with file size")
 	commits := fs.Int("commits", defaultCommitWindow, "git commit history window for churn analysis")
 
 	pos, code, ok := parseCommandArgs(fs, args, stdout, stderr, emitUsage)
 	if !ok {
 		return code
 	}
+	explicitMaxLeaves := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "max-leaves-per-hotspot" {
+			explicitMaxLeaves = true
+		}
+	})
 	if strings.TrimSpace(*outDir) == "" {
 		fmt.Fprintf(stderr, "error: --out is required\n%s\n", emitUsage)
 		return 2
@@ -71,7 +77,7 @@ func (EmitCommand) Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: --max-hotspots must be > 0 (got %d)\n%s\n", *maxHotspots, emitUsage)
 		return 2
 	}
-	if *maxLeaves <= 0 {
+	if explicitMaxLeaves && *maxLeaves <= 0 {
 		fmt.Fprintf(stderr, "error: --max-leaves-per-hotspot must be > 0 (got %d)\n%s\n", *maxLeaves, emitUsage)
 		return 2
 	}

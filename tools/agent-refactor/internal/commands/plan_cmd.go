@@ -25,7 +25,7 @@ import (
 	"github.com/GoogleCloudLabs/swarm-coordinator/tools/agent-refactor/internal/registry"
 )
 
-const planUsage = "Usage: agent-refactor plan <repo> [--max-hotspots 5] [--max-leaves-per-hotspot 12] [--commits 500] [--json]"
+const planUsage = "Usage: agent-refactor plan <repo> [--max-hotspots 5] [--max-leaves-per-hotspot <N>] [--commits 500] [--json]"
 
 var _ model.Command = PlanCommand{}
 
@@ -50,7 +50,7 @@ func (PlanCommand) Summary() string {
 func (PlanCommand) Run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	maxHotspots := fs.Int("max-hotspots", planner.DefaultMaxHotspots, "maximum hotspots to decompose")
-	maxLeaves := fs.Int("max-leaves-per-hotspot", planner.DefaultMaxLeavesPerHotspot, "maximum Phase 2 leaf tickets per hotspot")
+	maxLeaves := fs.Int("max-leaves-per-hotspot", 0, "maximum Phase 2 leaf tickets per hotspot; omit to scale with file size")
 	commits := fs.Int("commits", defaultCommitWindow, "git commit history window for churn analysis")
 	asJSON := fs.Bool("json", false, "output MigrationPlan as JSON")
 
@@ -58,11 +58,17 @@ func (PlanCommand) Run(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return code
 	}
+	explicitMaxLeaves := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "max-leaves-per-hotspot" {
+			explicitMaxLeaves = true
+		}
+	})
 	if *maxHotspots <= 0 {
 		fmt.Fprintf(stderr, "error: --max-hotspots must be > 0 (got %d)\n%s\n", *maxHotspots, planUsage)
 		return 2
 	}
-	if *maxLeaves <= 0 {
+	if explicitMaxLeaves && *maxLeaves <= 0 {
 		fmt.Fprintf(stderr, "error: --max-leaves-per-hotspot must be > 0 (got %d)\n%s\n", *maxLeaves, planUsage)
 		return 2
 	}

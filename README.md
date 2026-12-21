@@ -161,11 +161,26 @@ swarm-coordinator/
 ├── scripts/pr_issue_check.py  # Fails a pull request that links no ready issue
 ├── sidecars/board/            # Node.js ESM inlined Kanban + Scorecard + Wave status sidecar
 ├── sidecars/guided-review/    # Standalone Guided PR Review web app (Hosted OAuth + Local Mode)
+├── skills/agent-refactor/     # Skill for scanning repos and planning file breakups
 ├── skills/coordinator/        # 6-Gate coordinator skill + role briefs + CLI
-└── tests/                     # Python + Node.js unit suites
+├── tests/                     # Python + Node.js unit suites
+└── tools/agent-refactor/      # Go CLI for scanning repos, planning breakups, and checking line caps
 ```
 
 Contributors can start with the [code map](docs/code-map.md) to find where each area lives.
+
+## Preparing Existing Repositories With Agent Refactor
+
+Swarm Coordinator works best when each ticket touches a small file that belongs to one area. On an existing repository with large files or shared wiring files, agents running side by side can block each other on the same files. `tools/agent-refactor/` and [skills/agent-refactor/SKILL.md](skills/agent-refactor/SKILL.md) work alongside [skills/coordinator/SKILL.md](skills/coordinator/SKILL.md) to break those files into smaller pieces first.
+
+Run the tool through `tools/agent-refactor/scripts/agent-refactor`. Go is only needed when you use this tool, and the script builds and caches the program automatically on the first run:
+
+* `scan <repo>` measures file sizes, recent commit history, and imports to give the repository an Agent-Readiness Score and list the top files to break up.
+* `plan <repo>` groups functions and routes into a four-phase breakup plan: tests that lock current behavior first, shared interfaces and a registry second, parallel split tickets third, and a thin wrapper file last. By default, the number of parallel split tickets scales with each file's size, from three up to twelve. Pass `--max-leaves-per-hotspot` to pick a fixed cap instead.
+* `emit <repo> --out .agents/refactor-plan` writes the tickets, a line-count baseline file, and starter rules that `skills/coordinator/` can pick up and run.
+* `ratchet-check <repo> --baseline <file>` checks locally and in CI that large existing files do not grow and new production files stay short.
+
+See [tools/agent-refactor/README.md](tools/agent-refactor/README.md) and [skills/agent-refactor/SKILL.md](skills/agent-refactor/SKILL.md) for all options and output files.
 
 ## What You Need
 

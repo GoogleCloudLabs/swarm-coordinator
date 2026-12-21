@@ -2,6 +2,19 @@
 
 Where things live inside the main source files, coordinator library modules, and board library modules, listed in the order they appear in each file. No line numbers are used so edits nearby do not make this page stale.
 
+## Agent Refactor and Coordinator Skills
+
+The repository includes two skills that work together under `skills/` and `tools/`:
+
+- `skills/coordinator/SKILL.md` — Runs the six-gate development pipeline over an existing backlog of tickets.
+- `skills/agent-refactor/SKILL.md` — Guides an agent to scan a repository, review large or busy files, write breakup tickets and line-count baselines, and hand the work to `skills/coordinator/`.
+- `tools/agent-refactor/cmd/agent-refactor/main.go` — Entry point for the Go tool that runs `scan`, `plan`, `emit`, and `ratchet-check`. Tests live in `tools/agent-refactor/cmd/agent-refactor/e2e_test.go`.
+- `tools/agent-refactor/internal/commands/` — Command handlers in `scan_cmd.go`, `plan_cmd.go`, `emit_cmd.go`, and `ratchet_cmd.go`. Tests live in `tools/agent-refactor/internal/commands/commands_test.go`.
+- `tools/agent-refactor/internal/scanner/` — Walks repositories, reads how often files change and how many files import them, and finds test references. Tests live in `tools/agent-refactor/internal/scanner/scanner_test.go` and `tools/agent-refactor/internal/scanner/test_refs_test.go`.
+- `tools/agent-refactor/internal/analyzers/` — Reads functions, types, and routes for Go, Python, TypeScript, JavaScript, and Swift. Tests live in the matching analyzer test files in the same folder.
+- `tools/agent-refactor/internal/planner/` — Computes readiness scores, ranks files to break up, scales parallel split budgets to file size, and checks the ticket dependency order. Tests live in `tools/agent-refactor/internal/planner/decomposer_test.go`, `tools/agent-refactor/internal/planner/decomposer_vite_test.go`, and `tools/agent-refactor/internal/planner/scorer_test.go`.
+- `tools/agent-refactor/internal/emitters/` — Writes Markdown tickets, GitHub issue JSON, line-count baselines, dependency graph scripts, and small-module test helpers. Tests live in `tools/agent-refactor/internal/emitters/emitters_test.go`, `tools/agent-refactor/internal/emitters/graph_emitter_test.go`, and `tools/agent-refactor/internal/emitters/capsule_emitter_test.go`.
+
 ## `skills/coordinator/scripts/coord_lib/path_policy.py`
 
 ### Sensitive Paths and Fast-Track Glob Policy

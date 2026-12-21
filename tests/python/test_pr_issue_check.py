@@ -333,6 +333,30 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertLessEqual(len(self.asked), self.check.MAX_LINKED_ISSUES)
 
+    def test_exempt_dependency_bot_passes_without_linked_issue(self) -> None:
+        self.event.write_text(
+            json.dumps(
+                {
+                    "pull_request": {
+                        "body": "Bumps vitest from 3.1.0 to 3.2.0.",
+                        "labels": [],
+                        "user": {"login": "dependabot[bot]"},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        asked: list[int] = []
+        env = {"GITHUB_EVENT_PATH": str(self.event), "GITHUB_REPOSITORY": REPO, "GITHUB_TOKEN": "t"}
+        lines: list[str] = []
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(self.check, "fetch_issue", lambda *a: asked.append(a[1])),
+        ):
+            code = self.check.main(out=lines.append)
+        self.assertEqual(code, 0, "\n".join(lines))
+        self.assertEqual(asked, [])
+
 
 class WorkflowTests(unittest.TestCase):
     """The workflow must not check out or run the code a pull request brings."""

@@ -43,6 +43,7 @@ from typing import Any
 
 READY_LABELS = ("ready-for-agent", "ready-for-human")
 SKIP_LABEL = "no-issue-needed"
+EXEMPT_AUTHORS = ("dependabot[bot]",)
 # A pull request that closes more issues than this should be split.
 MAX_LINKED_ISSUES = 10
 
@@ -237,8 +238,12 @@ def evaluate(
     pr_labels: Iterable[str],
     linked: list[int],
     issues: Mapping[int, Mapping[str, Any] | None],
+    *,
+    author: str = "",
 ) -> tuple[bool, str]:
     """Whether the pull request passes, and a sentence saying why."""
+    if author.lower() in EXEMPT_AUTHORS:
+        return True, "The pull request was opened by an exempt dependency bot."
     if any(str(label).lower() == SKIP_LABEL for label in pr_labels):
         return True, f"The pull request carries the label {SKIP_LABEL}."
     ready = " or ".join(READY_LABELS)
@@ -316,9 +321,13 @@ def main(out: Callable[[str], None] = print) -> int:
     labels = [
         str(label.get("name", "")) for label in pull.get("labels") or () if isinstance(label, dict)
     ]
+    user = pull.get("user")
+    author = str(user.get("login", "")) if isinstance(user, dict) else ""
     linked: list[int] = []
     issues: dict[int, dict[str, Any] | None] = {}
-    if not any(label.lower() == SKIP_LABEL for label in labels):
+    if author.lower() not in EXEMPT_AUTHORS and not any(
+        label.lower() == SKIP_LABEL for label in labels
+    ):
         linked = linked_issue_numbers(
             pull.get("body"), repo, os.environ.get("GITHUB_SERVER_URL", "https://github.com")
         )
@@ -328,7 +337,7 @@ def main(out: Callable[[str], None] = print) -> int:
             for number in linked:
                 issues[number] = fetch_issue(repo, number, token, api_url)
 
-    ok, why = evaluate(labels, linked, issues)
+    ok, why = evaluate(labels, linked, issues, author=author)
     out(("PASS: " if ok else "FAIL: ") + why)
     return 0 if ok else 1
 

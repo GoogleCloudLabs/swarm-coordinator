@@ -16,6 +16,7 @@
 package providers
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -25,10 +26,12 @@ import (
 )
 
 type ghReviewComment struct {
-	Path string `json:"path"`
-	Line int    `json:"line,omitempty"`
-	Side string `json:"side,omitempty"`
-	Body string `json:"body"`
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	StartSide string `json:"start_side,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Side      string `json:"side,omitempty"`
+	Body      string `json:"body"`
 }
 
 type ghReviewRequest struct {
@@ -62,12 +65,9 @@ func (p *GitHubProvider) SubmitDecision(ctx context.Context, token, repo, ref st
 		for _, c := range d.Comments {
 			path := strings.TrimSpace(c.Path)
 			if c.Line > 0 && path != "" {
-				comments = append(comments, ghReviewComment{
-					Path: path,
-					Line: c.Line,
-					Side: normalizeCommentSide(c.Side),
-					Body: c.Body,
-				})
+				gc := ghReviewComment{Path: path, Line: c.Line, Side: normalizeCommentSide(c.Side), Body: c.Body}
+				gc.StartLine, gc.StartSide = commentRange(c)
+				comments = append(comments, gc)
 				continue
 			}
 			if note := formatBodyComment(path, c.Body); note != "" {
@@ -117,6 +117,15 @@ func commentSideForLine(line int, raw string) string {
 		return ""
 	}
 	return normalizeCommentSide(raw)
+}
+
+// commentRange returns start_line/start_side for a valid multi-line range (0 < start < line).
+// The start side defaults to the end side, matching GitHub's own default.
+func commentRange(c model.ReviewComment) (int, string) {
+	if c.StartLine <= 0 || c.Line <= 0 || c.StartLine >= c.Line {
+		return 0, ""
+	}
+	return c.StartLine, cmp.Or(normalizeCommentSide(c.StartSide), normalizeCommentSide(c.Side))
 }
 
 func formatBodyComment(path, body string) string {

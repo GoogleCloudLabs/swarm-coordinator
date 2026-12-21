@@ -41,6 +41,8 @@ type ledgerRow struct {
 	Summary     string `json:"summary,omitempty"`
 	CommentKind string `json:"comment_kind,omitempty"`
 	File        string `json:"file,omitempty"`
+	StartLine   int    `json:"start_line,omitempty"`
+	StartSide   string `json:"start_side,omitempty"`
 	Line        int    `json:"line,omitempty"`
 	Side        string `json:"side,omitempty"`
 	Body        string `json:"body,omitempty"`
@@ -149,7 +151,9 @@ func buildLedgerRows(seq, wave int, action, headRef, headSHA, reviewer, ts strin
 		if action == "request_fixes" {
 			kind, blocking = "fix", true
 		}
-		rows = append(rows, ledgerRow{Seq: seq, TS: ts, Wave: wave, Action: "comment", HeadRef: headRef, HeadSHA: headSHA, Reviewer: reviewer, CommentKind: kind, File: normalizeRelPath(c.Path), Line: c.Line, Side: commentSideForLine(c.Line, c.Side), Body: strings.TrimSpace(c.Body), Blocking: &blocking})
+		row := ledgerRow{Seq: seq, TS: ts, Wave: wave, Action: "comment", HeadRef: headRef, HeadSHA: headSHA, Reviewer: reviewer, CommentKind: kind, File: normalizeRelPath(c.Path), Line: c.Line, Side: commentSideForLine(c.Line, c.Side), Body: strings.TrimSpace(c.Body), Blocking: &blocking}
+		row.StartLine, row.StartSide = commentRange(c)
+		rows = append(rows, row)
 	}
 	if summary := strings.TrimSpace(d.Summary); action != "comment" || len(d.Comments) == 0 || summary != "" {
 		seq++

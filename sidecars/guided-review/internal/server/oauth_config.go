@@ -40,6 +40,11 @@ type OAuthConfig struct {
 	Mode          string
 	LocalRepoPath string
 	CallbackURL   string
+	// Hosted-mode access allowlists (empty means unrestricted) and /api/review/ask rate limit.
+	AllowedGitHubUsers []string
+	AllowedGitHubOrgs  []string
+	AllowedRepos       []string
+	QARateLimitPerMin  int
 }
 
 var (
@@ -62,6 +67,11 @@ func LoadOAuthConfigFromEnv() OAuthConfig {
 		Mode:          os.Getenv("GUIDED_REVIEW_MODE"),
 		LocalRepoPath: os.Getenv("GUIDED_REVIEW_REPO"),
 		CallbackURL:   os.Getenv("OAUTH_CALLBACK_URL"),
+
+		AllowedGitHubUsers: parseAccessList(os.Getenv("ALLOWED_GITHUB_USERS")),
+		AllowedGitHubOrgs:  parseAccessList(os.Getenv("ALLOWED_GITHUB_ORGS")),
+		AllowedRepos:       parseAccessList(os.Getenv("ALLOWED_REPOS")),
+		QARateLimitPerMin:  parseQARateLimit(os.Getenv("QA_RATE_LIMIT_PER_MIN")),
 	}
 	return normalizeOAuthConfig(cfg)
 }
@@ -102,7 +112,7 @@ func normalizeOAuthConfig(cfg OAuthConfig) OAuthConfig {
 	if cfg.LocalRepoPath == "" {
 		cfg.LocalRepoPath = defaultLocalRepoPath
 	}
-	return cfg
+	return normalizeAccessConfig(cfg)
 }
 
 func isPublicGitHubHost(host string) bool {
@@ -141,7 +151,11 @@ func (c OAuthConfig) isHostedConfigured() bool {
 }
 
 func (c OAuthConfig) authorizeURL(state string) string {
-	params := url.Values{"client_id": {c.ClientID}, "state": {state}, "scope": {"repo read:user"}}
+	scope := "repo read:user"
+	if len(c.AllowedGitHubOrgs) > 0 {
+		scope += " read:org"
+	}
+	params := url.Values{"client_id": {c.ClientID}, "state": {state}, "scope": {scope}}
 	if c.CallbackURL != "" {
 		params.Set("redirect_uri", c.CallbackURL)
 	}

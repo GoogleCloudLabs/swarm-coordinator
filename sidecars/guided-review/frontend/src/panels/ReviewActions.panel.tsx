@@ -63,8 +63,11 @@ export default function ReviewActionsPanel({
     const seq = ++reqSeq.current;
     setSubmitting(action);
     setFeedback(null);
-    const comments = stagedComments.map(({ path, line, side, body }) => ({
+    const comments = stagedComments.map(({ path, start_line, start_side, line, side, body }) => ({
       path,
+      ...(line !== undefined && start_line !== undefined && start_line < line
+        ? { start_line, ...(start_side ? { start_side } : {}) }
+        : {}),
       ...(line !== undefined ? { line } : {}),
       ...(line !== undefined && side ? { side } : {}),
       body,

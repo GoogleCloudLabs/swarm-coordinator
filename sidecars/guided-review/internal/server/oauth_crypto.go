@@ -41,8 +41,9 @@ var errMissingSessionSecret = errors.New("session secret is required")
 
 // SessionData holds the authenticated user's OAuth token and login name.
 type SessionData struct {
-	Token string `json:"token"`
-	Login string `json:"login"`
+	Token string   `json:"token"`
+	Login string   `json:"login"`
+	Orgs  []string `json:"orgs,omitempty"` // allowlisted orgs the user belonged to at login
 }
 
 func newSessionGCM(secret string) (cipher.AEAD, error) {

@@ -68,6 +68,18 @@ For GitHub Enterprise Server (`github.example.com`), replace `GITHUB_HOST` and `
 
 > **Note:** On first deployment before you know the generated `*.run.app` URL, deploy once, copy the assigned service URL, register it as your OAuth App's `/auth/callback`, and update `OAUTH_CALLBACK_URL` via `gcloud run services update`.
 
+### Limit who can use a public service
+
+`--allow-unauthenticated` makes the service reachable by anyone, and anyone with a GitHub account could sign in and spend your Gemini quota. Set one or more allowlists so only your team gets through:
+
+```bash
+gcloud run services update guided-pr-review \
+  --region us-central1 \
+  --update-env-vars "^;^ALLOWED_GITHUB_ORGS=my-org;ALLOWED_GITHUB_USERS=alice,bob;ALLOWED_REPOS=my-org/*,partner/shared-repo;QA_RATE_LIMIT_PER_MIN=20"
+```
+
+The `^;^` prefix tells `gcloud` to split variables on `;`, so the commas stay inside each value.
+
 ---
 
 ## 4. Environment Variables Reference
@@ -85,6 +97,10 @@ For GitHub Enterprise Server (`github.example.com`), replace `GITHUB_HOST` and `
 | `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID used by `POST /api/review/ask`. |
 | `GUIDED_REVIEW_DIST_DIR` | No | `frontend/dist` | Directory containing built Vite SPA assets (`/app/frontend/dist` inside the container). |
 | `GUIDED_REVIEW_REPO` | Local only | `.` | Path to the local Git repository served in Local Mode. |
+| `ALLOWED_GITHUB_USERS` | No | Unrestricted | Comma-separated GitHub logins allowed to sign in and use the API. Case-insensitive. |
+| `ALLOWED_GITHUB_ORGS` | No | Unrestricted | Comma-separated GitHub orgs whose members may sign in. A user passes when they match `ALLOWED_GITHUB_USERS` **or** belong to one of these orgs. When set, login also asks for the `read:org` scope. Org membership is checked at sign-in, so a user who joins an org must sign in again. |
+| `ALLOWED_REPOS` | No | Unrestricted | Comma-separated `owner/repo` or `owner/*` patterns. Requests for any other repository get `403`. |
+| `QA_RATE_LIMIT_PER_MIN` | No | `20` | Ask Agent questions each signed-in user may send per minute. Extra requests get `429` with a `Retry-After` header. Blank, zero, negative, or non-numeric values fall back to `20`. |
 | `PORT` | Managed | `8080` | Port injected by Cloud Run; container entrypoint listens on `-addr :${PORT:-8080}`. |
 
 ---
@@ -93,6 +109,8 @@ For GitHub Enterprise Server (`github.example.com`), replace `GITHUB_HOST` and `
 
 - **Per-user OAuth isolation:** Every `/api/review`, `/api/review/ask`, and `/api/review/submit` call authenticates against GitHub using the calling user's own encrypted `HttpOnly` session cookie. Private repository diffs are never cached across users.
 - **Permission-gated Ask Agent:** `POST /api/review/ask` validates repository/PR read access via the caller's token before invoking Gemini.
+- **Access allowlists:** When `ALLOWED_GITHUB_USERS` or `ALLOWED_GITHUB_ORGS` is set, other accounts get `403` at sign-in and on every `/api/review`, `/api/review/ask`, and `/api/review/submit` call. Removing a user from `ALLOWED_GITHUB_USERS` takes effect on their next request. When `ALLOWED_REPOS` is set, other or malformed repository names get `403` before any GitHub call.
+- **Signed-in, rate-limited Ask Agent:** `POST /api/review/ask` returns `401` without a valid session and `429` once a user goes over `QA_RATE_LIMIT_PER_MIN`.
 - **No local filesystem exposure:** Requests specifying `provider=local` or `GET /api/heads` are rejected with `403 Forbidden` when `GUIDED_REVIEW_MODE=hosted`.
 
 ---

@@ -125,10 +125,9 @@ func resolveProviderAccess(w http.ResponseWriter, r *http.Request, rawProvider, 
 	if provider == "local" {
 		return prov, "", cmp.Or(repo, LocalRepoPath()), true
 	}
-	if sess, ok := ReadSessionFromRequest(r); ok && strings.TrimSpace(sess.Token) != "" {
+	if sess, ok := requireAllowedSession(w, r, repo, writeReviewError); ok {
 		return prov, sess.Token, repo, true
 	}
-	writeReviewError(w, http.StatusUnauthorized, "authentication required")
 	return nil, "", "", false
 }
 

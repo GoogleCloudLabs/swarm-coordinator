@@ -87,6 +87,11 @@ func handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "oauth upstream exchange failed", http.StatusBadGateway)
 		return
 	}
+	sess, allowed := enforceLoginAllowlist(r.Context(), cfg, sess)
+	if !allowed {
+		http.Error(w, "this GitHub account is not allowed on this server", http.StatusForbidden)
+		return
+	}
 	sealed, err := encryptSession(cfg.SessionSecret, sess)
 	if err != nil {
 		http.Error(w, "session encryption failed", http.StatusInternalServerError)
@@ -108,7 +113,7 @@ func handleAPIMe(w http.ResponseWriter, r *http.Request) {
 		writeMeJSON(w, true, "local", modeLocal)
 		return
 	}
-	if sess, ok := ReadSessionFromRequest(r); ok {
+	if sess, ok := readAllowedSession(r); ok {
 		writeMeJSON(w, true, sess.Login, modeHosted)
 		return
 	}

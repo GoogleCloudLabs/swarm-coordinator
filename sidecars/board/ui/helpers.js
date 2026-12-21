@@ -57,11 +57,33 @@ const GATES = [
 
 const initialParams = new URLSearchParams(window.location.search);
 const pageToken = initialParams.get('token') || '';
+const SHOW_DEMO_TOGGLE_STORAGE_KEY = 'swarm-coordinator.board.showDemoToggle';
+
+function readShowDemoTogglePref() {
+  try {
+    if (typeof localStorage === 'undefined' || !localStorage) return true;
+    const raw = localStorage.getItem(SHOW_DEMO_TOGGLE_STORAGE_KEY);
+    if (raw === 'false' || raw === '0') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function writeShowDemoTogglePref(visible) {
+  try {
+    if (typeof localStorage === 'undefined' || !localStorage) return;
+    localStorage.setItem(SHOW_DEMO_TOGGLE_STORAGE_KEY, visible ? 'true' : 'false');
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
 
 const ui = {
   selectedSwarmId: initialParams.get('swarmId') || '',
   userPinnedSwarm: Boolean(initialParams.get('swarmId')),
   showAllSwarms: false,
+  showDemoToggle: readShowDemoTogglePref(),
   demoMode: initialParams.get('demo') === '1' || initialParams.get('demo') === 'true',
   demoWalk:
     (initialParams.get('demo') === '1' || initialParams.get('demo') === 'true') &&
@@ -853,12 +875,55 @@ function applyActiveView() {
   }
 }
 
+function truncateDisplayTitle(text, maxLen = 80) {
+  const cleaned = String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, Math.max(1, maxLen - 1));
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[\s,.;:\-—–]+$/, '')}…`;
+}
+
+function formatAuditLastSeen(ms) {
+  const n = Number(ms || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  try {
+    const iso = new Date(n).toISOString();
+    return `Last seen ${iso.slice(0, 10)}`;
+  } catch {
+    return '';
+  }
+}
+
 function syncDemoButtonState() {
   const btn = document.getElementById('btn-demo-toggle');
   if (!btn) return;
-  btn.classList.remove('hidden');
+  btn.classList.toggle('hidden', !ui.showDemoToggle);
   btn.classList.toggle('btn-demo-active', ui.demoMode);
   btn.textContent = ui.demoMode ? '🎭 Demo Active (Exit)' : '🎭 Demo Mode';
+}
+
+function setShowDemoTogglePref(visible) {
+  const nextVisible = Boolean(visible);
+  ui.showDemoToggle = nextVisible;
+  writeShowDemoTogglePref(nextVisible);
+  let exitedDemo = false;
+  if (!nextVisible && ui.demoMode) {
+    ui.demoMode = false;
+    ui.demoWalk = false;
+    ui.demoStep = 0;
+    ui.drawerIssue = null;
+    if (typeof closeDrawer === 'function') closeDrawer();
+    syncUrlQuery();
+    exitedDemo = true;
+  }
+  syncDemoButtonState();
+  if (exitedDemo && typeof pollAll === 'function') {
+    void pollAll();
+  }
+  return { showDemoToggle: ui.showDemoToggle, exitedDemo };
 }
 
 function currentCrossFamilyEnabled(data = ui.lastData) {

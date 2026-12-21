@@ -298,14 +298,39 @@ function auditContextParams() {
   };
 }
 
+function truncateAuditRowTitle(text, maxLen = 80) {
+  const cleaned = String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, Math.max(1, maxLen - 1));
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[\s,.;:\-—–]+$/, '')}…`;
+}
+
+function formatAuditLastSeenLabel(ms) {
+  const n = Number(ms || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  try {
+    return `Last seen ${new Date(n).toISOString().slice(0, 10)}`;
+  } catch {
+    return '';
+  }
+}
+
 function groupOptionalWorkLanes(report) {
   const lanes = new Map();
   for (const row of Array.isArray(report?.historyRows) ? report.historyRows : []) {
     if (row?.reasonCode !== 'unknown_work_lane') continue;
     const slug = String(row.workstreamSlug || '').trim();
     if (!slug) continue;
-    const cur = lanes.get(slug) || { slug, rows: [] };
+    const cur = lanes.get(slug) || { slug, rows: [], lastSeenAtMs: 0 };
     cur.rows.push(row);
+    const seenMs = Number(row.lastSeenAtMs || 0);
+    if (Number.isFinite(seenMs) && seenMs > cur.lastSeenAtMs) {
+      cur.lastSeenAtMs = seenMs;
+    }
     lanes.set(slug, cur);
   }
   return [...lanes.values()].sort((a, b) => a.slug.localeCompare(b.slug));
@@ -546,45 +571,72 @@ function renderAuditCleanupModal() {
 
   const formatRowText = (r) => {
     const label = r.isWorkLane ? `lane ${r.workstreamSlug || 'unknown'} (${r.key})` : r.key;
-    const title = r.title ? ` [${r.title}]` : '';
+    const shortTitle = r.title ? truncateAuditRowTitle(r.title, 80) : '';
+    const title = shortTitle ? ` [${shortTitle}]` : '';
     return `${label}${title} — ${r.reason || ''}`;
   };
+
+  const formatLastSeenTag = (ms) => {
+    const label = formatAuditLastSeenLabel(ms);
+    return label ? `<span class="audit-modal-meta mono" data-audit-last-seen="1">${esc(label)}</span>` : '';
+  };
+
+  const introHtml = `<div class="audit-modal-intro" data-audit-intro="1">
+    Cleanup only modifies local board history and preferences on this machine, after saving a verified backup copy beside each file. Git branches, commits, and GitHub issues or pull requests are never modified.
+  </div>`;
 
   const autoRowsHtml = rep
     ? `<div class="audit-modal-section" data-audit-group="historyRows">
         <div class="audit-modal-section-title">
-          <span>History rows with no evidence (${autoRows.length})</span>
+          <span>Unmatched history rows (${autoRows.length})</span>
           <span class="pill">Included</span>
         </div>
+        <div class="audit-modal-section-sub">Saved ticket rows from another repository or with no matching local or GitHub evidence here.</div>
         ${
           autoRows.length === 0
             ? '<div class="audit-modal-sub">None</div>'
             : `<ul class="audit-modal-list">${autoRows
-                .map((r) => `<li class="audit-modal-item">${esc(formatRowText(r))}</li>`)
+                .map(
+                  (r) =>
+                    `<li class="audit-modal-item"><span>${esc(formatRowText(r))}</span>${formatLastSeenTag(
+                      r.lastSeenAtMs
+                    )}</li>`
+                )
                 .join('')}</ul>`
         }
       </div>`
     : '';
 
+  const allLanesSelected =
+    workLanes.length > 0 && workLanes.every((lane) => auditModalState.selectedLanes.has(lane.slug));
   const lanesHtml =
     rep && workLanes.length > 0
       ? `<div class="audit-modal-section" data-audit-group="workLanes">
           <div class="audit-modal-section-title">
-            <span>Named work lanes not in swarm records (${workLanes.length})</span>
-            <span class="pill">Optional</span>
+            <span>Unmatched non-issue work lanes (${workLanes.length})</span>
+            <span class="audit-modal-section-actions">
+              <button type="button" class="btn btn-secondary btn-xs" data-audit-toggle-all="workLanes">${
+                allLanesSelected ? 'Clear' : 'Select all'
+              }</button>
+              <span class="pill">Optional</span>
+            </span>
           </div>
+          <div class="audit-modal-section-sub">Named work lanes without a linked issue number that do not appear in this project's swarm records.</div>
           <ul class="audit-modal-list">
             ${workLanes
               .map((lane) => {
                 const checked = auditModalState.selectedLanes.has(lane.slug);
-                const detail = lane.rows.map((r) => r.title || r.key).join(', ');
+                const detail = lane.rows
+                  .map((r) => truncateAuditRowTitle(r.title || r.key, 80))
+                  .join(', ');
                 return `<li class="audit-modal-item">
-                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;flex:1;">
                     <input type="checkbox" data-audit-lane="${esc(lane.slug)}" ${checked ? 'checked' : ''} />
                     <span><strong class="mono">${esc(lane.slug)}</strong> (${lane.rows.length} ${
                   lane.rows.length === 1 ? 'row' : 'rows'
                 }${detail ? `: ${esc(detail)}` : ''})</span>
                   </label>
+                  ${formatLastSeenTag(lane.lastSeenAtMs)}
                 </li>`;
               })
               .join('')}
@@ -595,38 +647,47 @@ function renderAuditCleanupModal() {
   const bannersHtml = rep
     ? `<div class="audit-modal-section" data-audit-group="dismissedBanners">
         <div class="audit-modal-section-title">
-          <span>Dismissed banners for other or unknown swarms (${banners.length})</span>
+          <span>Stale dismissed notices (${banners.length})</span>
           <span class="pill">Included</span>
         </div>
+        <div class="audit-modal-section-sub">Closed notice records belonging to another project or an older swarm no longer on this machine.</div>
         ${
           banners.length === 0
             ? '<div class="audit-modal-sub">None</div>'
             : `<ul class="audit-modal-list">${banners
                 .map(
                   (b) =>
-                    `<li class="audit-modal-item"><span class="mono">${esc(b.key)}</span> — ${esc(
+                    `<li class="audit-modal-item"><span><span class="mono">${esc(b.key)}</span> — ${esc(
                       b.reason || ''
-                    )}</li>`
+                    )}</span></li>`
                 )
                 .join('')}</ul>`
         }
       </div>`
     : '';
 
+  const allMarksSelected =
+    marks.length > 0 && marks.every((m) => auditModalState.selectedMarks.has(`${m.field}:${m.key}`));
   const marksHtml =
     rep && marks.length > 0
       ? `<div class="audit-modal-section" data-audit-group="scorecardMarks">
           <div class="audit-modal-section-title">
-            <span>Scorecard marks matching old shared file (${marks.length})</span>
-            <span class="pill">Optional</span>
+            <span>Legacy shared scorecard marks (${marks.length})</span>
+            <span class="audit-modal-section-actions">
+              <button type="button" class="btn btn-secondary btn-xs" data-audit-toggle-all="scorecardMarks">${
+                allMarksSelected ? 'Clear' : 'Select all'
+              }</button>
+              <span class="pill">Optional</span>
+            </span>
           </div>
+          <div class="audit-modal-section-sub">Saved pitfall or action marks copied from an older shared state file.</div>
           <ul class="audit-modal-list">
             ${marks
               .map((m) => {
                 const id = `${m.field}:${m.key}`;
                 const checked = auditModalState.selectedMarks.has(id);
                 return `<li class="audit-modal-item">
-                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+                  <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;flex:1;">
                     <input type="checkbox" data-audit-mark="${esc(id)}" ${checked ? 'checked' : ''} />
                     <span class="mono">${esc(m.field)}: ${esc(m.key)}</span>
                   </label>
@@ -641,12 +702,18 @@ function renderAuditCleanupModal() {
     rep && handRows.length > 0
       ? `<div class="audit-modal-section" data-audit-group="nameDiffersWithEvidence" data-readonly="1">
           <div class="audit-modal-section-title">
-            <span>Rows whose project name differs with evidence here (${handRows.length})</span>
+            <span>Rows with a different repository name (${handRows.length})</span>
             <span class="pill pill-amber">Check by hand — never removed</span>
           </div>
+          <div class="audit-modal-section-sub">Kept untouched because matching local or GitHub evidence exists in this project.</div>
           <ul class="audit-modal-list">
             ${handRows
-              .map((r) => `<li class="audit-modal-item">${esc(formatRowText(r))}</li>`)
+              .map(
+                (r) =>
+                  `<li class="audit-modal-item"><span>${esc(formatRowText(r))}</span>${formatLastSeenTag(
+                    r.lastSeenAtMs
+                  )}</li>`
+              )
               .join('')}
           </ul>
         </div>`
@@ -656,10 +723,15 @@ function renderAuditCleanupModal() {
   const confirmLabel = auditModalState.submitting
     ? 'Removing (writing backups)…'
     : `Remove ${count} ${count === 1 ? 'item' : 'items'} (backup first)`;
+  const emptySelectionHintHtml =
+    rep && !rep.liveSwarmActive && !auditModalState.submitting && count === 0
+      ? '<span class="audit-modal-footer-hint" data-audit-empty-hint="1">Select at least one optional item above to enable removal.</span>'
+      : '';
 
   modal.innerHTML = `
     ${headerHtml}
     <div class="audit-modal-body">
+      ${introHtml}
       ${liveBannerHtml}
       ${errorHtml}
       ${autoRowsHtml}
@@ -669,6 +741,7 @@ function renderAuditCleanupModal() {
       ${handHtml}
     </div>
     <div class="audit-modal-footer">
+      ${emptySelectionHintHtml}
       <button type="button" class="btn btn-secondary" data-audit-close="1">Cancel</button>
       <button type="button" class="btn btn-danger" data-audit-confirm="1" ${
         confirmDisabled ? 'disabled' : ''
@@ -680,6 +753,30 @@ function renderAuditCleanupModal() {
   });
   modal.querySelectorAll('[data-audit-refresh]').forEach((btn) => {
     btn.addEventListener('click', () => loadAuditCleanupReport());
+  });
+  modal.querySelectorAll('[data-audit-toggle-all]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const group = btn.getAttribute('data-audit-toggle-all') || '';
+      if (group === 'workLanes') {
+        const allSelected =
+          workLanes.length > 0 && workLanes.every((lane) => auditModalState.selectedLanes.has(lane.slug));
+        if (allSelected) {
+          auditModalState.selectedLanes.clear();
+        } else {
+          for (const lane of workLanes) auditModalState.selectedLanes.add(lane.slug);
+        }
+        renderAuditCleanupModal();
+      } else if (group === 'scorecardMarks') {
+        const allSelected =
+          marks.length > 0 && marks.every((m) => auditModalState.selectedMarks.has(`${m.field}:${m.key}`));
+        if (allSelected) {
+          auditModalState.selectedMarks.clear();
+        } else {
+          for (const m of marks) auditModalState.selectedMarks.add(`${m.field}:${m.key}`);
+        }
+        renderAuditCleanupModal();
+      }
+    });
   });
   modal.querySelectorAll('[data-audit-lane]').forEach((chk) => {
     chk.addEventListener('change', (e) => {
@@ -886,7 +983,9 @@ function renderHeader(data) {
   if (!data.swarm) {
     sub.textContent = data.projectUnknown
       ? 'The board does not know which project this is, so it shows nothing and saves nothing. Open it from a chat in a project, or pick a swarm from the list.'
-      : 'No active swarm for this project yet. Start /coordinator or click 🎭 Demo Mode to preview.';
+      : ui.showDemoToggle
+      ? 'No active swarm for this project yet. Start /coordinator or click 🎭 Demo Mode to preview.'
+      : 'No active swarm for this project yet. Start /coordinator to begin.';
     rerevBtn.classList.add('hidden');
     drainBtn?.classList.add('hidden');
   } else if (data.swarm.isLiveRepoView) {

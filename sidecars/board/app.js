@@ -57,6 +57,7 @@ document.getElementById('btn-demo-toggle').addEventListener('click', async () =>
       : 'Switched back to live local swarm discovery.'
   );
 });
+syncDemoButtonState();
 
 const hideEmptyEl = document.getElementById('hide-empty-gates');
 hideEmptyEl.checked = ui.hideEmptyGates;

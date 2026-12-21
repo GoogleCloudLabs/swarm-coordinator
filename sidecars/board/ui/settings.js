@@ -325,6 +325,70 @@ function patchSettingsView(root, data, draft, fields, { controlsDisabled, localO
       errEl.textContent = errMsg;
     }
   }
+
+  syncBoardInterfacePrefs(root);
+}
+
+function renderBoardInterfacePrefsHtml() {
+  const showDemo = Boolean(ui.showDemoToggle);
+  return `
+    <section class="settings-section" data-settings-section="board-interface">
+      <div class="settings-section-head">
+        <h3>Board Interface</h3>
+        <p>Local browser preferences for this board UI. Saved immediately on this machine.</p>
+      </div>
+      <div class="settings-rows">
+        <div class="setting-row" data-ui-pref-row="showDemoToggle">
+          <div class="setting-meta">
+            <div class="setting-title-line">
+              <span class="setting-label">Show Demo Mode switch in toolbar</span>
+              <span class="pill setting-source-badge is-local">browser</span>
+            </div>
+            <div class="setting-desc">Display the Demo Mode button in the top toolbar. Turning this off exits Demo Mode if active; opening the board with ?demo=1 still works.</div>
+          </div>
+          <div class="setting-control-col">
+            <div class="setting-control-row">
+              <label class="setting-toggle">
+                <input type="checkbox" data-ui-pref="showDemoToggle"${showDemo ? ' checked' : ''} />
+                <span data-ui-pref-toggle-text="showDemoToggle">${showDemo ? 'Shown' : 'Hidden'}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function syncBoardInterfacePrefs(root) {
+  if (!root || typeof root.querySelector !== 'function') return;
+  const chk = root.querySelector('[data-ui-pref="showDemoToggle"]');
+  if (chk) chk.checked = Boolean(ui.showDemoToggle);
+  const txt = root.querySelector('[data-ui-pref-toggle-text="showDemoToggle"]');
+  if (txt) txt.textContent = ui.showDemoToggle ? 'Shown' : 'Hidden';
+}
+
+function wireBoardInterfacePrefs(root) {
+  if (!root || typeof root.querySelector !== 'function') return;
+  const chk = root.querySelector('[data-ui-pref="showDemoToggle"]');
+  if (!chk) return;
+  chk.addEventListener('change', (ev) => {
+    const nextVal = Boolean(ev?.target?.checked ?? chk.checked);
+    const res =
+      typeof setShowDemoTogglePref === 'function'
+        ? setShowDemoTogglePref(nextVal)
+        : { showDemoToggle: nextVal, exitedDemo: false };
+    syncBoardInterfacePrefs(root);
+    if (typeof showToast === 'function') {
+      showToast(
+        res.exitedDemo
+          ? 'Demo Mode switch hidden in toolbar. Exited Demo Mode.'
+          : res.showDemoToggle
+          ? 'Demo Mode switch shown in toolbar.'
+          : 'Demo Mode switch hidden in toolbar.'
+      );
+    }
+  });
 }
 
 function renderSettings() {
@@ -351,7 +415,9 @@ function renderSettings() {
           data.error || fallbackMsg
         )}</p>
       </div>
+      <div class="settings-sections" data-settings-ui-prefs-only="1">${renderBoardInterfacePrefsHtml()}</div>
     `;
+    wireBoardInterfacePrefs(root);
     return;
   }
 
@@ -533,8 +599,10 @@ function renderSettings() {
     ${uninitBannerHtml}
     ${warningsHtml}
     ${globalErrHtml}
-    <div class="settings-sections" data-settings-sections="1">${sectionsHtml}</div>
+    <div class="settings-sections" data-settings-sections="1">${sectionsHtml}${renderBoardInterfacePrefsHtml()}</div>
   `;
+
+  wireBoardInterfacePrefs(root);
 
   if (root.dataset) root.dataset.settingsScopeKey = scopeKey;
   const mountedWarningsEl = root.querySelector('[data-settings-warnings="1"]');

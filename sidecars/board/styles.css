@@ -641,6 +641,16 @@ span.issue-link.workstream-id {
   gap: 6px;
 }
 
+.audit-modal-intro {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border, #334155);
+  background: color-mix(in srgb, var(--background, #0f172a) 75%, var(--card, #1e293b) 25%);
+  color: var(--muted-foreground, #cbd5e1);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .audit-modal-section {
   border: 1px solid var(--border, #334155);
   border-radius: 8px;
@@ -654,6 +664,18 @@ span.issue-link.workstream-id {
   justify-content: space-between;
   gap: 8px;
   font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.audit-modal-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.audit-modal-section-sub {
+  font-size: 11px;
+  color: var(--muted-foreground, #94a3b8);
   margin-bottom: 6px;
 }
 
@@ -669,10 +691,18 @@ span.issue-link.workstream-id {
 .audit-modal-item {
   display: flex;
   align-items: flex-start;
+  justify-content: space-between;
   gap: 8px;
   padding: 4px 0;
   border-top: 1px solid color-mix(in srgb, var(--border, #334155) 55%, transparent);
   overflow-wrap: anywhere;
+}
+
+.audit-modal-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--muted-foreground, #94a3b8);
+  white-space: nowrap;
 }
 
 .audit-modal-item:first-child {
@@ -686,6 +716,12 @@ span.issue-link.workstream-id {
   gap: 8px;
   padding: 10px 16px;
   border-top: 1px solid var(--border, #334155);
+}
+
+.audit-modal-footer-hint {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--muted-foreground, #94a3b8);
 }
 
 .escalation-header {

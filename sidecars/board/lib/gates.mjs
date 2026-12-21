@@ -236,7 +236,9 @@ export function chooseAreaFromLabels(rawLabels, files = []) {
 }
 
 // The role and every leading number of a worker name, as written: `adv-rev-129-1` gives
-// adv-rev and [129, 1]. It says nothing about what the numbers mean.
+// adv-rev and [129, 1]. Also handles single-letter arm/batch prefixes before numeric
+// issue IDs (e.g. `dev-e-34`, `test-rev-a-12-13`, `adv-rev-b-42-r2`). It says nothing
+// about what the numbers mean.
 export function parseWorkerNameNumbers(name) {
   const strippedPrefix = String(name || '').trim().replace(/^swarm-/i, '');
   const raw = /^(?:dev|test-rev|adv-(?:re)?rev)-[a-z0-9-]+-[0-9a-f]{8}$/i.test(strippedPrefix)
@@ -246,9 +248,15 @@ export function parseWorkerNameNumbers(name) {
   if (!match) return null;
   const rawKind = match[1].toLowerCase();
   const kind = rawKind.startsWith('adv-') ? 'adv-rev' : rawKind;
+  const segments = match[2].split('-');
+  const startIdx =
+    segments.length >= 2 && /^[a-z]$/i.test(segments[0]) && /^\d{1,6}$/.test(segments[1])
+      ? 1
+      : 0;
   const numbers = [];
   const seen = new Set();
-  for (const seg of match[2].split('-')) {
+  for (let i = startIdx; i < segments.length; i += 1) {
+    const seg = segments[i];
     if (!/^\d{1,6}$/.test(seg)) break;
     const n = Number(seg);
     if (n > 0 && !seen.has(n)) {

@@ -54,6 +54,9 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   semantic_graph_path: '.agent/graph.json',
   semantic_graph_check_cmd: null,
   capsule_test_cmd: null,
+  code_graph_backend: 'auto',
+  spannercg_repo_id: null,
+  spannercg_affected_tests: false,
   workflow_profile: 'traditional',
   review_surface: 'github',
   protected_wiring_files: [],
@@ -185,6 +188,9 @@ export const SETTINGS_SECTIONS = Object.freeze([
       'semantic_graph_path',
       'semantic_graph_check_cmd',
       'capsule_test_cmd',
+      'code_graph_backend',
+      'spannercg_repo_id',
+      'spannercg_affected_tests',
       'protected_wiring_files',
       'max_unit_lines',
       'forbid_barrel_files',
@@ -452,6 +458,28 @@ const FIELD_DEFS = {
     type: 'nullable_string',
     description:
       'Optional per-capsule test template (e.g. "pytest {capsule}") surfaced in info and verify-gate when co-located units/<name>/ capsules are touched (null = unset).',
+    policy: true,
+  },
+  code_graph_backend: {
+    label: 'Code graph backend',
+    type: 'enum',
+    options: ['auto', 'static', 'spannercg'],
+    description:
+      'auto uses the optional SpannerCG code graph when spannercg.json is at the repository root or spannercg_repo_id is set, and the static .agent/graph.json otherwise; static never uses SpannerCG; spannercg always does.',
+    policy: true,
+  },
+  spannercg_repo_id: {
+    label: 'SpannerCG repo id',
+    type: 'nullable_string',
+    description:
+      'Optional SpannerCG repository id given to workers for the MCP tools; it overrides the id in spannercg.json (null = read it from spannercg.json).',
+    policy: true,
+  },
+  spannercg_affected_tests: {
+    label: 'SpannerCG affected tests',
+    type: 'boolean',
+    description:
+      'When true and SpannerCG is active, verify-gate asks "spannercg affected" for the test files a change touches and passes them to the gate command in COORD_AFFECTED_TESTS. Advisory only: the configured gate still runs, and any error or timeout is ignored.',
     policy: true,
   },
   protected_wiring_files: {

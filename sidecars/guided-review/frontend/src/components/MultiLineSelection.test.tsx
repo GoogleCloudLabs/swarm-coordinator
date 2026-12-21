@@ -79,8 +79,14 @@ async function renderHostedReview(): Promise<FetchMock> {
   });
   render(<App />);
   expect(await screen.findByText('PR #42 Range Review')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /Toggle diff for internal\/auth\/verifier\.go/i }));
+  const toggle = screen.getByRole('button', { name: /Toggle diff for internal\/auth\/verifier\.go/i });
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
   return fetchMock;
+}
+
+function submitCommentOnly() {
+  fireEvent.click(screen.getByRole('button', { name: /Finish review/i }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: /Finish review/i })).getByRole('button', { name: /^Comment Only$/i }));
 }
 
 const lineBtn = (n: number, path = PATH) => screen.getByRole('button', { name: `Select line ${n} in ${path}` });
@@ -198,7 +204,7 @@ describe('AC9, AC11 & AC12: deleted-side range spanning an unchanged row', () =>
     const box = screen.getByTestId('inline-comment-box');
     fireEvent.change(within(box).getByLabelText(/Inline comment/i), { target: { value: 'Removed block' } });
     fireEvent.click(within(box).getByRole('button', { name: /Stage Comment/i }));
-    fireEvent.click(screen.getByRole('button', { name: /^Comment Only$/i }));
+    submitCommentOnly();
     await waitFor(() => expect(callsTo(fetchMock, '/api/review/submit')).toHaveLength(1));
     const body = JSON.parse(String(callsTo(fetchMock, '/api/review/submit')[0][1]?.body));
     expect(body.comments).toEqual([
@@ -264,9 +270,9 @@ describe('AC12: Multi-line review comment submission', () => {
 
     fireEvent.change(textarea, { target: { value: '  Return a typed error here.  ' } });
     fireEvent.click(within(box).getByRole('button', { name: /Stage Comment/i }));
-    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${PATH}:11–13`);
+    expect(screen.getByText('Return a typed error here.')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Comment Only$/i }));
+    submitCommentOnly();
     await waitFor(() => expect(callsTo(fetchMock, '/api/review/submit')).toHaveLength(1));
     const [, submitInit] = callsTo(fetchMock, '/api/review/submit')[0];
     expect(submitInit?.method).toBe('POST');
@@ -285,7 +291,7 @@ describe('AC12: Multi-line review comment submission', () => {
     fireEvent.change(within(box).getByLabelText(/Inline comment/i), { target: { value: 'Single note' } });
     fireEvent.click(within(box).getByRole('button', { name: /Stage Comment/i }));
 
-    fireEvent.click(screen.getByRole('button', { name: /^Comment Only$/i }));
+    submitCommentOnly();
     await waitFor(() => expect(callsTo(fetchMock, '/api/review/submit')).toHaveLength(1));
     const [, submitInit] = callsTo(fetchMock, '/api/review/submit')[0];
     expect(submitInit?.method).toBe('POST');

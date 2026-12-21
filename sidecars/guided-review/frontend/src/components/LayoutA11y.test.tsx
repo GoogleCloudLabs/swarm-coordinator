@@ -1,0 +1,228 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Issue #219: narrow-screen layout and WCAG 2.2 AA rules.
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReviewPanelProps } from '../contracts/panel_contract';
+import type { FileEntry, ReviewBundle } from '../contracts/review_bundle';
+import AskAgentPanel from '../panels/AskAgent.panel';
+import { FileChaptersView } from './FileChaptersView';
+import { WalkthroughShell } from './WalkthroughShell';
+
+// @ts-expect-error -- node:fs has no bundled types in this package; Vitest runs these tests in Node.
+import { readFileSync } from 'node:fs';
+
+const cwd = (globalThis as unknown as { process: { cwd(): string } }).process.cwd();
+const readStyles = (name: string): string => readFileSync(`${cwd}/src/styles/${name}`, 'utf8');
+const focusCss = readStyles('focus_mode.css');
+const panelCss = readStyles('review_panels.css');
+
+const CSS = `${focusCss}\n${panelCss}`;
+const FILES: FileEntry[] = [
+  { path: 'internal/auth/session.go', status: 'modified', additions: 3, deletions: 1, tier: 'must_read', virtual_unit: 'auth', ticket_id: '7' },
+];
+const BUNDLE: ReviewBundle = {
+  schema_version: '1', source: 'local', repo: 'acme/widget', base_ref: 'main', head_ref: 'feat/x', title: 'T', summary: 'S',
+  focus_guide: ['Read session.go first.'],
+  line_breakdown: { prod_added: 3, prod_deleted: 1, test_added: 0, test_deleted: 0, style_added: 0, style_deleted: 0, other_added: 0, other_deleted: 0 },
+  files: FILES, findings: [],
+};
+
+function vars(block: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of block.matchAll(/(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{6})/g)) out[m[1]] = m[2].toLowerCase();
+  return out;
+}
+const LIGHT = vars(focusCss.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '');
+const DARK = { ...LIGHT, ...vars(focusCss.match(/prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '') };
+
+function lum(hex: string): number {
+  const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+function ratio(a: string, b: string): number {
+  const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe('#219 AC1/AC2: narrow layout never scrolls sideways', () => {
+  it('stretches stacked columns, lets children shrink, wraps paths, and keeps inputs inside their box', () => {
+    const narrow = CSS.match(/@media \(max-width: 900px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(narrow).toMatch(/align-items:\s*stretch/);
+    expect(CSS).toMatch(/\.review-main[^{]*\{[^}]*min-width:\s*0/);
+    expect(CSS).toMatch(/\.file-card-path[^{]*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(CSS).toMatch(/\.input-compact[^{]*\{[^}]*max-width:\s*100%/);
+    expect(narrow).toMatch(/\.focus-header\s*\{[^}]*position:\s*static/);
+  });
+  it('stacks the Ask Agent panel above the review, full width and not sticky, below 1280px', () => {
+    const mid = CSS.match(/@media \(max-width: 1279px\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(mid).toMatch(/\.review-workspace\s*\{[^}]*flex-direction:\s*column/);
+    const drawer = mid.match(/\.panel-slot-drawer\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(drawer).toMatch(/order:\s*-1/);
+    expect(drawer).toMatch(/width:\s*100%/);
+    expect(drawer).toMatch(/position:\s*static/);
+  });
+});
+
+describe('#219 AC3: Ask Agent starts collapsed below 1280px', () => {
+  const props = (): ReviewPanelProps => ({
+    bundle: BUNDLE, provider: 'local', repo: 'acme/widget', refName: 'feat/x', mode: 'local', authenticated: true,
+    activeFile: null, selectedLine: null, stagedComments: [], onStageComment: vi.fn(), onRemoveComment: vi.fn(),
+    onUpdateComment: vi.fn(), onClearComments: vi.fn(), onJumpToFile: vi.fn(), onClearSelectedLine: vi.fn(),
+  });
+  const stubWidth = (wide: boolean) => vi.spyOn(window, 'matchMedia').mockImplementation((q: string) => ({
+    matches: wide && q.includes('1280'), media: q, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+  }) as unknown as MediaQueryList);
+
+  it('is collapsed on a narrow viewport', () => {
+    window.matchMedia ??= (() => null) as unknown as typeof window.matchMedia;
+    stubWidth(false);
+    render(<AskAgentPanel {...props()} />);
+    expect(screen.getByRole('button', { name: /^Ask Agent$/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByLabelText(/Ask about this PR/i)).not.toBeInTheDocument();
+  });
+
+  it('is open on a wide viewport', () => {
+    window.matchMedia ??= (() => null) as unknown as typeof window.matchMedia;
+    stubWidth(true);
+    render(<AskAgentPanel {...props()} />);
+    expect(screen.getByLabelText(/Ask about this PR/i)).toBeInTheDocument();
+  });
+});
+
+describe('#219 AC4: color pairs meet 4.5:1 in light and dark', () => {
+  const pairs: Array<[string, string]> = [
+    ['--fg', '--card'], ['--muted', '--card'], ['--muted', '--bg'], ['--accent-text', '--card'], ['--primary-fg', '--primary'],
+    ['--tone-green', '--card'], ['--tone-amber', '--card'], ['--tone-red', '--card'], ['--tone-purple', '--card'],
+  ];
+  for (const [theme, t] of [['light', LIGHT], ['dark', DARK]] as const) {
+    for (const [fg, bg] of pairs) {
+      it(`${theme}: ${fg} on ${bg}`, () => {
+        expect(t[fg], `${fg} defined`).toBeDefined();
+        expect(t[bg], `${bg} defined`).toBeDefined();
+        expect(ratio(t[fg], t[bg])).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+  it('uses --accent-text for progress text and the line select button', () => {
+    expect(CSS).toMatch(/\.review-progress\s*\{[^}]*color:\s*var\(--accent-text\)/);
+    expect(CSS).toMatch(/\.diff-line-select\s*\{[^}]*color:\s*var\(--accent-text\)/);
+  });
+  for (const [theme, t] of [['light', LIGHT], ['dark', DARK]] as const) {
+    it(`${theme}: --focus-ring is defined and reaches 3:1 on --card and --bg`, () => {
+      expect(t['--focus-ring']).toBeDefined();
+      expect(ratio(t['--focus-ring'], t['--card'])).toBeGreaterThanOrEqual(3);
+      expect(ratio(t['--focus-ring'], t['--bg'])).toBeGreaterThanOrEqual(3);
+    });
+  }
+  it('defines dark values for every status tone', () => {
+    const dark = focusCss.match(/prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '';
+    for (const tone of ['--tone-green', '--tone-amber', '--tone-red', '--tone-purple']) expect(dark).toContain(tone);
+  });
+});
+
+describe('#219 AC5/AC6/AC9: focus ring, target sizes, text floor, reduced motion', () => {
+  it('draws a 2px focus-visible ring', () => {
+    expect(CSS).toMatch(/:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--focus-ring\)/);
+  });
+  it('sizes checkboxes, line select, range actions, and buttons to at least 24px, and 44px on coarse pointers', () => {
+    expect(CSS).toMatch(/input\[type='checkbox'\][^{]*\{[^}]*width:\s*24px;[^}]*height:\s*24px/);
+    expect(CSS).toMatch(/\.diff-line-select[^{]*\{[^}]*min-height:\s*24px/);
+    expect(CSS).toMatch(/\.diff-line-select[^{]*\{[^}]*(min-)?width:\s*(2[4-9]|[3-9]\d)px/);
+    expect(CSS).not.toMatch(/\.diff-line-select[^{]*\{[^}]*(?<!min-)width:\s*(1\d|2[0-3]|\d)px/);
+    expect(CSS).toMatch(/\.line-range-actions \.btn[^{]*\{[^}]*min-height:\s*(2[4-9]|[3-9]\d)px/);
+    expect(CSS).toMatch(/\.btn[^{]*\{[^}]*min-height:\s*(3[2-9]|[4-9]\d)px/);
+    const coarse = CSS.match(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(coarse).toMatch(/min-height:\s*44px/);
+  });
+  it('keeps mono text in rem units with no em compounding and diff text at 12px or more', () => {
+    expect(CSS).not.toMatch(/\.mono\s*\{[^}]*font-size:\s*[\d.]+em/);
+    const diff = CSS.match(/\.diff-line\s*\{([^}]*)\}/)?.[1] ?? '';
+    const pxMatch = diff.match(/font-size:\s*([\d.]+)px/);
+    const remMatch = diff.match(/font-size:\s*([\d.]+)rem/);
+    const px = pxMatch ? Number(pxMatch[1]) : remMatch ? Number(remMatch[1]) * 16 : 0;
+    expect(px).toBeGreaterThanOrEqual(12);
+    const mono = CSS.match(/\.mono\s*\{([^}]*)\}/)?.[1] ?? '';
+    const monoRem = Number(mono.match(/font-size:\s*([\d.]+)rem/)?.[1] ?? 0);
+    expect(monoRem * 16).toBeGreaterThanOrEqual(12);
+  });
+  it('turns off transitions under prefers-reduced-motion and never animates width', () => {
+    const reduce = CSS.match(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(reduce).toMatch(/transition:\s*none/);
+    expect(reduce).toMatch(/animation:\s*none/);
+    expect(CSS).not.toMatch(/transition:\s*width/);
+  });
+});
+
+describe('#219 AC7: view mode tabs follow the tabs keyboard pattern', () => {
+  function renderTabs(mode: 'risk' | 'virtual' | 'ticket', onModeChange = vi.fn()) {
+    render(
+      <FileChaptersView files={FILES} mode={mode} onModeChange={onModeChange} expandedFiles={{}} expandedBuckets={{}} reviewedFiles={{}}
+        activeFile={null} selectedLine={null} highlightedLine={null} stagedComments={[]} onToggleBucket={vi.fn()}
+        onToggleExpand={vi.fn()} onToggleReviewed={vi.fn()} onSelectLine={vi.fn()} />,
+    );
+    return onModeChange;
+  }
+  it('keeps only the selected tab in the tab order and labels the panel by it', () => {
+    renderTabs('virtual');
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map((t) => t.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
+    const panel = screen.getByRole('tabpanel');
+    expect(tabs[1].id).toBeTruthy();
+    expect(panel.id).toBeTruthy();
+    expect(panel).toHaveAttribute('aria-labelledby', tabs[1].id);
+    expect(tabs[1]).toHaveAttribute('aria-controls', panel.id);
+  });
+  it('moves with ArrowRight, ArrowLeft, Home, and End', () => {
+    const onModeChange = renderTabs('risk');
+    const tabs = screen.getAllByRole('tab');
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
+    expect(onModeChange).toHaveBeenLastCalledWith('virtual');
+    expect(tabs[1]).toHaveFocus();
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' });
+    expect(onModeChange).toHaveBeenLastCalledWith('ticket');
+    fireEvent.keyDown(tabs[0], { key: 'End' });
+    expect(onModeChange).toHaveBeenLastCalledWith('ticket');
+    fireEvent.keyDown(tabs[0], { key: 'Home' });
+    expect(onModeChange).toHaveBeenLastCalledWith('risk');
+  });
+});
+
+describe('#219 AC8: step list scrolls to the step and marks it current', () => {
+  it('opens and scrolls to the clicked step and sets aria-current on it', () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const onToggleStep = vi.fn();
+    render(
+      <WalkthroughShell bundle={BUNDLE} viewMode="risk" onViewModeChange={vi.fn()} openSteps={{ guide: true, focus: true, findings: false, tests: false }}
+        onToggleStep={onToggleStep} expandedFiles={{}} expandedBuckets={{}} reviewedFiles={{}} activeFile={null} selectedLine={null}
+        highlightedLine={null} stagedComments={[]} onToggleBucket={vi.fn()} onToggleExpand={vi.fn()} onToggleReviewed={vi.fn()}
+        onSelectLine={vi.fn()} onJumpToFile={vi.fn()} />,
+    );
+    const nav = screen.getByRole('navigation', { name: /Review steps/i });
+    const findings = within(nav).getByRole('button', { name: /Findings/i });
+    fireEvent.click(findings);
+    expect(onToggleStep).toHaveBeenCalledWith('findings', true);
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(document.getElementById('step-findings'));
+    expect(findings).toHaveAttribute('aria-current', 'step');
+    expect(within(nav).getByRole('button', { name: /Focus Guide/i })).not.toHaveAttribute('aria-current');
+    expect(CSS).toMatch(/\.step-card\s*\{[^}]*scroll-margin-top:/);
+  });
+});

@@ -742,3 +742,152 @@ func TestPlanAndEmitMaxLeavesPerHotspotFlag(t *testing.T) {
 		}
 	}
 }
+
+// AC3: Omitting --max-leaves-per-hotspot scales Phase 2 leaf count to hotspot line count,
+// while explicit --max-leaves-per-hotspot overrides take precedence in both plan and emit.
+func TestPlanAndEmitFileSizeAwareDefaultAndOverride(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q")
+
+	domains := []string{
+		"Alpha", "Bravo", "Charlie", "Delta", "Echo",
+		"Foxtrot", "Golf", "Hotel", "India", "Juliet",
+		"Kilo", "Lima", "Mike", "November", "Oscar",
+	}
+	// 15 domains * 1 func * ~135 lines ≈ 2,040 lines -> auto budget clamp(2040/500, 3, 12) = 4.
+	var b strings.Builder
+	b.WriteString("package pkg\n\n")
+	for _, dom := range domains {
+		fmt.Fprintf(&b, "type %sService struct{}\n\n", dom)
+		fmt.Fprintf(&b, "func (%sService) Run(v int) int {\n", dom)
+		for j := 0; j < 130; j++ {
+			fmt.Fprintf(&b, "\tv += %d\n", j+1)
+		}
+		b.WriteString("\treturn v\n}\n\n")
+	}
+	writeFixtureFile(t, repo, "pkg/medium_2k.go", b.String())
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "add 2k-line multi-domain monolith")
+
+	countPhase2 := func(tickets []model.RefactorTicket) int {
+		n := 0
+		for _, tk := range tickets {
+			if tk.Phase == 2 && tk.TargetFile == "pkg/medium_2k.go" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Default plan (flag omitted) should scale 2,040L file to 4 Phase 2 leaves.
+	code, stdout, stderr := runRegisteredCommand(t, "plan", []string{repo, "--json"})
+	if code != 0 {
+		t.Fatalf("plan default exited %d, stderr=%q", code, stderr)
+	}
+	var autoPlan model.MigrationPlan
+	if err := json.Unmarshal([]byte(stdout), &autoPlan); err != nil {
+		t.Fatalf("plan default invalid JSON: %v", err)
+	}
+	if got := countPhase2(autoPlan.Tickets); got != 4 {
+		t.Fatalf("plan default on ~2040L file emitted %d Phase 2 tickets, want 4", got)
+	}
+
+	// Default emit (flag omitted) should also scale 2,040L file to 4 Phase 2 issues.
+	type issuePayload struct {
+		Phase int `json:"phase"`
+	}
+	outAuto := filepath.Join(t.TempDir(), "emit-auto")
+	code, _, stderr = runRegisteredCommand(t, "emit", []string{repo, "--out", outAuto, "--formats", "github-json"})
+	if code != 0 {
+		t.Fatalf("emit default exited %d, stderr=%q", code, stderr)
+	}
+	rawAuto, err := os.ReadFile(filepath.Join(outAuto, "github-issues.json"))
+	if err != nil {
+		t.Fatalf("read emit auto github-issues.json: %v", err)
+	}
+	var autoIssues []issuePayload
+	if err := json.Unmarshal(rawAuto, &autoIssues); err != nil {
+		t.Fatalf("unmarshal emit auto github-issues.json: %v", err)
+	}
+	autoP2 := 0
+	for _, iss := range autoIssues {
+		if iss.Phase == 2 {
+			autoP2++
+		}
+	}
+	if autoP2 != 4 {
+		t.Fatalf("emit default on ~2040L file emitted %d Phase 2 issues, want 4", autoP2)
+	}
+
+	// Explicit --max-leaves-per-hotspot=12 overrides the 4-leaf auto budget upward.
+	code, stdout, stderr = runRegisteredCommand(t, "plan", []string{repo, "--max-leaves-per-hotspot", "12", "--json"})
+	if code != 0 {
+		t.Fatalf("plan explicit 12 exited %d, stderr=%q", code, stderr)
+	}
+	var overridePlan model.MigrationPlan
+	if err := json.Unmarshal([]byte(stdout), &overridePlan); err != nil {
+		t.Fatalf("plan explicit 12 invalid JSON: %v", err)
+	}
+	if got := countPhase2(overridePlan.Tickets); got != 12 {
+		t.Fatalf("plan --max-leaves-per-hotspot 12 emitted %d Phase 2 tickets, want 12", got)
+	}
+
+	out12 := filepath.Join(t.TempDir(), "emit-12")
+	code, _, stderr = runRegisteredCommand(t, "emit", []string{repo, "--out", out12, "--formats", "github-json", "--max-leaves-per-hotspot", "12"})
+	if code != 0 {
+		t.Fatalf("emit explicit 12 exited %d, stderr=%q", code, stderr)
+	}
+	raw12, err := os.ReadFile(filepath.Join(out12, "github-issues.json"))
+	if err != nil {
+		t.Fatalf("read emit explicit 12 github-issues.json: %v", err)
+	}
+	var issues12 []issuePayload
+	if err := json.Unmarshal(raw12, &issues12); err != nil {
+		t.Fatalf("unmarshal emit explicit 12 github-issues.json: %v", err)
+	}
+	p2Explicit12 := 0
+	for _, iss := range issues12 {
+		if iss.Phase == 2 {
+			p2Explicit12++
+		}
+	}
+	if p2Explicit12 != 12 {
+		t.Fatalf("emit --max-leaves-per-hotspot 12 emitted %d Phase 2 issues, want 12", p2Explicit12)
+	}
+
+	// Explicit --max-leaves-per-hotspot 2 overrides the 4-leaf auto budget downward in both plan and emit.
+	code, stdout, stderr = runRegisteredCommand(t, "plan", []string{repo, "--max-leaves-per-hotspot", "2", "--json"})
+	if code != 0 {
+		t.Fatalf("plan explicit 2 exited %d, stderr=%q", code, stderr)
+	}
+	var overridePlan2 model.MigrationPlan
+	if err := json.Unmarshal([]byte(stdout), &overridePlan2); err != nil {
+		t.Fatalf("plan explicit 2 invalid JSON: %v", err)
+	}
+	if got := countPhase2(overridePlan2.Tickets); got != 2 {
+		t.Fatalf("plan --max-leaves-per-hotspot 2 emitted %d Phase 2 tickets, want 2", got)
+	}
+
+	out2 := filepath.Join(t.TempDir(), "emit-2")
+	code, _, stderr = runRegisteredCommand(t, "emit", []string{repo, "--out", out2, "--formats", "github-json", "--max-leaves-per-hotspot", "2"})
+	if code != 0 {
+		t.Fatalf("emit explicit 2 exited %d, stderr=%q", code, stderr)
+	}
+	raw2, err := os.ReadFile(filepath.Join(out2, "github-issues.json"))
+	if err != nil {
+		t.Fatalf("read emit explicit 2 github-issues.json: %v", err)
+	}
+	var issues2 []issuePayload
+	if err := json.Unmarshal(raw2, &issues2); err != nil {
+		t.Fatalf("unmarshal emit explicit 2 github-issues.json: %v", err)
+	}
+	p2Explicit2 := 0
+	for _, iss := range issues2 {
+		if iss.Phase == 2 {
+			p2Explicit2++
+		}
+	}
+	if p2Explicit2 != 2 {
+		t.Fatalf("emit --max-leaves-per-hotspot 2 emitted %d Phase 2 issues, want 2", p2Explicit2)
+	}
+}

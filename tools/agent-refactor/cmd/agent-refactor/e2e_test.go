@@ -1578,7 +1578,8 @@ func TestWave4ReactEmitE2E(t *testing.T) {
 	}
 
 	// 1. plan --json: verify typed MigrationPlan invariants for Wave 4 (#22, #23).
-	code, planOut, planErr := runExec(t, root, binPath, "plan", repoDir, "--json")
+	// Pass --max-leaves-per-hotspot 12 so the ~550L fixture preserves its >150L subfolders + flat leaves.
+	code, planOut, planErr := runExec(t, root, binPath, "plan", repoDir, "--max-leaves-per-hotspot", "12", "--json")
 	if code != 0 {
 		t.Fatalf("plan failed (exit=%d):\nstderr:\n%s", code, planErr)
 	}
@@ -1590,7 +1591,7 @@ func TestWave4ReactEmitE2E(t *testing.T) {
 
 	// 2. Bare `agent-refactor emit <repo> --out <dir>` (no --formats flag): verify all 5 formats.
 	outDir := filepath.Join(t.TempDir(), "wave4-refactor-plan")
-	code, emitOut, emitErr := runExec(t, root, binPath, "emit", repoDir, "--out", outDir)
+	code, emitOut, emitErr := runExec(t, root, binPath, "emit", repoDir, "--out", outDir, "--max-leaves-per-hotspot", "12")
 	if code != 0 {
 		t.Fatalf("bare emit failed (exit=%d):\nstdout:\n%s\nstderr:\n%s", code, emitOut, emitErr)
 	}
@@ -1606,7 +1607,7 @@ func TestWave4ReactEmitE2E(t *testing.T) {
 	}
 
 	// 4. Bare in-repo emit verifies generated .agent/graph.json passes scripts/gen_graph.py --check immediately.
-	code, inOut, inErr := runExec(t, root, binPath, "emit", repoDir, "--out", repoDir)
+	code, inOut, inErr := runExec(t, root, binPath, "emit", repoDir, "--out", repoDir, "--max-leaves-per-hotspot", "12")
 	if code != 0 {
 		t.Fatalf("bare in-repo emit failed (exit=%d):\nstdout:\n%s\nstderr:\n%s", code, inOut, inErr)
 	}

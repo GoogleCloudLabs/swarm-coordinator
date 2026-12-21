@@ -214,7 +214,9 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 			},
 		}, planner.DefaultTargetLines)
 
-		plan, err := planner.BuildPlan(report, 5)
+		// Explicit MaxLeavesPerHotspot=12 preserves all 4 distinct cluster leaves on a 260L file
+		// (default auto-budget clamps <2,000L files to 3 leaves).
+		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: planner.DefaultMaxLeavesPerHotspot})
 		if err != nil {
 			t.Fatalf("BuildPlan unexpected error: %v", err)
 		}
@@ -374,7 +376,9 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 					},
 				}, planner.DefaultTargetLines)
 
-				plan, err := planner.BuildPlan(report, 5)
+				// Explicit MaxLeavesPerHotspot=12 exercises ceil(460/150)=4 fallback leaves
+				// (default auto-budget clamps <2,000L files to 3 leaves).
+				plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: planner.DefaultMaxLeavesPerHotspot})
 				if err != nil {
 					t.Fatalf("BuildPlan unexpected error: %v", err)
 				}
@@ -1321,7 +1325,8 @@ func TestBuildPlanCohesionSmallClustersAndPrefixGrouping(t *testing.T) {
 			},
 		}, planner.DefaultTargetLines)
 
-		plan, err := planner.BuildPlan(report, 5)
+		// Explicit MaxLeavesPerHotspot=12 preserves all 4 distinct cluster leaves on a 260L file.
+		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: planner.DefaultMaxLeavesPerHotspot})
 		if err != nil {
 			t.Fatalf("BuildPlan unexpected error: %v", err)
 		}
@@ -3000,4 +3005,206 @@ func TestBuildPlanMultiLangSubfolderDisjointnessDeterminismAndRaceSafety(t *test
 	for e := range errs {
 		t.Fatalf("concurrent error: %v", e)
 	}
+}
+
+// AC1, AC2: Proportional Phase 2 leaf budget clamp(lines/500, 3, DefaultMaxLeavesPerHotspot)
+// when PlanOptions.MaxLeavesPerHotspot is not overridden, plus explicit override precedence.
+func TestBuildPlanFileSizeAwareLeafBudget(t *testing.T) {
+	domains := []string{
+		"alpha", "bravo", "charlie", "delta", "echo",
+		"foxtrot", "golf", "hotel", "india", "juliet",
+		"kilo", "lima", "mike", "november", "oscar",
+		"papa", "quebec", "romeo", "sierra", "tango",
+	}
+	makeDomainSymbols := func(totalLines int) []model.SymbolInfo {
+		syms := make([]model.SymbolInfo, 0, len(domains))
+		span := max(20, totalLines/len(domains))
+		for i, dom := range domains {
+			start := i*span + 1
+			end := start + span - 1
+			syms = append(syms, model.SymbolInfo{
+				Name:        fmt.Sprintf("Handle%s", strings.ToUpper(dom[:1])+dom[1:]),
+				Kind:        "func",
+				StartLine:   start,
+				EndLine:     end,
+				ClusterHint: dom,
+			})
+		}
+		return syms
+	}
+
+	t.Run("proportional_budget_across_file_sizes", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			lineCount int
+			wantCount int
+		}{
+			{name: "400L_clamped_to_min_3", lineCount: 400, wantCount: 3},
+			{name: "1000L_clamped_to_min_3", lineCount: 1000, wantCount: 3},
+			{name: "1500L_budget_3", lineCount: 1500, wantCount: 3},
+			{name: "2000L_budget_4", lineCount: 2000, wantCount: 4},
+			{name: "4000L_budget_8", lineCount: 4000, wantCount: 8},
+			{name: "5999L_budget_11", lineCount: 5999, wantCount: 11},
+			{name: "6000L_budget_12", lineCount: 6000, wantCount: 12},
+			{name: "8000L_clamped_to_max_12", lineCount: 8000, wantCount: 12},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				target := fmt.Sprintf("internal/app/file_%d.go", tc.lineCount)
+				report := planner.ScoreRepository("/tmp/budget-repo", []model.FileMetrics{
+					{
+						RelPath:   target,
+						Language:  "go",
+						LineCount: tc.lineCount,
+						Analysis: &model.FileAnalysis{
+							RelPath:   target,
+							Language:  "go",
+							LineCount: tc.lineCount,
+							Symbols:   makeDomainSymbols(tc.lineCount),
+						},
+					},
+				}, planner.DefaultTargetLines)
+
+				planOpts, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{})
+				if err != nil {
+					t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
+				}
+				p2Opts := phase2TicketsFor(planOpts.Tickets, target)
+				if len(p2Opts) != tc.wantCount {
+					t.Fatalf("BuildPlanWithOptions(%dL) emitted %d Phase 2 tickets, want %d", tc.lineCount, len(p2Opts), tc.wantCount)
+				}
+				assertPhase2Disjoint(t, p2Opts)
+
+				planCompat, err := planner.BuildPlan(report, 5)
+				if err != nil {
+					t.Fatalf("BuildPlan unexpected error: %v", err)
+				}
+				p2Compat := phase2TicketsFor(planCompat.Tickets, target)
+				if len(p2Compat) != tc.wantCount {
+					t.Fatalf("BuildPlan(%dL) emitted %d Phase 2 tickets, want %d", tc.lineCount, len(p2Compat), tc.wantCount)
+				}
+			})
+		}
+	})
+
+	t.Run("routes_only_and_nil_analysis_scale_with_file_size", func(t *testing.T) {
+		routes := make([]string, 0, len(domains))
+		for _, dom := range domains {
+			routes = append(routes, "GET /"+dom)
+		}
+		report := planner.ScoreRepository("/tmp/routes-nil-scale", []model.FileMetrics{
+			{
+				RelPath:         "internal/http/routes_2k.go",
+				Language:        "go",
+				LineCount:       2000,
+				CommitsInWindow: 10,
+				Analysis: &model.FileAnalysis{
+					RelPath:   "internal/http/routes_2k.go",
+					Language:  "go",
+					LineCount: 2000,
+					Routes:    routes,
+				},
+			},
+			{
+				RelPath:         "internal/legacy/nil_2k.go",
+				Language:        "go",
+				LineCount:       2000,
+				CommitsInWindow: 9,
+				Analysis:        nil,
+			},
+		}, planner.DefaultTargetLines)
+
+		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{})
+		if err != nil {
+			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
+		}
+		if got := len(phase2TicketsFor(plan.Tickets, "internal/http/routes_2k.go")); got != 4 {
+			t.Fatalf("routes-only 2000L emitted %d Phase 2 tickets, want 4", got)
+		}
+		if got := len(phase2TicketsFor(plan.Tickets, "internal/legacy/nil_2k.go")); got != 4 {
+			t.Fatalf("nil-analysis 2000L emitted %d Phase 2 tickets, want 4", got)
+		}
+	})
+
+	t.Run("multi_hotspot_plan_scales_each_hotspot_independently", func(t *testing.T) {
+		report := planner.ScoreRepository("/tmp/multi-scale", []model.FileMetrics{
+			{
+				RelPath:         "internal/svc/small_2k.go",
+				Language:        "go",
+				LineCount:       2000,
+				CommitsInWindow: 10,
+				Analysis: &model.FileAnalysis{
+					RelPath: "internal/svc/small_2k.go", Language: "go", LineCount: 2000,
+					Symbols: makeDomainSymbols(2000),
+				},
+			},
+			{
+				RelPath:         "internal/svc/medium_4k.go",
+				Language:        "go",
+				LineCount:       4000,
+				CommitsInWindow: 8,
+				Analysis: &model.FileAnalysis{
+					RelPath: "internal/svc/medium_4k.go", Language: "go", LineCount: 4000,
+					Symbols: makeDomainSymbols(4000),
+				},
+			},
+		}, planner.DefaultTargetLines)
+
+		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{})
+		if err != nil {
+			t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
+		}
+		if got := len(phase2TicketsFor(plan.Tickets, "internal/svc/small_2k.go")); got != 4 {
+			t.Fatalf("2000L hotspot emitted %d Phase 2 tickets, want 4", got)
+		}
+		if got := len(phase2TicketsFor(plan.Tickets, "internal/svc/medium_4k.go")); got != 8 {
+			t.Fatalf("4000L hotspot emitted %d Phase 2 tickets, want 8", got)
+		}
+		assertPhase2Disjoint(t, phase2TicketsFor(plan.Tickets, ""))
+	})
+
+	t.Run("explicit_override_takes_precedence_above_and_below_budget", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			lineCount   int
+			overrideCap int
+			wantCount   int
+		}{
+			{name: "1500L_explicit_12_overrides_auto_3", lineCount: 1500, overrideCap: 12, wantCount: 12},
+			{name: "2000L_explicit_10_overrides_auto_4", lineCount: 2000, overrideCap: 10, wantCount: 10},
+			{name: "2000L_explicit_2_overrides_auto_4", lineCount: 2000, overrideCap: 2, wantCount: 2},
+			{name: "8000L_explicit_5_overrides_auto_12", lineCount: 8000, overrideCap: 5, wantCount: 5},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				target := fmt.Sprintf("internal/ovr/file_%d_%d.go", tc.lineCount, tc.overrideCap)
+				report := planner.ScoreRepository("/tmp/override-repo", []model.FileMetrics{
+					{
+						RelPath:   target,
+						Language:  "go",
+						LineCount: tc.lineCount,
+						Analysis: &model.FileAnalysis{
+							RelPath:   target,
+							Language:  "go",
+							LineCount: tc.lineCount,
+							Symbols:   makeDomainSymbols(tc.lineCount),
+						},
+					},
+				}, planner.DefaultTargetLines)
+
+				plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{
+					MaxHotspots:         5,
+					MaxLeavesPerHotspot: tc.overrideCap,
+				})
+				if err != nil {
+					t.Fatalf("BuildPlanWithOptions unexpected error: %v", err)
+				}
+				p2 := phase2TicketsFor(plan.Tickets, target)
+				if len(p2) != tc.wantCount {
+					t.Fatalf("override(%dL, cap=%d) emitted %d Phase 2 tickets, want %d", tc.lineCount, tc.overrideCap, len(p2), tc.wantCount)
+				}
+				assertPhase2Disjoint(t, p2)
+			})
+		}
+	})
 }

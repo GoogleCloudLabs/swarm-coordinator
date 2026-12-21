@@ -74,6 +74,34 @@ describe('parseReviewRoute (AC2)', () => {
       repo: 'acme/guided-review',
       refName: '42',
     });
+    expect(parseReviewRoute('/review/acme/guided-review/42')).toEqual({
+      provider: 'github',
+      repo: 'acme/guided-review',
+      refName: '42',
+    });
+  });
+
+  it('parses GitHub PR URL path alias /<owner>/<repo>/pull/<number> and ignores reserved prefixes', () => {
+    expect(parseReviewRoute('/acme/guided-review/pull/42')).toEqual({
+      provider: 'github',
+      repo: 'acme/guided-review',
+      refName: '42',
+    });
+    expect(parseReviewRoute('/acme/my.repo/pull/99/')).toEqual({
+      provider: 'github',
+      repo: 'acme/my.repo',
+      refName: '99',
+    });
+    expect(parseReviewRoute('/api/repo/pull/42')).toEqual({
+      provider: null,
+      repo: '',
+      refName: '',
+    });
+    expect(parseReviewRoute('/auth/repo/pull/42')).toEqual({
+      provider: null,
+      repo: '',
+      refName: '',
+    });
   });
 
   it('parses local review URLs and decodes branch names with slashes', () => {

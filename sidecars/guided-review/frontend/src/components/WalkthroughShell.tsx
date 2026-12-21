@@ -12,14 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: 4-step Focus Mode walkthrough shell with a scroll-to step outline, Focus Guide, Chapters, Findings, and Tests.
+// AGENT_UNIT: 4-step Focus Mode walkthrough shell with keyboard nav, PR-wide search, split diff, noise filters, and patterns.
 import { useState, type ReactNode } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
-import type { ReviewBundle } from '../contracts/review_bundle';
+import type { CommentSide, ReviewBundle } from '../contracts/review_bundle';
 import { formatGuideItem } from '../lib/display_labels';
+import { DEFAULT_FILE_FILTERS } from '../lib/file_filters';
 import { effectiveTier, type ViewMode } from '../lib/file_grouping';
+import type { PrSearchMatch } from '../lib/pr_search';
+import { useReviewControls } from '../lib/use_review_controls';
 import { DiffViewer } from './DiffViewer';
 import { FileChaptersView } from './FileChaptersView';
+import { ReviewControlsToolbar } from './ReviewControlsToolbar';
+import { ShortcutLegendModal } from './ShortcutLegendModal';
 import { TriagedFindings } from './TriagedFindings';
 
 export interface WalkthroughShellProps {
@@ -39,7 +44,7 @@ export interface WalkthroughShellProps {
   onToggleExpand: (path: string) => void;
   onToggleReviewed: (path: string, checked: boolean) => void;
   onSelectLine: (sel: SelectedLine) => void;
-  onJumpToFile: (path: string, line?: number) => void;
+  onJumpToFile: (path: string, line?: number, side?: CommentSide) => void;
 }
 
 const STEPS = [
@@ -55,18 +60,24 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
   const [showTestDiffs, setShowTestDiffs] = useState(false);
   const [currentStep, setCurrentStep] = useState<string>('guide');
 
+  const nav = useReviewControls({
+    files: bundle.files, tickets: bundle.tickets, viewMode: props.viewMode, activeFile: props.activeFile,
+    highlightedLine: props.highlightedLine, reviewedFiles, onJumpToFile, onToggleReviewed: props.onToggleReviewed,
+  });
+  const handleSelectSearchMatch = (match: PrSearchMatch) => {
+    if (!nav.visibleFiles.some((f) => f.path === match.path)) nav.setFilters(DEFAULT_FILE_FILTERS);
+    nav.jumpAndScroll(match.path, match.line, match.side);
+  };
   const testFiles = bundle.files.filter((f) => effectiveTier(f) === 'tests');
   const findings = bundle.findings ?? [];
   const guideItems = bundle.focus_guide ?? [];
   const reviewedCount = bundle.files.filter((f) => Boolean(reviewedFiles[f.path])).length;
-  const openFindings = findings.filter((f) => !f.resolved).length;
   const hints: Record<string, string> = {
     guide: 'Start here.',
     focus: 'High-risk files first.',
-    findings: `${openFindings} open of ${findings.length}`,
+    findings: `${findings.filter((f) => !f.resolved).length} open of ${findings.length}`,
     tests: `${reviewedCount} / ${bundle.files.length} reviewed · ${testFiles.length} test files`,
   };
-
   const goToStep = (key: string) => {
     setCurrentStep(key);
     onToggleStep(key, true);
@@ -79,7 +90,7 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
         {guideItems.map((item, idx) => (
           <li key={`${idx}-${item}`}>
             <label className="guide-item-label">
-              <input type="checkbox" checked={Boolean(guideChecks[idx])} onChange={(e) => setGuideChecks((prev) => ({ ...prev, [idx]: e.target.checked }))} />
+              <input type="checkbox" checked={Boolean(guideChecks[idx])} onChange={(e) => setGuideChecks((p) => ({ ...p, [idx]: e.target.checked }))} />
               <span>{formatGuideItem(item)}</span>
             </label>
           </li>
@@ -87,13 +98,19 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
       </ul>
     ) : <p className="muted">Review Must Read files in Step 2, then skim remaining chapters.</p>,
     focus: (
-      <FileChaptersView
-        files={bundle.files} tickets={bundle.tickets} mode={props.viewMode} onModeChange={props.onViewModeChange}
-        expandedFiles={props.expandedFiles} expandedBuckets={props.expandedBuckets} reviewedFiles={props.reviewedFiles}
-        activeFile={props.activeFile} selectedLine={props.selectedLine} highlightedLine={props.highlightedLine}
-        stagedComments={props.stagedComments} onToggleBucket={props.onToggleBucket} onToggleExpand={props.onToggleExpand}
-        onToggleReviewed={props.onToggleReviewed} onSelectLine={props.onSelectLine}
-      />
+      <>
+        <ReviewControlsToolbar
+          allFiles={bundle.files} searchInputRef={nav.searchInputRef} onSelectSearchMatch={handleSelectSearchMatch}
+          diffLayout={nav.diffLayout} effectiveDiffLayout={nav.effectiveDiffLayout} isNarrowViewport={nav.isNarrowViewport}
+          onDiffLayoutChange={nav.setDiffLayout} colorblindPatterns={nav.colorblindPatterns}
+          onColorblindPatternsChange={nav.setColorblindPatterns} onOpenLegend={() => nav.setLegendOpen(true)}
+          filters={nav.filters} onFiltersChange={nav.setFilters} hiddenCount={nav.hiddenCount}
+        />
+        <FileChaptersView
+          {...props} files={nav.visibleFiles} tickets={bundle.tickets} mode={props.viewMode}
+          diffLayout={nav.effectiveDiffLayout} onModeChange={props.onViewModeChange}
+        />
+      </>
     ),
     findings: <TriagedFindings findings={findings} onJumpToFile={onJumpToFile} />,
     tests: testFiles.length > 0 ? (
@@ -104,7 +121,7 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
         {showTestDiffs ? testFiles.map((file) => (
           <div key={file.path} className="test-diff-block">
             <div className="mono">{file.path}</div>
-            <DiffViewer path={file.path} patch={file.patch} selectedLine={props.selectedLine} stagedComments={props.stagedComments} onSelectLine={props.onSelectLine} />
+            <DiffViewer path={file.path} patch={file.patch} diffLayout={nav.effectiveDiffLayout} selectedLine={props.selectedLine} stagedComments={props.stagedComments} onSelectLine={props.onSelectLine} />
           </div>
         )) : null}
       </>
@@ -112,24 +129,22 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
   };
 
   return (
-    <div className="steps-layout" data-testid="walkthrough-shell">
+    <div className="steps-layout" data-testid="walkthrough-shell" data-colorblind-patterns={nav.colorblindPatterns ? 'true' : 'false'}>
       <nav className="step-outline" aria-label="Review steps">
         {STEPS.map((s) => (
           <button key={s.key} type="button" className={`step-outline-link${openSteps[s.key] ? ' is-open' : ''}`}
-            aria-current={currentStep === s.key ? 'step' : undefined} onClick={() => goToStep(s.key)}>
-            {s.nav}
-          </button>
+            aria-current={currentStep === s.key ? 'step' : undefined} onClick={() => goToStep(s.key)}>{s.nav}</button>
         ))}
       </nav>
       <div className="steps-column">
         {STEPS.map((s) => (
-          <details key={s.key} id={`step-${s.key}`} className="step-card" open={Boolean(openSteps[s.key])}
-            onToggle={(e) => onToggleStep(s.key, e.currentTarget.open)}>
+          <details key={s.key} id={`step-${s.key}`} className="step-card" open={Boolean(openSteps[s.key])} onToggle={(e) => onToggleStep(s.key, e.currentTarget.open)}>
             <summary><span>{s.title}</span><span className="muted step-hint">{hints[s.key]}</span></summary>
             <div className="step-body">{bodies[s.key]}</div>
           </details>
         ))}
       </div>
+      <ShortcutLegendModal open={nav.legendOpen} onClose={() => nav.setLegendOpen(false)} />
     </div>
   );
 }

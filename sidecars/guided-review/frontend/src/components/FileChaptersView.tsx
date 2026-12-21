@@ -17,6 +17,7 @@ import { useRef, type KeyboardEvent } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry, TicketMeta } from '../contracts/review_bundle';
 import { unitTitle } from '../lib/display_labels';
+import type { DiffLayout } from '../lib/display_prefs';
 import { groupByVirtualUnit, type ViewMode } from '../lib/file_grouping';
 import { FileDiffCard } from './FileDiffCard';
 import { RiskTierSection } from './RiskTierSection';
@@ -26,6 +27,7 @@ export interface FileChaptersViewProps {
   files: FileEntry[];
   tickets?: Record<string, TicketMeta>;
   mode: ViewMode;
+  diffLayout?: DiffLayout;
   onModeChange: (mode: ViewMode) => void;
   expandedFiles: Record<string, boolean>;
   expandedBuckets: Record<string, boolean>;
@@ -48,7 +50,7 @@ const VIEW_MODES: Array<{ key: ViewMode; label: string }> = [
 
 export function FileChaptersView(props: FileChaptersViewProps) {
   const {
-    files, mode, onModeChange, expandedFiles, reviewedFiles, activeFile, selectedLine, highlightedLine, stagedComments,
+    files, mode, diffLayout = 'unified', onModeChange, expandedFiles, reviewedFiles, activeFile, selectedLine, highlightedLine, stagedComments,
     onToggleExpand, onToggleReviewed, onSelectLine,
   } = props;
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -68,6 +70,7 @@ export function FileChaptersView(props: FileChaptersViewProps) {
     <FileDiffCard
       key={file.path}
       file={file}
+      diffLayout={diffLayout}
       expanded={Boolean(expandedFiles[file.path])}
       reviewed={Boolean(reviewedFiles[file.path])}
       isActive={activeFile === file.path}

@@ -1,0 +1,76 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// AGENT_UNIT: Persisted display preferences (split/unified diff layout, colorblind patterns) and narrow-viewport media hook.
+import { useEffect, useState } from 'react';
+
+export type DiffLayout = 'unified' | 'split';
+
+export const DIFF_LAYOUT_STORAGE_KEY = 'guided_review_diff_layout';
+export const COLORBLIND_PATTERNS_STORAGE_KEY = 'guided_review_colorblind_patterns';
+export const NARROW_SPLIT_MEDIA_QUERY = '(max-width: 959px)';
+
+export function loadDiffLayout(): DiffLayout {
+  try {
+    return window.localStorage.getItem(DIFF_LAYOUT_STORAGE_KEY) === 'split' ? 'split' : 'unified';
+  } catch {
+    return 'unified';
+  }
+}
+
+export function saveDiffLayout(layout: DiffLayout): void {
+  try {
+    window.localStorage.setItem(DIFF_LAYOUT_STORAGE_KEY, layout);
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function loadColorblindPatterns(): boolean {
+  try {
+    return window.localStorage.getItem(COLORBLIND_PATTERNS_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveColorblindPatterns(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(COLORBLIND_PATTERNS_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function useNarrowDiffViewport(): boolean {
+  const [narrow, setNarrow] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return Boolean(window.matchMedia(NARROW_SPLIT_MEDIA_QUERY)?.matches);
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia(NARROW_SPLIT_MEDIA_QUERY);
+    if (!mq) return;
+    const update = () => setNarrow(Boolean(mq.matches));
+    update();
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', update);
+      return () => mq.removeEventListener('change', update);
+    }
+    return undefined;
+  }, []);
+
+  return narrow;
+}

@@ -15,14 +15,16 @@
 // AGENT_UNIT: View mode switcher and chapter renderer supporting By Risk Tier, Virtual File, and By Ticket modes.
 import { useRef, type KeyboardEvent } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
-import type { FileEntry } from '../contracts/review_bundle';
+import type { FileEntry, TicketMeta } from '../contracts/review_bundle';
 import { unitTitle } from '../lib/display_labels';
-import { groupByTicket, groupByVirtualUnit, type ViewMode } from '../lib/file_grouping';
+import { groupByVirtualUnit, type ViewMode } from '../lib/file_grouping';
 import { FileDiffCard } from './FileDiffCard';
 import { RiskTierSection } from './RiskTierSection';
+import { TicketChaptersList } from './TicketChaptersList';
 
 export interface FileChaptersViewProps {
   files: FileEntry[];
+  tickets?: Record<string, TicketMeta>;
   mode: ViewMode;
   onModeChange: (mode: ViewMode) => void;
   expandedFiles: Record<string, boolean>;
@@ -125,23 +127,12 @@ export function FileChaptersView(props: FileChaptersViewProps) {
       ) : null}
 
       {mode === 'ticket' ? (
-        <div className="ticket-group-list">
-          {groupByTicket(files).map((group) => (
-            <section
-              key={group.ticketId}
-              className="tier-chapter"
-              data-testid={`ticket-group-${group.ticketId}`}
-            >
-              <div className="tier-chapter-head">
-                <h3>{group.label}</h3>
-                <span className="muted">
-                  {group.files.length} {group.files.length === 1 ? 'file' : 'files'}
-                </span>
-              </div>
-              <div className="file-card-list">{group.files.map(renderCard)}</div>
-            </section>
-          ))}
-        </div>
+        <TicketChaptersList
+          files={files}
+          tickets={props.tickets}
+          reviewedFiles={reviewedFiles}
+          renderCard={renderCard}
+        />
       ) : null}
       </div>
     </section>

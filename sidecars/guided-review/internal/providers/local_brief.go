@@ -39,6 +39,9 @@ type waveBriefDoc struct {
 	HumanJudgmentCallouts []string                   `json:"human_judgment_callouts"`
 	PreviewWalkthrough    []string                   `json:"preview_walkthrough"`
 	FileSummaries         map[string]json.RawMessage `json:"file_summaries"`
+	Tickets               json.RawMessage            `json:"tickets"`
+	Invariants            json.RawMessage            `json:"invariants"`
+	GateVerdict           string                     `json:"gate_verdict"`
 }
 
 func buildLocalBundle(repoDir, displayRepo, baseRef, headRef, headSHA string, files []model.FileEntry, commitTickets map[string]string) model.ReviewBundle {
@@ -49,12 +52,21 @@ func buildLocalBundle(repoDir, displayRepo, baseRef, headRef, headSHA string, fi
 	}
 	findings, hotspots := loadTransitions(repoDir, files)
 	classified := classifier.ClassifyFiles(files, classifier.ClassifyOptions{HotspotPaths: hotspots, ProtectedWiring: loadProtectedWiring(repoDir)})
+	classifier.DetectMovedBlocks(classified)
 	breakdown := classifier.ComputeBreakdown(classified)
 	title, summary, guide := synthesizeMetadata(brief, baseRef, headRef, classified, breakdown, findings)
+	var tickets map[string]model.TicketMeta
+	var invariants *model.InvariantsSummary
+	if brief != nil {
+		tickets = parseTicketMetadata(brief.Tickets, displayRepo)
+		invariants = parseInvariants(brief.Invariants, brief.GateVerdict)
+	}
+	tickets = enrichTicketsFromFiles(tickets, classified, displayRepo)
 	return model.ReviewBundle{
 		SchemaVersion: "1.0", Source: "local", Repo: firstNonEmpty(displayRepo, repoDir),
 		BaseRef: baseRef, HeadRef: headRef, Title: title, Summary: summary,
 		FocusGuide: guide, Breakdown: breakdown, Files: classified, Findings: findings,
+		Tickets: tickets, Invariants: invariants,
 	}
 }
 

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 // AGENT_UNIT: TypeScript data contracts mirroring internal/model/review_bundle.go and /api/me, /api/heads responses.
+import type { InvariantsSummary, MovedBlock, TicketMeta } from './bundle_extras';
+export type { InvariantSignal, InvariantsSummary, MovedBlock, TicketMeta } from './bundle_extras';
 export type RiskTier = 'must_read' | 'skim' | 'generated' | 'tests' | 'styles';
 
 export interface LineBreakdown {
@@ -37,6 +39,7 @@ export interface FileEntry {
   ticket_id?: string;
   reasons?: string[];
   patch?: string;
+  moved_blocks?: MovedBlock[];
 }
 
 export interface ReviewFinding {
@@ -44,6 +47,7 @@ export interface ReviewFinding {
   title: string;
   detail: string;
   file?: string;
+  line?: number;
   ticket_id?: string;
   resolved: boolean;
 }
@@ -61,6 +65,8 @@ export interface ReviewBundle {
   line_breakdown: LineBreakdown;
   files: FileEntry[];
   findings?: ReviewFinding[];
+  tickets?: Record<string, TicketMeta>;
+  invariants?: InvariantsSummary;
 }
 
 export type CommentSide = 'LEFT' | 'RIGHT';

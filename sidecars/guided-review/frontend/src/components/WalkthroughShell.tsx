@@ -20,6 +20,7 @@ import { formatGuideItem } from '../lib/display_labels';
 import { effectiveTier, type ViewMode } from '../lib/file_grouping';
 import { DiffViewer } from './DiffViewer';
 import { FileChaptersView } from './FileChaptersView';
+import { TriagedFindings } from './TriagedFindings';
 
 export interface WalkthroughShellProps {
   bundle: ReviewBundle;
@@ -87,28 +88,14 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
     ) : <p className="muted">Review Must Read files in Step 2, then skim remaining chapters.</p>,
     focus: (
       <FileChaptersView
-        files={bundle.files} mode={props.viewMode} onModeChange={props.onViewModeChange}
+        files={bundle.files} tickets={bundle.tickets} mode={props.viewMode} onModeChange={props.onViewModeChange}
         expandedFiles={props.expandedFiles} expandedBuckets={props.expandedBuckets} reviewedFiles={props.reviewedFiles}
         activeFile={props.activeFile} selectedLine={props.selectedLine} highlightedLine={props.highlightedLine}
         stagedComments={props.stagedComments} onToggleBucket={props.onToggleBucket} onToggleExpand={props.onToggleExpand}
         onToggleReviewed={props.onToggleReviewed} onSelectLine={props.onSelectLine}
       />
     ),
-    findings: findings.length > 0 ? (
-      <ul className="findings-list">
-        {findings.map((f, idx) => (
-          <li key={`${f.title}-${idx}`} className="finding-item">
-            <span className={`pill severity-${f.severity}`}>{f.severity}</span>
-            <span className={`pill${f.resolved ? ' finding-resolved' : ''}`}>{f.resolved ? 'resolved' : 'open'}</span>
-            <strong>{f.title}</strong>
-            <span className="muted">{f.detail}</span>
-            {f.file ? (
-              <button type="button" className="btn btn-link mono" aria-label={`Jump to ${f.file}`} onClick={() => onJumpToFile(f.file!)}>{f.file}</button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    ) : <p className="muted">No automated findings recorded for this review.</p>,
+    findings: <TriagedFindings findings={findings} onJumpToFile={onJumpToFile} />,
     tests: testFiles.length > 0 ? (
       <>
         <button type="button" className="btn btn-secondary" onClick={() => setShowTestDiffs((p) => !p)}>

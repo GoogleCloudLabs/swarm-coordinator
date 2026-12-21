@@ -46,16 +46,17 @@ type LineBreakdown struct {
 
 // FileEntry describes one changed file in a PR or wave with its diff and risk classification.
 type FileEntry struct {
-	Path        string   `json:"path"`
-	Status      string   `json:"status"`
-	Additions   int      `json:"additions"`
-	Deletions   int      `json:"deletions"`
-	Tier        RiskTier `json:"tier"`
-	VirtualUnit string   `json:"virtual_unit,omitempty"`
-	AgentRole   string   `json:"agent_role,omitempty"`
-	TicketID    string   `json:"ticket_id,omitempty"`
-	Reasons     []string `json:"reasons,omitempty"`
-	Patch       string   `json:"patch,omitempty"`
+	Path        string       `json:"path"`
+	Status      string       `json:"status"`
+	Additions   int          `json:"additions"`
+	Deletions   int          `json:"deletions"`
+	Tier        RiskTier     `json:"tier"`
+	VirtualUnit string       `json:"virtual_unit,omitempty"`
+	AgentRole   string       `json:"agent_role,omitempty"`
+	TicketID    string       `json:"ticket_id,omitempty"`
+	Reasons     []string     `json:"reasons,omitempty"`
+	Patch       string       `json:"patch,omitempty"`
+	MovedBlocks []MovedBlock `json:"moved_blocks,omitempty"`
 }
 
 // ReviewFinding summarizes a deduplicated plain-English finding caught during automated review.
@@ -64,24 +65,27 @@ type ReviewFinding struct {
 	Title    string `json:"title"`
 	Detail   string `json:"detail"`
 	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
 	TicketID string `json:"ticket_id,omitempty"`
 	Resolved bool   `json:"resolved"`
 }
 
 // ReviewBundle is the portable JSON contract shared by Local Mode and Hosted GitHub Mode.
 type ReviewBundle struct {
-	SchemaVersion string          `json:"schema_version"`
-	Source        string          `json:"source"`
-	Repo          string          `json:"repo"`
-	PRNumber      int             `json:"pr_number,omitempty"`
-	BaseRef       string          `json:"base_ref"`
-	HeadRef       string          `json:"head_ref"`
-	Title         string          `json:"title"`
-	Summary       string          `json:"summary"`
-	FocusGuide    []string        `json:"focus_guide,omitempty"`
-	Breakdown     LineBreakdown   `json:"line_breakdown"`
-	Files         []FileEntry     `json:"files"`
-	Findings      []ReviewFinding `json:"findings,omitempty"`
+	SchemaVersion string                `json:"schema_version"`
+	Source        string                `json:"source"`
+	Repo          string                `json:"repo"`
+	PRNumber      int                   `json:"pr_number,omitempty"`
+	BaseRef       string                `json:"base_ref"`
+	HeadRef       string                `json:"head_ref"`
+	Title         string                `json:"title"`
+	Summary       string                `json:"summary"`
+	FocusGuide    []string              `json:"focus_guide,omitempty"`
+	Breakdown     LineBreakdown         `json:"line_breakdown"`
+	Files         []FileEntry           `json:"files"`
+	Findings      []ReviewFinding       `json:"findings,omitempty"`
+	Tickets       map[string]TicketMeta `json:"tickets,omitempty"`
+	Invariants    *InvariantsSummary    `json:"invariants,omitempty"`
 }
 
 // ReviewComment represents an inline review comment submitted by a human reviewer.

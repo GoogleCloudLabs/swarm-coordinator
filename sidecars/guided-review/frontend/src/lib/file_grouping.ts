@@ -14,6 +14,7 @@
 
 // AGENT_UNIT: Pure grouping helpers for By Risk Tier (strict Focus Code), Virtual File, and By Ticket views.
 import type { FileEntry, RiskTier } from '../contracts/review_bundle';
+export { groupByTicket, type TicketGroup } from './ticket_grouping';
 
 export type ViewMode = 'risk' | 'virtual' | 'ticket';
 
@@ -30,12 +31,6 @@ export interface VirtualUnitGroup {
   files: FileEntry[];
   additions: number;
   deletions: number;
-}
-
-export interface TicketGroup {
-  ticketId: string;
-  label: string;
-  files: FileEntry[];
 }
 
 const TEST_PATH_RE = /(?:^|\/)(?:__tests__|tests?)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.go|_test\.py)$/i;
@@ -106,28 +101,4 @@ export function groupByVirtualUnit(files: FileEntry[]): VirtualUnitGroup[] {
     }
   }
   return Array.from(byUnit.values());
-}
-
-export function groupByTicket(files: FileEntry[]): TicketGroup[] {
-  const byTicket = new Map<string, FileEntry[]>();
-  const unlinked: FileEntry[] = [];
-  for (const file of files) {
-    const raw = file.ticket_id?.trim().replace(/^#/, '') ?? '';
-    if (!raw || raw.toLowerCase() === 'unlinked') {
-      unlinked.push(file);
-      continue;
-    }
-    const list = byTicket.get(raw);
-    if (list) list.push(file);
-    else byTicket.set(raw, [file]);
-  }
-  const out: TicketGroup[] = Array.from(byTicket.entries()).map(([ticketId, list]) => ({
-    ticketId,
-    label: `Ticket #${ticketId}`,
-    files: list,
-  }));
-  if (unlinked.length > 0) {
-    out.push({ ticketId: 'unlinked', label: 'Unlinked', files: unlinked });
-  }
-  return out;
 }

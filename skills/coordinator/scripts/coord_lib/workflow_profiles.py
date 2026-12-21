@@ -17,8 +17,11 @@
 Holds the defaults for `workflow_profile`, `review_surface`, `protected_wiring_files`,
 `max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`,
 `semantic_graph_path`, `semantic_graph_check_cmd`, `capsule_test_cmd`, `unattended`,
-`quota_fallback_models`, and `quota_threshold_pct`, checks them for `info`, writes the
-`init --profile` preset and the starter `AGENTS.md`, auto-detects `.agent/graph.json`,
+`quota_fallback_models`, `quota_threshold_pct`, `code_graph_backend`, `spannercg_repo_id`,
+and `spannercg_affected_tests`, checks them for `info`, writes the
+`init --profile` preset and the starter `AGENTS.md`, auto-detects `.agent/graph.json` and
+the optional SpannerCG code graph (`spannercg.json`), asks `spannercg affected` for an
+advisory list of tests,
 formats `capsule_test_cmd`, and checks a branch diff against the structural rules those
 settings turn on. A setting that cannot be used refuses the gate rather than turning its
 check off. This module never imports `coord_lib.config`, so `config.py` can import it for
@@ -30,10 +33,15 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -51,6 +59,26 @@ DEFAULT_FACADE_MAX_LINES = 150
 _SAFE_CAPSULE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CAPSULE_PLACEHOLDERS = ("<name>", "{capsule}", "{name}")
 
+# Optional third tier of the code graph: a SpannerCG index reached through MCP tools.
+CODE_GRAPH_BACKENDS = ("auto", "static", "spannercg")
+SPANNERCG_CONFIG_FILE = "spannercg.json"
+SPANNERCG_PROGRAM = "spannercg"
+SPANNERCG_MCP_TOOLS = ("spannercg_explore", "spannercg_impact", "spannercg_callers")
+SPANNERCG_REPO_ID_KEYS = ("repo_id", "repoId")
+SPANNERCG_ORIENTATION_HEADING = "## Turn-1 SpannerCG Orientation"
+# `spannercg affected` is a network call made before the gate. It is advisory, so it gets a
+# short time limit of its own and never the gate's.
+SPANNERCG_AFFECTED_TIMEOUT_SECONDS = 10.0
+SPANNERCG_AFFECTED_MAX_FILES = 500
+SPANNERCG_AFFECTED_MAX_TESTS = 2000
+# One environment value is limited to 128 KiB on Linux. Stay well under it.
+SPANNERCG_AFFECTED_MAX_ENV_BYTES = 64_000
+AFFECTED_TESTS_ENV = "COORD_AFFECTED_TESTS"
+_SPANNERCG_MAX_CONFIG_BYTES = 1_000_000
+_SPANNERCG_MAX_OUTPUT_BYTES = 1_000_000
+_SPANNERCG_MAX_REPO_ID_CHARS = 200
+_SPANNERCG_MAX_PATH_CHARS = 1000
+
 WORKFLOW_PROFILE_DEFAULTS: dict[str, Any] = {
     "workflow_profile": "traditional",
     "review_surface": "github",
@@ -64,6 +92,9 @@ WORKFLOW_PROFILE_DEFAULTS: dict[str, Any] = {
     "unattended": False,
     "quota_fallback_models": [],
     "quota_threshold_pct": None,
+    "code_graph_backend": "auto",
+    "spannercg_repo_id": None,
+    "spannercg_affected_tests": False,
 }
 WORKFLOW_PROFILES = ("traditional", "agent_optimized")
 REVIEW_SURFACES = ("github", "coordinator_ui")
@@ -224,6 +255,23 @@ def _resolve_quota_threshold_pct(raw: Any) -> tuple[Any, str | None]:
     return raw, None
 
 
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
+def _resolve_spannercg_repo_id(raw: Any) -> tuple[Any, str | None]:
+    """(value, error). A value that cannot be used counts as unset, never as an id."""
+    if raw is _MISSING or raw is None:
+        return None, None
+    if not isinstance(raw, str) or not raw.strip() or _has_control_chars(raw):
+        return (
+            None,
+            "spannercg_repo_id must be null or a non-blank string without control "
+            f"characters (got {raw!r}).",
+        )
+    return raw.strip(), None
+
+
 def resolve_workflow_settings(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
     """(values, errors by key). Invalid `unattended` stays False fail-closed."""
     resolved = {
@@ -252,6 +300,13 @@ def resolve_workflow_settings(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict
         ),
         "quota_threshold_pct": _resolve_quota_threshold_pct(
             cfg.get("quota_threshold_pct", _MISSING)
+        ),
+        "code_graph_backend": _resolve_enum(cfg, "code_graph_backend", CODE_GRAPH_BACKENDS),
+        "spannercg_repo_id": _resolve_spannercg_repo_id(cfg.get("spannercg_repo_id", _MISSING)),
+        "spannercg_affected_tests": _resolve_flag(
+            "spannercg_affected_tests",
+            cfg.get("spannercg_affected_tests", _MISSING),
+            fail_closed_false=True,
         ),
     }
     values = {key: value for key, (value, _err) in resolved.items()}
@@ -368,6 +423,372 @@ def detect_semantic_graph(repo_root: Path, cfg: dict[str, Any]) -> dict[str, Any
     return empty
 
 
+def _clean_spannercg_repo_id(raw: Any) -> str | None:
+    """A repo id read from `spannercg.json`, or None when it cannot be used."""
+    if not isinstance(raw, str) or _has_control_chars(raw):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > _SPANNERCG_MAX_REPO_ID_CHARS:
+        return None
+    return cleaned
+
+
+def _read_spannercg_config(repo_root: Path) -> tuple[bool, str | None, str | None]:
+    """Return `(found, repo_id, warning)` for `spannercg.json` at the repository root.
+
+    A file that leaves the repository through a link, is not a regular file, or does not
+    hold a JSON object is not counted as found, and the reason is returned as a warning.
+    """
+    name = SPANNERCG_CONFIG_FILE
+    target = repo_root / name
+    if not target.exists() and not target.is_symlink():
+        return False, None, None
+    try:
+        root_real = repo_root.resolve(strict=True)
+        target_real = target.resolve(strict=True)
+        target_real.relative_to(root_real)
+    except (OSError, ValueError, RuntimeError):
+        return (
+            False,
+            None,
+            f"{name} resolves outside the repository or is a broken symlink; refusing to read.",
+        )
+    if not target_real.is_file():
+        return False, None, f"{name} exists but is not a readable regular file."
+    try:
+        if target_real.stat().st_size > _SPANNERCG_MAX_CONFIG_BYTES:
+            return False, None, f"{name} is larger than expected; refusing to read."
+        parsed = json.loads(target_real.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        return False, None, f"{name} exists but could not be read or parsed as JSON ({exc})."
+    if not isinstance(parsed, dict):
+        return False, None, f"{name} must contain a JSON object."
+    for key in SPANNERCG_REPO_ID_KEYS:
+        repo_id = _clean_spannercg_repo_id(parsed.get(key))
+        if repo_id:
+            return True, repo_id, None
+    return True, None, None
+
+
+def _spannercg_orientation(repo_id: str | None, static_graph_path: str | None) -> str:
+    """The compact Turn-1 instruction: native MCP tool calls first, the CLI never first."""
+    explore, impact, callers = SPANNERCG_MCP_TOOLS
+    # The id is shown inside backticks, so a backtick in it would end the code span early.
+    shown_id = (repo_id or "").replace("`", "'")
+    repo = f" (repo id `{shown_id}`)" if shown_id else ""
+    fallback = f"`{static_graph_path}`" if static_graph_path else "a normal directory read"
+    return (
+        f"Turn-1 orientation: this repository is indexed in SpannerCG{repo}. On Turn 1, "
+        f"prefer native MCP tool calls over the `{SPANNERCG_PROGRAM}` CLI, whose stdout is "
+        f"verbose: `{explore}` to locate symbols and files, `{impact}` for the blast radius "
+        f"of a change, and `{callers}` for call sites. If the MCP tools are unavailable, "
+        f"fall back to {fallback}."
+    )
+
+
+def detect_spannercg(repo_root: Path, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Detect the optional SpannerCG code graph for `repo_root`.
+
+    `code_graph_backend` decides: `static` never reports it, `spannercg` always does, and
+    `auto` reports it when `spannercg.json` is at the repository root or `spannercg_repo_id`
+    is set. A backend value that cannot be used keeps SpannerCG off.
+    """
+    empty: dict[str, Any] = {
+        "spannercg_present": False,
+        "spannercg_repo_id": None,
+        "spannercg_orientation": None,
+        "spannercg_warnings": [],
+    }
+    values, errors = resolve_workflow_settings(cfg)
+    if "code_graph_backend" in errors:
+        return empty
+    backend = str(values["code_graph_backend"])
+    if backend == "static":
+        return empty
+    configured_id = None if "spannercg_repo_id" in errors else values["spannercg_repo_id"]
+    file_found, file_id, file_warning = _read_spannercg_config(repo_root)
+    warnings = [file_warning] if file_warning else []
+    if backend != "spannercg" and not file_found and configured_id is None:
+        return {**empty, "spannercg_warnings": warnings}
+    if backend == "spannercg" and not file_found and configured_id is None:
+        warnings.append(
+            'code_graph_backend is "spannercg" but neither a readable '
+            f"{SPANNERCG_CONFIG_FILE} at the repository root nor spannercg_repo_id was found; "
+            "the MCP tools get no repo id."
+        )
+    repo_id = configured_id or file_id
+    graph = detect_semantic_graph(repo_root, cfg)
+    return {
+        "spannercg_present": True,
+        "spannercg_repo_id": repo_id,
+        "spannercg_orientation": _spannercg_orientation(
+            repo_id, graph["semantic_graph_detected_path"]
+        ),
+        "spannercg_warnings": warnings,
+    }
+
+
+def _affected_result(
+    status: str, tests: list[str] | None = None, detail: str | None = None, seconds: float = 0.0
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "tests": list(tests or []),
+        "detail": detail,
+        "duration_seconds": round(seconds, 2),
+    }
+
+
+def _safe_affected_test_path(entry: Any, root_real: Path) -> tuple[str | None, str | None]:
+    """`(path, None)` for an existing file inside the worktree, else `(None, reason)`.
+
+    The entry is judged exactly as given: whitespace at either end and characters that do
+    not print (controls, line separators) refuse it rather than being trimmed away, since
+    trimming would turn it into a different file. The name, prefix and segment checks are
+    then made on the path as it would be exported, after any leading `./` is dropped.
+    """
+    if not isinstance(entry, str):
+        return None, f"entry {entry!r} is not a string"
+    shown = repr(entry[:120])
+    if not entry.strip():
+        return None, "blank entry"
+    if entry != entry.strip() or not entry.isprintable():
+        return None, f"entry {shown} holds outer whitespace or characters that do not print"
+    if len(entry) > _SPANNERCG_MAX_PATH_CHARS:
+        return None, f"entry {shown} is too long"
+    norm = strip_dot_slash(entry)
+    if (
+        not norm
+        or "\\" in norm
+        or norm.startswith(("/", "~", "-"))
+        or (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":")
+        or any(part in ("", ".", "..") for part in norm.split("/"))
+    ):
+        return None, f"entry {shown} is not a plain repo-relative path"
+    try:
+        target_real = (root_real / norm).resolve(strict=True)
+        target_real.relative_to(root_real)
+    except (OSError, ValueError, RuntimeError):
+        return None, f"entry {shown} is not a file inside the worktree"
+    if not target_real.is_file():
+        return None, f"entry {shown} is not a file inside the worktree"
+    return norm, None
+
+
+def _parse_affected_tests(text: str, worktree: Path) -> tuple[list[str], str | None]:
+    """Read a JSON array, `{"tests": [...]}`, or one path per line.
+
+    Every entry must be an existing file inside the worktree. One bad entry refuses the
+    whole answer, so prose or a half-usable list is never trusted in part.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return [], None
+    entries: list[Any] | None = None
+    if stripped[0] in "[{":
+        try:
+            parsed = json.loads(stripped)
+        except RecursionError:
+            return [], "the JSON answer is nested too deeply to read"
+        except ValueError:
+            parsed = _MISSING
+        if isinstance(parsed, dict):
+            parsed = parsed.get("tests", _MISSING)
+            if not isinstance(parsed, list):
+                return [], 'the JSON object has no "tests" list'
+        if isinstance(parsed, list):
+            entries = parsed
+        elif parsed is not _MISSING:
+            return [], "the JSON answer is not a list of paths"
+    if entries is None:
+        # One path per line. A line may be indented or end in a carriage return.
+        lines = [line.strip(" \t\r") for line in text.split("\n")]
+        entries = [line for line in lines if line]
+    if len(entries) > SPANNERCG_AFFECTED_MAX_TESTS:
+        return [], f"{len(entries)} entries exceed the limit of {SPANNERCG_AFFECTED_MAX_TESTS}"
+    try:
+        root_real = worktree.resolve(strict=True)
+    except OSError as exc:
+        return [], f"the worktree cannot be resolved ({exc})"
+    tests: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        path, problem = _safe_affected_test_path(entry, root_real)
+        if path is None:
+            return [], problem
+        if path not in seen:
+            seen.add(path)
+            tests.append(path)
+    return tests, None
+
+
+def _stop_spannercg(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the program and anything it started, then collect it."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def query_spannercg_affected_tests(
+    worktree: Path, changed_files: list[str], *, timeout_seconds: float | None = None
+) -> dict[str, Any]:
+    """Ask `spannercg affected <changed_files>` which test files a change touches.
+
+    Returns `{"status", "tests", "detail", "duration_seconds"}`. Status is `ok` with the
+    test paths, or `skipped`, `unavailable`, `error`, or `timeout` with an empty list and
+    the reason. It never raises: the caller runs its normal gate whatever comes back.
+    """
+    try:
+        return _query_spannercg_affected_tests(worktree, changed_files, timeout_seconds)
+    except Exception as exc:
+        # The query is optional. Whatever goes wrong inside it (no room for the scratch
+        # file, an answer that cannot be parsed) is reported here and stops nothing.
+        return _affected_result("error", detail=f"{type(exc).__name__}: {exc}")
+
+
+def _query_spannercg_affected_tests(
+    worktree: Path, changed_files: list[str], timeout_seconds: float | None
+) -> dict[str, Any]:
+    files = [str(path) for path in changed_files if str(path or "")]
+    if not files:
+        return _affected_result("skipped", detail="no changed files")
+    if len(files) > SPANNERCG_AFFECTED_MAX_FILES:
+        return _affected_result(
+            "skipped",
+            detail=f"{len(files)} changed files exceed the limit of {SPANNERCG_AFFECTED_MAX_FILES}",
+        )
+    program = shutil.which(SPANNERCG_PROGRAM)
+    if not program:
+        return _affected_result(
+            "unavailable", detail=f"the {SPANNERCG_PROGRAM} program was not found on PATH"
+        )
+    limit = float(
+        SPANNERCG_AFFECTED_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+    )
+    # Each file is its own argument and no shell is involved. A name that starts with a
+    # dash is given as `./name` so the program cannot read it as an option.
+    argv = [program, "affected", *(f"./{f}" if f.startswith("-") else f for f in files)]
+    started = time.monotonic()
+    with tempfile.TemporaryFile(mode="w+b") as sink:
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(worktree),
+                stdin=subprocess.DEVNULL,
+                stdout=sink,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return _affected_result("unavailable", detail=f"could not start: {exc}")
+        try:
+            exit_code = proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            _stop_spannercg(proc)
+            return _affected_result(
+                "timeout",
+                detail=f"no answer within {limit:g}s; the program was stopped",
+                seconds=time.monotonic() - started,
+            )
+        finally:
+            if proc.poll() is None:
+                _stop_spannercg(proc)
+        seconds = time.monotonic() - started
+        if exit_code != 0:
+            return _affected_result("error", detail=f"exited {exit_code}", seconds=seconds)
+        if sink.seek(0, os.SEEK_END) > _SPANNERCG_MAX_OUTPUT_BYTES:
+            return _affected_result("error", detail="the answer is too large", seconds=seconds)
+        sink.seek(0)
+        raw = sink.read()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return _affected_result("error", detail="the answer is not UTF-8 text", seconds=seconds)
+    tests, problem = _parse_affected_tests(text, worktree)
+    if problem:
+        return _affected_result("error", detail=problem, seconds=seconds)
+    # The list reaches the gate command in one environment value, and the system refuses
+    # to start a command whose value is too long. A list that cannot be passed whole is
+    # dropped whole: a cut-off list would name only some of the affected tests.
+    size = len("\n".join(tests).encode("utf-8"))
+    if size > SPANNERCG_AFFECTED_MAX_ENV_BYTES:
+        return _affected_result(
+            "error",
+            detail=f"the list is too large to pass to the gate command ({size} bytes; the "
+            f"limit is {SPANNERCG_AFFECTED_MAX_ENV_BYTES})",
+            seconds=seconds,
+        )
+    return _affected_result("ok", tests, seconds=seconds)
+
+
+def affected_tests_entry(cfg: dict[str, Any], worktree: Path) -> dict[str, Any]:
+    """The advisory `spannercg_affected` entry of the `verify-gate` report, before any query.
+
+    It is `disabled` unless `spannercg_affected_tests` is true, `inactive` when SpannerCG
+    is not the active backend for the checkout under test, and otherwise `skipped` until
+    `run_affected_tests` is called because a gate command is about to run.
+    """
+    values, errors = resolve_workflow_settings(cfg)
+    enabled = (
+        "spannercg_affected_tests" not in errors and values["spannercg_affected_tests"] is True
+    )
+    entry: dict[str, Any] = {"enabled": enabled, **_affected_result("disabled")}
+    if not enabled:
+        return entry
+    try:
+        active = bool(detect_spannercg(worktree, cfg)["spannercg_present"])
+    except Exception as exc:
+        # Detection reads files from the checkout under test. A failure there is reported
+        # and the gate goes on without the query.
+        return {**entry, "status": "error", "detail": f"{type(exc).__name__}: {exc}"}
+    if not active:
+        return {
+            **entry,
+            "status": "inactive",
+            "detail": "SpannerCG is not the active code graph backend",
+        }
+    return {**entry, "status": "skipped", "detail": "no gate command was run"}
+
+
+def run_affected_tests(
+    report: dict[str, Any], worktree: Path, changed_files: list[str], env: dict[str, str]
+) -> None:
+    """Run the pending query, record it in `report`, and set the gate's environment.
+
+    `verify-gate` calls this once, just before its gate command. The answer is advisory:
+    it never changes which command runs or whether the gate passes. The variable
+    `COORD_AFFECTED_TESTS` holds the test files, one per line, only when the answer is
+    usable and not empty. Otherwise it is removed, so a value from an outer run cannot
+    reach the gate and an empty list is never read as "run no tests".
+    """
+    entry = report.get("spannercg_affected") or {}
+    if entry.get("enabled") and entry.get("status") == "skipped":
+        entry = {"enabled": True, **query_spannercg_affected_tests(worktree, changed_files)}
+        report["spannercg_affected"] = entry
+    tests = entry.get("tests") or []
+    if entry.get("status") == "ok" and tests:
+        env[AFFECTED_TESTS_ENV] = "\n".join(str(t) for t in tests)
+    else:
+        env.pop(AFFECTED_TESTS_ENV, None)
+
+
+def affected_text_lines(affected: dict[str, Any]) -> list[str]:
+    """Lines `verify-gate` prints in text mode about the affected-test query."""
+    if not affected.get("enabled"):
+        return []
+    status = str(affected.get("status") or "")
+    if status == "ok":
+        count = len(affected.get("tests") or [])
+        return [f"spannercg affected: {count} test file(s) (advisory; the full gate still ran)"]
+    detail = str(affected.get("detail") or "").strip()
+    return [f"spannercg affected: {status}{f' ({detail})' if detail else ''}; gate unchanged"]
+
+
 def resolve_capsule_test_command(
     cfg: dict[str, Any], capsule_name: str
 ) -> tuple[str | None, str | None]:
@@ -411,10 +832,13 @@ def detect_touched_capsules(touched_paths: list[str]) -> list[str]:
 def apply_workflow_profile_info(
     payload: dict[str, Any], cfg: dict[str, Any], *, repo_root: Path | None = None
 ) -> None:
-    """Add workflow/Level-2 settings, semantic graph detection, and config warnings to `info`."""
+    """Add workflow/Level-2 settings, graph and SpannerCG detection, and warnings to `info`."""
     values, errors = resolve_workflow_settings(cfg)
     payload.update(values)
     warnings = list(payload.get("config_warnings") or []) + list(errors.values())
+    payload["spannercg_present"] = False
+    payload["spannercg_repo_id"] = None
+    payload["spannercg_orientation"] = None
     root = repo_root
     if root is None and payload.get("repo_root"):
         root = Path(str(payload["repo_root"]))
@@ -426,6 +850,11 @@ def apply_workflow_profile_info(
         payload["semantic_graph_orientation"] = graph["semantic_graph_orientation"]
         if graph["semantic_graph_warning"]:
             warnings.append(graph["semantic_graph_warning"])
+        spannercg = detect_spannercg(root, cfg)
+        payload["spannercg_present"] = spannercg["spannercg_present"]
+        payload["spannercg_repo_id"] = spannercg["spannercg_repo_id"]
+        payload["spannercg_orientation"] = spannercg["spannercg_orientation"]
+        warnings.extend(spannercg["spannercg_warnings"])
     payload["config_warnings"] = warnings
 
 
@@ -702,6 +1131,24 @@ def check_structure(
     }
 
 
+def gate_preflight(
+    args: argparse.Namespace,
+    cfg: dict[str, Any],
+    worktree: Path,
+    diff_entries: list[tuple[str, str, str]],
+    head_ref: str,
+    pin_to_head: bool,
+) -> dict[str, Any]:
+    """What `verify-gate` gathers before its command runs.
+
+    The structural facts from `check_structure`, plus the advisory `spannercg_affected`
+    entry, which stays not run until `run_affected_tests` is called.
+    """
+    report = check_structure(args, cfg, worktree, diff_entries, head_ref, pin_to_head)
+    report["spannercg_affected"] = affected_tests_entry(cfg, worktree)
+    return report
+
+
 def text_lines(structure: dict[str, Any]) -> list[str]:
     """Lines `verify-gate` prints in text mode about the structural checks."""
     lines = [
@@ -714,4 +1161,4 @@ def text_lines(structure: dict[str, Any]) -> list[str]:
         f"{f['max_unit_lines']} ({verdict})."
         for f in structure.get("unit_line_findings") or []
     ]
-    return lines
+    return lines + affected_text_lines(structure.get("spannercg_affected") or {})

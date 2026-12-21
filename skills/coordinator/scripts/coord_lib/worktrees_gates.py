@@ -2037,7 +2037,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         )
     )
     speed = _speed.preflight(args, cfg, target_wt, base_ref, head_ref, pin_diff, test_globs)
-    structure = _profiles.check_structure(args, cfg, target_wt, diff_entries, head_ref, pin_diff)
+    structure = _profiles.gate_preflight(args, cfg, target_wt, diff_entries, head_ref, pin_diff)
     is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
     workflow_hazard_findings = _scan_workflow_files_for_hazards(
         target_wt, touched_files, is_ghes=is_ghes_host
@@ -2110,6 +2110,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
                 gate_env.pop("COORD_PYTEST_WORKERS_AUTO", None)
             gate_env["VITEST_MAX_THREADS"] = str(vitest_workers)
             gate_env["VITEST_MIN_THREADS"] = "1"
+            _profiles.run_affected_tests(structure, target_wt, touched_files, gate_env)
             if gate_cmd and not head_moved_in_queue:
                 gate_run = run_gate_command(
                     gate_cmd, cwd=target_wt, env=gate_env, timeout_seconds=gate_timeout_s

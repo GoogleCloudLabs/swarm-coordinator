@@ -1094,7 +1094,23 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
     graph_info = _profiles.detect_semantic_graph(repo_root, cfg)
     graph_path = graph_info["semantic_graph_detected_path"]
     graph_orientation = graph_info["semantic_graph_orientation"]
-    if (
+    spannercg_info = _profiles.detect_spannercg(repo_root, cfg)
+    spannercg_orientation = spannercg_info["spannercg_orientation"]
+    spannercg_fields = {
+        "spannercg_present": spannercg_info["spannercg_present"],
+        "spannercg_repo_id": spannercg_info["spannercg_repo_id"],
+        "spannercg_orientation": spannercg_orientation,
+    }
+    if spannercg_info["spannercg_present"] and spannercg_orientation:
+        # SpannerCG takes the place of the static section; its text names the static graph
+        # as the fallback. Only a brief that already holds this whole orientation is left
+        # as it is: naming one of the tools in passing is not an orientation.
+        if spannercg_orientation not in prompt_body:
+            prompt_body = (
+                f"{_profiles.SPANNERCG_ORIENTATION_HEADING}\n{spannercg_orientation}"
+                f"\n\n{prompt_body}"
+            )
+    elif (
         graph_info["semantic_graph_present"]
         and graph_path
         and graph_orientation
@@ -1158,6 +1174,7 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
             ),
             "semantic_graph_path": graph_path,
             "semantic_graph_orientation": graph_orientation,
+            **spannercg_fields,
             "decision": decision,
         }
         if args.json:
@@ -1222,6 +1239,7 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         "quota_fallback": decision["quota_fallback"],
         "semantic_graph_path": graph_path,
         "semantic_graph_orientation": graph_orientation,
+        **spannercg_fields,
         "reason": decision["reason"],
     }
     if args.json:

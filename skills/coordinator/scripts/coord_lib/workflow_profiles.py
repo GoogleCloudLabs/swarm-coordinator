@@ -71,6 +71,8 @@ SPANNERCG_ORIENTATION_HEADING = "## Turn-1 SpannerCG Orientation"
 SPANNERCG_AFFECTED_TIMEOUT_SECONDS = 10.0
 SPANNERCG_AFFECTED_MAX_FILES = 500
 SPANNERCG_AFFECTED_MAX_TESTS = 2000
+# One environment value is limited to 128 KiB on Linux. Stay well under it.
+SPANNERCG_AFFECTED_MAX_ENV_BYTES = 64_000
 AFFECTED_TESTS_ENV = "COORD_AFFECTED_TESTS"
 _SPANNERCG_MAX_CONFIG_BYTES = 1_000_000
 _SPANNERCG_MAX_OUTPUT_BYTES = 1_000_000
@@ -445,7 +447,7 @@ def _read_spannercg_config(repo_root: Path) -> tuple[bool, str | None, str | Non
         root_real = repo_root.resolve(strict=True)
         target_real = target.resolve(strict=True)
         target_real.relative_to(root_real)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return (
             False,
             None,
@@ -457,7 +459,7 @@ def _read_spannercg_config(repo_root: Path) -> tuple[bool, str | None, str | Non
         if target_real.stat().st_size > _SPANNERCG_MAX_CONFIG_BYTES:
             return False, None, f"{name} is larger than expected; refusing to read."
         parsed = json.loads(target_real.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
         return False, None, f"{name} exists but could not be read or parsed as JSON ({exc})."
     if not isinstance(parsed, dict):
         return False, None, f"{name} must contain a JSON object."
@@ -538,28 +540,35 @@ def _affected_result(
 
 
 def _safe_affected_test_path(entry: Any, root_real: Path) -> tuple[str | None, str | None]:
-    """`(path, None)` for an existing file inside the worktree, else `(None, reason)`."""
+    """`(path, None)` for an existing file inside the worktree, else `(None, reason)`.
+
+    The entry is judged exactly as given: whitespace at either end and characters that do
+    not print (controls, line separators) refuse it rather than being trimmed away, since
+    trimming would turn it into a different file. The name, prefix and segment checks are
+    then made on the path as it would be exported, after any leading `./` is dropped.
+    """
     if not isinstance(entry, str):
         return None, f"entry {entry!r} is not a string"
-    cleaned = entry.strip()
-    shown = repr(cleaned[:120])
-    if not cleaned:
+    shown = repr(entry[:120])
+    if not entry.strip():
         return None, "blank entry"
-    if len(cleaned) > _SPANNERCG_MAX_PATH_CHARS or _has_control_chars(cleaned):
-        return None, f"entry {shown} is too long or holds control characters"
+    if entry != entry.strip() or not entry.isprintable():
+        return None, f"entry {shown} holds outer whitespace or characters that do not print"
+    if len(entry) > _SPANNERCG_MAX_PATH_CHARS:
+        return None, f"entry {shown} is too long"
+    norm = strip_dot_slash(entry)
     if (
-        "\\" in cleaned
-        or cleaned.startswith(("/", "~", "-"))
-        or (len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":")
+        not norm
+        or "\\" in norm
+        or norm.startswith(("/", "~", "-"))
+        or (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":")
+        or any(part in ("", ".", "..") for part in norm.split("/"))
     ):
-        return None, f"entry {shown} is not a plain repo-relative path"
-    norm = strip_dot_slash(cleaned)
-    if not norm or any(part in ("", ".", "..") for part in norm.split("/")):
         return None, f"entry {shown} is not a plain repo-relative path"
     try:
         target_real = (root_real / norm).resolve(strict=True)
         target_real.relative_to(root_real)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return None, f"entry {shown} is not a file inside the worktree"
     if not target_real.is_file():
         return None, f"entry {shown} is not a file inside the worktree"
@@ -579,6 +588,8 @@ def _parse_affected_tests(text: str, worktree: Path) -> tuple[list[str], str | N
     if stripped[0] in "[{":
         try:
             parsed = json.loads(stripped)
+        except RecursionError:
+            return [], "the JSON answer is nested too deeply to read"
         except ValueError:
             parsed = _MISSING
         if isinstance(parsed, dict):
@@ -590,7 +601,9 @@ def _parse_affected_tests(text: str, worktree: Path) -> tuple[list[str], str | N
         elif parsed is not _MISSING:
             return [], "the JSON answer is not a list of paths"
     if entries is None:
-        entries = [line for line in text.split("\n") if line.strip()]
+        # One path per line. A line may be indented or end in a carriage return.
+        lines = [line.strip(" \t\r") for line in text.split("\n")]
+        entries = [line for line in lines if line]
     if len(entries) > SPANNERCG_AFFECTED_MAX_TESTS:
         return [], f"{len(entries)} entries exceed the limit of {SPANNERCG_AFFECTED_MAX_TESTS}"
     try:
@@ -630,6 +643,17 @@ def query_spannercg_affected_tests(
     test paths, or `skipped`, `unavailable`, `error`, or `timeout` with an empty list and
     the reason. It never raises: the caller runs its normal gate whatever comes back.
     """
+    try:
+        return _query_spannercg_affected_tests(worktree, changed_files, timeout_seconds)
+    except Exception as exc:
+        # The query is optional. Whatever goes wrong inside it (no room for the scratch
+        # file, an answer that cannot be parsed) is reported here and stops nothing.
+        return _affected_result("error", detail=f"{type(exc).__name__}: {exc}")
+
+
+def _query_spannercg_affected_tests(
+    worktree: Path, changed_files: list[str], timeout_seconds: float | None
+) -> dict[str, Any]:
     files = [str(path) for path in changed_files if str(path or "")]
     if not files:
         return _affected_result("skipped", detail="no changed files")
@@ -688,6 +712,17 @@ def query_spannercg_affected_tests(
     tests, problem = _parse_affected_tests(text, worktree)
     if problem:
         return _affected_result("error", detail=problem, seconds=seconds)
+    # The list reaches the gate command in one environment value, and the system refuses
+    # to start a command whose value is too long. A list that cannot be passed whole is
+    # dropped whole: a cut-off list would name only some of the affected tests.
+    size = len("\n".join(tests).encode("utf-8"))
+    if size > SPANNERCG_AFFECTED_MAX_ENV_BYTES:
+        return _affected_result(
+            "error",
+            detail=f"the list is too large to pass to the gate command ({size} bytes; the "
+            f"limit is {SPANNERCG_AFFECTED_MAX_ENV_BYTES})",
+            seconds=seconds,
+        )
     return _affected_result("ok", tests, seconds=seconds)
 
 
@@ -705,7 +740,13 @@ def affected_tests_entry(cfg: dict[str, Any], worktree: Path) -> dict[str, Any]:
     entry: dict[str, Any] = {"enabled": enabled, **_affected_result("disabled")}
     if not enabled:
         return entry
-    if not detect_spannercg(worktree, cfg)["spannercg_present"]:
+    try:
+        active = bool(detect_spannercg(worktree, cfg)["spannercg_present"])
+    except Exception as exc:
+        # Detection reads files from the checkout under test. A failure there is reported
+        # and the gate goes on without the query.
+        return {**entry, "status": "error", "detail": f"{type(exc).__name__}: {exc}"}
+    if not active:
         return {
             **entry,
             "status": "inactive",

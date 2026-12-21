@@ -415,7 +415,21 @@ class SpannercgDetectionTests(_RepoCase):
         def broken_symlink() -> None:
             target.symlink_to(self.tmp / "no-such-file.json")
 
-        for make in (corrupt, not_an_object, a_directory, symlink_out_of_the_repo, broken_symlink):
+        def nested_too_deep_to_parse() -> None:
+            target.write_text("[" * 50_000 + "]" * 50_000, encoding="utf-8")
+
+        def symlink_to_itself() -> None:
+            target.symlink_to(target.name)
+
+        for make in (
+            corrupt,
+            not_an_object,
+            a_directory,
+            symlink_out_of_the_repo,
+            nested_too_deep_to_parse,
+            symlink_to_itself,
+            broken_symlink,
+        ):
             with self.subTest(case=make.__name__):
                 if target.is_symlink() or target.is_file():
                     target.unlink()
@@ -610,6 +624,23 @@ class SpannercgSpawnReviewerTests(_RepoCase):
         self.assertNotIn(STATIC_HEADING, sent)
         self.assertIs(payload.get("spannercg_present"), True)
 
+    def test_ac4_an_incidental_tool_mention_still_gets_the_orientation(self) -> None:
+        _write_json(self.repo / "spannercg.json", {"repo_id": "widget-api-main"})
+        orientation = str(self._info().get("spannercg_orientation") or "")
+        self.assertIn("spannercg_explore", orientation)
+        # The brief names one tool in passing. It holds no orientation, so it must get one.
+        prompt = "Review the spannercg_explore client."
+        payload, sent = self._spawn(prompt)
+        assert sent is not None
+        self.assertTrue(
+            sent.startswith(f"{SPANNERCG_HEADING}\n{orientation}\n\n{prompt}\n"), sent[:400]
+        )
+        self.assertEqual(sent.count(SPANNERCG_HEADING), 1)
+        self.assertIn("widget-api-main", _brief_part(sent))
+        for tool in MCP_TOOLS:
+            self.assertIn(tool, _brief_part(sent))
+        self.assertIs(payload.get("spannercg_present"), True)
+
     def test_ac4_fallback_payload_carries_the_spannercg_fields(self) -> None:
         _write_json(self.repo / "spannercg.json", {"repo_id": "widget-api-main"})
         orientation = self._info().get("spannercg_orientation")
@@ -634,6 +665,12 @@ class SpannercgAffectedTestsGateTests(_RepoCase):
     # holds a control character, and a link to a test file kept outside the repository.
     BELL_NAME = "tests/test_bell\x07.py"
     LINK_NAME = "tests/test_link.py"
+    # A committed file at the repository root whose name starts like an option.
+    DASH_NAME = "--example.py"
+    # Committed test files with long paths. All of them together are too long for one
+    # environment value, which Linux limits to 128 KiB; a few of them fit easily.
+    BIG_COUNT = 180
+    ENV_VALUE_LIMIT_BYTES = 131_072
     # The stand-in for a hung program ends on its own after this long, with no output. A
     # caller that enforces no time limit therefore gets a late empty answer, not a timeout,
     # and the test fails instead of hanging.
@@ -651,6 +688,13 @@ class SpannercgAffectedTestsGateTests(_RepoCase):
         (cls.repo / cls.LINK_NAME).symlink_to(outside)
         git(cls.repo, "add", "--", cls.LINK_NAME)
         git(cls.repo, "commit", "-q", "-m", "base: link")
+        commit_file(cls.repo, cls.DASH_NAME, "def test_dash():\n    pass\n", "base: dash")
+        for rel in cls._big_paths():
+            target = cls.repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("", encoding="utf-8")
+        git(cls.repo, "add", "--", "tests/big")
+        git(cls.repo, "commit", "-q", "-m", "base: long paths")
         set_origin_main(cls.repo, "HEAD")
         commit_file(cls.repo, "src/app.py", "print('hi')\n", "feat: app")
         commit_file(cls.repo, cls.ODD_NAME, "print('odd')\n", "feat: odd name")
@@ -676,6 +720,11 @@ class SpannercgAffectedTestsGateTests(_RepoCase):
             encoding="utf-8",
         )
         script.chmod(0o755)
+
+    @classmethod
+    def _big_paths(cls) -> list[str]:
+        deep = "/".join(letter * 200 for letter in "def")
+        return [f"tests/big/{deep}/test_{i:03d}_{'g' * 200}.py" for i in range(cls.BIG_COUNT)]
 
     def _hangs(self) -> None:
         """A stand-in that writes its process id, then stays silent for HANG_SECONDS."""
@@ -883,11 +932,15 @@ class SpannercgAffectedTestsGateTests(_RepoCase):
             ("one unsafe path", '["tests/test_app.py", "../outside_test.py"]', 0),
             ("existing file with a control character", json.dumps([self.BELL_NAME]), 0),
             ("link to a file outside the repository", json.dumps([self.LINK_NAME]), 0),
+            ("existing dash-named file behind ./", json.dumps([f"./{self.DASH_NAME}"]), 0),
+            ("existing file plus a trailing newline", json.dumps(["tests/test_app.py\n"]), 0),
+            ("json nested too deep to parse", "[" * 50_000 + "]" * 50_000, 0),
         ]
         # Both odd files really exist, so only a check of the name or of where the path
         # leads can refuse them.
         self.assertTrue((self.repo / self.BELL_NAME).is_file())
         self.assertTrue((self.repo / self.LINK_NAME).is_file())
+        self.assertTrue((self.repo / self.DASH_NAME).is_file())
         for label, stdout, exit_code in cases:
             with self.subTest(case=label):
                 self._prints(stdout, exit_code)
@@ -928,6 +981,15 @@ class SpannercgAffectedTestsGateTests(_RepoCase):
             ("missing file", '["tests/test_app.py", "tests/test_missing.py"]', 0),
             ("a directory, not a file", '["tests"]', 0),
             ("a line that is not a file", "tests/test_app.py\nNo other tests affected.\n", 0),
+            # Each of these names a file that exists once the entry is tidied up, so only
+            # a check of the entry as given, and of the path as exported, can refuse it.
+            ("existing dash-named file behind ./", json.dumps([f"./{self.DASH_NAME}"]), 0),
+            ("existing dash-named file as a line", f"./{self.DASH_NAME}\n", 0),
+            ("existing file plus a trailing newline", json.dumps(["tests/test_app.py\n"]), 0),
+            ("existing file plus a trailing space", json.dumps(["tests/test_app.py "]), 0),
+            ("existing file after a leading tab", json.dumps(["\ttests/test_app.py"]), 0),
+            ("json nested too deep to parse", "[" * 50_000 + "]" * 50_000, 0),
+            ("json object nested too deep", '{"tests":' * 50_000 + "[]" + "}" * 50_000, 0),
         ]
         for label, stdout, exit_code in cases:
             with self.subTest(case=label):
@@ -943,6 +1005,86 @@ class SpannercgAffectedTestsGateTests(_RepoCase):
             self.assertEqual(missing["status"], "unavailable")
             self.assertEqual(missing["tests"], [])
             self.assertTrue(str(missing.get("detail") or "").strip())
+
+    def test_ac6_answer_too_large_for_the_gate_environment_is_discarded_whole(self) -> None:
+        self._config(gate_command=self.gate_cmd, spannercg_affected_tests=True)
+        big = self._big_paths()
+        self.assertTrue(all((self.repo / rel).is_file() for rel in big))
+        self.assertGreater(len("\n".join(big).encode("utf-8")), self.ENV_VALUE_LIMIT_BYTES)
+
+        # Every path is a real test file, so the answer is valid. It is only too long to
+        # hand over: exporting it would stop the gate command from starting at all.
+        self._prints(json.dumps(big))
+        payload = self._gate(env={"COORD_AFFECTED_TESTS": "stale/test_leak.py"})
+        affected = self._affected(payload)
+        self.assertEqual(affected["status"], "error")
+        self.assertEqual(affected["tests"], [], "a list that cannot be passed is not cut short")
+        self.assertRegex(str(affected.get("detail") or ""), r"(?i)too large")
+        self.assertEqual(self._gate_env(), "UNSET")
+        self._assert_gate_ran_as_configured(payload)
+
+        # A list that fits is still passed on whole.
+        some = big[:20]
+        self._prints(json.dumps(some))
+        payload = self._gate()
+        affected = self._affected(payload)
+        self.assertEqual(affected["status"], "ok")
+        self.assertEqual(affected["tests"], some)
+        self.assertEqual(self._gate_env(), "\n".join(some))
+        self._assert_gate_ran_as_configured(payload)
+
+    def test_ac6_query_function_never_raises_when_its_scratch_file_fails(self) -> None:
+        self._prints('["tests/test_app.py"]')
+        no_space = OSError(28, "No space left on device")
+        with mock.patch("tempfile.TemporaryFile", side_effect=no_space):
+            result = self._query()
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["tests"], [])
+        self.assertTrue(str(result.get("detail") or "").strip())
+
+    def test_ac6_scratch_file_failure_in_the_query_leaves_the_gate_running(self) -> None:
+        self._config(gate_command=self.gate_cmd, spannercg_affected_tests=True)
+        self._prints('["tests/test_app.py"]')
+        real_temporary_file = tempfile.TemporaryFile
+        calls: list[int] = []
+
+        def first_call_fails(*args: Any, **kwargs: Any) -> Any:
+            # The query asks for its scratch file before the gate command asks for its own.
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError(28, "No space left on device")
+            return real_temporary_file(*args, **kwargs)
+
+        with mock.patch("tempfile.TemporaryFile", side_effect=first_call_fails):
+            payload = self._gate(env={"COORD_AFFECTED_TESTS": "stale/test_leak.py"})
+        self.assertGreaterEqual(len(calls), 2, "the gate command was expected to run too")
+        affected = self._affected(payload)
+        self.assertEqual(affected["status"], "error")
+        self.assertEqual(affected["tests"], [])
+        self.assertTrue(str(affected.get("detail") or "").strip())
+        self.assertEqual(self._gate_env(), "UNSET")
+        self._assert_gate_ran_as_configured(payload)
+
+    def test_ac6_detection_failure_in_the_checkout_leaves_the_gate_running(self) -> None:
+        self._config(gate_command=self.gate_cmd, spannercg_affected_tests=True)
+        self._prints('["tests/test_app.py"]')
+        # A static graph file nested too deeply to parse makes detection itself fail.
+        graph = self.repo / ".agent" / "graph.json"
+        graph.parent.mkdir()
+        graph.write_text("[" * 50_000 + "]" * 50_000, encoding="utf-8")
+        payload = self._gate(env={"COORD_AFFECTED_TESTS": "stale/test_leak.py"})
+        affected = self._affected(payload)
+        self.assertIs(affected["enabled"], True)
+        self.assertEqual(affected["status"], "error")
+        self.assertEqual(affected["tests"], [])
+        self.assertTrue(str(affected.get("detail") or "").strip())
+        self.assertFalse(self.calls.exists(), "no query is made when detection failed")
+        self.assertEqual(self._gate_env(), "UNSET")
+        # The graph file is not committed, so this run records no receipt; the gate
+        # command itself must still run and pass.
+        self.assertIs(payload["passed"], True, payload.get("output_tail"))
+        self.assertEqual(payload["command_exit_code"], 0)
+        self.assertEqual(payload["gate_command"], self.gate_cmd)
 
     def test_ac6_missing_program_falls_back_to_the_configured_gate(self) -> None:
         self._config(gate_command=self.gate_cmd, spannercg_affected_tests=True)

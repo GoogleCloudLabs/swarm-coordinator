@@ -1103,8 +1103,9 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
     }
     if spannercg_info["spannercg_present"] and spannercg_orientation:
         # SpannerCG takes the place of the static section; its text names the static graph
-        # as the fallback. A brief that already carries the MCP tools is left as it is.
-        if _profiles.SPANNERCG_MCP_TOOLS[0] not in prompt_body:
+        # as the fallback. Only a brief that already holds this whole orientation is left
+        # as it is: naming one of the tools in passing is not an orientation.
+        if spannercg_orientation not in prompt_body:
             prompt_body = (
                 f"{_profiles.SPANNERCG_ORIENTATION_HEADING}\n{spannercg_orientation}"
                 f"\n\n{prompt_body}"

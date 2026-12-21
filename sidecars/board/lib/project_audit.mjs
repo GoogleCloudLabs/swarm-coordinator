@@ -1049,9 +1049,24 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
     const foreignSlug = Boolean(rowSlugLower && rowOwnSlugLower && rowSlugLower !== rowOwnSlugLower);
     const { isWorkLane, slug: workstreamSlug } = extractWorkLaneFromRow(row);
     const lineMeta = ledgerRowMeta.get(row) || null;
+    const rawLastSeenAtMs = Math.max(
+      Number(row.changedAtMs || 0),
+      Number(row.updatedAtMs || 0),
+      Number(row.lastSeenAtMs || 0),
+      Number(row.firstSeenAtMs || 0)
+    );
+    const lastSeenAtMs = Number.isFinite(rawLastSeenAtMs) && rawLastSeenAtMs > 0 ? rawLastSeenAtMs : null;
+
+    const prefixedLaneIssues =
+      isWorkLane && workstreamSlug
+        ? parseWorkerNameIssues(`dev-${workstreamSlug}`)?.issues || []
+        : [];
+    const prefixedRealIssue = prefixedLaneIssues.find(
+      (n) => evidencedIssues.has(n) || knownProjectPrs.has(n)
+    );
 
     let laneFound = false;
-    if (isWorkLane && workstreamSlug) {
+    if (isWorkLane && workstreamSlug && !prefixedRealIssue) {
       if (ownWorkLanes.has(workstreamSlug)) {
         laneFound = true;
       } else {
@@ -1073,6 +1088,7 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
           isWorkLane,
           workstreamSlug,
           seenOnBoard: Boolean(row.seenOnBoard),
+          lastSeenAtMs,
           reasonCode: 'name_differs_with_evidence',
           reason: `name differs (${rowSlug}), but this number has evidence here; check by hand`,
         });
@@ -1086,6 +1102,7 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
           isWorkLane,
           workstreamSlug,
           seenOnBoard: Boolean(row.seenOnBoard),
+          lastSeenAtMs,
           reasonCode: 'another_project',
           reason: `another project's name on the row (${rowSlug})`,
         };
@@ -1106,8 +1123,11 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
           isWorkLane: true,
           workstreamSlug,
           seenOnBoard: Boolean(row.seenOnBoard),
+          lastSeenAtMs,
           reasonCode: 'unknown_work_lane',
-          reason: "named work lane not in this project's swarm records",
+          reason: prefixedRealIssue
+            ? `prefixed worker ID for issue #${prefixedRealIssue} (not a separate work lane)`
+            : "named work lane not in this project's swarm records",
         };
         if (lineMeta) rowTargets.set(item, lineMeta);
         historyRows.push(item);
@@ -1125,6 +1145,7 @@ export function runProjectDataAudit(repoDir = '', { swarms = null } = {}) {
         isWorkLane: false,
         workstreamSlug: '',
         seenOnBoard: Boolean(row.seenOnBoard),
+        lastSeenAtMs,
         reasonCode: 'no_evidence',
         reason: 'no evidence found',
       };

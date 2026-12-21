@@ -116,11 +116,90 @@ export function workstreamTicketId(slug) {
 }
 
 
+const WORK_LANE_TITLE_MAX_LEN = 80;
+
+const BOILERPLATE_HEADING_PREFIX_RE =
+  /^(?:workspace(?:\s*(?:&|and)\s*mode)?|mode|delivery\s+mode|execution(?:\s+rules?)?|hard\s+rules?|strict\s+rules?|non[- ]negotiable(?:\s+rules?)?|rules?|guardrails?|constraints?|gates?(?:\s+\d+)?|verification(?:\s+gate)?|local\s+gate|instructions?|coordination(?:\s+rules?)?|workflow|handoff|reporting|checklist|what\s+done\s+looks\s+like|done\s+criteria|acceptance\s+criteria|requirements?|scope\s*(?:&|and)\s*plan|background|context|important|note|warning|do\s+not\s+(?:push|merge|open|commit|modify))\b/i;
+
+const BOILERPLATE_HEADING_BODY_RE =
+  /\b(?:delivery_mode|wave_preview|do\s+not\s+push|never\s+push|do\s+not\s+open\s+a?\s*(?:github\s+)?pr|no\s+github\s+pr|never\s+merge)\b/i;
+
+export function isBoilerplateBriefHeading(text) {
+  const cleaned = String(text || '')
+    .replace(/^#+\s*/, '')
+    .replace(/[*_`]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return true;
+  if (BOILERPLATE_HEADING_PREFIX_RE.test(cleaned)) return true;
+  if (BOILERPLATE_HEADING_BODY_RE.test(cleaned)) return true;
+  return false;
+}
+
+export function truncateWorkLaneTitle(text, maxLen = WORK_LANE_TITLE_MAX_LEN) {
+  const cleaned = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[:.\s]+$/, '');
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+  const slice = cleaned.slice(0, Math.max(1, maxLen - 1));
+  const lastSpace = slice.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.replace(/[\s,.;:\-—–]+$/, '')}…`;
+}
+
+function cleanBriefTitleCandidate(raw) {
+  const cleaned = String(raw || '')
+    .replace(/[*_`]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[:.\s]+$/, '');
+  if (cleaned.length < 6 || !/[a-z]/i.test(cleaned) || /^@/.test(cleaned)) return '';
+  if (isBoilerplateBriefHeading(cleaned)) return '';
+  return truncateWorkLaneTitle(cleaned);
+}
+
 export function extractBriefBoldTitle(text) {
-  for (const m of String(text || '').matchAll(/\*\*([^*\n]{6,160})\*\*/g)) {
-    const cleaned = m[1].trim().replace(/[:.\s]+$/, '');
-    if (cleaned.length >= 6 && /[a-z]/i.test(cleaned) && !/^@/.test(cleaned)) return cleaned;
+  const src = String(text || '');
+  if (!src.trim()) return '';
+
+  // 1. Prefer an explicit summary/task/goal/title line if present.
+  for (const m of src.matchAll(/^\s*(?:[-*]\s*)?(?:Task|Summary|Goal|Objective|Title)\s*:\s*(.+)$/gim)) {
+    const candidate = cleanBriefTitleCandidate(m[1]);
+    if (candidate) return candidate;
   }
+
+  // 2. Non-boilerplate bold titles.
+  for (const m of src.matchAll(/\*\*([^*\n]{6,200})\*\*/g)) {
+    const candidate = cleanBriefTitleCandidate(m[1]);
+    if (candidate) return candidate;
+  }
+
+  // 3. Non-boilerplate markdown headings.
+  for (const m of src.matchAll(/^\s*#{1,3}\s+(.+)$/gm)) {
+    const candidate = cleanBriefTitleCandidate(m[1]);
+    if (candidate) return candidate;
+  }
+
+  // 4. Linked issue/branch line if no summary or heading was found.
+  for (const m of src.matchAll(/^\s*(?:[-*]\s*)?(?:Issue|Ticket|Branch)\s*:\s*(.+)$/gim)) {
+    const candidate = cleanBriefTitleCandidate(m[1]);
+    if (candidate) return candidate;
+  }
+
+  // 5. Fallback to the first non-empty lead line (stripping leading @worker mention).
+  for (const rawLine of src.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^#{1,6}\s/.test(line) || /^[-*•]\s/.test(line) || /^\d+[.)]\s/.test(line)) {
+      continue;
+    }
+    const stripped = line.replace(/^@[a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*\b[\s:—–-]*/, '');
+    const candidate = cleanBriefTitleCandidate(stripped);
+    if (candidate) return candidate;
+    break;
+  }
+
   return '';
 }
 

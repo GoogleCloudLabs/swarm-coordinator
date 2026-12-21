@@ -16,6 +16,7 @@
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry } from '../contracts/review_bundle';
 import { showUnitPill, ticketLabel } from '../lib/display_labels';
+import type { DiffLayout } from '../lib/display_prefs';
 import { DiffViewer } from './DiffViewer';
 
 export interface FileDiffCardProps {
@@ -23,6 +24,7 @@ export interface FileDiffCardProps {
   expanded: boolean;
   reviewed: boolean;
   isActive: boolean;
+  diffLayout?: DiffLayout;
   selectedLine: SelectedLine | null;
   highlightedLine?: number | null;
   stagedComments: StagedComment[];
@@ -36,6 +38,7 @@ export function FileDiffCard({
   expanded,
   reviewed,
   isActive,
+  diffLayout = 'unified',
   selectedLine,
   highlightedLine,
   stagedComments,
@@ -97,6 +100,7 @@ export function FileDiffCard({
             path={file.path}
             patch={file.patch}
             movedBlocks={file.moved_blocks}
+            diffLayout={diffLayout}
             selectedLine={selectedLine}
             highlightedLine={isActive ? highlightedLine : null}
             stagedComments={stagedComments}

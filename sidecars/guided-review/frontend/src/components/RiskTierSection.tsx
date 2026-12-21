@@ -15,11 +15,13 @@
 // AGENT_UNIT: By Risk Tier renderer enforcing strict Focus Code separation and collapsed low-risk file buckets.
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry } from '../contracts/review_bundle';
+import type { DiffLayout } from '../lib/display_prefs';
 import { groupByRiskTier } from '../lib/file_grouping';
 import { FileDiffCard } from './FileDiffCard';
 
 export interface RiskTierSectionProps {
   files: FileEntry[];
+  diffLayout?: DiffLayout;
   expandedFiles: Record<string, boolean>;
   expandedBuckets: Record<string, boolean>;
   reviewedFiles: Record<string, boolean>;
@@ -39,6 +41,7 @@ function pluralFiles(count: number): string {
 
 export function RiskTierSection({
   files,
+  diffLayout = 'unified',
   expandedFiles,
   expandedBuckets,
   reviewedFiles,
@@ -57,6 +60,7 @@ export function RiskTierSection({
     <FileDiffCard
       key={file.path}
       file={file}
+      diffLayout={diffLayout}
       expanded={Boolean(expandedFiles[file.path])}
       reviewed={Boolean(reviewedFiles[file.path])}
       isActive={activeFile === file.path}

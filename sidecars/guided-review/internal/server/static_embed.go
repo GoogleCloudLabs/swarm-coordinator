@@ -59,13 +59,31 @@ func embeddedHasIndex(fsys fs.FS) bool {
 	return err == nil && !info.IsDir()
 }
 
-func serveEmbeddedSPA(w http.ResponseWriter, r *http.Request) bool {
+// isGitHubPRPathAlias reports whether p matches /<owner>/<repo>/pull/<number> (excluding reserved prefixes).
+func isGitHubPRPathAlias(p string) bool {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) != 4 || parts[2] != "pull" {
+		return false
+	}
+	owner, repo, num := parts[0], parts[1], parts[3]
+	if owner == "" || repo == "" || num == "" || owner == "api" || owner == "auth" || owner == "local" || owner == "review" {
+		return false
+	}
+	for i := 0; i < len(num); i++ {
+		if num[i] < '0' || num[i] > '9' || (i == 0 && num[i] == '0') {
+			return false
+		}
+	}
+	return true
+}
+
+func serveEmbeddedSPA(w http.ResponseWriter, r *http.Request, forceIndex bool) bool {
 	fsys, ok := getEmbeddedDistFS()
 	if !ok {
 		return false
 	}
 	cleanRel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if cleanRel != "" && cleanRel != "." && fs.ValidPath(cleanRel) {
+	if !forceIndex && cleanRel != "" && cleanRel != "." && fs.ValidPath(cleanRel) {
 		if info, err := fs.Stat(fsys, cleanRel); err == nil && !info.IsDir() {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			http.ServeFileFS(w, r, fsys, cleanRel)

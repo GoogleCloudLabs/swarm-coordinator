@@ -789,7 +789,10 @@ func TestStaticSPA_FallbackAndReservedPrefixes(t *testing.T) {
 	for _, path := range []string{
 		"/",
 		"/review/acme/private-repo/42",
+		"/review/acme/private-repo/pull/42",
 		"/review/acme/my.dotted.repo/99",
+		"/acme/private-repo/pull/42",
+		"/acme/my.dotted.repo/pull/99/",
 		"/local/preview/wave-2",
 	} {
 		t.Run("spa_fallback_"+path, func(t *testing.T) {
@@ -808,8 +811,10 @@ func TestStaticSPA_FallbackAndReservedPrefixes(t *testing.T) {
 	for _, path := range []string{
 		"/api/does-not-exist",
 		"/api",
+		"/api/repo/pull/42",
 		"/auth/does-not-exist",
 		"/auth",
+		"/auth/repo/pull/42",
 	} {
 		t.Run("reserved_not_found_"+path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
@@ -911,6 +916,7 @@ func TestStaticSPA_EmbeddedFallbackAndPriority(t *testing.T) {
 			{path: "/assets/app.js", wantBody: "window.__DIST='EMBEDDED';"},
 			{path: "/local/preview/wave-1", wantBody: "Embedded SPA Index"},
 			{path: "/review/acme/repo/12", wantBody: "Embedded SPA Index"},
+			{path: "/acme/repo/pull/12", wantBody: "Embedded SPA Index"},
 		} {
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			rec := httptest.NewRecorder()

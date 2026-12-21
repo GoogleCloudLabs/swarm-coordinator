@@ -19,8 +19,11 @@ export interface ParsedReviewRoute {
   refName: string;
 }
 
-const GITHUB_PR_PATH_RE = /^\/review\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]*)\/?$/;
+const REVIEW_PULL_PATH_RE = /^\/review\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]*)\/?$/;
+const REVIEW_SHORT_PATH_RE = /^\/review\/([^/]+)\/([^/]+)\/([1-9][0-9]*)\/?$/;
+const GITHUB_ALIAS_PATH_RE = /^\/([^/]+)\/([^/]+)\/pull\/([1-9][0-9]*)\/?$/;
 const LOCAL_PATH_RE = /^\/local(?:\/(.*))?$/;
+const RESERVED_ALIAS_OWNERS = new Set(['api', 'auth', 'local', 'review']);
 
 function safeDecode(value: string): string {
   try {
@@ -30,23 +33,28 @@ function safeDecode(value: string): string {
   }
 }
 
+function toGitHubRoute(owner: string, name: string, prNumber: string): ParsedReviewRoute {
+  return { provider: 'github', repo: `${safeDecode(owner)}/${safeDecode(name)}`, refName: prNumber };
+}
+
 export function parseReviewRoute(pathname: string, search = ''): ParsedReviewRoute {
   const params = new URLSearchParams(search);
   const queryRepo = (params.get('repo') ?? '').trim();
   const queryRef = (params.get('ref') ?? '').trim();
 
-  const ghMatch = GITHUB_PR_PATH_RE.exec(pathname);
-  if (ghMatch) {
-    const owner = safeDecode(ghMatch[1]);
-    const name = safeDecode(ghMatch[2]);
-    return { provider: 'github', repo: `${owner}/${name}`, refName: ghMatch[3] };
-  }
+  const ghMatch = REVIEW_PULL_PATH_RE.exec(pathname) ?? REVIEW_SHORT_PATH_RE.exec(pathname);
+  if (ghMatch) return toGitHubRoute(ghMatch[1], ghMatch[2], ghMatch[3]);
 
   const localMatch = LOCAL_PATH_RE.exec(pathname);
   if (localMatch) {
     const rawRef = (localMatch[1] ?? '').replace(/\/+$/, '');
     const refName = rawRef ? safeDecode(rawRef) : queryRef;
     return { provider: 'local', repo: queryRepo, refName };
+  }
+
+  const aliasMatch = GITHUB_ALIAS_PATH_RE.exec(pathname);
+  if (aliasMatch && !RESERVED_ALIAS_OWNERS.has(aliasMatch[1].toLowerCase())) {
+    return toGitHubRoute(aliasMatch[1], aliasMatch[2], aliasMatch[3]);
   }
 
   const rawProvider = (params.get('provider') ?? '').trim().toLowerCase();

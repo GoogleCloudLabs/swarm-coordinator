@@ -340,4 +340,26 @@ describe('App live API, routing, auth, Mark Reviewed persistence, and panels (AC
       expect.any(Object),
     );
   });
+
+  it('loads GitHub PR via /<owner>/<repo>/pull/<number> alias identically to /review/ route', async () => {
+    window.history.replaceState({}, '', '/acme/widget/pull/42');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith('/api/me')) {
+        return jsonResponse({ authenticated: true, login: 'alice', mode: 'hosted' } satisfies MeResponse);
+      }
+      if (url.includes('provider=github') && url.includes('repo=acme%2Fwidget') && url.includes('ref=42')) {
+        return jsonResponse(makeBundle({ source: 'github', repo: 'acme/widget', pr_number: 42, title: 'PR #42 Alias Loaded' }));
+      }
+      return jsonResponse({ error: 'unexpected url' }, 404);
+    });
+
+    render(<App panels={[]} />);
+
+    expect(await screen.findByText('PR #42 Alias Loaded')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('provider=github&repo=acme%2Fwidget&ref=42'),
+      expect.any(Object),
+    );
+  });
 });

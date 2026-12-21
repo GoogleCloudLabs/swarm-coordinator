@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Interactive unified diff renderer with collapsible moved blocks, raw-diff toggle, and line comments.
+// AGENT_UNIT: Interactive unified/split diff renderer with collapsible moved blocks, raw-diff toggle, and line comments.
 import { useMemo, useState } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { MovedBlock } from '../contracts/review_bundle';
 import { parseUnifiedDiff } from '../lib/diff_parser';
+import type { DiffLayout } from '../lib/display_prefs';
 import { formatMovedRange, segmentHunkLines } from '../lib/moved_blocks';
 import { DiffLineRow } from './DiffLineRow';
+import { SplitDiffHunk } from './SplitDiffViewer';
 
 export interface DiffViewerProps {
   path: string;
   patch?: string;
   movedBlocks?: MovedBlock[];
+  diffLayout?: DiffLayout;
   selectedLine: SelectedLine | null;
   highlightedLine?: number | null;
   stagedComments: StagedComment[];
@@ -31,7 +34,7 @@ export interface DiffViewerProps {
 }
 
 export function DiffViewer({
-  path, patch, movedBlocks, selectedLine, highlightedLine, stagedComments, onSelectLine,
+  path, patch, movedBlocks, diffLayout = 'unified', selectedLine, highlightedLine, stagedComments, onSelectLine,
 }: DiffViewerProps) {
   const [showRaw, setShowRaw] = useState(false);
   const [expandedMoves, setExpandedMoves] = useState<Record<string, boolean>>({});
@@ -48,26 +51,20 @@ export function DiffViewer({
   }, [stagedComments, path]);
 
   if (hunks.length === 0) {
-    return (
-      <div className="diff-empty muted" data-testid="diff-viewer">
-        No diff preview available for this file.
-      </div>
-    );
+    return <div className="diff-empty muted" data-testid="diff-viewer" data-layout={diffLayout}>No diff preview available for this file.</div>;
   }
 
+  const useSplit = diffLayout === 'split';
+  const shared = { path, hunks, selectedLine, highlightedLine, commentsByKey, onSelectLine };
+
   return (
-    <div className="diff-viewer" data-testid="diff-viewer">
+    <div className={`diff-viewer diff-viewer-${diffLayout}`} data-testid="diff-viewer" data-layout={diffLayout}>
       {hasMoves ? (
         <div className="diff-toolbar" data-testid="diff-move-toolbar">
           <span className="muted">
             {movedBlocks!.length} moved {movedBlocks!.length === 1 ? 'block' : 'blocks'} detected
           </span>
-          <button
-            type="button"
-            className="btn btn-secondary diff-raw-toggle"
-            aria-pressed={showRaw}
-            onClick={() => setShowRaw((prev) => !prev)}
-          >
+          <button type="button" className="btn btn-secondary diff-raw-toggle" aria-pressed={showRaw} onClick={() => setShowRaw((p) => !p)}>
             {showRaw ? 'Collapse moved blocks' : 'Show raw diff'}
           </button>
         </div>
@@ -88,20 +85,14 @@ export function DiffViewer({
               </div>
             ) : null}
 
-            {segments.map((seg) => {
+            {useSplit && (!hasMoves || showRaw) ? (
+              <SplitDiffHunk {...shared} hunkIdx={hunkIdx} lines={hunk.lines} />
+            ) : segments.map((seg) => {
               if (seg.kind === 'line') {
-                return (
-                  <DiffLineRow
-                    key={`${hunkIdx}-${seg.item.lineIdx}`}
-                    path={path}
-                    hunks={hunks}
-                    hunkIdx={hunkIdx}
-                    line={seg.item.line}
-                    selectedLine={selectedLine}
-                    highlightedLine={highlightedLine}
-                    commentsByKey={commentsByKey}
-                    onSelectLine={onSelectLine}
-                  />
+                return useSplit ? (
+                  <SplitDiffHunk key={`${hunkIdx}-${seg.item.lineIdx}`} {...shared} hunkIdx={hunkIdx} lines={[seg.item.line]} />
+                ) : (
+                  <DiffLineRow key={`${hunkIdx}-${seg.item.lineIdx}`} {...shared} hunkIdx={hunkIdx} line={seg.item.line} />
                 );
               }
               const isOpen = Boolean(expandedMoves[seg.key]);
@@ -114,25 +105,14 @@ export function DiffViewer({
                     aria-expanded={isOpen}
                     onClick={() => setExpandedMoves((prev) => ({ ...prev, [seg.key]: !prev[seg.key] }))}
                   >
-                    <span className="mono">
-                      Moved unchanged from {range} — {isOpen ? 'Collapse' : 'Expand'}
-                    </span>
+                    <span className="mono">Moved unchanged from {range} — {isOpen ? 'Collapse' : 'Expand'}</span>
                     <span className="muted">({seg.items.length} lines)</span>
                   </button>
-                  {isOpen ? seg.items.map((item) => (
-                    <DiffLineRow
-                      key={`${hunkIdx}-${item.lineIdx}`}
-                      path={path}
-                      hunks={hunks}
-                      hunkIdx={hunkIdx}
-                      line={item.line}
-                      moved
-                      selectedLine={selectedLine}
-                      highlightedLine={highlightedLine}
-                      commentsByKey={commentsByKey}
-                      onSelectLine={onSelectLine}
-                    />
-                  )) : null}
+                  {isOpen ? (useSplit ? (
+                    <SplitDiffHunk {...shared} hunkIdx={hunkIdx} lines={seg.items.map((i) => i.line)} moved />
+                  ) : seg.items.map((item) => (
+                    <DiffLineRow key={`${hunkIdx}-${item.lineIdx}`} {...shared} hunkIdx={hunkIdx} line={item.line} moved />
+                  ))) : null}
                 </div>
               );
             })}

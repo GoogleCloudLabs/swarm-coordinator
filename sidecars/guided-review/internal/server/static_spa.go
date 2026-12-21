@@ -61,12 +61,13 @@ func handleStaticSPA(w http.ResponseWriter, r *http.Request) {
 		writeReviewError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if hasPathTraversal(r.URL.Path, r.URL.RawPath) || (!serveDiskSPA(w, r) && !serveEmbeddedSPA(w, r)) {
+	forceIndex := isGitHubPRPathAlias(r.URL.Path)
+	if hasPathTraversal(r.URL.Path, r.URL.RawPath) || (!serveDiskSPA(w, r, forceIndex) && !serveEmbeddedSPA(w, r, forceIndex)) {
 		http.NotFound(w, r)
 	}
 }
 
-func serveDiskSPA(w http.ResponseWriter, r *http.Request) bool {
+func serveDiskSPA(w http.ResponseWriter, r *http.Request, forceIndex bool) bool {
 	absDist, err := resolveDistRoot(getDistDir())
 	if err != nil {
 		return false
@@ -76,7 +77,7 @@ func serveDiskSPA(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	cleanRel := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
-	if cleanRel != "" && cleanRel != "." {
+	if !forceIndex && cleanRel != "" && cleanRel != "." {
 		candidate := filepath.Join(absDist, filepath.FromSlash(cleanRel))
 		if !isWithinDir(absDist, candidate) {
 			http.NotFound(w, r)

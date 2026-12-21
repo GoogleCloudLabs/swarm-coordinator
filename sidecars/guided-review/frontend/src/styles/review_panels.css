@@ -1,4 +1,4 @@
-/* AGENT_UNIT: Styling for ReviewActions bar, InlineCommentBox composer/list, and AskAgent slide-over drawer. */
+/* AGENT_UNIT: Styling for the review bar, Finish review panel, inline composer, staged comments, and Ask Agent drawer. */
 /*
  * Copyright 2026 Google LLC
  *
@@ -14,48 +14,65 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-.review-actions-panel, .inline-composer, .ask-agent-form, .ask-agent-body, .ask-agent-response, .ask-agent-draft {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+
+/* Selectors that must beat the generic .btn / .pill rules use two classes, so stylesheet load order never matters. */
+.review-actions-panel { position: relative; display: flex; flex-direction: column; gap: 8px; }
+.ask-agent-form, .ask-agent-body, .ask-agent-response, .ask-agent-draft, .inline-composer, .finish-review-panel { display: flex; flex-direction: column; gap: 8px; }
+.decision-bar, .decision-buttons, .inline-composer-actions, .staged-comment-edit, .staged-comment-view, .staged-comment-btns,
+.ask-agent-header, .ask-agent-citations, .finish-review-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.decision-bar { justify-content: flex-end; }
+
+.btn.btn-approve { color: var(--tone-green); border-color: var(--tone-green); font-weight: 600; }
+.btn.btn-request-changes { color: var(--tone-red); border-color: var(--tone-red); font-weight: 600; }
+
+.finish-review-panel {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30;
+  width: min(560px, calc(100vw - 32px)); max-height: min(70vh, 640px); overflow-y: auto;
+  padding: 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--card);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
 }
+.finish-review-head { justify-content: space-between; }
+.finish-review-title { margin: 0; font-size: 1rem; }
+.finish-review-warning { margin: 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--tone-amber); color: var(--tone-amber); font-size: 0.875rem; }
+.finish-review-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.875rem; font-weight: 600; }
+.finish-review-field textarea, .inline-textarea, .ask-agent-input { width: 100%; resize: vertical; font-family: inherit; }
 
-.decision-bar, .decision-buttons, .inline-composer-head, .inline-composer-actions,
-.staged-comment-edit, .staged-comment-view, .staged-comment-btns, .ask-agent-header, .ask-agent-citations {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
+.inline-composer { margin: 4px 8px 8px 72px; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); white-space: normal; }
+.inline-composer-loc { align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; }
+.inline-composer-hint { font-size: 0.8125rem; }
 
-.decision-summary { min-width: 200px; flex: 1 1 200px; }
-.btn-approve { border-color: var(--tone-green); color: var(--tone-green); font-weight: 600; }
-.btn-request-changes { border-color: var(--tone-red); color: var(--tone-red); font-weight: 600; }
-
-.inline-comment-box { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 8px; }
-.inline-textarea, .ask-agent-input { width: 100%; resize: vertical; font-family: inherit; }
-.inline-line-preview { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.staged-comments-title { font-size: 0.8rem; font-weight: 600; }
-.staged-comments-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.staged-comment-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); }
+.staged-comments-title { margin: 0; font-size: 0.875rem; }
+.staged-comments-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.staged-comment-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
 .staged-comment-view { flex: 1 1 auto; justify-content: space-between; }
-.staged-comment-body { font-size: 0.86rem; }
+.staged-comment-body { font-size: 0.875rem; overflow-wrap: anywhere; }
+.staged-count-pill { font-variant-numeric: tabular-nums; }
+.diff-inline-comment { display: flex; gap: 8px; align-items: baseline; white-space: normal; font-size: 0.875rem; }
 
-.ask-agent-drawer { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.ask-agent-header { justify-content: space-between; }
-.ask-agent-scope { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ask-agent-answer { margin: 0; font-size: 0.9rem; white-space: pre-wrap; }
-.citation-pill { background: var(--bg); color: var(--primary); cursor: pointer; }
-.citation-pill:hover { border-color: var(--primary); }
+.ask-agent-drawer { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.ask-agent-header { justify-content: space-between; flex-wrap: nowrap; }
+.ask-agent-toggle { flex: 0 0 auto; white-space: nowrap; }
+.pill.ask-agent-scope { display: inline-block; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-agent-answer { margin: 0; font-size: 0.9375rem; white-space: pre-wrap; }
+.pill.citation-pill { min-height: 24px; background: var(--bg); color: var(--accent-text); cursor: pointer; font: inherit; }
+.pill.citation-pill:hover { border-color: var(--accent-text); }
 .ask-agent-draft { padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
-.ask-agent-draft-text { margin: 0; font-size: 0.85rem; }
+.ask-agent-draft-text { margin: 0; font-size: 0.875rem; }
 
-.panel-feedback { font-size: 0.83rem; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); }
+.panel-feedback { font-size: 0.8125rem; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border); }
 .panel-feedback-ok { border-color: var(--tone-green); color: var(--tone-green); }
 .panel-feedback-err { border-color: var(--tone-red); color: var(--tone-red); }
 
-.line-range-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 8px 6px 48px; background: var(--bg); border-bottom: 1px solid var(--border); }
-.line-range-actions .btn { font-size: 0.78rem; padding: 2px 8px; }
-.line-range-context { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
-.line-range-snippet { margin: 0; max-height: 160px; overflow: auto; font-size: 0.78rem; white-space: pre; }
+.line-range-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 8px 8px 72px; background: var(--bg); border-bottom: 1px solid var(--border); white-space: normal; }
+.line-range-actions .btn { min-height: 28px; font-size: 0.8125rem; padding: 2px 8px; }
+.line-range-context { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
+.line-range-snippet { margin: 0; max-height: 160px; overflow: auto; font-size: 0.8125rem; white-space: pre; }
+
+@media (max-width: 900px) {
+  .inline-composer, .line-range-actions { margin-left: 0; padding-left: 8px; }
+  .finish-review-panel { position: fixed; top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 85vh; border-radius: 12px 12px 0 0; }
+}
+
+@media (pointer: coarse) {
+  .line-range-actions .btn, .pill.citation-pill { min-height: 44px; }
+}

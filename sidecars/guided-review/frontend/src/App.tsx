@@ -19,8 +19,9 @@ import { FocusHeader } from './components/FocusHeader';
 import { WalkthroughShell } from './components/WalkthroughShell';
 import type { PanelModule, ReviewPanelProps, SelectedLine, StagedComment } from './contracts/panel_contract';
 import type { CommentSide, MeResponse, ReviewBundle, ReviewComment } from './contracts/review_bundle';
-import { collapsedBucketForPath, type ViewMode } from './lib/file_grouping';
+import { collapsedBucketForPath, initialExpandedFiles, type ViewMode } from './lib/file_grouping';
 import { panelsForSlot, resolvePanels, sortPanelModules } from './lib/panel_registry';
+import { ReviewActionsContext } from './lib/review_actions_context';
 import { ApiError, bootstrapSession, fetchReviewBundle, logoutSession } from './lib/review_api';
 import { loadReviewedFiles, updateReviewedMap } from './lib/reviewed_storage';
 import { buildReviewPath, parseReviewRoute } from './lib/route_parser';
@@ -46,7 +47,6 @@ export function App({ panels }: AppProps) {
   const [stagedComments, setStagedComments] = useState<StagedComment[]>([]);
   const reqSeq = useRef(0);
   const commentSeq = useRef(0);
-
   const loadBundle = async (provider: 'local' | 'github', repo: string, refName: string, syncHistory = false) => {
     const seq = ++reqSeq.current;
     setTarget({ provider, repo, refName });
@@ -60,7 +60,7 @@ export function App({ panels }: AppProps) {
       if (seq !== reqSeq.current) return;
       setBundle(data);
       setTarget({ provider, repo: data.repo || repo, refName: refName || data.head_ref });
-      setExpandedFiles({});
+      setExpandedFiles(initialExpandedFiles(data.files));
       setExpandedBuckets({});
       setSel({ activeFile: null, selectedLine: null, highlightedLine: null });
       setReviewedFiles(loadReviewedFiles(data.repo || repo, data.head_ref));
@@ -85,12 +85,10 @@ export function App({ panels }: AppProps) {
     }).catch((err) => active && setStatus({ loading: false, error: err instanceof Error ? err.message : String(err), authRequired: false }));
     return () => { active = false; };
   }, []);
-
   const handleToggleReviewed = (path: string, checked: boolean) => {
     setReviewedFiles((prev) => (bundle ? updateReviewedMap(prev, path, checked, bundle.repo || target.repo, bundle.head_ref) : prev));
     if (checked) setExpandedFiles((prev) => ({ ...prev, [path]: false }));
   };
-
   const handleJumpToFile = (path: string, line?: number, side?: CommentSide) => {
     setOpenSteps((prev) => ({ ...prev, focus: true }));
     const bucket = bundle ? collapsedBucketForPath(bundle.files, path) : null;
@@ -138,6 +136,7 @@ export function App({ panels }: AppProps) {
           <div className="review-main">
             <ExecutiveBrief bundle={bundle} />
             <div className="panel-slot-section" data-testid="panel-slot-section">{renderSlot('section')}</div>
+            <ReviewActionsContext.Provider value={panelProps}>
             <WalkthroughShell
               bundle={bundle} viewMode={viewMode} onViewModeChange={setViewMode} openSteps={openSteps}
               onToggleStep={(k, open) => setOpenSteps((prev) => ({ ...prev, [k]: open }))}
@@ -149,6 +148,7 @@ export function App({ panels }: AppProps) {
               onSelectLine={(s) => setSel({ activeFile: s.path, selectedLine: s, highlightedLine: s.line })}
               onJumpToFile={handleJumpToFile}
             />
+            </ReviewActionsContext.Provider>
           </div>
           <aside className="panel-slot-drawer" data-testid="panel-slot-drawer">{renderSlot('drawer')}</aside>
         </div>

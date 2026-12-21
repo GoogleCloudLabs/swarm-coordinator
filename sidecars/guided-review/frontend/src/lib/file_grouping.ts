@@ -57,6 +57,12 @@ export function collapsedBucketForPath(files: FileEntry[], path: string): 'tests
   return tier === 'tests' || tier === 'styles' || tier === 'generated' ? tier : null;
 }
 
+/** Expanded-file map for a freshly loaded review: only the first Must Read file's diff starts open. */
+export function initialExpandedFiles(files: FileEntry[]): Record<string, boolean> {
+  const first = files.find((f) => effectiveTier(f) === 'must_read');
+  return first ? { [first.path]: true } : {};
+}
+
 export function groupByRiskTier(files: FileEntry[]): RiskTierGroups {
   const groups: RiskTierGroups = {
     mustRead: [],

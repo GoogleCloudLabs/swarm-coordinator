@@ -15,6 +15,7 @@
 // AGENT_UNIT: Collapsed-by-default file diff card with Mark Reviewed toggle and expandable unified diff.
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry } from '../contracts/review_bundle';
+import { showUnitPill, ticketLabel } from '../lib/display_labels';
 import { DiffViewer } from './DiffViewer';
 
 export interface FileDiffCardProps {
@@ -70,16 +71,16 @@ export function FileDiffCard({
           aria-label={`Toggle diff for ${file.path}`}
           onClick={() => onToggleExpand(file.path)}
         >
-          <span className="file-card-chevron" aria-hidden="true">
-            {expanded ? '▾' : '▸'}
-          </span>
+          <svg className="file-card-chevron" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
+            <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
           <span className="file-card-path mono">{file.path}</span>
           <span className="file-card-stats mono muted">
             +{file.additions}/-{file.deletions}
           </span>
-          <span className={`pill tier-pill tier-${file.tier}`}>{file.tier.replace('_', ' ')}</span>
-          {file.ticket_id ? <span className="pill mono">#{file.ticket_id}</span> : null}
-          {file.virtual_unit ? <span className="pill mono">{file.virtual_unit}</span> : null}
+          <span className={`pill tier-pill tier-pill-${file.tier}`}>{file.tier.replace('_', ' ')}</span>
+          {file.ticket_id ? <span className="pill mono">{ticketLabel(file.ticket_id)}</span> : null}
+          {showUnitPill(file.virtual_unit, file.path) ? <span className="pill mono">{file.virtual_unit}</span> : null}
           {fileCommentCount > 0 ? (
             <span className="pill comment-pill">{fileCommentCount} staged</span>
           ) : null}

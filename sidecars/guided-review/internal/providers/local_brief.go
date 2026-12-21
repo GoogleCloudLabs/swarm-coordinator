@@ -146,17 +146,17 @@ func synthesizeMetadata(brief *waveBriefDoc, baseRef, headRef string, files []mo
 }
 
 func buildFallbackGuide(headRef string, mustRead []string, skim int, unitSet map[string]bool, br model.LineBreakdown, findingCount int) []string {
-	s1 := "Step 1 (Must-Read): No high-risk must-read files flagged; confirm overall change scope."
+	s1 := "Must Read: No high-risk must-read files flagged; confirm overall change scope."
 	if len(mustRead) > 0 {
-		s1 = fmt.Sprintf("Step 1 (Must-Read): Inspect %d high-risk file(s) first: %s.", len(mustRead), strings.Join(mustRead[:min(3, len(mustRead))], ", "))
+		s1 = fmt.Sprintf("Must Read: Inspect %d high-risk file(s) first: %s.", len(mustRead), strings.Join(mustRead[:min(3, len(mustRead))], ", "))
 	}
 	units := make([]string, 0, len(unitSet))
 	for u := range unitSet {
 		units = append(units, u)
 	}
 	slices.Sort(units)
-	s2 := fmt.Sprintf("Step 2 (Core Logic): Skim %d production file(s) across %s.", skim, firstNonEmpty(strings.Join(units[:min(3, len(units))], ", "), "changed packages"))
-	s3 := fmt.Sprintf("Step 3 (Tests & Findings): Check test changes (+%d/-%d lines) and %d automated finding(s).", br.TestAdded, br.TestDeleted, findingCount)
-	s4 := fmt.Sprintf("Step 4 (Sign-Off): Record approve, request_changes, or comment for %s.", headRef)
+	s2 := fmt.Sprintf("Core logic: Skim %d production file(s) across %s.", skim, firstNonEmpty(strings.Join(units[:min(3, len(units))], ", "), "changed packages"))
+	s3 := fmt.Sprintf("Tests and findings: Check test changes (+%d/-%d lines) and %d automated finding(s).", br.TestAdded, br.TestDeleted, findingCount)
+	s4 := fmt.Sprintf("Sign-off: Record approve, request changes, or comment on %s.", headRef)
 	return []string{s1, s2, s3, s4}
 }

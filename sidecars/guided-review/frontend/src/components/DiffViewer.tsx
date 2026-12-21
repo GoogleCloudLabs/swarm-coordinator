@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Interactive unified diff renderer with Shift-click range selection and staged comment indicators.
+// AGENT_UNIT: Interactive unified diff renderer with Shift-click ranges, inline composer, and staged comment indicators.
+import { useMemo } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide } from '../contracts/review_bundle';
 import { parseUnifiedDiff } from '../lib/diff_parser';
 import { clickTarget, extendSelection, isRowSelected } from '../lib/line_selection';
+import { InlineComposer } from './InlineComposer';
 import { LineRangeActionBar } from './LineRangeActionBar';
 
 export interface DiffViewerProps {
@@ -28,30 +30,24 @@ export interface DiffViewerProps {
   onSelectLine: (sel: SelectedLine) => void;
 }
 
-export function DiffViewer({
-  path,
-  patch,
-  selectedLine,
-  highlightedLine,
-  stagedComments,
-  onSelectLine,
-}: DiffViewerProps) {
-  const hunks = parseUnifiedDiff(patch);
+export function DiffViewer({ path, patch, selectedLine, highlightedLine, stagedComments, onSelectLine }: DiffViewerProps) {
+  const hunks = useMemo(() => parseUnifiedDiff(patch), [patch]);
+  const commentsByKey = useMemo(() => {
+    const map = new Map<string, StagedComment[]>();
+    for (const comment of stagedComments) {
+      if (comment.path !== path || !comment.line) continue;
+      const key = `${comment.side ?? 'RIGHT'}:${comment.line}`;
+      map.set(key, [...(map.get(key) ?? []), comment]);
+    }
+    return map;
+  }, [stagedComments, path]);
+
   if (hunks.length === 0) {
     return (
       <div className="diff-empty muted" data-testid="diff-viewer">
         No diff preview available for this file.
       </div>
     );
-  }
-
-  const commentsByKey = new Map<string, StagedComment[]>();
-  for (const comment of stagedComments) {
-    if (comment.path !== path || !comment.line) continue;
-    const key = `${comment.side ?? 'RIGHT'}:${comment.line}`;
-    const list = commentsByKey.get(key);
-    if (list) list.push(comment);
-    else commentsByKey.set(key, [comment]);
   }
 
   return (
@@ -62,7 +58,7 @@ export function DiffViewer({
             <div className="diff-line diff-line-hunk">
               <span className="diff-line-btn-gap" />
               <span className="diff-line-no mono" />
-              <code className="mono">{hunk.header}</code>
+              <code className="mono diff-code">{hunk.header}</code>
             </div>
           ) : null}
 
@@ -70,27 +66,19 @@ export function DiffViewer({
             const target = clickTarget(line);
             const side: CommentSide = target?.side ?? 'RIGHT';
             const targetLine = target?.line;
-            const clickable = Boolean(target);
             const isSelected = isRowSelected(selectedLine, path, line);
             const showActions = Boolean(
               isSelected && selectedLine && targetLine === selectedLine.line && side === (selectedLine.side ?? 'RIGHT'),
             );
             const highlightSide =
-              selectedLine && selectedLine.path === path && selectedLine.line === highlightedLine
-                ? selectedLine.side
-                : undefined;
+              selectedLine && selectedLine.path === path && selectedLine.line === highlightedLine ? selectedLine.side : undefined;
             const isHighlighted = Boolean(
-              clickable &&
-                highlightedLine != null &&
-                highlightedLine === targetLine &&
-                (!highlightSide || highlightSide === side),
+              target && highlightedLine != null && highlightedLine === targetLine && (!highlightSide || highlightSide === side),
             );
             const commentLine = line.type === 'del' ? line.oldLine : line.newLine;
             const lineComments = commentLine ? commentsByKey.get(`${side}:${commentLine}`) ?? [] : [];
             const lineTestId = targetLine
-              ? side === 'LEFT'
-                ? `diff-line-${path}-left-${targetLine}`
-                : `diff-line-${path}-${targetLine}`
+              ? side === 'LEFT' ? `diff-line-${path}-left-${targetLine}` : `diff-line-${path}-${targetLine}`
               : undefined;
             const selectLabel =
               side === 'LEFT' ? `Select deleted line ${targetLine} in ${path}` : `Select line ${targetLine} in ${path}`;
@@ -104,7 +92,7 @@ export function DiffViewer({
                   data-selected={isSelected ? 'true' : 'false'}
                   data-highlighted={isHighlighted ? 'true' : 'false'}
                 >
-                  {clickable && targetLine ? (
+                  {target && targetLine ? (
                     <button
                       type="button"
                       className="diff-line-select"
@@ -122,13 +110,19 @@ export function DiffViewer({
                   <span className="diff-line-no mono">{targetLine ?? ''}</span>
                   <code className="mono diff-code">{line.text}</code>
                 </div>
-                {showActions && selectedLine ? <LineRangeActionBar selection={selectedLine} onSelectLine={onSelectLine} /> : null}
+                {showActions && selectedLine ? (
+                  <>
+                    <LineRangeActionBar selection={selectedLine} onSelectLine={onSelectLine} />
+                    <InlineComposer selection={selectedLine} />
+                  </>
+                ) : null}
 
                 {lineComments.length > 0 ? (
                   <ul className="diff-inline-comments">
                     {lineComments.map((c) => (
                       <li key={c.id} className="diff-inline-comment">
-                        <span className="pill mono">staged</span> {c.body}
+                        <span className="pill">Staged</span>
+                        <span className="diff-inline-comment-body">{c.body}</span>
                       </li>
                     ))}
                   </ul>

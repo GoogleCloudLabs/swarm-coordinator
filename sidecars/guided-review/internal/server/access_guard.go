@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -36,8 +37,31 @@ func enforceLoginAllowlist(ctx context.Context, cfg OAuthConfig, sess SessionDat
 	return sess, cfg.userAllowed(sess)
 }
 
+// orgPageSize and maxOrgPages bound the /user/orgs walk (up to 1,000 memberships).
+const (
+	orgPageSize = 100
+	maxOrgPages = 10
+)
+
+// fetchUserOrgs lists the caller's org logins page by page from the configured API base.
 func fetchUserOrgs(ctx context.Context, cfg OAuthConfig, token string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.GitHubAPIBase+"/user/orgs?per_page=100", nil)
+	var orgs []string
+	for page := 1; page <= maxOrgPages; page++ {
+		batch, err := fetchUserOrgsPage(ctx, cfg, token, page)
+		if err != nil {
+			return nil, err
+		}
+		orgs = append(orgs, batch...)
+		if len(batch) < orgPageSize {
+			break
+		}
+	}
+	return orgs, nil
+}
+
+func fetchUserOrgsPage(ctx context.Context, cfg OAuthConfig, token string, page int) ([]string, error) {
+	endpoint := fmt.Sprintf("%s/user/orgs?per_page=%d&page=%d", cfg.GitHubAPIBase, orgPageSize, page)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

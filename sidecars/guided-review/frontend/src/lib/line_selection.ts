@@ -15,27 +15,28 @@
 // AGENT_UNIT: Pure multi-line diff selection helpers: Shift-click ranges, labels, Q&A context, range comments.
 import type { SelectedLine } from '../contracts/panel_contract';
 import type { CommentSide, ReviewComment } from '../contracts/review_bundle';
-import type { DiffHunk } from './diff_parser';
+import type { DiffHunk, DiffLine } from './diff_parser';
 
-/** One clickable diff row: its hunk index, commentable line number, and diff side. */
-export interface SelectableLine {
+/** A clicked diff row: its hunk index, commentable line number, and diff side. */
+export interface ClickedLine {
   hunk: number;
   line: number;
   side: CommentSide;
   text: string;
 }
 
-/** Lists every clickable row the way DiffViewer numbers them (deleted rows on LEFT, others on RIGHT). */
-export function selectableLines(hunks: DiffHunk[]): SelectableLine[] {
-  const out: SelectableLine[] = [];
-  hunks.forEach((hunk, idx) => {
-    for (const l of hunk.lines) {
-      if (l.type === 'meta') continue;
-      const line = l.type === 'del' ? l.oldLine : (l.newLine ?? l.oldLine);
-      if (line) out.push({ hunk: idx, line, side: l.type === 'del' ? 'LEFT' : 'RIGHT', text: l.text });
-    }
-  });
-  return out;
+/** Side and line a click on row `l` targets: deleted rows on LEFT, other rows on RIGHT; null for meta rows. */
+export function clickTarget(l: DiffLine): { side: CommentSide; line: number } | null {
+  if (l.type === 'meta') return null;
+  const line = l.type === 'del' ? l.oldLine : (l.newLine ?? l.oldLine);
+  return line ? { side: l.type === 'del' ? 'LEFT' : 'RIGHT', line } : null;
+}
+
+/** Row `l`'s line number on `side`. Unchanged rows exist on both sides, so a LEFT range spans them by old number. */
+export function sideNumber(l: DiffLine, side: CommentSide): number | undefined {
+  if (l.type === 'meta') return undefined;
+  if (side === 'LEFT') return l.type === 'add' ? undefined : l.oldLine;
+  return l.type === 'del' ? undefined : (l.newLine ?? l.oldLine);
 }
 
 /** First line of the selection; equals `line` for a single-line selection. */
@@ -44,29 +45,35 @@ export function rangeStart(sel: SelectedLine): number {
 }
 
 /**
- * Builds the selection for a click on `clicked`. Shift-click extends from the previous
- * selection when it is in the same file, side, and hunk; anything else selects one line.
+ * Builds the selection for a click on `clicked`. Shift-click grows a range from the last plain-clicked
+ * line (the anchor) when it is in the same file, side, and hunk; anything else selects one line.
+ * The range covers every row numbered on that side, so it is always contiguous.
  */
 export function extendSelection(
-  prev: SelectedLine | null, path: string, clicked: SelectableLine, shift: boolean, all: SelectableLine[],
+  prev: SelectedLine | null, path: string, clicked: ClickedLine, shift: boolean, hunks: DiffHunk[],
 ): SelectedLine {
   const single: SelectedLine = { path, line: clicked.line, side: clicked.side, text: clicked.text };
   if (!shift || !prev || prev.path !== path || (prev.side ?? 'RIGHT') !== clicked.side) return single;
-  const anchorLine = rangeStart(prev);
-  const anchor = all.find((l) => l.side === clicked.side && l.line === anchorLine);
-  if (!anchor || anchor.hunk !== clicked.hunk || anchorLine === clicked.line) return single;
-  const lo = Math.min(anchorLine, clicked.line);
-  const hi = Math.max(anchorLine, clicked.line);
-  const text = all
-    .filter((l) => l.hunk === clicked.hunk && l.side === clicked.side && l.line >= lo && l.line <= hi)
+  const anchor = prev.anchorLine ?? prev.line;
+  const rows = hunks[clicked.hunk]?.lines ?? [];
+  if (anchor === clicked.line || !rows.some((l) => sideNumber(l, clicked.side) === anchor)) return single;
+  const lo = Math.min(anchor, clicked.line);
+  const hi = Math.max(anchor, clicked.line);
+  const text = rows
+    .filter((l) => {
+      const n = sideNumber(l, clicked.side);
+      return n !== undefined && n >= lo && n <= hi;
+    })
     .map((l) => l.text)
     .join('\n');
-  return { path, startLine: lo, line: hi, side: clicked.side, text };
+  return { path, startLine: lo, line: hi, anchorLine: anchor, side: clicked.side, text };
 }
 
-/** True when `line` on `side` of `path` falls inside the selection. */
-export function isLineSelected(sel: SelectedLine | null, path: string, line: number, side: CommentSide): boolean {
-  return Boolean(sel && sel.path === path && (sel.side ?? 'RIGHT') === side && line >= rangeStart(sel) && line <= sel.line);
+/** True when diff row `l` of `path` falls inside the selection on the selection's side. */
+export function isRowSelected(sel: SelectedLine | null, path: string, l: DiffLine): boolean {
+  if (!sel || sel.path !== path) return false;
+  const n = sideNumber(l, sel.side ?? 'RIGHT');
+  return n !== undefined && n >= rangeStart(sel) && n <= sel.line;
 }
 
 /** "line 12" or "lines 11–13". */

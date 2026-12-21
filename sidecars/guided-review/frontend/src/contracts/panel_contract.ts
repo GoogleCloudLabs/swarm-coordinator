@@ -26,6 +26,8 @@ export interface SelectedLine {
   line: number;
   /** First line of a multi-line range on the same side and hunk; absent for one line. */
   startLine?: number;
+  /** Line a Shift-click range grows from (the last plain-clicked line). */
+  anchorLine?: number;
   side?: CommentSide;
   /** Selected diff row text, newline-joined for a range. */
   text?: string;

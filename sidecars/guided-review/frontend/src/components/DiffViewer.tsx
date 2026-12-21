@@ -16,7 +16,7 @@
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide } from '../contracts/review_bundle';
 import { parseUnifiedDiff } from '../lib/diff_parser';
-import { extendSelection, isLineSelected, selectableLines } from '../lib/line_selection';
+import { clickTarget, extendSelection, isRowSelected } from '../lib/line_selection';
 import { LineRangeActionBar } from './LineRangeActionBar';
 
 export interface DiffViewerProps {
@@ -45,7 +45,6 @@ export function DiffViewer({
     );
   }
 
-  const rows = selectableLines(hunks);
   const commentsByKey = new Map<string, StagedComment[]>();
   for (const comment of stagedComments) {
     if (comment.path !== path || !comment.line) continue;
@@ -68,11 +67,14 @@ export function DiffViewer({
           ) : null}
 
           {hunk.lines.map((line, lineIdx) => {
-            const side: CommentSide = line.type === 'del' ? 'LEFT' : 'RIGHT';
-            const targetLine = line.type === 'del' ? line.oldLine : (line.newLine ?? line.oldLine);
-            const clickable = Boolean(targetLine && line.type !== 'meta');
-            const isSelected = Boolean(clickable && targetLine && isLineSelected(selectedLine, path, targetLine, side));
-            const showActions = Boolean(isSelected && selectedLine && selectedLine.line === targetLine);
+            const target = clickTarget(line);
+            const side: CommentSide = target?.side ?? 'RIGHT';
+            const targetLine = target?.line;
+            const clickable = Boolean(target);
+            const isSelected = isRowSelected(selectedLine, path, line);
+            const showActions = Boolean(
+              isSelected && selectedLine && targetLine === selectedLine.line && side === (selectedLine.side ?? 'RIGHT'),
+            );
             const highlightSide =
               selectedLine && selectedLine.path === path && selectedLine.line === highlightedLine
                 ? selectedLine.side
@@ -109,7 +111,7 @@ export function DiffViewer({
                       aria-label={selectLabel}
                       onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
                       onClick={(e) =>
-                        onSelectLine(extendSelection(selectedLine, path, { hunk: hunkIdx, line: targetLine, side, text: line.text }, e.shiftKey, rows))
+                        onSelectLine(extendSelection(selectedLine, path, { hunk: hunkIdx, line: targetLine, side, text: line.text }, e.shiftKey, hunks))
                       }
                     >
                       +

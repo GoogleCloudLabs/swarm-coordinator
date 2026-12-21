@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,9 +87,12 @@ func startAllowGitHub(t *testing.T, users map[string]allowUser) *allowGitHub {
 				http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
 				return
 			}
-			out := make([]map[string]string, 0, len(u.orgs))
-			for _, o := range u.orgs {
-				out = append(out, map[string]string{"login": o})
+			perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			perPage, page = max(perPage, 30), max(page, 1) // GitHub defaults: 30 per page, page 1
+			out := []map[string]string{}
+			for i := (page - 1) * perPage; i < min(page*perPage, len(u.orgs)); i++ {
+				out = append(out, map[string]string{"login": u.orgs[i]})
 			}
 			_ = json.NewEncoder(w).Encode(out)
 		case strings.HasPrefix(r.URL.Path, "/repos/"):
@@ -131,6 +135,8 @@ var allowUsers = map[string]allowUser{
 	"code-mallory": {token: "test-token-allow-mallory", login: "mallory"},
 	"code-carol":   {token: "test-token-allow-carol", login: "carol", orgs: []string{"Octo-Org", "other-org"}},
 	"code-dave":    {token: "test-token-allow-dave", login: "dave", orgs: []string{"unrelated-org"}},
+	// erin's only allowlisted org sits past the first page of 100 memberships.
+	"code-erin": {token: "test-token-allow-erin", login: "erin", orgs: append(fillerOrgs(100), "octo-org")},
 	// Rate-limit tests use their own logins so buckets spent elsewhere cannot leak in.
 	"code-rl-a":       {token: "test-token-allow-rl-a", login: "rl-alice"},
 	"code-rl-b":       {token: "test-token-allow-rl-b", login: "rl-bob"},
@@ -140,6 +146,14 @@ var allowUsers = map[string]allowUser{
 // rateLoginSeq gives rate-limit logins a fresh suffix per setup so buckets spent by an
 // earlier run (go test -count=N) cannot leak into this one.
 var rateLoginSeq atomic.Int64
+
+func fillerOrgs(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("filler-org-%03d", i)
+	}
+	return out
+}
 
 // setupAllowEnv configures hosted mode against a fake GitHub and returns the mux.
 func setupAllowEnv(t *testing.T, mutate func(*server.OAuthConfig)) (*http.ServeMux, *allowGitHub) {
@@ -329,6 +343,16 @@ func TestAccessAllowlist_LoginGate(t *testing.T) {
 		rec = callback(t, mux, "code-alice")
 		if rec.Code != http.StatusForbidden || issuedSession(rec) != nil {
 			t.Fatalf("alice (no orgs) status=%d, want 403 and no session", rec.Code)
+		}
+	})
+	t.Run("org_on_second_page", func(t *testing.T) {
+		mux, gh := setupAllowEnv(t, func(c *server.OAuthConfig) { c.AllowedGitHubOrgs = []string{"octo-org"} })
+		erin := mustLogin(t, mux, "code-erin")
+		if n := gh.orgsCallsWith("test-token-allow-erin"); n < 2 {
+			t.Fatalf("org lookup made %d requests, want at least 2 pages", n)
+		}
+		if code := hit(t, mux, "review", "acme/widget", erin); code != http.StatusOK {
+			t.Fatalf("erin (matching org on page 2) review status=%d, want 200", code)
 		}
 	})
 	t.Run("users_or_orgs_union", func(t *testing.T) {

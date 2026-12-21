@@ -20,6 +20,9 @@ import type { MeResponse, QAResponse, ReviewBundle } from '../contracts/review_b
 
 const PATH = 'internal/auth/verifier.go';
 const OTHER = 'internal/auth/session.go';
+const LEGACY = 'internal/auth/legacy.go';
+// Two deletions around one unchanged row: old 10 (del), old 11 / new 10 (ctx), old 12 (del).
+const LEGACY_PATCH = ['@@ -10,3 +10,1 @@', '-dropFirst()', ' keepMiddle()', '-dropLast()'].join('\n');
 const PATCH = [
   '@@ -10,3 +10,5 @@ func Verify() {',
   ' ctx := load()',
@@ -55,6 +58,7 @@ function makeBundle(): ReviewBundle {
     files: [
       { path: PATH, status: 'modified', additions: 4, deletions: 1, tier: 'must_read', patch: PATCH },
       { path: OTHER, status: 'modified', additions: 4, deletions: 1, tier: 'must_read', patch: PATCH },
+      { path: LEGACY, status: 'modified', additions: 0, deletions: 2, tier: 'must_read', patch: LEGACY_PATCH },
     ],
     findings: [],
   };
@@ -138,6 +142,24 @@ describe('AC9 & AC10: Shift-click multi-line selection and range action bar', ()
     expect(screen.getByRole('button', { name: 'Ask Agent about line 43' })).toBeInTheDocument();
   });
 
+  it('keeps the plain-clicked anchor across consecutive Shift-clicks in both directions', async () => {
+    await renderHostedReview();
+
+    fireEvent.click(lineBtn(13));
+    fireEvent.click(lineBtn(11), { shiftKey: true });
+    expect(selectedRows()).toEqual(['11', '12', '13']);
+    fireEvent.click(lineBtn(12), { shiftKey: true });
+    expect(selectedRows()).toEqual(['12', '13']);
+    expect(screen.getByRole('button', { name: 'Comment on lines 12–13' })).toBeInTheDocument();
+
+    fireEvent.click(lineBtn(11));
+    fireEvent.click(lineBtn(13), { shiftKey: true });
+    fireEvent.click(lineBtn(12), { shiftKey: true });
+    expect(selectedRows()).toEqual(['11', '12']);
+    fireEvent.click(lineBtn(14), { shiftKey: true });
+    expect(selectedRows()).toEqual(['11', '12', '13', '14']);
+  });
+
   it('starts a fresh single-line selection when Shift-click lands in another file with the same line numbers', async () => {
     await renderHostedReview();
     fireEvent.click(screen.getByRole('button', { name: /Toggle diff for internal\/auth\/session\.go/i }));
@@ -147,6 +169,41 @@ describe('AC9 & AC10: Shift-click multi-line selection and range action bar', ()
     expect(selectedRows()).toEqual([]);
     expect(selectedRows(OTHER)).toEqual(['13']);
     expect(screen.getByRole('button', { name: 'Comment on line 13' })).toBeInTheDocument();
+  });
+});
+
+describe('AC9, AC11 & AC12: deleted-side range spanning an unchanged row', () => {
+  it('selects, asks about, and comments on every row of LEFT 10–12, including the unchanged middle row', async () => {
+    const fetchMock = await renderHostedReview();
+    fireEvent.click(screen.getByRole('button', { name: /Toggle diff for internal\/auth\/legacy\.go/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: `Select deleted line 10 in ${LEGACY}` }));
+    fireEvent.click(screen.getByRole('button', { name: `Select deleted line 12 in ${LEGACY}` }), { shiftKey: true });
+    expect(rowSelected(LEGACY, 'left-10')).toBe('true');
+    expect(rowSelected(LEGACY, '10')).toBe('true'); // unchanged row: old 11, new 10
+    expect(rowSelected(LEGACY, 'left-12')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Agent about lines 10–12' }));
+    const context = within(screen.getByTestId('ask-agent-drawer')).getByTestId('ask-agent-context');
+    expect(context).toHaveTextContent(`${LEGACY}:10–12 (LEFT)`);
+    for (const text of ['dropFirst()', 'keepMiddle()', 'dropLast()']) expect(context).toHaveTextContent(text);
+    const input = within(screen.getByTestId('ask-agent-drawer')).getByLabelText(/Ask about this PR/i);
+    fireEvent.change(input, { target: { value: 'Why drop both?' } });
+    fireEvent.submit(input.closest('form') as HTMLFormElement);
+    await waitFor(() => expect(callsTo(fetchMock, '/api/review/ask')).toHaveLength(1));
+    const askBody = JSON.parse(String(callsTo(fetchMock, '/api/review/ask')[0][1]?.body));
+    for (const text of ['dropFirst()', 'keepMiddle()', 'dropLast()']) expect(askBody.selection).toContain(text);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Comment on lines 10–12' }));
+    const box = screen.getByTestId('inline-comment-box');
+    fireEvent.change(within(box).getByLabelText(/Inline comment/i), { target: { value: 'Removed block' } });
+    fireEvent.click(within(box).getByRole('button', { name: /Stage Comment/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Comment Only$/i }));
+    await waitFor(() => expect(callsTo(fetchMock, '/api/review/submit')).toHaveLength(1));
+    const body = JSON.parse(String(callsTo(fetchMock, '/api/review/submit')[0][1]?.body));
+    expect(body.comments).toEqual([
+      { path: LEGACY, start_line: 10, start_side: 'LEFT', line: 12, side: 'LEFT', body: 'Removed block' },
+    ]);
   });
 });
 

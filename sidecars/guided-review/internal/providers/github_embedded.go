@@ -45,6 +45,8 @@ type embeddedBundlePayload struct {
 	Files                 []embeddedFileMeta         `json:"files"`
 	FileSummaries         map[string]json.RawMessage `json:"file_summaries"`
 	Tickets               json.RawMessage            `json:"tickets"`
+	Invariants            json.RawMessage            `json:"invariants"`
+	GateVerdict           string                     `json:"gate_verdict"`
 }
 
 func extractEmbeddedBundle(comments []ghIssueComment) *embeddedBundlePayload {
@@ -75,9 +77,7 @@ func indexEmbeddedMeta(embedded *embeddedBundlePayload) (map[string]embeddedFile
 	for _, f := range embedded.Files {
 		if key := normalizeEmbeddedPath(f.Path); key != "" {
 			m := fileMeta[key]
-			m.TicketID = cmp.Or(strings.TrimSpace(f.TicketID), m.TicketID)
-			m.VirtualUnit = cmp.Or(strings.TrimSpace(f.VirtualUnit), m.VirtualUnit)
-			m.AgentRole = cmp.Or(strings.TrimSpace(f.AgentRole), m.AgentRole)
+			m.TicketID, m.VirtualUnit, m.AgentRole = cmp.Or(strings.TrimSpace(f.TicketID), m.TicketID), cmp.Or(strings.TrimSpace(f.VirtualUnit), m.VirtualUnit), cmp.Or(strings.TrimSpace(f.AgentRole), m.AgentRole)
 			m.Reasons = mergeFileReasons(m.Reasons, f.Reasons)
 			fileMeta[key] = m
 		}

@@ -69,6 +69,7 @@ func buildGitHubBundle(repo string, pr ghPullRequest, ghFiles []ghPullFile, comm
 	}
 
 	classified := classifier.ClassifyFiles(entries, classifier.ClassifyOptions{HotspotPaths: hotspots})
+	classifier.DetectMovedBlocks(classified)
 	for i := range classified {
 		if m, ok := fileMeta[normalizeEmbeddedPath(classified[i].Path)]; ok && len(m.Reasons) > 0 {
 			classified[i].Reasons = mergeFileReasons(classified[i].Reasons, m.Reasons)
@@ -96,7 +97,10 @@ func buildGitHubBundle(repo string, pr ghPullRequest, ghFiles []ghPullFile, comm
 		)
 		bundle.FocusGuide = buildEmbeddedFocusGuide(embedded)
 		bundle.Findings = embedded.Findings
+		bundle.Tickets = parseTicketMetadata(embedded.Tickets, repo)
+		bundle.Invariants = parseInvariants(embedded.Invariants, embedded.GateVerdict)
 	}
+	bundle.Tickets = enrichTicketsFromFiles(bundle.Tickets, bundle.Files, repo)
 	return bundle
 }
 

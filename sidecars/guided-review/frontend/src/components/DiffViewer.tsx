@@ -12,26 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Interactive unified diff renderer with Shift-click ranges, inline composer, and staged comment indicators.
-import { useMemo } from 'react';
+// AGENT_UNIT: Interactive unified diff renderer with collapsible moved blocks, raw-diff toggle, and line comments.
+import { useMemo, useState } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
-import type { CommentSide } from '../contracts/review_bundle';
+import type { MovedBlock } from '../contracts/review_bundle';
 import { parseUnifiedDiff } from '../lib/diff_parser';
-import { clickTarget, extendSelection, isRowSelected } from '../lib/line_selection';
-import { InlineComposer } from './InlineComposer';
-import { LineRangeActionBar } from './LineRangeActionBar';
+import { formatMovedRange, segmentHunkLines } from '../lib/moved_blocks';
+import { DiffLineRow } from './DiffLineRow';
 
 export interface DiffViewerProps {
   path: string;
   patch?: string;
+  movedBlocks?: MovedBlock[];
   selectedLine: SelectedLine | null;
   highlightedLine?: number | null;
   stagedComments: StagedComment[];
   onSelectLine: (sel: SelectedLine) => void;
 }
 
-export function DiffViewer({ path, patch, selectedLine, highlightedLine, stagedComments, onSelectLine }: DiffViewerProps) {
+export function DiffViewer({
+  path, patch, movedBlocks, selectedLine, highlightedLine, stagedComments, onSelectLine,
+}: DiffViewerProps) {
+  const [showRaw, setShowRaw] = useState(false);
+  const [expandedMoves, setExpandedMoves] = useState<Record<string, boolean>>({});
   const hunks = useMemo(() => parseUnifiedDiff(patch), [patch]);
+  const hasMoves = Boolean(movedBlocks && movedBlocks.length > 0);
   const commentsByKey = useMemo(() => {
     const map = new Map<string, StagedComment[]>();
     for (const comment of stagedComments) {
@@ -52,86 +57,88 @@ export function DiffViewer({ path, patch, selectedLine, highlightedLine, stagedC
 
   return (
     <div className="diff-viewer" data-testid="diff-viewer">
-      {hunks.map((hunk, hunkIdx) => (
-        <div key={`${hunk.header}-${hunkIdx}`} className="diff-hunk">
-          {hunk.header ? (
-            <div className="diff-line diff-line-hunk">
-              <span className="diff-line-btn-gap" />
-              <span className="diff-line-no mono" />
-              <code className="mono diff-code">{hunk.header}</code>
-            </div>
-          ) : null}
-
-          {hunk.lines.map((line, lineIdx) => {
-            const target = clickTarget(line);
-            const side: CommentSide = target?.side ?? 'RIGHT';
-            const targetLine = target?.line;
-            const isSelected = isRowSelected(selectedLine, path, line);
-            const showActions = Boolean(
-              isSelected && selectedLine && targetLine === selectedLine.line && side === (selectedLine.side ?? 'RIGHT'),
-            );
-            const highlightSide =
-              selectedLine && selectedLine.path === path && selectedLine.line === highlightedLine ? selectedLine.side : undefined;
-            const isHighlighted = Boolean(
-              target && highlightedLine != null && highlightedLine === targetLine && (!highlightSide || highlightSide === side),
-            );
-            const commentLine = line.type === 'del' ? line.oldLine : line.newLine;
-            const lineComments = commentLine ? commentsByKey.get(`${side}:${commentLine}`) ?? [] : [];
-            const lineTestId = targetLine
-              ? side === 'LEFT' ? `diff-line-${path}-left-${targetLine}` : `diff-line-${path}-${targetLine}`
-              : undefined;
-            const selectLabel =
-              side === 'LEFT' ? `Select deleted line ${targetLine} in ${path}` : `Select line ${targetLine} in ${path}`;
-
-            return (
-              <div key={`${hunkIdx}-${lineIdx}`} data-side={side}>
-                <div
-                  className={`diff-line diff-line-${line.type}${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
-                  data-testid={lineTestId}
-                  data-side={side}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  data-highlighted={isHighlighted ? 'true' : 'false'}
-                >
-                  {target && targetLine ? (
-                    <button
-                      type="button"
-                      className="diff-line-select"
-                      aria-label={selectLabel}
-                      onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
-                      onClick={(e) =>
-                        onSelectLine(extendSelection(selectedLine, path, { hunk: hunkIdx, line: targetLine, side, text: line.text }, e.shiftKey, hunks))
-                      }
-                    >
-                      +
-                    </button>
-                  ) : (
-                    <span className="diff-line-btn-gap" />
-                  )}
-                  <span className="diff-line-no mono">{targetLine ?? ''}</span>
-                  <code className="mono diff-code">{line.text}</code>
-                </div>
-                {showActions && selectedLine ? (
-                  <>
-                    <LineRangeActionBar selection={selectedLine} onSelectLine={onSelectLine} />
-                    <InlineComposer selection={selectedLine} />
-                  </>
-                ) : null}
-
-                {lineComments.length > 0 ? (
-                  <ul className="diff-inline-comments">
-                    {lineComments.map((c) => (
-                      <li key={c.id} className="diff-inline-comment">
-                        <span className="pill">Staged</span>
-                        <span className="diff-inline-comment-body">{c.body}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            );
-          })}
+      {hasMoves ? (
+        <div className="diff-toolbar" data-testid="diff-move-toolbar">
+          <span className="muted">
+            {movedBlocks!.length} moved {movedBlocks!.length === 1 ? 'block' : 'blocks'} detected
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary diff-raw-toggle"
+            aria-pressed={showRaw}
+            onClick={() => setShowRaw((prev) => !prev)}
+          >
+            {showRaw ? 'Collapse moved blocks' : 'Show raw diff'}
+          </button>
         </div>
-      ))}
+      ) : null}
+
+      {hunks.map((hunk, hunkIdx) => {
+        const segments = showRaw
+          ? hunk.lines.map((line, lineIdx) => ({ kind: 'line' as const, item: { line, lineIdx } }))
+          : segmentHunkLines(hunk.lines, movedBlocks, hunkIdx);
+
+        return (
+          <div key={`${hunk.header}-${hunkIdx}`} className="diff-hunk">
+            {hunk.header ? (
+              <div className="diff-line diff-line-hunk">
+                <span className="diff-line-btn-gap" />
+                <span className="diff-line-no mono" />
+                <code className="mono diff-code">{hunk.header}</code>
+              </div>
+            ) : null}
+
+            {segments.map((seg) => {
+              if (seg.kind === 'line') {
+                return (
+                  <DiffLineRow
+                    key={`${hunkIdx}-${seg.item.lineIdx}`}
+                    path={path}
+                    hunks={hunks}
+                    hunkIdx={hunkIdx}
+                    line={seg.item.line}
+                    selectedLine={selectedLine}
+                    highlightedLine={highlightedLine}
+                    commentsByKey={commentsByKey}
+                    onSelectLine={onSelectLine}
+                  />
+                );
+              }
+              const isOpen = Boolean(expandedMoves[seg.key]);
+              const range = formatMovedRange(seg.block);
+              return (
+                <div key={seg.key} className="moved-block-group" data-testid={`moved-block-${seg.block.start_line}-${seg.block.end_line}`}>
+                  <button
+                    type="button"
+                    className="moved-block-banner"
+                    aria-expanded={isOpen}
+                    onClick={() => setExpandedMoves((prev) => ({ ...prev, [seg.key]: !prev[seg.key] }))}
+                  >
+                    <span className="mono">
+                      Moved unchanged from {range} — {isOpen ? 'Collapse' : 'Expand'}
+                    </span>
+                    <span className="muted">({seg.items.length} lines)</span>
+                  </button>
+                  {isOpen ? seg.items.map((item) => (
+                    <DiffLineRow
+                      key={`${hunkIdx}-${item.lineIdx}`}
+                      path={path}
+                      hunks={hunks}
+                      hunkIdx={hunkIdx}
+                      line={item.line}
+                      moved
+                      selectedLine={selectedLine}
+                      highlightedLine={highlightedLine}
+                      commentsByKey={commentsByKey}
+                      onSelectLine={onSelectLine}
+                    />
+                  )) : null}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 }

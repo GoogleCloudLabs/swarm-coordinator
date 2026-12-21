@@ -96,6 +96,7 @@ export function FileDiffCard({
           <DiffViewer
             path={file.path}
             patch={file.patch}
+            movedBlocks={file.moved_blocks}
             selectedLine={selectedLine}
             highlightedLine={isActive ? highlightedLine : null}
             stagedComments={stagedComments}

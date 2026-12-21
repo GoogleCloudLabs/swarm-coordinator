@@ -52,12 +52,11 @@ func handleGetReview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bundle, err := prov.GetBundle(r.Context(), token, repo, strings.TrimSpace(q.Get("ref")))
-	if err != nil {
+	if bundle, err := prov.GetBundle(r.Context(), token, repo, strings.TrimSpace(q.Get("ref"))); err != nil {
 		writeProviderError(w, err, token)
-		return
+	} else {
+		writeReviewJSON(w, http.StatusOK, bundle)
 	}
-	writeReviewJSON(w, http.StatusOK, bundle)
 }
 
 func handleSubmitReview(w http.ResponseWriter, r *http.Request) {
@@ -67,9 +66,7 @@ func handleSubmitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	rawProv := cmp.Or(strings.TrimSpace(req.Provider), strings.TrimSpace(q.Get("provider")))
-	rawRepo := cmp.Or(strings.TrimSpace(req.Repo), strings.TrimSpace(q.Get("repo")))
-	prov, token, repo, ok := resolveProviderAccess(w, r, rawProv, rawRepo)
+	prov, token, repo, ok := resolveProviderAccess(w, r, cmp.Or(strings.TrimSpace(req.Provider), strings.TrimSpace(q.Get("provider"))), cmp.Or(strings.TrimSpace(req.Repo), strings.TrimSpace(q.Get("repo"))))
 	if !ok {
 		return
 	}
@@ -79,8 +76,7 @@ func handleSubmitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref := cmp.Or(strings.TrimSpace(req.Ref), strings.TrimSpace(q.Get("ref")))
-	decision := model.ReviewDecision{Action: action, Summary: req.Summary, Comments: req.Comments}
-	if err := prov.SubmitDecision(r.Context(), token, repo, ref, decision); err != nil {
+	if err := prov.SubmitDecision(r.Context(), token, repo, ref, model.ReviewDecision{Action: action, Summary: req.Summary, Comments: req.Comments}); err != nil {
 		writeProviderError(w, err, token)
 		return
 	}
@@ -106,11 +102,10 @@ func handleGetHeads(w http.ResponseWriter, r *http.Request) {
 
 func resolveProviderAccess(w http.ResponseWriter, r *http.Request, rawProvider, rawRepo string) (model.ReviewProvider, string, string, bool) {
 	provider := strings.ToLower(strings.TrimSpace(rawProvider))
-	if provider == "" {
+	if provider == "" && IsLocalMode() {
+		provider = "local"
+	} else if provider == "" {
 		provider = "github"
-		if IsLocalMode() {
-			provider = "local"
-		}
 	}
 	if provider == "local" && !IsLocalMode() {
 		writeReviewError(w, http.StatusForbidden, "local provider is disabled in hosted mode")
@@ -121,11 +116,9 @@ func resolveProviderAccess(w http.ResponseWriter, r *http.Request, rawProvider, 
 		writeReviewError(w, http.StatusBadRequest, "unsupported provider")
 		return nil, "", "", false
 	}
-	repo := strings.TrimSpace(rawRepo)
-	if provider == "local" {
+	if repo := strings.TrimSpace(rawRepo); provider == "local" {
 		return prov, "", cmp.Or(repo, LocalRepoPath()), true
-	}
-	if sess, ok := requireAllowedSession(w, r, repo, writeReviewError); ok {
+	} else if sess, ok := requireAllowedSession(w, r, repo, writeReviewError); ok {
 		return prov, sess.Token, repo, true
 	}
 	return nil, "", "", false
@@ -133,11 +126,10 @@ func resolveProviderAccess(w http.ResponseWriter, r *http.Request, rawProvider, 
 
 func writeProviderError(w http.ResponseWriter, err error, token string) {
 	code := providers.StatusCode(err)
-	if code <= 0 {
+	if code <= 0 && strings.Contains(strings.ToLower(err.Error()), "invalid") {
+		code = http.StatusBadRequest
+	} else if code <= 0 {
 		code = http.StatusInternalServerError
-		if strings.Contains(strings.ToLower(err.Error()), "invalid") {
-			code = http.StatusBadRequest
-		}
 	}
 	msg := strings.TrimSpace(err.Error())
 	if token != "" {

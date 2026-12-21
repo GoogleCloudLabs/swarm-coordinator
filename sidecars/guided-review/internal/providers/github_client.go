@@ -22,8 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/model"
@@ -40,9 +38,7 @@ var defaultGitHubHTTPClient = &http.Client{Timeout: 30 * time.Second}
 func init() { registry.RegisterProvider(NewGitHubProvider(nil)) }
 
 // GitHubProvider implements model.ReviewProvider using per-user GitHub OAuth tokens.
-type GitHubProvider struct {
-	httpClient *http.Client
-}
+type GitHubProvider struct{ httpClient *http.Client }
 
 // NewGitHubProvider constructs a GitHubProvider with an optional custom http.Client.
 func NewGitHubProvider(client *http.Client) *GitHubProvider {
@@ -99,12 +95,12 @@ func (p *GitHubProvider) doJSON(ctx context.Context, token, method, rawURL strin
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "guided-pr-review")
+	hdrs := map[string]string{"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "guided-pr-review"}
 	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
+		hdrs["Content-Type"] = "application/json"
+	}
+	for k, v := range hdrs {
+		req.Header.Set(k, v)
 	}
 	resp, err := p.client().Do(req)
 	if err != nil {
@@ -120,42 +116,4 @@ func (p *GitHubProvider) doJSON(ctx context.Context, token, method, rawURL strin
 		}
 	}
 	return resp.Header, nil
-}
-
-func fetchPaginated[T any](ctx context.Context, p *GitHubProvider, token, apiBase, firstURL string) ([]T, error) {
-	var all []T
-	visited := map[string]bool{}
-	for nextURL, n := firstURL, 0; nextURL != "" && n < maxPaginationPages && !visited[nextURL]; n++ {
-		visited[nextURL] = true
-		var page []T
-		headers, err := p.doJSON(ctx, token, http.MethodGet, nextURL, nil, &page)
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, page...)
-		if nextURL, err = nextSameOriginLink(headers.Get("Link"), apiBase); err != nil {
-			return nil, err
-		}
-	}
-	return all, nil
-}
-
-func nextSameOriginLink(linkHeader, apiBase string) (string, error) {
-	baseParsed, err := url.Parse(apiBase)
-	if linkHeader == "" || err != nil {
-		return "", err
-	}
-	for _, part := range strings.Split(linkHeader, ",") {
-		start, end := strings.IndexByte(part, '<'), strings.IndexByte(part, '>')
-		if !strings.Contains(part, `rel="next"`) || start < 0 || end <= start+1 {
-			continue
-		}
-		candidate := strings.TrimSpace(part[start+1 : end])
-		parsed, err := url.Parse(candidate)
-		if err != nil || !strings.EqualFold(parsed.Scheme, baseParsed.Scheme) || !strings.EqualFold(parsed.Host, baseParsed.Host) {
-			return "", &HTTPError{StatusCode: http.StatusBadGateway, Message: "refused off-origin pagination link"}
-		}
-		return candidate, nil
-	}
-	return "", nil
 }

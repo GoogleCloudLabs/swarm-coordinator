@@ -99,36 +99,27 @@ func AssignVirtualUnit(entry *model.FileEntry, content string) {
 func ComputeBreakdown(files []model.FileEntry) model.LineBreakdown {
 	var b model.LineBreakdown
 	for _, f := range files {
-		add := max(0, f.Additions)
-		del := max(0, f.Deletions)
+		add, del := max(0, f.Additions), max(0, f.Deletions)
 		switch f.Tier {
 		case model.TierTests:
-			b.TestAdded += add
-			b.TestDeleted += del
+			b.TestAdded, b.TestDeleted = b.TestAdded+add, b.TestDeleted+del
 		case model.TierStyles:
-			b.StyleAdded += add
-			b.StyleDeleted += del
+			b.StyleAdded, b.StyleDeleted = b.StyleAdded+add, b.StyleDeleted+del
 		case model.TierGenerated:
-			b.OtherAdded += add
-			b.OtherDeleted += del
+			b.OtherAdded, b.OtherDeleted = b.OtherAdded+add, b.OtherDeleted+del
 		default:
 			p := normalizePath(f.Path)
 			switch {
 			case f.Tier == "" && isGeneratedOrLockfile(p):
-				b.OtherAdded += add
-				b.OtherDeleted += del
+				b.OtherAdded, b.OtherDeleted = b.OtherAdded+add, b.OtherDeleted+del
 			case f.Tier == "" && isTestPath(p):
-				b.TestAdded += add
-				b.TestDeleted += del
+				b.TestAdded, b.TestDeleted = b.TestAdded+add, b.TestDeleted+del
 			case f.Tier == "" && isStyleOrAsset(p):
-				b.StyleAdded += add
-				b.StyleDeleted += del
+				b.StyleAdded, b.StyleDeleted = b.StyleAdded+add, b.StyleDeleted+del
 			case isSourceFile(p):
-				b.ProdAdded += add
-				b.ProdDeleted += del
+				b.ProdAdded, b.ProdDeleted = b.ProdAdded+add, b.ProdDeleted+del
 			default:
-				b.OtherAdded += add
-				b.OtherDeleted += del
+				b.OtherAdded, b.OtherDeleted = b.OtherAdded+add, b.OtherDeleted+del
 			}
 		}
 	}

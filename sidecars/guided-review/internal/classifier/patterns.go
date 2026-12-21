@@ -23,47 +23,39 @@ import (
 
 var (
 	generatedOrLockfilePatterns = []string{
-		"**/uv.lock", "**/poetry.lock", "**/package-lock.json", "**/pnpm-lock.yaml",
-		"**/yarn.lock", "**/Cargo.lock", "**/go.sum", "**/Gemfile.lock", "**/composer.lock",
-		"**/*.min.js", "**/*.min.css", "**/generated/**", "**/*_pb2.py", "**/*.pb.go",
-		"**/*.snap", "**/*.golden", "**/*_generated.*", "**/*.gen.go",
+		"**/uv.lock", "**/poetry.lock", "**/package-lock.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/Cargo.lock",
+		"**/go.sum", "**/Gemfile.lock", "**/composer.lock", "**/*.min.js", "**/*.min.css", "**/generated/**",
+		"**/*_pb2.py", "**/*.pb.go", "**/*.snap", "**/*.golden", "**/*_generated.*", "**/*.gen.go",
 	}
 	testPathPatterns = []string{
-		"**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/test_*.*", "**/*_test.*",
-		"**/conftest.py", "**/*_fixture.*", "**/*.fixture.*", "**/tests/**", "**/test/**",
-		"**/__tests__/**", "**/__mocks__/**", "**/fixtures/**", "**/__fixtures__/**", "**/testdata/**",
+		"**/*_test.go", "**/*.test.*", "**/*.spec.*", "**/test_*.*", "**/*_test.*", "**/conftest.py",
+		"**/*_fixture.*", "**/*.fixture.*", "**/tests/**", "**/test/**", "**/__tests__/**", "**/__mocks__/**",
+		"**/fixtures/**", "**/__fixtures__/**", "**/testdata/**",
 	}
 	builtInSensitivePatterns = []string{
-		"**/auth/**", "**/rbac/**", "**/permissions/**", "**/*auth*", "**/*acl*",
-		"**/secrets/**", "**/*secret*", "**/*credential*", "**/*token*", "**/*.pem", "**/*.key",
-		"**/migrations/**", "**/schema/**", "**/*.sql", "**/ddl/**",
-		".github/workflows/**", ".gitlab-ci.yml", "Jenkinsfile", ".circleci/**",
-		"**/terraform/**", "**/*.tf", "**/*.tfvars", "**/k8s/**", "**/helm/**",
-		"Dockerfile*", "**/Dockerfile*", "docker-compose*.yml",
+		"**/auth/**", "**/rbac/**", "**/permissions/**", "**/*auth*", "**/*acl*", "**/secrets/**", "**/*secret*",
+		"**/*credential*", "**/*token*", "**/*.pem", "**/*.key", "**/migrations/**", "**/schema/**", "**/*.sql",
+		"**/ddl/**", ".github/workflows/**", ".gitlab-ci.yml", "Jenkinsfile", ".circleci/**", "**/terraform/**",
+		"**/*.tf", "**/*.tfvars", "**/k8s/**", "**/helm/**", "Dockerfile*", "**/Dockerfile*", "docker-compose*.yml",
 		".agents/coordinator/**", ".githooks/**", "scripts/check.sh",
 	}
 	styleAssetExts = map[string]bool{
-		".css": true, ".scss": true, ".sass": true, ".less": true, ".styl": true,
-		".svg": true, ".png": true, ".jpg": true, ".jpeg": true, ".webp": true,
-		".gif": true, ".ico": true, ".ttf": true, ".eot": true, ".otf": true,
+		".css": true, ".scss": true, ".sass": true, ".less": true, ".styl": true, ".svg": true, ".png": true,
+		".jpg": true, ".jpeg": true, ".webp": true, ".gif": true, ".ico": true, ".ttf": true, ".eot": true, ".otf": true,
 	}
 	sourceExts = map[string]bool{
-		".go": true, ".py": true, ".js": true, ".mjs": true, ".cjs": true, ".jsx": true,
-		".ts": true, ".tsx": true, ".vue": true, ".svelte": true, ".rs": true, ".rb": true,
-		".java": true, ".kt": true, ".c": true, ".cc": true, ".cpp": true, ".h": true,
-		".hpp": true, ".cs": true, ".php": true, ".swift": true, ".scala": true,
+		".go": true, ".py": true, ".js": true, ".mjs": true, ".cjs": true, ".jsx": true, ".ts": true, ".tsx": true,
+		".vue": true, ".svelte": true, ".rs": true, ".rb": true, ".java": true, ".kt": true, ".c": true, ".cc": true,
+		".cpp": true, ".h": true, ".hpp": true, ".cs": true, ".php": true, ".swift": true, ".scala": true,
 		".sh": true, ".bash": true, ".sql": true,
 	}
 	concurrencyTokens = map[string]bool{
-		"lock": true, "locks": true, "locking": true, "mutex": true, "mutexes": true,
-		"thread": true, "threads": true, "threading": true, "async": true, "asyncio": true,
-		"queue": true, "queues": true, "atomic": true, "atomics": true, "concurrency": true,
-		"concurrent": true, "semaphore": true, "semaphores": true, "race": true, "races": true,
+		"lock": true, "locks": true, "locking": true, "mutex": true, "mutexes": true, "thread": true, "threads": true,
+		"threading": true, "async": true, "asyncio": true, "queue": true, "queues": true, "atomic": true, "atomics": true,
+		"concurrency": true, "concurrent": true, "semaphore": true, "semaphores": true, "race": true, "races": true,
 		"websocket": true, "websockets": true, "socket": true, "sockets": true,
 	}
-	stateTransitionTokens = map[string]bool{
-		"transition": true, "transitions": true, "statemachine": true, "fsm": true,
-	}
+	stateTransitionTokens = map[string]bool{"transition": true, "transitions": true, "statemachine": true, "fsm": true}
 )
 
 func normalizePath(raw string) string {
@@ -117,13 +109,10 @@ func matchAnyPattern(target string, patterns []string) bool {
 }
 
 func pathTokens(p string) map[string]bool {
-	tokens := make(map[string]bool)
-	var cur []rune
-	var prev rune
+	tokens, cur, prev := make(map[string]bool), []rune(nil), rune(0)
 	flush := func() {
 		if len(cur) > 0 {
-			tokens[strings.ToLower(string(cur))] = true
-			cur = cur[:0]
+			tokens[strings.ToLower(string(cur))], cur = true, cur[:0]
 		}
 	}
 	for _, r := range p {
@@ -135,8 +124,7 @@ func pathTokens(p string) map[string]bool {
 		if unicode.IsUpper(r) && (unicode.IsLower(prev) || unicode.IsDigit(prev)) {
 			flush()
 		}
-		cur = append(cur, r)
-		prev = r
+		cur, prev = append(cur, r), r
 	}
 	flush()
 	return tokens
@@ -155,7 +143,6 @@ func isGeneratedOrLockfile(p string) bool  { return matchAnyPattern(p, generated
 func isTestPath(p string) bool             { return matchAnyPattern(p, testPathPatterns) }
 func isBuiltInSensitivePath(p string) bool { return matchAnyPattern(p, builtInSensitivePatterns) }
 func isSourceFile(p string) bool           { return sourceExts[strings.ToLower(path.Ext(p))] }
-
 func isStyleOrAsset(p string) bool {
 	ext := strings.ToLower(path.Ext(p))
 	return styleAssetExts[ext] || strings.HasPrefix(ext, ".woff")

@@ -311,6 +311,8 @@ class RepositoryWorkflowTests(unittest.TestCase):
             "TZ=Asia/Tokyo node --test tests/node/*.test.mjs tests/test_board_sidecar.mjs",
             verify_body,
         )
+        self.assertIn("npm --prefix sidecars/guided-review/frontend ci", verify_body)
+        self.assertIn("(cd sidecars/guided-review && ./scripts/check.sh)", verify_body)
 
         match = re.search(r"(?m)^  verify-macos:\n(?P<body>(?:    .*\n|\s*\n)*)", ci)
         self.assertIsNotNone(match, "expected verify-macos job in .github/workflows/ci.yml")

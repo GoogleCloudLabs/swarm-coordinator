@@ -108,12 +108,8 @@ func finalizeFindings(perIssue map[int][]*transitionRecord, issueOrder []int, fi
 			}
 			seenIdx[key] = len(findings)
 			findings = append(findings, model.ReviewFinding{
-				Severity: findingSeverity(rf.Origin),
-				Title:    firstNonEmpty(rf.Origin, rf.Event),
-				Detail:   rf.Reason,
-				File:     matchedFile,
-				TicketID: ticket,
-				Resolved: rf.resolved,
+				Severity: findingSeverity(rf.Origin), Title: firstNonEmpty(rf.Origin, rf.Event),
+				Detail: rf.Reason, File: matchedFile, TicketID: ticket, Resolved: rf.resolved,
 			})
 		}
 	}
@@ -146,12 +142,8 @@ func normalizeFindingKey(s string) string {
 }
 
 func findingSeverity(origin string) string {
-	switch origin {
-	case "CODE_BUG":
-		return "high"
-	case "WEAK_TESTS":
-		return "low"
-	default:
-		return "medium"
+	if s, ok := map[string]string{"CODE_BUG": "high", "WEAK_TESTS": "low"}[origin]; ok {
+		return s
 	}
+	return "medium"
 }

@@ -17,10 +17,8 @@ package providers
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/classifier"
@@ -103,60 +101,19 @@ func loadProtectedWiring(repoDir string) []string {
 	return append(cfg.Locked, cfg.Protected...)
 }
 
-func synthesizeMetadata(brief *waveBriefDoc, baseRef, headRef string, files []model.FileEntry, br model.LineBreakdown, findings []model.ReviewFinding) (string, string, []string) {
-	var mustRead, guide []string
-	skim, other, add, del := 0, 0, 0, 0
-	unitSet := map[string]bool{}
-	for _, f := range files {
-		add, del = add+f.Additions, del+f.Deletions
-		if f.Tier == model.TierMustRead {
-			mustRead = append(mustRead, f.Path)
-		} else if f.Tier == model.TierSkim {
-			skim++
-			if f.VirtualUnit != "" {
-				unitSet[f.VirtualUnit] = true
-			}
-		} else {
-			other++
-		}
+func normalizeRelPath(raw string) string {
+	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
+	for strings.HasPrefix(p, "./") {
+		p = p[2:]
 	}
-	title := fmt.Sprintf("Local Review: %s (%s..%s)", headRef, baseRef, headRef)
-	summary := fmt.Sprintf("%d file(s) changed (+%d/-%d lines) from %s to %s: %d must-read, %d skim, %d tests/styles/generated.", len(files), add, del, baseRef, headRef, len(mustRead), skim, other)
-	if brief != nil {
-		if t := strings.TrimSpace(brief.Title); t != "" {
-			title = t
-		} else if brief.Wave > 0 {
-			title = fmt.Sprintf("Wave %d Review (%s)", brief.Wave, headRef)
-		}
-		summary = firstNonEmpty(brief.ExecutiveSummary, brief.Summary, summary)
-		rawGuide := brief.FocusGuide
-		if len(rawGuide) == 0 {
-			rawGuide = append(append([]string{}, brief.HumanJudgmentCallouts...), brief.PreviewWalkthrough...)
-		}
-		for _, s := range rawGuide {
-			if t := strings.TrimSpace(s); t != "" {
-				guide = append(guide, t)
-			}
-		}
-	}
-	if len(guide) == 0 {
-		guide = buildFallbackGuide(headRef, mustRead, skim, unitSet, br, len(findings))
-	}
-	return title, summary, guide
+	return strings.TrimPrefix(p, "/")
 }
 
-func buildFallbackGuide(headRef string, mustRead []string, skim int, unitSet map[string]bool, br model.LineBreakdown, findingCount int) []string {
-	s1 := "Must Read: No high-risk must-read files flagged; confirm overall change scope."
-	if len(mustRead) > 0 {
-		s1 = fmt.Sprintf("Must Read: Inspect %d high-risk file(s) first: %s.", len(mustRead), strings.Join(mustRead[:min(3, len(mustRead))], ", "))
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
 	}
-	units := make([]string, 0, len(unitSet))
-	for u := range unitSet {
-		units = append(units, u)
-	}
-	slices.Sort(units)
-	s2 := fmt.Sprintf("Core logic: Skim %d production file(s) across %s.", skim, firstNonEmpty(strings.Join(units[:min(3, len(units))], ", "), "changed packages"))
-	s3 := fmt.Sprintf("Tests and findings: Check test changes (+%d/-%d lines) and %d automated finding(s).", br.TestAdded, br.TestDeleted, findingCount)
-	s4 := fmt.Sprintf("Sign-off: Record approve, request changes, or comment on %s.", headRef)
-	return []string{s1, s2, s3, s4}
+	return ""
 }

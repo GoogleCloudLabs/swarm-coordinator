@@ -58,7 +58,6 @@ func parseCLIArgs(args []string, errOut io.Writer) (cliConfig, error) {
 	if len(args) > 0 && args[0] == "serve" {
 		name, flagArgs = "guided-review serve", args[1:]
 	}
-
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	if errOut != nil {
 		fs.SetOutput(errOut)
@@ -71,26 +70,19 @@ func parseCLIArgs(args []string, errOut io.Writer) (cliConfig, error) {
 	if fs.NArg() > 0 {
 		return cliConfig{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-
 	repoFlagSet := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "repo" {
-			repoFlagSet = true
-		}
-	})
-	trimmedRepo := strings.TrimSpace(*repo)
+	fs.Visit(func(f *flag.Flag) { repoFlagSet = repoFlagSet || f.Name == "repo" })
+	trimmedRepo, trimmedAddr := strings.TrimSpace(*repo), strings.TrimSpace(*addr)
 	if repoFlagSet && trimmedRepo == "" {
 		return cliConfig{}, errors.New("--repo requires a non-empty directory path")
 	}
-	resolvedRepo := ""
+	var resolvedRepo string
 	if trimmedRepo != "" {
 		var err error
-		resolvedRepo, err = resolveRepoDir(trimmedRepo)
-		if err != nil {
+		if resolvedRepo, err = resolveRepoDir(trimmedRepo); err != nil {
 			return cliConfig{}, err
 		}
 	}
-	trimmedAddr := strings.TrimSpace(*addr)
 	if trimmedAddr == "" {
 		return cliConfig{}, errors.New("--addr requires a non-empty listen address")
 	}
@@ -153,7 +145,5 @@ func run(args []string, out, errOut io.Writer, serve func(*http.Server) error) i
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(s *http.Server) error {
-		return s.ListenAndServe()
-	}))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, func(s *http.Server) error { return s.ListenAndServe() }))
 }

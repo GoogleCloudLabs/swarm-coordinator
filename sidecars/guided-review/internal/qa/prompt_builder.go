@@ -114,22 +114,16 @@ func prioritizeFiles(files []model.FileEntry, focusPath string) []model.FileEntr
 	return out
 }
 
+var tierPriority = map[model.RiskTier]int{model.TierMustRead: 1, model.TierSkim: 2, model.TierTests: 3, model.TierStyles: 4}
+
 func filePriority(f model.FileEntry, focus string) int {
 	if focus != "" && normalizePath(f.Path) == focus {
 		return 0
 	}
-	switch f.Tier {
-	case model.TierMustRead:
-		return 1
-	case model.TierSkim:
-		return 2
-	case model.TierTests:
-		return 3
-	case model.TierStyles:
-		return 4
-	default:
-		return 5
+	if p, ok := tierPriority[f.Tier]; ok {
+		return p
 	}
+	return 5
 }
 
 func appendBounded(b *strings.Builder, s string, maxBytes int) {

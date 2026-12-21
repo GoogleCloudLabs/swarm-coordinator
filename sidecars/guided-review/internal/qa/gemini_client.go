@@ -60,8 +60,6 @@ type (
 		apiKey, model, baseURL string
 		httpClient             *http.Client
 	}
-	// OfflineResponder provides a deterministic grounded Q&A fallback when GEMINI_API_KEY is unset.
-	OfflineResponder struct{}
 )
 
 // NewGeminiResponder constructs a GeminiResponder from cfg with env fallbacks.
@@ -97,53 +95,25 @@ func (g *GeminiResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 		return model.QAResponse{}, redactErr(err, g.apiKey)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.ReplaceAll(strings.TrimSpace(string(raw)), g.apiKey, "[redacted]")
-		return model.QAResponse{}, fmt.Errorf("gemini http %d: %s", resp.StatusCode, truncateUTF8(msg, 256))
+		return model.QAResponse{}, fmt.Errorf("gemini http %d: %s", resp.StatusCode, truncateUTF8(strings.ReplaceAll(strings.TrimSpace(string(raw)), g.apiKey, "[redacted]"), 256))
 	}
-	if text, err := extractGeminiText(raw); err != nil {
+	text, err := extractGeminiText(raw)
+	if err != nil {
 		return model.QAResponse{}, err
-	} else {
-		return ParseStructuredResponse(text, bundle), nil
 	}
-}
-
-// Ask returns a deterministic grounded answer derived from bundle and req.
-func (OfflineResponder) Ask(_ context.Context, _ string, req model.QARequest, bundle model.ReviewBundle) (model.QAResponse, error) {
-	ordered, q := prioritizeFiles(bundle.Files, req.FocusPath), truncateUTF8(strings.TrimSpace(req.Question), 120)
-	answer, draft := "Offline grounded summary", "Please clarify: "+q
-	if title := strings.TrimSpace(bundle.Title); title != "" {
-		answer += fmt.Sprintf(" for %q", title)
-	}
-	var cites []model.QACitation
-	if len(ordered) > 0 {
-		f, p := ordered[0], normalizePath(ordered[0].Path)
-		s, e := extractPatchLineRange(f.Patch)
-		cites = []model.QACitation{{Path: p, StartLine: s, EndLine: e}}
-		answer += fmt.Sprintf(": primary relevant file is %s:%d-%d (%s, +%d/-%d).", p, s, e, f.Tier, f.Additions, f.Deletions)
-		draft = fmt.Sprintf("Please verify %s:%d-%d regarding: %s", p, s, e, q)
-	} else {
-		answer += ": no changed files found in this review bundle."
-	}
-	if sum := strings.TrimSpace(bundle.Summary); sum != "" {
-		answer += " PR summary: " + truncateUTF8(sum, 200)
-	}
-	out := model.QAResponse{Answer: answer, Citations: cites, DraftComment: draft}
-	return out, nil
+	return ParseStructuredResponse(text, bundle), nil
 }
 
 // SetDefaultResponder installs a thread-safe Responder override; nil restores env-based selection.
-func SetDefaultResponder(r Responder) {
-	responderMu.Lock()
-	defer responderMu.Unlock()
-	defaultResponder = r
-}
+func SetDefaultResponder(r Responder) { responderMu.Lock(); defaultResponder = r; responderMu.Unlock() }
 
 // DefaultResponder returns the active Responder (override, GeminiResponder, or OfflineResponder).
 func DefaultResponder() Responder {
 	responderMu.RLock()
-	defer responderMu.RUnlock()
-	if defaultResponder != nil {
-		return defaultResponder
+	r := defaultResponder
+	responderMu.RUnlock()
+	if r != nil {
+		return r
 	}
 	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
 		return NewGeminiResponder(GeminiConfig{APIKey: key})

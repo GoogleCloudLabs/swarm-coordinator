@@ -32,9 +32,7 @@ import (
 
 var commitTicketRe = regexp.MustCompile(`#([1-9][0-9]*)`)
 
-func init() {
-	registry.RegisterProvider(&LocalProvider{})
-}
+func init() { registry.RegisterProvider(&LocalProvider{}) }
 
 // LocalProvider serves guided review bundles and records review decisions from a local Git checkout.
 type LocalProvider struct{}
@@ -60,9 +58,7 @@ func (p *LocalProvider) GetBundle(ctx context.Context, _ string, repo, ref strin
 	if err != nil {
 		return model.ReviewBundle{}, err
 	}
-	commitTickets := collectCommitTickets(ctx, repoDir, diffBase, headSHA)
-	bundle := buildLocalBundle(repoDir, repo, baseRef, headRef, headSHA, files, commitTickets)
-	return bundle, nil
+	return buildLocalBundle(repoDir, repo, baseRef, headRef, headSHA, files, collectCommitTickets(ctx, repoDir, diffBase, headSHA)), nil
 }
 
 // ListLocalHeads returns local branch names with preview/wave-* branches first (highest wave first).
@@ -77,27 +73,20 @@ func ListLocalHeads(ctx context.Context, repo string) ([]string, error) {
 	}
 	var waves, others []string
 	for _, line := range strings.Split(string(out), "\n") {
-		name := strings.TrimSpace(line)
-		if name == "" {
-			continue
-		}
-		if parseWaveNumber(name) > 0 {
+		if name := strings.TrimSpace(line); name != "" && parseWaveNumber(name) > 0 {
 			waves = append(waves, name)
-		} else {
+		} else if name != "" {
 			others = append(others, name)
 		}
 	}
 	slices.SortFunc(waves, func(a, b string) int {
-		if wa, wb := parseWaveNumber(a), parseWaveNumber(b); wa != wb {
-			return wb - wa
+		if d := parseWaveNumber(b) - parseWaveNumber(a); d != 0 {
+			return d
 		}
 		return strings.Compare(a, b)
 	})
 	slices.Sort(others)
-	result := make([]string, 0, len(waves)+len(others))
-	result = append(result, waves...)
-	result = append(result, others...)
-	return result, nil
+	return slices.Concat(waves, others), nil
 }
 
 func resolveRepo(ctx context.Context, repo string) (string, error) {
@@ -122,23 +111,6 @@ func runGitCmd(ctx context.Context, repo string, args ...string) ([]byte, error)
 	return stdout.Bytes(), nil
 }
 
-func normalizeRelPath(raw string) string {
-	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"), "/")
-	for strings.HasPrefix(p, "./") {
-		p = strings.TrimPrefix(p, "./")
-	}
-	return strings.TrimPrefix(p, "/")
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
 func collectCommitTickets(ctx context.Context, repo, diffBase, headSHA string) map[string]string {
 	out, err := runGitCmd(ctx, repo, "log", "--no-merges", "--format=COMMIT:%s", "--name-only", diffBase+".."+headSHA)
 	if err != nil {
@@ -154,10 +126,8 @@ func collectCommitTickets(ctx context.Context, repo, diffBase, headSHA string) m
 			if m := commitTicketRe.FindStringSubmatch(subj); len(m) == 2 {
 				cur = "#" + m[1]
 			}
-		} else if cur != "" {
-			if p := normalizeRelPath(line); tickets[p] == "" {
-				tickets[p] = cur
-			}
+		} else if p := normalizeRelPath(line); cur != "" && tickets[p] == "" {
+			tickets[p] = cur
 		}
 	}
 	return tickets

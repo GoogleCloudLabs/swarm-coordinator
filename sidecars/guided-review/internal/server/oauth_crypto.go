@@ -84,8 +84,7 @@ func decryptSession(secret, value string) (SessionData, bool) {
 	if err != nil || len(raw) < gcm.NonceSize()+gcm.Overhead() {
 		return SessionData{}, false
 	}
-	n := gcm.NonceSize()
-	plaintext, err := gcm.Open(nil, raw[:n], raw[n:], nil)
+	plaintext, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
 	if err != nil {
 		return SessionData{}, false
 	}
@@ -101,11 +100,10 @@ func ReadSessionFromRequest(r *http.Request) (SessionData, bool) {
 	if r == nil {
 		return SessionData{}, false
 	}
-	cookie, err := r.Cookie(sessionCookieName)
-	if err != nil || cookie == nil || cookie.Value == "" {
-		return SessionData{}, false
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie != nil && cookie.Value != "" {
+		return decryptSession(GetOAuthConfig().SessionSecret, cookie.Value)
 	}
-	return decryptSession(GetOAuthConfig().SessionSecret, cookie.Value)
+	return SessionData{}, false
 }
 
 func generateOAuthState(secret, next string) (string, string, error) {
@@ -126,10 +124,7 @@ func verifyOAuthState(secret, cookieVal, queryState string) (string, bool) {
 		return "", false
 	}
 	cookieState, encodedNext, payload, macStr, ok := splitSignedOAuthState(cookieVal)
-	if !ok || !hmac.Equal([]byte(macStr), []byte(computeStateMAC(secret, payload))) {
-		return "", false
-	}
-	if subtle.ConstantTimeCompare([]byte(cookieState), []byte(queryState)) != 1 {
+	if !ok || !hmac.Equal([]byte(macStr), []byte(computeStateMAC(secret, payload))) || subtle.ConstantTimeCompare([]byte(cookieState), []byte(queryState)) != 1 {
 		return "", false
 	}
 	return decodeOAuthNext(encodedNext)
@@ -142,22 +137,11 @@ func computeStateMAC(secret, state string) string {
 }
 
 func isSecureRequest(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
 	first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
-	return strings.EqualFold(strings.TrimSpace(first), "https")
+	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(first), "https")
 }
 
 func setOAuthCookie(w http.ResponseWriter, name, value string, maxAge int, secure bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	http.SetCookie(w, &http.Cookie{
-		Name:     name,
-		Value:    value,
-		Path:     "/",
-		MaxAge:   maxAge,
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
 }

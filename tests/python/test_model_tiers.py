@@ -241,6 +241,94 @@ class TieredSelectionAndCrossFamilyTests(unittest.TestCase):
         self.assertEqual(adv["routing_tier"], "frontier")
         self.assertEqual(adv["recommended"]["catalog_id"], "pro")
 
+    def test_quota_fallback_models_does_not_override_non_frontier_tiers(self) -> None:
+        frontier_fallbacks = ["claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"]
+        catalog = _sample_catalog()
+
+        # When model_tiers is omitted, non-frontier roles must stay on their tier pool.
+        for role, risk, expected_routing, expected_tiers in (
+            ("monitor", None, "mechanical", {"lite", "flash"}),
+            ("pr-mgr", None, "mechanical", {"lite", "flash"}),
+            ("dev", "low", "standard", {"flash"}),
+            ("test-rev", "low", "standard", {"flash"}),
+        ):
+            with self.subTest(case="omitted_tiers", role=role, risk=risk):
+                decision = cli.select_reviewer_model(
+                    catalog,
+                    role=role,
+                    risk=risk,
+                    quota_fallback_models=frontier_fallbacks,
+                )
+                self.assertEqual(decision["routing_tier"], expected_routing)
+                self.assertIn(decision["recommended"]["tier"], expected_tiers)
+                self.assertNotEqual(decision["recommended"]["tier"], "frontier")
+
+        # When configured model_tiers entry is depleted, non-frontier roles still fall back
+        # to their own tier pool rather than frontier quota_fallback_models.
+        depleted_catalog = [
+            {**m, "pct": 5 if m["catalog_id"] == "gemini-2.5-flash-lite" else m["pct"]}
+            for m in catalog
+        ]
+        mech_decision = cli.select_reviewer_model(
+            depleted_catalog,
+            role="monitor",
+            model_tiers={"mechanical": ["gemini-2.5-flash-lite"]},
+            quota_fallback_models=frontier_fallbacks,
+        )
+        self.assertEqual(mech_decision["routing_tier"], "mechanical")
+        self.assertIn(mech_decision["recommended"]["tier"], {"lite", "flash"})
+        self.assertNotEqual(mech_decision["recommended"]["tier"], "frontier")
+
+        # Frontier roles continue to honor quota_fallback_models.
+        frontier_decision = cli.select_reviewer_model(
+            catalog,
+            role="dev",
+            risk="standard",
+            quota_fallback_models=frontier_fallbacks,
+        )
+        self.assertEqual(frontier_decision["routing_tier"], "frontier")
+        self.assertEqual(frontier_decision["recommended"]["catalog_id"], "claude-sonnet-4")
+
+        # Default test-rev (risk omitted, model_tiers omitted) uses the frontier pool and
+        # must continue honoring quota_fallback_models (including cross_family_review=False).
+        default_test_rev = cli.select_reviewer_model(
+            catalog,
+            role="test-rev",
+            cross_family_review=False,
+            quota_fallback_models=["claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"],
+        )
+        self.assertEqual(default_test_rev["recommended"]["catalog_id"], "claude-sonnet-4")
+        self.assertIn(
+            "claude-sonnet-4",
+            [b["catalog_id"] for b in default_test_rev["healthy_fallback_buckets"]],
+        )
+
+        # Depleting model_tiers["standard"] on dev --risk low must fall back to another
+        # healthy flash model instead of jumping straight to a higher-quota frontier model.
+        flash_failover_catalog = [
+            {**m, "pct": 5 if m["catalog_id"] == "gemini-2.5-flash" else m["pct"]} for m in catalog
+        ] + [
+            {
+                "catalog_id": "gemini-helium-medium",
+                "label": "Gemini Helium (Medium)",
+                "vendor_family": "Gemini",
+                "tier": "flash",
+                "cost_rank": 1,
+                "pct": 60,
+                "quota_pool": "gemini-helium",
+            }
+        ]
+        low_dev_failover = cli.select_reviewer_model(
+            flash_failover_catalog,
+            role="dev",
+            risk="low",
+            model_tiers={"standard": ["gemini-2.5-flash"]},
+            quota_fallback_models=frontier_fallbacks,
+        )
+        self.assertEqual(low_dev_failover["routing_tier"], "standard")
+        self.assertEqual(low_dev_failover["recommended"]["tier"], "flash")
+        self.assertEqual(low_dev_failover["recommended"]["catalog_id"], "gemini-helium-medium")
+
 
 class ModelsCliIntegrationTests(unittest.TestCase):
     def test_cli_models_accepts_roles_risk_and_model_tiers_config(self) -> None:

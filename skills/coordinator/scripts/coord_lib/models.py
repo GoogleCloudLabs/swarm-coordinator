@@ -658,12 +658,6 @@ def select_reviewer_model(
         for e in (quota_fallback_models or [])
         if isinstance(e, str) and str(e).strip()
     ]
-    effective_fb_entries = list(tier_entries)
-    seen_eff = {e.lower() for e in effective_fb_entries}
-    for entry in fb_entries:
-        if entry.lower() not in seen_eff:
-            seen_eff.add(entry.lower())
-            effective_fb_entries.append(entry)
     dev_clean = (dev_model or "").strip().lower()
     dev_vendor = "Other"
     if dev_clean:
@@ -708,9 +702,17 @@ def select_reviewer_model(
         pool = frontier if frontier else candidates
         preferred_match_tiers = {"frontier"}
 
+    effective_fb_entries = list(tier_entries)
+    seen_eff = {e.lower() for e in effective_fb_entries}
+    if preferred_match_tiers == {"frontier"}:
+        for entry in fb_entries:
+            if entry.lower() not in seen_eff:
+                seen_eff.add(entry.lower())
+                effective_fb_entries.append(entry)
+
     any_known_pct = any(_known_model_pct(m) is not None for m in pool)
 
-    def rank_key(item_with_idx: tuple[int, dict[str, Any]]) -> tuple[float, int, int]:
+    def rank_key(item_with_idx: tuple[int, dict[str, Any]]) -> tuple[int, int, float, int, int]:
         idx, m = item_with_idx
         pct_val = _known_model_pct(m)
         if pct_val is not None:
@@ -727,7 +729,8 @@ def select_reviewer_model(
             tier_entries or role == "dev" or (explicit_risk and normalized_risk == "low")
         ):
             tier_pref = 0 if m.get("tier") == "flash" else 1
-        return (-eff_pct, tier_pref * 10 + int(m.get("cost_rank", 0)), idx)
+        healthy_rank = 0 if eff_pct >= threshold else 1
+        return (healthy_rank, tier_pref, -eff_pct, int(m.get("cost_rank", 0)), idx)
 
     is_review_role = role in _REVIEW_ROLES
     override_active = not cross_family_review

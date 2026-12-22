@@ -77,7 +77,7 @@ func serveDiskSPA(w http.ResponseWriter, r *http.Request, forceIndex bool) bool 
 		return false
 	}
 	cleanRel := strings.TrimPrefix(filepath.Clean("/"+r.URL.Path), "/")
-	if !forceIndex && cleanRel != "" && cleanRel != "." {
+	if !forceIndex && cleanRel != "" && cleanRel != "." && cleanRel != "index.html" {
 		candidate := filepath.Join(absDist, filepath.FromSlash(cleanRel))
 		if !isWithinDir(absDist, candidate) {
 			http.NotFound(w, r)
@@ -89,13 +89,13 @@ func serveDiskSPA(w http.ResponseWriter, r *http.Request, forceIndex bool) bool 
 				http.NotFound(w, r)
 				return true
 			}
-			if info, err := os.Stat(realTarget); err == nil && !info.IsDir() {
+			if info, err := os.Stat(realTarget); err == nil && !info.IsDir() && realTarget != realIndex {
 				serveWithNoSniff(w, r, realTarget)
 				return true
 			}
 		}
 	}
-	serveWithNoSniff(w, r, realIndex)
+	serveDiskIndex(w, r, realIndex)
 	return true
 }
 

@@ -660,10 +660,11 @@ def select_reviewer_model(
     ]
     effective_fb_entries = list(tier_entries)
     seen_eff = {e.lower() for e in effective_fb_entries}
-    for entry in fb_entries:
-        if entry.lower() not in seen_eff:
-            seen_eff.add(entry.lower())
-            effective_fb_entries.append(entry)
+    if routing_tier == "frontier":
+        for entry in fb_entries:
+            if entry.lower() not in seen_eff:
+                seen_eff.add(entry.lower())
+                effective_fb_entries.append(entry)
     dev_clean = (dev_model or "").strip().lower()
     dev_vendor = "Other"
     if dev_clean:

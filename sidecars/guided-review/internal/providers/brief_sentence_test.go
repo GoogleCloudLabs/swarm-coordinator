@@ -57,6 +57,21 @@ func TestAC2_GitHubSummaryIsOneCleanSentence(t *testing.T) {
 			want:  "Add executive brief.",
 		},
 		{
+			name:  "title fallback strips a balanced ticket list and trailing tag",
+			title: "feat(guided-review): add batch fixes (#218, #219, #220) (#222)",
+			want:  "Add batch fixes.",
+		},
+		{
+			name:  "title fallback strips a balanced ticket range",
+			title: "feat: add range work (#177–#190) (#191)",
+			want:  "Add range work.",
+		},
+		{
+			name:  "title fallback keeps prose parentheses that mention a ticket",
+			title: "fix: tidy retry loop (see #123)",
+			want:  "Tidy retry loop (see #123).",
+		},
+		{
 			name:  "body with only headings, fences and Closes falls back to cleaned title",
 			title: "fix: Repair strip",
 			body:  "## Notes\n```\ncode only\n```\n\nCloses #9\n",

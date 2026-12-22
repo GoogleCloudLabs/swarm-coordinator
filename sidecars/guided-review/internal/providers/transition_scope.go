@@ -44,10 +44,13 @@ func newDiffScope(files []model.FileEntry, subjects []string) diffScope {
 	return s
 }
 
-// matchFile returns the changed file a record names (its file field or a path in its reason), or "".
+// matchFile returns the changed file a record names, or "". An explicit file field wins over paths in the reason.
 func (s diffScope) matchFile(rf *transitionRecord) string {
-	if rf.File != "" && s.paths[rf.File] {
-		return rf.File
+	if rf.File != "" {
+		if s.paths[rf.File] {
+			return rf.File
+		}
+		return ""
 	}
 	return matchFileInReason(rf.Reason, s.files)
 }
@@ -60,9 +63,33 @@ func (s diffScope) includes(ticket, matchedFile string) bool {
 func matchFileInReason(reason string, files []model.FileEntry) string {
 	best := ""
 	for _, f := range files {
-		if f.Path != "" && len(f.Path) > len(best) && strings.Contains(reason, f.Path) {
+		if f.Path != "" && len(f.Path) > len(best) && containsPath(reason, f.Path) {
 			best = f.Path
 		}
 	}
 	return best
+}
+
+// containsPath reports whether path occurs in text as a whole path token, so "a/README.md" never matches "README.md".
+// A trailing sentence period, ":line", quotes, backticks, and parentheses still count as boundaries.
+func containsPath(text, path string) bool {
+	for from := 0; from <= len(text)-len(path); {
+		i := strings.Index(text[from:], path)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(path)
+		before := start == 0 || !isPathByte(text[start-1])
+		after := end == len(text) || !isPathByte(text[end]) ||
+			(text[end] == '.' && (end+1 == len(text) || !isPathByte(text[end+1])))
+		if before && after {
+			return true
+		}
+		from = start + 1
+	}
+	return false
+}
+
+func isPathByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/._-", c) >= 0
 }

@@ -26,7 +26,7 @@ import (
 var (
 	conventionalPrefixRe = regexp.MustCompile(`^[a-z]+(\([^)]*\))?!?:\s+`)
 	leadingTicketRe      = regexp.MustCompile(`^(\[#?\d+\]\s*)+`)
-	trailingTicketRe     = regexp.MustCompile(`(\s*\(?#\d+\)?)+$`)
+	trailingTicketRe     = regexp.MustCompile(`(\s*(\(\s*#\d+(\s*[,–—-]\s*#?\d+)*\s*\)|#\d+))+$`)
 	htmlCommentRe        = regexp.MustCompile(`(?s)<!--.*?-->`)
 	codeFenceRe          = regexp.MustCompile("(?s)```.*?(```|$)")
 	imageRe              = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)

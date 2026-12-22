@@ -106,6 +106,7 @@ func TestAC3_TransitionsScopedToDiffTicketsAndFiles(t *testing.T) {
 	runGit(t, repo, "checkout", "-b", "feat/scoped")
 	writeRepoFile(t, repo, "internal/worker/alpha.go", "package worker\n\nfunc Alpha() int { return 1 }\n")
 	writeRepoFile(t, repo, "internal/worker/beta.go", "package worker\n\nfunc Beta() int { return 2 }\n")
+	writeRepoFile(t, repo, "README.md", "# Test Repo\n\nRoot docs.\n")
 	commitAll(t, repo, "[#7] add alpha and beta")
 
 	transitions := strings.Join([]string{
@@ -115,6 +116,12 @@ func TestAC3_TransitionsScopedToDiffTicketsAndFiles(t *testing.T) {
 		`{"seq":3,"issue":97,"event":"BOUNCE","origin":"CODE_BUG","reason":"Unrelated historical crash"}`,
 		`{"seq":4,"issue":98,"event":"ADV_CHANGES_NEEDED","origin":"CODE_BUG","file":"internal/worker/alpha.go","reason":"Nil dereference in Alpha"}`,
 		`{"seq":5,"issue":95,"event":"TESTS_CHANGES_NEEDED","origin":"WEAK_TESTS","reason":"Missing edge test for internal/worker/beta.go"}`,
+		// B2: explicit off-diff file wins over an in-diff path in the reason; in-diff ticket with off-diff file never promotes ticket files.
+		`{"seq":7,"issue":94,"event":"ADV_CHANGES_NEEDED","origin":"CODE_BUG","file":"scripts/legacy.py","reason":"Copied from internal/worker/beta.go into scripts/legacy.py"}`,
+		`{"seq":8,"issue":7,"event":"ADV_CHANGES_NEEDED","origin":"CODE_BUG","file":"cmd/legacy/main.go","reason":"Retry loop is flaky"}`,
+		// B3: a nested path that merely ends with a changed path (README.md) is not a match; :line and backticks still are.
+		`{"seq":9,"issue":93,"event":"ADV_CHANGES_NEEDED","origin":"CODE_BUG","reason":"Docs drift in sidecars/guided-review/README.md."}`,
+		`{"seq":10,"issue":92,"event":"TESTS_CHANGES_NEEDED","origin":"WEAK_TESTS","reason":"Check ` + "`internal/worker/alpha.go:12`" + ` guard."}`,
 		`{"seq":6,"issue":99,"event":"MERGED"}`,
 	}, "\n") + "\n"
 	writeRepoFile(t, repo, ".agents/coordinator/runtime/transitions.jsonl", transitions)
@@ -129,8 +136,10 @@ func TestAC3_TransitionsScopedToDiffTicketsAndFiles(t *testing.T) {
 	}
 	want := []string{
 		"#7|Assert concrete totals|resolved=false",
+		"#7|Retry loop is flaky|resolved=false",
 		"#98|Nil dereference in Alpha|resolved=false",
 		"#95|Missing edge test for internal/worker/beta.go|resolved=false",
+		"#92|Check `internal/worker/alpha.go:12` guard.|resolved=false",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Findings = %v, want only diff-scoped %v", got, want)
@@ -139,6 +148,9 @@ func TestAC3_TransitionsScopedToDiffTicketsAndFiles(t *testing.T) {
 		t.Errorf("alpha.go Tier = %q, want %q (in-scope CODE_BUG hotspot)", alpha.Tier, model.TierMustRead)
 	}
 	if beta := findFile(t, b.Files, "internal/worker/beta.go"); beta.Tier != model.TierSkim {
-		t.Errorf("beta.go Tier = %q, want %q (WEAK_TESTS never promotes)", beta.Tier, model.TierSkim)
+		t.Errorf("beta.go Tier = %q, want %q (WEAK_TESTS and off-diff CODE_BUG files never promote)", beta.Tier, model.TierSkim)
+	}
+	if readme := findFile(t, b.Files, "README.md"); readme.Tier == model.TierMustRead {
+		t.Errorf("README.md promoted to must_read by a nested-path CODE_BUG reason")
 	}
 }

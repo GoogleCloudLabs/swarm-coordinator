@@ -137,6 +137,7 @@ func assertGuardedBody(t *testing.T, label string, body map[string]any, question
 // AC4 (#245): Gemini and Vertex requests send the PR-only policy in systemInstruction with bounded generationConfig.
 func TestAskAgentGuardrails_SystemInstructionAndGenerationConfig(t *testing.T) {
 	t.Setenv("ASK_AGENT_ENABLED", "")
+	t.Setenv("GEMINI_MODEL", "")
 	t.Cleanup(func() { qa.SetDefaultResponder(nil) })
 	const question = "Could seen map leak memory?"
 

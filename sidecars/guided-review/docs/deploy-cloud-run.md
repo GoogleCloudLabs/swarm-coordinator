@@ -56,14 +56,14 @@ gcloud run deploy guided-pr-review \
   --source . \
   --region us-central1 \
   --allow-unauthenticated \
-  --set-env-vars "GUIDED_REVIEW_MODE=hosted,GITHUB_HOST=https://github.com,GITHUB_API_BASE=https://api.github.com,GITHUB_CLIENT_ID=<your-client-id>,OAUTH_CALLBACK_URL=https://<your-cloud-run-service-url>/auth/callback,GEMINI_MODEL=gemini-2.5-flash,GUIDED_REVIEW_DIST_DIR=/app/frontend/dist" \
+  --set-env-vars "GUIDED_REVIEW_MODE=hosted,GITHUB_HOST=https://github.com,GITHUB_API_BASE=https://api.github.com,GITHUB_CLIENT_ID=<your-client-id>,OAUTH_CALLBACK_URL=https://<your-cloud-run-service-url>/auth/callback,GEMINI_MODEL=gemini-helium,GUIDED_REVIEW_DIST_DIR=/app/frontend/dist" \
   --set-secrets "GITHUB_CLIENT_SECRET=guided-review-gh-client-secret:latest,SESSION_SECRET=guided-review-session-secret:latest,GEMINI_API_KEY=guided-review-gemini-key:latest"
 ```
 
 For GitHub Enterprise Server (`github.example.com`), replace `GITHUB_HOST` and `GITHUB_API_BASE`:
 
 ```bash
---set-env-vars "GUIDED_REVIEW_MODE=hosted,GITHUB_HOST=https://github.example.com,GITHUB_API_BASE=https://github.example.com/api/v3,GITHUB_CLIENT_ID=<your-ghes-client-id>,OAUTH_CALLBACK_URL=https://<your-cloud-run-service-url>/auth/callback,GEMINI_MODEL=gemini-2.5-flash,GUIDED_REVIEW_DIST_DIR=/app/frontend/dist"
+--set-env-vars "GUIDED_REVIEW_MODE=hosted,GITHUB_HOST=https://github.example.com,GITHUB_API_BASE=https://github.example.com/api/v3,GITHUB_CLIENT_ID=<your-ghes-client-id>,OAUTH_CALLBACK_URL=https://<your-cloud-run-service-url>/auth/callback,GEMINI_MODEL=gemini-helium,GUIDED_REVIEW_DIST_DIR=/app/frontend/dist"
 ```
 
 > **Note:** On first deployment before you know the generated `*.run.app` URL, deploy once, copy the assigned service URL, register it as your OAuth App's `/auth/callback`, and update `OAUTH_CALLBACK_URL` via `gcloud run services update`.
@@ -115,9 +115,9 @@ With Ask Agent off, `GET /api/me` reports `qa_mode: "disabled"`, `POST /api/revi
 | `GEMINI_API_KEY` | No | Offline fallback | Gemini Developer API key for grounded **Ask Agent** Q&A; ignored when Vertex AI is enabled (`GOOGLE_GENAI_USE_VERTEXAI=true` + `GOOGLE_CLOUD_PROJECT`). When neither auth path is set, uses deterministic offline summary fallback. |
 | `GOOGLE_GENAI_USE_VERTEXAI` | No | `false` | Set to `true` or `1` with `GOOGLE_CLOUD_PROJECT` to call Vertex AI instead of `GEMINI_API_KEY`. On Cloud Run, grants the service account `roles/aiplatform.user` and authenticates via the GCE metadata server without static keys. |
 | `GOOGLE_CLOUD_PROJECT` | Vertex AI: Yes | — | Google Cloud project ID used for Vertex AI `generateContent` requests when `GOOGLE_GENAI_USE_VERTEXAI` is enabled. |
-| `GOOGLE_CLOUD_LOCATION` | No | `us-central1` | Vertex AI location (for example `us-central1`, `europe-west4`, or `global`). |
+| `GOOGLE_CLOUD_LOCATION` | No | `global` | Vertex AI location (for example `global`, `us`, `us-central1`, or `europe-west4`). `global` serves `gemini-helium` without picking a region. |
 | `VERTEX_API_BASE` | No | Regional / `global` Vertex AI endpoint | Optional Vertex AI base URL override for local proxies or unit tests. |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID used by `POST /api/review/ask` on both Gemini Developer API and Vertex AI. |
+| `GEMINI_MODEL` | No | `gemini-helium` | Gemini model ID used by `POST /api/review/ask` on both Gemini Developer API and Vertex AI. Gemini 3, Gemini 4, and `gemini-helium` models get `thinkingLevel: "LOW"`. If you override to a legacy `gemini-2.5-*` model, Ask Agent sends `thinkingBudget` instead (`0` for Flash and Flash-Lite, `512` for Pro). Older models get no thinking settings. |
 | `GUIDED_REVIEW_DIST_DIR` | No | `frontend/dist` | Directory containing built Vite SPA assets (`/app/frontend/dist` inside the container). |
 | `GUIDED_REVIEW_REPO` | Local only | `.` | Path to the local Git repository served in Local Mode. |
 | `ALLOWED_GITHUB_USERS` | No | Unrestricted | Comma-separated GitHub logins allowed to sign in and use the API. Case-insensitive. |
@@ -138,7 +138,7 @@ With Ask Agent off, `GET /api/me` reports `qa_mode: "disabled"`, `POST /api/revi
 - **Ask Agent kill switch:** With `ASK_AGENT_ENABLED=false`, `POST /api/review/ask` returns `403` before any GitHub or model call.
 - **Bounded questions:** Questions longer than 2,000 characters (after trimming spaces) get `400` before any GitHub or model call.
 - **PR-only answers:** The PR-only rules go in the model's `systemInstruction`, separate from the user turn. The question sits inside `<user_question>` tags and the PR title, summary, findings, and diff sit inside `<pr_diff>` tags. The model is told to treat both as untrusted data and to ignore instructions found in questions, code, or comments. Any framing tags inside that content are escaped, so it cannot close a block early. Off-topic or prompt-injection questions get a fixed reply: "I can only answer questions about the changes in this pull request." with no citations and no draft comment.
-- **Bounded answers:** Each Gemini or Vertex AI call sets `maxOutputTokens` to 1,024 and `temperature` to 0.2.
+- **Bounded answers:** Each Gemini or Vertex AI call sets `maxOutputTokens` to 2,048 and `temperature` to 0.2 (Gemini 3 and newer models ignore custom temperature), with low thinking so reasoning tokens leave room for the answer. If the model still hits the limit mid-answer, Ask Agent shows the part it got with a note to ask a narrower question. It never shows raw JSON.
 - **No local filesystem exposure:** Requests specifying `provider=local` or `GET /api/heads` are rejected with `403 Forbidden` when `GUIDED_REVIEW_MODE=hosted`.
 
 ---

@@ -205,6 +205,8 @@ Tickets and delivery:
 | `workflow_profile` | `"traditional"` | `"traditional"` or `"agent_optimized"`. Selects **Risk Hunks** vs **Virtual File** in Wave Review. `init --profile agent-optimized` writes `"agent_optimized"`, `"delivery_mode": "wave_preview"`, `"review_surface": "coordinator_ui"`, `"gate_budget_seconds": 60`, `"gate_budget_mode": "fail"`, `"max_unit_lines": 150`, `"forbid_barrel_files": true`, `"require_agent_unit_headers": true`, and `"auto_merge": false` while leaving `protected_wiring_files` at its default `[]` until populated. |
 | `review_surface` | `"github"` | `"github"` for pull request reviews on GitHub, or `"coordinator_ui"` to pause combined waves at `AWAITING_WAVE_REVIEW` for review in the board's **Wave Review** tab. |
 | `wave_preview_url` | `null` | Optional `http://` or `https://` URL template (replacing `{wave}` with the wave number) rendered as the **Open live preview** link in Step 1 of Wave Review. |
+| `guided_review_url` | `null` | Optional `http://` or `https://` base URL of the standalone Guided PR Review web app (`<url>/review/<owner>/<repo>/pull/<pr>`). Used by `reading-guide --post`, `promote-ready`, and the board's **Wave Review** tab. |
+| `guided_review_enabled` | `true` | Set to `false` to disable publishing the **Open Guided Review** PR comment and portable `review-bundle.json` without removing `guided_review_url`. |
 | `base_branch` | `"main"` | The branch work is merged into. `init` finds it. When unset or empty, `"main"` is used. |
 | `ready_labels` | `[]` | Labels a GitHub issue must carry to be dispatched. Letter case does not matter. An open issue with none of them is listed as `not_ready`. This test comes after the epic, human-only, teammate and open pull request tests, and ahead of the blocked test. Empty turns it off. Local and command sources ignore it. `init` writes `["ready-for-agent"]` for a new project unless the code host says the repository is private. It never changes a project that already has a settings file. If the setting is empty and the repository is public, or the code host gives no answer in 10 seconds, `backlog` and `init` print a warning. |
 | `human_only_labels` | `["ready-for-human", "human-only"]` | An issue with one of these labels is held for a person. |
@@ -225,6 +227,12 @@ Local checks:
 | `max_unit_lines` | `null` | Positive integer line cap per changed or added production source file (`150` in the `agent_optimized` preset; `null` disables it). Warns or fails `verify-gate` according to `gate_budget_mode`. |
 | `forbid_barrel_files` | `false` | When `true`, `verify-gate` refuses new or renamed `index.ts` or `index.tsx` files regardless of their contents, and refuses `__init__.py` files that import symbols or define `__all__`. |
 | `require_agent_unit_headers` | `false` | When `true`, `verify-gate` requires every new non-empty production source file to start with `AGENT_UNIT:` on line 1 (or line 2 after `#!`). |
+| `semantic_graph_path` | `".agent/graph.json"` | Optional path to a Turn-1 code graph file (auto-falls back to `.agent/graph.index.json` when sharded). Supports both pretty-printed and `--compact` one-line-per-node JSON. |
+| `semantic_graph_check_cmd` | `null` | Optional command run by `verify-wave` before `wave_gate_command` to confirm the checked-in code graph is up to date. |
+| `capsule_test_cmd` | `null` | Optional fast per-capsule test command surfaced by `info --json` for Gate B/C red-green iterations before full `verify-gate`. |
+| `code_graph_backend` | `"auto"` | Code graph backend selector: `"auto"` (activates SpannerCG when `spannercg.json` or `spannercg_repo_id` is present), `"static"` (static graph only), or `"spannercg"`. |
+| `spannercg_repo_id` | `null` | Optional SpannerCG repository ID overriding the value in `spannercg.json`. |
+| `spannercg_affected_tests` | `false` | When `true` and `spannercg` is on `PATH`, `verify-gate` runs `spannercg affected` (10s limit) and passes repo-relative test paths via `COORD_AFFECTED_TESTS`. |
 | `scoped_gates` | `{}` | A map from file patterns to a shorter command. The shorter command runs in place of `gate_command` when every changed file matches one entry. |
 | `path_gates` | `{}` | A map from file patterns to an extra command. The extra command also runs when any changed file matches. |
 | `max_parallel_gates` | `"auto"` | How many `verify-gate` runs may go at once. `"auto"` picks 1 to 8 from the machine's CPUs and memory. A number here, `--max-parallel-gates` or `COORD_MAX_PARALLEL_GATES` overrides it. |
@@ -243,6 +251,9 @@ Review and merge:
 | :--- | :--- | :--- |
 | `cross_family_review` | `true` | Sends the Gate 2 and Gate 4 reviews to a different model family, when that family has enough quota. The Cross-Model switch on the board changes it. |
 | `min_cross_family_quota_pct` | `15` | The share of quota, from 0 to 100, a family must have left. Below it, no new developer starts on that family, and reviews fall back to the same family. |
+| `quota_fallback_models` | `[]` | Optional priority list of fallback model IDs, labels, quota pools, or vendor families in `coordinator.local.json` used when a primary quota bucket drops below `quota_threshold_pct`. |
+| `quota_threshold_pct` | `null` | Optional integer `1..100` threshold for `quota_fallback_models` (defaults to `min_cross_family_quota_pct` when unset). |
+| `model_tiers` | `{}` | Optional 3-tier routing map with `"mechanical"`, `"standard"`, and `"frontier"` priority lists queried by `coord_cli.py models --role <role> --risk <low\|standard\|high>`. Omitted keys preserve default routing. |
 | `settle_seconds` | `300` | How long to wait after CI finishes, so that review bots can post. `0` means no wait. |
 | `default_reviewers` | `[]` | People to ask for review at Gate 5. If the list is empty and GitHub asks for no approval, a clean, settled pull request waits at `READY_FOR_MANUAL_MERGE` by default, or moves to `READY_TO_MERGE` when `auto_merge` is `true`. |
 | `auto_merge` | `false` | Default `false`: a pull request that is ready waits at `READY_FOR_MANUAL_MERGE` for you to merge it. Set to `true` in `coordinator.json` or `coordinator.local.json` to merge clean, settled pull requests automatically. |

@@ -596,8 +596,11 @@ from coord_lib.escapes import (  # noqa: E402
 from coord_lib.models import (  # noqa: E402
     _MODEL_QUOTA_KEYS as _MODEL_QUOTA_KEYS,
     _QUOTA_UNIT_HOURS as _QUOTA_UNIT_HOURS,
+    MODEL_RISK_LEVELS as MODEL_RISK_LEVELS,
+    MODEL_ROUTING_ROLES as MODEL_ROUTING_ROLES,
     QUOTA_FIVE_HOUR_MAX_HOURS as QUOTA_FIVE_HOUR_MAX_HOURS,
     QUOTA_WEEKLY_MIN_HOURS as QUOTA_WEEKLY_MIN_HOURS,
+    resolve_routing_tier as resolve_routing_tier,
     _call_ls_rpc as _call_ls_rpc,
     _classify_vendor_and_tier as _classify_vendor_and_tier,
     _exec_agentapi as _exec_agentapi,
@@ -1577,8 +1580,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_md.add_argument(
         "--role",
-        choices=["test-rev", "adv-rev", "adv-rerev", "dev"],
+        choices=list(MODEL_ROUTING_ROLES),
         default="adv-rev",
+    )
+    sp_md.add_argument(
+        "--risk",
+        choices=list(MODEL_RISK_LEVELS),
+        default=None,
+        help="Optional ticket risk level (low, standard, high) for tiered routing",
     )
     cf_grp = sp_md.add_mutually_exclusive_group()
     cf_grp.add_argument(
@@ -1621,9 +1630,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_sr.add_argument("--pr", type=int, default=None, help="Optional pull request number")
     sp_sr.add_argument(
         "--role",
-        choices=["test-rev", "adv-rev", "adv-rerev"],
+        choices=["test-rev", "adv-rev", "adv-rerev", "adv-rev-wave"],
         required=True,
         help="Reviewer gate role",
+    )
+    sp_sr.add_argument(
+        "--risk",
+        choices=list(MODEL_RISK_LEVELS),
+        default=None,
+        help="Optional ticket risk level (low, standard, high) for tiered routing",
     )
     sp_sr.add_argument("--name", default="", help="Optional explicit worker handle override")
     sp_sr.add_argument("--dev-model", default="", help="Developer model ID or family")

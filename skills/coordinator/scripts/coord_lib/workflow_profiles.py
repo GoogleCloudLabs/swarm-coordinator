@@ -92,11 +92,22 @@ WORKFLOW_PROFILE_DEFAULTS: dict[str, Any] = {
     "unattended": False,
     "quota_fallback_models": [],
     "quota_threshold_pct": None,
+    "model_tiers": {
+        "mechanical": [],
+        "standard": [],
+        "frontier": [],
+    },
     "code_graph_backend": "auto",
     "spannercg_repo_id": None,
     "spannercg_affected_tests": False,
 }
 WORKFLOW_PROFILES = ("traditional", "agent_optimized")
+MODEL_TIER_NAMES = ("mechanical", "standard", "frontier")
+DEFAULT_MODEL_TIERS: dict[str, list[str]] = {
+    "mechanical": [],
+    "standard": [],
+    "frontier": [],
+}
 REVIEW_SURFACES = ("github", "coordinator_ui")
 INIT_PROFILE_CHOICES = ("traditional", "agent-optimized")
 PROFILE_PRESETS: dict[str, dict[str, Any]] = {
@@ -255,6 +266,50 @@ def _resolve_quota_threshold_pct(raw: Any) -> tuple[Any, str | None]:
     return raw, None
 
 
+def _resolve_model_tiers(raw: Any) -> tuple[Any, str | None]:
+    empty = {tier: [] for tier in MODEL_TIER_NAMES}
+    if raw is _MISSING or raw is None:
+        return empty, None
+    error = (
+        "model_tiers must be an object mapping mechanical, standard, and/or frontier "
+        "to a non-blank model string or list of non-blank model strings"
+    )
+    if not isinstance(raw, dict):
+        return empty, f"{error} (got {raw!r})."
+    unknown = sorted(str(k) for k in raw if k not in MODEL_TIER_NAMES)
+    if unknown:
+        return (
+            empty,
+            f"model_tiers contains unknown tier(s) {', '.join(unknown)}; "
+            f"use {', '.join(MODEL_TIER_NAMES)}.",
+        )
+    resolved: dict[str, list[str]] = {tier: [] for tier in MODEL_TIER_NAMES}
+    for tier in MODEL_TIER_NAMES:
+        if tier not in raw or raw[tier] is None:
+            continue
+        val = raw[tier]
+        if isinstance(val, str):
+            norm = val.strip()
+            if not norm:
+                return empty, f"model_tiers.{tier} must not be blank."
+            resolved[tier] = [norm]
+            continue
+        if not isinstance(val, list):
+            return empty, f"model_tiers.{tier} must be a string or list of strings (got {val!r})."
+        clean: list[str] = []
+        seen: set[str] = set()
+        for item in val:
+            if not isinstance(item, str) or not item.strip():
+                return empty, f"model_tiers.{tier} contains invalid entry {item!r}."
+            norm = item.strip()
+            key = norm.lower()
+            if key not in seen:
+                seen.add(key)
+                clean.append(norm)
+        resolved[tier] = clean
+    return resolved, None
+
+
 def _has_control_chars(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
@@ -301,6 +356,7 @@ def resolve_workflow_settings(cfg: dict[str, Any]) -> tuple[dict[str, Any], dict
         "quota_threshold_pct": _resolve_quota_threshold_pct(
             cfg.get("quota_threshold_pct", _MISSING)
         ),
+        "model_tiers": _resolve_model_tiers(cfg.get("model_tiers", _MISSING)),
         "code_graph_backend": _resolve_enum(cfg, "code_graph_backend", CODE_GRAPH_BACKENDS),
         "spannercg_repo_id": _resolve_spannercg_repo_id(cfg.get("spannercg_repo_id", _MISSING)),
         "spannercg_affected_tests": _resolve_flag(
@@ -342,6 +398,21 @@ def resolve_quota_fallback_settings(
     )
     threshold = None if "quota_threshold_pct" in errors else values["quota_threshold_pct"]
     return fb_models, threshold, quota_errors
+
+
+def resolve_model_tiers_settings(
+    cfg: dict[str, Any],
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Return `(model_tiers, errors)` for tiered role/risk routing."""
+    values, errors = resolve_workflow_settings(cfg)
+    tier_errors = [errors["model_tiers"]] if "model_tiers" in errors else []
+    raw_tiers = values.get("model_tiers")
+    tiers = (
+        {tier: list(raw_tiers.get(tier) or []) for tier in MODEL_TIER_NAMES}
+        if isinstance(raw_tiers, dict) and not tier_errors
+        else {tier: [] for tier in MODEL_TIER_NAMES}
+    )
+    return tiers, tier_errors
 
 
 def _read_json_graph_file(repo_root: Path, rel_path: str) -> tuple[bool, str | None]:

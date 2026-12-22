@@ -122,19 +122,36 @@ def build_graph(root: Path) -> dict:
     return {"schema_version": 1, "nodes": nodes}
 
 
+def render_graph(graph: dict, compact: bool) -> str:
+    if not compact:
+        return json.dumps(graph, indent=2) + "\n"
+    nodes = graph.get("nodes") or []
+    ver = graph.get("schema_version", 1)
+    if not nodes:
+        return f'{{"schema_version":{ver},"nodes":[]}}\n'
+    lines = [f'{{"schema_version":{ver},"nodes":[']
+    for i, node in enumerate(nodes):
+        sep = "," if i + 1 < len(nodes) else ""
+        lines.append(json.dumps(node, ensure_ascii=False, separators=(",", ":")) + sep)
+    lines.append("]}")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     default_root = Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name == "scripts" else Path.cwd()
     ap = argparse.ArgumentParser(description="Generate or verify .agent/graph.json.")
     ap.add_argument("--root", default=str(default_root), help="Repository root directory")
     ap.add_argument("--out", default=".agent/graph.json", help="Output path relative to root")
+    ap.add_argument("--compact", action="store_true", help="Emit compact 1-line-per-node JSON")
     ap.add_argument("--check", action="store_true", help="Exit non-zero if .agent/graph.json is missing or stale")
     args = ap.parse_args(argv)
     root = Path(args.root).resolve()
     out_path = Path(args.out) if Path(args.out).is_absolute() else (root / args.out)
-    rendered = json.dumps(build_graph(root), indent=2) + "\n"
+    rendered = render_graph(build_graph(root), args.compact)
     if args.check:
         if not out_path.is_file() or out_path.read_text(encoding="utf-8", errors="replace") != rendered:
-            print(f"ERROR: {out_path} is missing or stale; run python3 scripts/gen_graph.py", file=sys.stderr)
+            flag = " --compact" if args.compact else ""
+            print(f"ERROR: {out_path} is missing or stale; run python3 scripts/gen_graph.py{flag}", file=sys.stderr)
             return 1
         return 0
     out_path.parent.mkdir(parents=True, exist_ok=True)

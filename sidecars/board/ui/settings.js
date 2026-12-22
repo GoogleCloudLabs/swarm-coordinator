@@ -22,7 +22,8 @@ function formatSettingDraftValue(field) {
     field?.type === 'nullable_string_array' ||
     field?.type === 'int_array' ||
     field?.type === 'string_map' ||
-    field?.type === 'nit_map'
+    field?.type === 'nit_map' ||
+    field?.type === 'model_tiers_map'
   ) {
     if (val === null || val === undefined) return '';
     return JSON.stringify(val, null, 2);
@@ -97,7 +98,7 @@ function parseSettingDraftValue(field, rawDraft) {
         .map((s) => (/^-?\d+$/.test(s) ? Number(s) : s)),
     };
   }
-  if (type === 'string_map' || type === 'nit_map') {
+  if (type === 'string_map' || type === 'nit_map' || type === 'model_tiers_map') {
     const trimmed = String(rawDraft ?? '').trim();
     try {
       return { ok: true, value: JSON.parse(trimmed || '{}') };
@@ -185,7 +186,8 @@ function renderSettingControlHtml(field, draftVal, disabled) {
     field.type === 'nullable_string_array' ||
     field.type === 'int_array' ||
     field.type === 'string_map' ||
-    field.type === 'nit_map'
+    field.type === 'nit_map' ||
+    field.type === 'model_tiers_map'
   ) {
     return `<textarea class="input-text mono setting-textarea" rows="3" data-setting-input="${esc(key)}"${disAttr}>${esc(
       String(draftVal ?? '')

@@ -541,6 +541,8 @@ def _match_model_entry(
     entry: str,
     catalog: list[dict[str, Any]],
     rank_key: Any,
+    *,
+    preferred_tiers: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Match a configured model ID, label, quota pool, or vendor family against `catalog`."""
     wanted = (entry or "").strip().lower()
@@ -569,10 +571,67 @@ def _match_model_entry(
     ]
     if not grouped:
         return []
-    frontier = [(i, m) for i, m in grouped if m.get("tier") == "frontier"]
-    chosen_group = frontier if frontier else grouped
+    wanted_tiers = preferred_tiers if preferred_tiers is not None else {"frontier"}
+    preferred = [(i, m) for i, m in grouped if m.get("tier") in wanted_tiers]
+    chosen_group = preferred if preferred else grouped
     chosen_group.sort(key=rank_key)
     return [m for _, m in chosen_group]
+
+
+MODEL_ROUTING_ROLES = (
+    "monitor",
+    "pr-mgr",
+    "test-rev",
+    "dev",
+    "adv-rev",
+    "adv-rerev",
+    "adv-rev-wave",
+)
+MODEL_RISK_LEVELS = ("low", "standard", "high")
+_MECHANICAL_ROLES = frozenset({"monitor", "pr-mgr"})
+_FRONTIER_REVIEW_ROLES = frozenset({"adv-rev", "adv-rerev", "adv-rev-wave"})
+_REVIEW_ROLES = frozenset({"test-rev", "adv-rev", "adv-rerev", "adv-rev-wave"})
+
+
+def resolve_routing_tier(role: str, risk: str | None = None) -> tuple[str, str]:
+    """Map `(role, risk)` to `(routing_tier, normalized_risk)`."""
+    norm_role = (role or "adv-rev").strip().lower()
+    raw_risk = (risk or "").strip().lower()
+    norm_risk = raw_risk or "standard"
+    if norm_risk not in MODEL_RISK_LEVELS:
+        raise ValueError(f"risk must be one of {', '.join(MODEL_RISK_LEVELS)} (got {risk!r}).")
+    if norm_role in _MECHANICAL_ROLES:
+        return "mechanical", norm_risk
+    if norm_role in _FRONTIER_REVIEW_ROLES:
+        return "frontier", norm_risk
+    if norm_role == "test-rev":
+        return ("frontier" if norm_risk == "high" else "standard"), norm_risk
+    if norm_role == "dev":
+        return ("standard" if norm_risk == "low" else "frontier"), norm_risk
+    return "frontier", norm_risk
+
+
+def _normalize_model_tiers_arg(
+    model_tiers: dict[str, Any] | None,
+) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {tier: [] for tier in _profiles.MODEL_TIER_NAMES}
+    if not isinstance(model_tiers, dict):
+        return out
+    for tier in _profiles.MODEL_TIER_NAMES:
+        val = model_tiers.get(tier)
+        if isinstance(val, str) and val.strip():
+            out[tier] = [val.strip()]
+        elif isinstance(val, (list, tuple)):
+            seen: set[str] = set()
+            items: list[str] = []
+            for entry in val:
+                if isinstance(entry, str) and entry.strip():
+                    norm = entry.strip()
+                    if norm.lower() not in seen:
+                        seen.add(norm.lower())
+                        items.append(norm)
+            out[tier] = items
+    return out
 
 
 def select_reviewer_model(
@@ -580,19 +639,31 @@ def select_reviewer_model(
     *,
     dev_model: str = "",
     role: str = "adv-rev",
+    risk: str | None = None,
+    model_tiers: dict[str, list[str]] | None = None,
     cross_family_review: bool = True,
     min_quota_pct: int = 15,
     quota_fallback_models: list[str] | tuple[str, ...] | None = None,
     quota_threshold_pct: int | None = None,
     primary_model: str = "",
 ) -> dict[str, Any]:
-    """Select optimal model honoring cross-family policy and quota-bucket failover."""
+    """Select optimal model honoring 3-tier routing, cross-family policy, and quota failover."""
     threshold = int(quota_threshold_pct) if quota_threshold_pct is not None else int(min_quota_pct)
+    routing_tier, normalized_risk = resolve_routing_tier(role, risk)
+    explicit_risk = bool((risk or "").strip())
+    tiers_norm = _normalize_model_tiers_arg(model_tiers)
+    tier_entries = list(tiers_norm.get(routing_tier) or [])
     fb_entries = [
         str(e).strip()
         for e in (quota_fallback_models or [])
         if isinstance(e, str) and str(e).strip()
     ]
+    effective_fb_entries = list(tier_entries)
+    seen_eff = {e.lower() for e in effective_fb_entries}
+    for entry in fb_entries:
+        if entry.lower() not in seen_eff:
+            seen_eff.add(entry.lower())
+            effective_fb_entries.append(entry)
     dev_clean = (dev_model or "").strip().lower()
     dev_vendor = "Other"
     if dev_clean:
@@ -614,7 +685,28 @@ def select_reviewer_model(
     vendor_models = [m for m in models if m.get("vendor_family") in {"Claude", "Gemini", "OpenAI"}]
     candidates = vendor_models if vendor_models else list(models)
     frontier = [m for m in candidates if m.get("tier") == "frontier"]
-    pool = frontier if frontier else candidates
+    flash_models = [m for m in candidates if m.get("tier") == "flash"]
+    mechanical_models = [m for m in candidates if m.get("tier") in {"lite", "flash"}]
+
+    if routing_tier == "mechanical":
+        pool = mechanical_models if mechanical_models else candidates
+        preferred_match_tiers: set[str] = {"lite", "flash"}
+    elif routing_tier == "standard":
+        if tier_entries:
+            pool = [m for m in candidates if m.get("tier") in {"flash", "frontier"}] or candidates
+            preferred_match_tiers = {"flash", "frontier"}
+        elif role == "dev":
+            pool = flash_models if flash_models else (frontier if frontier else candidates)
+            preferred_match_tiers = {"flash"}
+        elif explicit_risk and normalized_risk == "low":
+            pool = [m for m in candidates if m.get("tier") in {"flash", "frontier"}] or candidates
+            preferred_match_tiers = {"flash", "frontier"}
+        else:
+            pool = frontier if frontier else candidates
+            preferred_match_tiers = {"frontier"}
+    else:
+        pool = frontier if frontier else candidates
+        preferred_match_tiers = {"frontier"}
 
     any_known_pct = any(_known_model_pct(m) is not None for m in pool)
 
@@ -628,9 +720,16 @@ def select_reviewer_model(
             eff_pct = 0.5
         else:
             eff_pct = 50.0
-        return (-eff_pct, int(m.get("cost_rank", 0)), idx)
+        tier_pref = 0
+        if routing_tier == "mechanical":
+            tier_pref = 0 if m.get("tier") == "lite" else (1 if m.get("tier") == "flash" else 2)
+        elif routing_tier == "standard" and (
+            tier_entries or role == "dev" or (explicit_risk and normalized_risk == "low")
+        ):
+            tier_pref = 0 if m.get("tier") == "flash" else 1
+        return (-eff_pct, tier_pref * 10 + int(m.get("cost_rank", 0)), idx)
 
-    is_review_role = role in {"test-rev", "adv-rev", "adv-rerev"}
+    is_review_role = role in _REVIEW_ROLES
     override_active = not cross_family_review
     quota_fallback = False
     bucket_fallback_active = False
@@ -638,8 +737,44 @@ def select_reviewer_model(
     chosen: dict[str, Any] | None = None
 
     if not pool:
-        fallback_tier = "pro" if dev_vendor == "Claude" and cross_family_review else "inherit"
+        if routing_tier == "mechanical":
+            fallback_id = tier_entries[0] if tier_entries else "flash_lite"
+            fb_vendor, fb_tier_lbl, _ = _classify_vendor_and_tier(fallback_id)
+            rec_vendor = fb_vendor if fb_vendor != "Other" else "Gemini"
+            rec_tier = fb_tier_lbl if tier_entries else "lite"
+        elif routing_tier == "standard" and (
+            tier_entries or role == "dev" or (explicit_risk and normalized_risk == "low")
+        ):
+            picked_entry = ""
+            for cand in tier_entries:
+                c_vendor, _, _ = _classify_vendor_and_tier(cand)
+                if (
+                    cross_family_review
+                    and is_review_role
+                    and dev_vendor != "Unknown"
+                    and c_vendor == dev_vendor
+                ):
+                    continue
+                picked_entry = cand
+                break
+            if picked_entry:
+                fallback_id = picked_entry
+                fb_vendor, fb_tier_lbl, _ = _classify_vendor_and_tier(picked_entry)
+                rec_vendor = fb_vendor if fb_vendor != "Other" else dev_vendor
+                rec_tier = fb_tier_lbl
+            else:
+                fallback_id = "flash"
+                rec_vendor = "Gemini"
+                rec_tier = "flash"
+        else:
+            fallback_id = "pro" if dev_vendor == "Claude" and cross_family_review else "inherit"
+            rec_vendor = "Gemini" if fallback_id == "pro" else dev_vendor
+            rec_tier = "frontier"
         return {
+            "role": role,
+            "risk_level": normalized_risk,
+            "routing_tier": routing_tier,
+            "model_tiers": tiers_norm,
             "cross_family_review": cross_family_review,
             "override_active": override_active,
             "quota_fallback": True,
@@ -652,10 +787,10 @@ def select_reviewer_model(
             "dev_family": dev_vendor,
             "min_cross_family_quota_pct": min_quota_pct,
             "recommended": {
-                "catalog_id": fallback_tier,
-                "label": fallback_tier,
-                "vendor_family": "Gemini" if fallback_tier == "pro" else dev_vendor,
-                "tier": "frontier",
+                "catalog_id": fallback_id,
+                "label": fallback_id,
+                "vendor_family": rec_vendor,
+                "tier": rec_tier,
                 "pct": None,
             },
             "reason": "Language Server model catalog unavailable; falling back to subagent tier.",
@@ -692,8 +827,8 @@ def select_reviewer_model(
     seen_healthy_ids: set[str] = set()
     seen_depleted_ids: set[str] = set()
     first_fb_model: dict[str, Any] | None = None
-    for fb_idx, entry in enumerate(fb_entries):
-        matched = _match_model_entry(entry, models, rank_key)
+    for fb_idx, entry in enumerate(effective_fb_entries):
+        matched = _match_model_entry(entry, models, rank_key, preferred_tiers=preferred_match_tiers)
         if not matched:
             continue
         if first_fb_model is None:
@@ -713,7 +848,11 @@ def select_reviewer_model(
                 depleted_fb_entries.append((fb_idx, entry, pick))
 
     primary_ref = (primary_model or "").strip() or (dev_model.strip() if role == "dev" else "")
-    primary_matches = _match_model_entry(primary_ref, models, rank_key) if primary_ref else []
+    primary_matches = (
+        _match_model_entry(primary_ref, models, rank_key, preferred_tiers=preferred_match_tiers)
+        if primary_ref
+        else []
+    )
     primary_obj = primary_matches[0] if primary_matches else None
     if primary_obj is not None and not is_healthy(primary_obj):
         p_cid = str(primary_obj.get("catalog_id") or "")
@@ -833,7 +972,7 @@ def select_reviewer_model(
                     f"dropped below {threshold}% threshold; falling back to highest remaining "
                     f"quota {chosen['catalog_id']} ({chosen.get('pct')}%)."
                 )
-    elif fb_entries:
+    elif effective_fb_entries:
         if healthy_fb_entries:
             chosen = healthy_fb_entries[0][2]
             if first_fb_model is not None and not is_healthy(first_fb_model):
@@ -847,7 +986,7 @@ def select_reviewer_model(
                 )
             else:
                 reason = (
-                    f"Selected healthy configured bucket {chosen['catalog_id']} "
+                    f"Selected healthy {routing_tier}-tier model {chosen['catalog_id']} "
                     f"({chosen.get('pct')}% >= {threshold}% threshold)."
                 )
         else:
@@ -868,12 +1007,16 @@ def select_reviewer_model(
         if override_active:
             reason = (
                 f"Operator quota override active (cross_family_review=false); "
-                f"selected highest-quota frontier model {chosen['catalog_id']}."
+                f"selected highest-quota {routing_tier} model {chosen['catalog_id']}."
             )
         else:
-            reason = f"Selected frontier model {chosen['catalog_id']}."
+            reason = f"Selected {routing_tier} model {chosen['catalog_id']}."
 
     return {
+        "role": role,
+        "risk_level": normalized_risk,
+        "routing_tier": routing_tier,
+        "model_tiers": tiers_norm,
         "cross_family_review": cross_family_review,
         "override_active": override_active,
         "quota_fallback": quota_fallback,
@@ -973,8 +1116,10 @@ def _extract_trailing_json(raw_stdout: str) -> dict[str, Any]:
 def cmd_models(args: argparse.Namespace) -> int:
     repo_root, cfg, _, _, _ = cli_attr("_runtime_context", _runtime_context)(args)
     fb_models, q_threshold, q_errors = _profiles.resolve_quota_fallback_settings(cfg)
-    if q_errors:
-        err_msg = "; ".join(q_errors)
+    model_tiers, tier_errors = _profiles.resolve_model_tiers_settings(cfg)
+    all_errors = q_errors + tier_errors
+    if all_errors:
+        err_msg = "; ".join(all_errors)
         if args.json:
             print(json.dumps({"ok": False, "error": err_msg}, indent=2))
         else:
@@ -996,6 +1141,8 @@ def cmd_models(args: argparse.Namespace) -> int:
         models,
         dev_model=dev_model,
         role=str(args.role or "adv-rev"),
+        risk=getattr(args, "risk", None),
+        model_tiers=model_tiers,
         cross_family_review=cross_cfg,
         min_quota_pct=min_pct,
         quota_fallback_models=fb_models,
@@ -1069,8 +1216,10 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         raise SystemExit("spawn-reviewer requires --prompt or --prompt-file")
 
     fb_models, q_threshold, q_errors = _profiles.resolve_quota_fallback_settings(cfg)
-    if q_errors:
-        raise SystemExit("; ".join(q_errors))
+    model_tiers, tier_errors = _profiles.resolve_model_tiers_settings(cfg)
+    all_errors = q_errors + tier_errors
+    if all_errors:
+        raise SystemExit("; ".join(all_errors))
     cross_cfg = bool(cfg.get("cross_family_review", True))
     if getattr(args, "no_cross_family", False):
         cross_cfg = False
@@ -1084,6 +1233,8 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         models,
         dev_model=dev_model,
         role=role,
+        risk=getattr(args, "risk", None),
+        model_tiers=model_tiers,
         cross_family_review=cross_cfg,
         min_quota_pct=min_pct,
         quota_fallback_models=fb_models,

@@ -106,7 +106,7 @@ When `guided_review_url` is configured in `.agents/coordinator/coordinator.json`
 2. **Idempotent PR comment (`<!-- guided-pr-review-link -->`):** Creates or updates a single PR comment containing the **Open Guided Review** link (`<guided_review_url>/review/<owner>/<repo>/pull/<pr_number>`), a 4-category Additions/Deletions summary table (`Production`, `Tests`, `Styles`, `Other`), and a single-line `<!-- guided-review-bundle: {...} -->` payload (escaping `-->` as `--\u003e` and capped safely under GitHub's comment size limit). Only anchored comments authored by the active GitHub user, a trusted maintainer, or `github-actions[bot]` are updated in place.
 3. **Zero local secrets or local paths:** Every published bundle and embedded comment is recursively scrubbed so local filesystem paths (`repo_root`, home directories, `file://` URIs, `/tmp/...`), URL credentials, tokens/keys, and active sensitive environment variables never leave the machine.
 
-When `guided_review_url` is unset or invalid (non-`http://`/`https://` or containing embedded credentials), Swarm Coordinator skips posting the Guided PR Review comment cleanly with zero extra GitHub API calls.
+When `guided_review_url` is unset or invalid (non-`http://`/`https://` or containing embedded credentials), or when `"guided_review_enabled": false` is set in `coordinator.json` / `coordinator.local.json`, Swarm Coordinator skips posting the Guided PR Review comment and `review-bundle.json` cleanly with zero extra GitHub API calls. Setting `"guided_review_enabled": false` lets you turn off PR review links without removing `guided_review_url`.
 
 ## Using the Slim Wave Review Sidecar Tab
 

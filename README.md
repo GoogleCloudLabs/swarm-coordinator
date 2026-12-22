@@ -177,10 +177,19 @@ Run the tool through `tools/agent-refactor/scripts/agent-refactor`. Go is only n
 
 * `scan <repo>` measures file sizes, recent commit history, and imports to give the repository an Agent-Readiness Score and list the top files to break up.
 * `plan <repo>` groups functions and routes into a four-phase breakup plan: tests that lock current behavior first, shared interfaces and a registry second, parallel split tickets third, and a thin wrapper file last. By default, the number of parallel split tickets scales with each file's size, from three up to twelve. Pass `--max-leaves-per-hotspot` to pick a fixed cap instead.
-* `emit <repo> --out .agents/refactor-plan` writes the tickets, a line-count baseline file, and starter rules that `skills/coordinator/` can pick up and run.
+* `emit <repo> --out .agents/refactor-plan` writes the tickets, a line-count baseline file, starter rules, and an optional code graph (`--formats graph --compact` for one-line-per-node JSON) that `skills/coordinator/` can pick up and run.
 * `ratchet-check <repo> --baseline <file>` checks locally and in CI that large existing files do not grow and new production files stay short.
 
 See [tools/agent-refactor/README.md](tools/agent-refactor/README.md) and [skills/agent-refactor/SKILL.md](skills/agent-refactor/SKILL.md) for all options and output files.
+
+## Reviewing Pull Requests With Guided PR Review
+
+`sidecars/guided-review/` is a standalone web app for reviewing both traditional pull requests and combined wave pull requests. It groups changes into a 4-step walkthrough with a one-sentence Executive Brief, side-by-side and unified diff views, a Colorblind mode toggle, inline comments, and an optional grounded **Ask Agent** Q&A drawer (supporting both Vertex AI and Gemini API keys, or turned off completely with `ASK_AGENT_ENABLED=false`).
+
+* **Local Mode:** Run `guided-review serve --repo /path/to/repo` to review local branches and `preview/wave-*` bundles on `localhost` without GitHub credentials.
+* **Hosted Mode:** Deploy to Cloud Run with per-user GitHub OAuth (`github.com` or GitHub Enterprise Server), optional user/org/repo allowlists, and per-user rate limits.
+
+See [sidecars/guided-review/README.md](sidecars/guided-review/README.md), [Deploying Guided PR Review on Cloud Run](sidecars/guided-review/docs/deploy-cloud-run.md), and the [GitHub Action Setup Guide](sidecars/guided-review/docs/github-action.md) for setup and all configuration options.
 
 ## What You Need
 
@@ -344,6 +353,11 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | `"path_gates"` | Extra checks that run only when a change touches the files you name. |
 | `"max_parallel_gates"` | How many local check runs may go at once. By default it is sized to your machine. |
 | `"cross_family_review"` | Review by a different model family. On by default. The Cross-Model button in the board toolbar switches it too. |
+| `"model_tiers"` | Optional 3-tier role and risk routing map (`"mechanical"`, `"standard"`, and `"frontier"` model lists) queried by `coord_cli.py models --role <role> --risk <low\|standard\|high>`. Omitted keys preserve default routing. |
+| `"quota_fallback_models"` | Optional priority list of fallback model IDs, labels, quota pools, or vendor families used with `"quota_threshold_pct"` in `coordinator.local.json` when a primary quota bucket runs low. |
+| `"semantic_graph_path"` | Optional path to a Turn-1 code graph file (defaults to `.agent/graph.json`, or `.agent/graph.index.json` when sharded), paired with optional `"semantic_graph_check_cmd"` for freshness checks in `verify-wave`. |
+| `"capsule_test_cmd"` | Optional fast per-capsule test command used during red-green iterations before running the full `verify-gate` check. |
+| `"code_graph_backend"` | Optional code graph backend (`"auto"`, `"static"`, or `"spannercg"`), paired with optional `"spannercg_repo_id"` and `"spannercg_affected_tests"` when using SpannerCG. |
 | `"merged_retention_hours"` | How long a merged ticket stays on the board. The default is 24. |
 
 With the default settings (`"auto_merge": false`), clean pull requests wait for you to merge them, even on a repo that requires no reviews. Set `"auto_merge": true` in `coordinator.json` or `coordinator.local.json` when you want clean, settled pull requests to merge automatically (and name `"default_reviewers"` if you want a person to approve them first).

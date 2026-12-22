@@ -130,6 +130,8 @@ describe('#257: race-free target switching in App', () => {
     expect(await screen.findByText(/Loading review/i)).toBeInTheDocument();
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     expect(signals[0]).toBeInstanceOf(AbortSignal);
+    // Let the header finish syncing its inputs to the in-flight target before typing a new one.
+    expect(await screen.findByDisplayValue('acme/widget')).toBeInTheDocument();
 
     switchTarget('acme/other', '99');
     expect(await screen.findByText('PR #99 Switched')).toBeInTheDocument();

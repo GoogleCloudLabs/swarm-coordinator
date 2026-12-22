@@ -16,11 +16,13 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AskAgentNotice, isAskSubmitShortcut } from '../components/AskAgentNotice';
 import { AskAgentResponse } from '../components/AskAgentResponse';
-import { LineRangeContext } from '../components/LineRangeActionBar';
+import { ErrorNotice } from '../components/ErrorNotice';
+import { LineRangeContext } from '../components/LineRangeContext';
 import type { PanelMeta, ReviewPanelProps, SelectedLine } from '../contracts/panel_contract';
 import type { QAResponse } from '../contracts/review_bundle';
 import { subscribeAskDrawer } from '../lib/ask_drawer_bus';
 import { repoDisplayName, truncateScopeLabel } from '../lib/display_labels';
+import { friendlyError } from '../lib/friendly_error';
 import { askReviewAgent } from '../lib/interaction_api';
 import { locationLabel, rangeStart, selectionContext } from '../lib/line_selection';
 import { useBackdropDismiss, useDocumentEscape } from '../lib/use_overlay_a11y';
@@ -75,7 +77,7 @@ export default function AskAgentPanel({
       setQuestion('');
     } catch (err) {
       if (seq !== reqSeq.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyError(err));
     } finally {
       if (seq === reqSeq.current) setLoading(false);
     }
@@ -131,7 +133,7 @@ export default function AskAgentPanel({
                 />
                 <button type="submit" className="btn btn-primary" disabled={loading}>{loading ? 'Asking…' : 'Ask'}</button>
               </form>
-              {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
+              {error ? <ErrorNotice message={error} retryDisabled={loading} onRetry={() => void submitQuestion()} /> : null}
               {response ? (
                 <AskAgentResponse response={response} mode={mode} stagedNotice={stagedNotice} onJumpToFile={onJumpToFile} onStageDraft={handleStageDraft} />
               ) : null}

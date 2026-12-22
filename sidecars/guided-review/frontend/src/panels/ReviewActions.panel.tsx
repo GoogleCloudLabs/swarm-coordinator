@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FinishReviewPanel, type SubmitAction } from '../components/FinishReviewPanel';
 import type { PanelMeta, ReviewPanelProps } from '../contracts/panel_contract';
 import { effectiveTier } from '../lib/file_grouping';
+import { friendlyError } from '../lib/friendly_error';
 import { submitReviewDecision } from '../lib/interaction_api';
 import { loadReviewedFiles } from '../lib/reviewed_storage';
 import { loadStagedComments, saveStagedComments } from '../lib/staged_storage';
@@ -37,6 +38,7 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
   const [submitting, setSubmitting] = useState<SubmitAction | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [lastAction, setLastAction] = useState<SubmitAction | null>(null);
   const reqSeq = useRef(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const storeKey = `${repo}::${refName}`;
@@ -83,7 +85,7 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
   const handleDecision = async (action: SubmitAction) => {
     if (submitting !== null) return;
     const seq = ++reqSeq.current;
-    setSubmitting(action); setError(''); setNotice('');
+    setSubmitting(action); setError(''); setNotice(''); setLastAction(action);
     const comments = stagedComments.map(({ path, start_line, start_side, line, side, body }) => ({
       path,
       ...(line !== undefined && start_line !== undefined && start_line < line
@@ -103,7 +105,7 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
       setNotice(`${ACTION_LABEL[action]} submitted.`);
     } catch (err) {
       if (seq !== reqSeq.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyError(err));
     } finally {
       if (seq === reqSeq.current) setSubmitting(null);
     }
@@ -122,7 +124,7 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
         <FinishReviewPanel
           summary={summary} onSummaryChange={setSummary} stagedComments={stagedComments}
           unreadMustRead={unreadMustRead} totalMustRead={mustRead.length} submitting={submitting} error={error}
-          onDecision={(a) => void handleDecision(a)} onClose={closePanel}
+          onDecision={(a) => void handleDecision(a)} onRetry={lastAction ? () => void handleDecision(lastAction) : undefined} onClose={closePanel}
           onUpdateComment={props.onUpdateComment} onRemoveComment={props.onRemoveComment} onJumpToFile={props.onJumpToFile}
         />
       ) : null}

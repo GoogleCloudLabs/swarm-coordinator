@@ -41,7 +41,6 @@ function FindingGroups({ findings, onJumpToFile, testIdPrefix }: FindingGroupsPr
               const loc = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : '';
               return (
                 <li key={`${group.bucket}-${f.title}-${idx}`} className="finding-item">
-                  <span className={`pill severity-${group.bucket}`}>{group.label}</span>
                   <span className={`pill${f.resolved ? ' finding-resolved' : ''}`}>{f.resolved ? 'resolved' : 'open'}</span>
                   <strong>{findingLabel(f.title)}</strong>
                   <span className="muted">{f.detail}</span>

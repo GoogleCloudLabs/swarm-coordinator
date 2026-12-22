@@ -231,3 +231,83 @@ describe('#219 AC8: step list scrolls to the step and marks it current', () => {
     expect(CSS).toMatch(/\.step-card\s*\{[^}]*scroll-margin-top:/);
   });
 });
+
+describe('#244 Colorblind mode diff palette contrast and hue separation', () => {
+  const lightBlock = focusCss.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
+  const darkBlock = focusCss.match(/prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([^}]*)\}/)?.[1] ?? '';
+
+  function hexToRgb(hex: string): [number, number, number] {
+    return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  }
+  function parseRgba(block: string, varName: string): [number, number, number, number] | null {
+    const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = block.match(new RegExp(`${escaped}\\s*:\\s*rgba\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*([\\d.]+)\\s*\\)`));
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])] : null;
+  }
+  function blendHex(rgba: [number, number, number, number], bgHex: string): string {
+    const [br, bg, bb] = hexToRgb(bgHex);
+    const [r, g, b, a] = rgba;
+    const ch = (f: number, bk: number) => Math.round(f * a + bk * (1 - a)).toString(16).padStart(2, '0');
+    return `#${ch(r, br)}${ch(g, bg)}${ch(b, bb)}`;
+  }
+
+  for (const [theme, t, block, minAlpha] of [
+    ['light', LIGHT, lightBlock, 0.22],
+    ['dark', DARK, darkBlock, 0.24],
+  ] as const) {
+    it(`${theme}: defines distinct blue/orange base fills and higher-contrast stripes with >= 4.5:1 text contrast`, () => {
+      for (const token of ['--cb-add-bg', '--cb-del-bg', '--cb-add-border', '--cb-del-border', '--cb-add-stripe', '--cb-del-stripe']) {
+        expect(block, `${theme} block defines ${token}`).toContain(`${token}:`);
+      }
+
+      const addBg = t['--cb-add-bg'];
+      const delBg = t['--cb-del-bg'];
+      const addBorder = t['--cb-add-border'];
+      const delBorder = t['--cb-del-border'];
+      expect(addBg).toBeDefined();
+      expect(delBg).toBeDefined();
+      expect(addBorder).toBeDefined();
+      expect(delBorder).toBeDefined();
+
+      // Blue dominant for additions (B > G and B > R), orange hue for deletions (R > G > B)
+      const [ar, ag, ab] = hexToRgb(addBg);
+      const [dr, dg, db] = hexToRgb(delBg);
+      expect(ab).toBeGreaterThan(ag);
+      expect(ab).toBeGreaterThan(ar);
+      expect(dr).toBeGreaterThan(dg);
+      expect(dg).toBeGreaterThan(db);
+
+      // Distinct from theme's default green/red diff fills (14% tone blended into --card) and from each other
+      const defaultAddFill = blendHex([...hexToRgb(t['--tone-green']), 0.14], t['--card']);
+      const defaultDelFill = blendHex([...hexToRgb(t['--tone-red']), 0.14], t['--card']);
+      expect(addBg).not.toBe(defaultAddFill);
+      expect(delBg).not.toBe(defaultDelFill);
+      expect(addBg).not.toBe(t['--tone-green']);
+      expect(delBg).not.toBe(t['--tone-red']);
+      expect(addBg).not.toBe(delBg);
+
+      const addStripe = parseRgba(block, '--cb-add-stripe');
+      const delStripe = parseRgba(block, '--cb-del-stripe');
+      expect(addStripe, `${theme} --cb-add-stripe rgba`).not.toBeNull();
+      expect(delStripe, `${theme} --cb-del-stripe rgba`).not.toBeNull();
+      expect(addStripe![2]).toBeGreaterThan(addStripe![1]);
+      expect(addStripe![2]).toBeGreaterThan(addStripe![0]);
+      expect(delStripe![0]).toBeGreaterThan(delStripe![1]);
+      expect(delStripe![1]).toBeGreaterThan(delStripe![2]);
+      expect(addStripe![3]).toBeGreaterThanOrEqual(minAlpha);
+      expect(delStripe![3]).toBeGreaterThanOrEqual(minAlpha);
+
+      // WCAG 2.2 AA (>= 4.5:1) text contrast on base fills and composited stripe overlays
+      expect(ratio(t['--fg'], addBg)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(t['--fg'], delBg)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(t['--muted'], addBg)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(t['--muted'], delBg)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(t['--fg'], blendHex(addStripe!, addBg))).toBeGreaterThanOrEqual(4.5);
+      expect(ratio(t['--fg'], blendHex(delStripe!, delBg))).toBeGreaterThanOrEqual(4.5);
+
+      // >= 3:1 non-text contrast for 4px left accent bars against card surface
+      expect(ratio(addBorder, t['--card'])).toBeGreaterThanOrEqual(3);
+      expect(ratio(delBorder, t['--card'])).toBeGreaterThanOrEqual(3);
+    });
+  }
+});

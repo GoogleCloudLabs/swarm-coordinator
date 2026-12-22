@@ -30,10 +30,12 @@
   --tone-amber: #b45309;
   --tone-red: #b91c1c;
   --tone-purple: #6d28d9;
+  --cb-add-bg: #e0f2fe;
   --cb-add-border: #0369a1;
-  --cb-add-stripe: rgba(3, 105, 161, 0.14);
+  --cb-add-stripe: rgba(3, 105, 161, 0.24);
+  --cb-del-bg: #ffedd5;
   --cb-del-border: #c2410c;
-  --cb-del-stripe: rgba(194, 65, 12, 0.16);
+  --cb-del-stripe: rgba(194, 65, 12, 0.24);
   --syn-keyword: #7e22ce;
   --syn-string: #047857;
   --syn-comment: #475569;
@@ -59,10 +61,12 @@
     --tone-amber: #fbbf24;
     --tone-red: #f87171;
     --tone-purple: #c4b5fd;
+    --cb-add-bg: #112b45;
     --cb-add-border: #38bdf8;
-    --cb-add-stripe: rgba(56, 189, 248, 0.18);
+    --cb-add-stripe: rgba(56, 189, 248, 0.26);
+    --cb-del-bg: #3a1f10;
     --cb-del-border: #fb923c;
-    --cb-del-stripe: rgba(251, 146, 60, 0.2);
+    --cb-del-stripe: rgba(251, 146, 60, 0.28);
     --syn-keyword: #d8b4fe;
     --syn-string: #6ee7b7;
     --syn-comment: #94a3b8;
@@ -294,24 +298,14 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .shortcut-kbd { display: inline-block; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-weight: 600; }
 
 [data-colorblind-patterns='true'] .diff-line-add {
+  background-color: var(--cb-add-bg);
   background-image: repeating-linear-gradient(45deg, var(--cb-add-stripe), var(--cb-add-stripe) 6px, transparent 6px, transparent 12px);
   box-shadow: inset 4px 0 0 var(--cb-add-border);
 }
-[data-colorblind-patterns='true'] .diff-line-add .diff-line-no::before {
-  content: '+';
-  margin-right: 3px;
-  font-weight: 700;
-  color: var(--cb-add-border);
-}
 [data-colorblind-patterns='true'] .diff-line-del {
+  background-color: var(--cb-del-bg);
   background-image: repeating-linear-gradient(-45deg, var(--cb-del-stripe), var(--cb-del-stripe) 6px, transparent 6px, transparent 12px);
   box-shadow: inset 4px 0 0 var(--cb-del-border);
-}
-[data-colorblind-patterns='true'] .diff-line-del .diff-line-no::before {
-  content: '−';
-  margin-right: 3px;
-  font-weight: 700;
-  color: var(--cb-del-border);
 }
 
 @media (max-width: 1279px) {

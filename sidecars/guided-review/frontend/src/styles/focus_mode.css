@@ -190,8 +190,10 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .file-card-body { min-width: 0; }
 
 .diff-viewer { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; background: var(--card); max-width: 100%; }
-.diff-viewer-unified .diff-hunk { min-width: 100%; width: max-content; }
+.diff-viewer-unified .diff-hunks-body { min-width: 100%; width: max-content; }
+.diff-viewer-unified .diff-hunk { min-width: 100%; width: auto; }
 .diff-line { display: flex; align-items: flex-start; gap: 8px; white-space: pre; font-size: 13px; line-height: 24px; min-width: 100%; width: max-content; scroll-margin-top: calc(var(--header-h, 88px) + 12px); }
+.diff-viewer-unified .diff-line { min-width: 100%; width: auto; }
 .diff-line-add { background: color-mix(in srgb, var(--tone-green) 14%, var(--card)); }
 .diff-line-del { background: color-mix(in srgb, var(--tone-red) 14%, var(--card)); }
 .diff-line-hunk, .diff-line-meta { color: var(--muted); background: var(--bg); }

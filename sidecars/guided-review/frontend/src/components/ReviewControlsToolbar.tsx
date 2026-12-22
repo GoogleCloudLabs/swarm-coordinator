@@ -92,7 +92,7 @@ export function ReviewControlsToolbar({
             type="button"
             className={`btn filter-chip${filtersOpen || filtersActive ? ' is-active' : ''}`}
             aria-expanded={filtersOpen}
-            aria-controls="step-noise-filters"
+            aria-controls={filtersOpen ? 'step-noise-filters' : undefined}
             data-testid="filters-toggle"
             onClick={() => setFiltersOpen((v) => !v)}
           >

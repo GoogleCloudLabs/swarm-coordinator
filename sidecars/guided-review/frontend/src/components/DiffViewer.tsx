@@ -75,7 +75,8 @@ export function DiffViewer({
         </div>
       ) : null}
 
-      {hunks.map((hunk, hunkIdx) => {
+      <div className="diff-hunks-body">
+        {hunks.map((hunk, hunkIdx) => {
         const gap = computeHunkGapBefore(hunks, hunkIdx);
         const segments = showRaw
           ? hunk.lines.map((line, lineIdx) => ({ kind: 'line' as const, item: { line, lineIdx } }))
@@ -131,6 +132,7 @@ export function DiffViewer({
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

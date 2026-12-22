@@ -82,14 +82,15 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
     findings: `${findings.filter((f) => !f.resolved).length} open of ${findings.length}`,
     tests: `${reviewedCount} / ${bundle.files.length} reviewed · ${testFiles.length} ${testFiles.length === 1 ? 'test file' : 'test files'}`,
   };
+  const lockClickScroll = useStepScrollSpy(STEP_KEYS, setCurrentStep);
   const goToStep = (key: string) => {
+    lockClickScroll(key);
     setCurrentStep(key); onToggleStep(key, true);
     document.getElementById(`step-${key}`)?.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'instant' : 'smooth', block: 'start' });
   };
   const goToStepRef = useRef(goToStep);
   goToStepRef.current = goToStep;
   useEffect(() => subscribeOpenStep((key) => goToStepRef.current(key)), []);
-  useStepScrollSpy(STEP_KEYS, setCurrentStep);
 
   const bodies: Record<string, ReactNode> = {
     guide: guideItems.length > 0 ? (

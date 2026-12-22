@@ -115,7 +115,7 @@ export function FocusHeader({
             className="btn btn-secondary change-ref-toggle"
             data-testid="change-ref-toggle"
             aria-expanded={refOpen}
-            aria-controls="target-switcher-form"
+            aria-controls={refOpen ? 'target-switcher-form' : undefined}
             onClick={() => setRefOpen((v) => !v)}
           >
             {refOpen ? 'Hide ref' : 'Change ref'}

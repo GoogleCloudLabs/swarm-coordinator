@@ -201,6 +201,17 @@ describe('#256 AC1: Split view polish, raw git header stripping, scroll margins,
     expect(diffLine).toMatch(/width:\s*max-content/);
     expect(diffLine).toMatch(/scroll-margin-top:\s*calc\(var\(--header-h,\s*88px\)\s*\+\s*12px\)/);
 
+    // Multi-hunk unified diff wraps all hunks in one shared max-content track so narrower hunks span scrollWidth.
+    const unifiedBody = FOCUS_CSS.match(/\.diff-viewer-unified\s+\.diff-hunks-body\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(unifiedBody).toMatch(/min-width:\s*100%/);
+    expect(unifiedBody).toMatch(/width:\s*max-content/);
+    const unifiedHunk = FOCUS_CSS.match(/\.diff-viewer-unified\s+\.diff-hunk\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(unifiedHunk).toMatch(/min-width:\s*100%/);
+    expect(unifiedHunk).toMatch(/width:\s*auto/);
+    const unifiedLine = FOCUS_CSS.match(/\.diff-viewer-unified\s+\.diff-line\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(unifiedLine).toMatch(/min-width:\s*100%/);
+    expect(unifiedLine).toMatch(/width:\s*auto/);
+
     const fileCard = FOCUS_CSS.match(/\.file-card\s*\{([^}]*)\}/)?.[1] ?? '';
     expect(fileCard).toMatch(/scroll-margin-top:\s*calc\(var\(--header-h,\s*88px\)\s*\+\s*12px\)/);
   });
@@ -275,6 +286,111 @@ describe('#256 AC2: Scroll-spy, subscribeOpenStep lifecycle, InvariantsStrip, As
       expect(disconnect).toHaveBeenCalled();
     } finally {
       globalThis.IntersectionObserver = origIO;
+    }
+  });
+
+  it('uses live --header-h geometry without off-by-one, tracks max scroll, and does not override click-initiated goToStep', () => {
+    let ioCallback: IntersectionObserverCallback | null = null;
+    const origIO = globalThis.IntersectionObserver;
+    const origScroll = Element.prototype.scrollIntoView;
+    const origRAF = window.requestAnimationFrame;
+    const origScrollY = Object.getOwnPropertyDescriptor(window, 'scrollY');
+    const origInnerH = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+    const origScrollH = Object.getOwnPropertyDescriptor(document.documentElement, 'scrollHeight');
+
+    class MockIO implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '';
+      readonly thresholds: ReadonlyArray<number> = [];
+      constructor(cb: IntersectionObserverCallback) { ioCallback = cb; }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      takeRecords = () => [];
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
+    Element.prototype.scrollIntoView = vi.fn();
+    let rafQueue: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; }) as typeof window.requestAnimationFrame;
+    document.documentElement.style.setProperty('--header-h', '98px');
+
+    const rect = (top: number, bottom: number) => ({
+      top, bottom, height: Math.max(0, bottom - top), left: 0, right: 1000, width: 1000, x: 0, y: top, toJSON: () => ({}),
+    });
+    const setScroll = (y: number, innerH = 900, docH = 3000) => {
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: y });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: innerH });
+      Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: docH });
+    };
+
+    try {
+      setScroll(200);
+      render(<WalkthroughShell {...makeWalkthroughProps()} />);
+      const nav = screen.getByRole('navigation', { name: /Review steps/i });
+      const guide = document.getElementById('step-guide')!;
+      const focus = document.getElementById('step-focus')!;
+      const findings = document.getElementById('step-findings')!;
+      const tests = document.getElementById('step-tests')!;
+
+      // Off-by-one case: Step 1 bottom sits at 98px while Step 2 top sits at header-h + 12 = 110px.
+      vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(-124, 98));
+      vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(110, 950));
+      vi.spyOn(findings, 'getBoundingClientRect').mockReturnValue(rect(962, 1300));
+      vi.spyOn(tests, 'getBoundingClientRect').mockReturnValue(rect(1312, 1500));
+
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+        const pending = rafQueue; rafQueue = []; pending.forEach((cb) => cb(0));
+      });
+      expect(within(nav).getByRole('button', { name: /2 · Focus Code/i })).toHaveAttribute('aria-current', 'step');
+
+      // Click Step 3 when max scroll puts Findings at top=672 (below activation line) and Tests below it.
+      setScroll(2100, 900, 3000);
+      vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(-1900, -1680));
+      vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(-1668, 660));
+      vi.spyOn(findings, 'getBoundingClientRect').mockReturnValue(rect(672, 820));
+      vi.spyOn(tests, 'getBoundingClientRect').mockReturnValue(rect(832, 890));
+
+      fireEvent.click(within(nav).getByRole('button', { name: /3 · Findings/i }));
+      expect(within(nav).getByRole('button', { name: /3 · Findings/i })).toHaveAttribute('aria-current', 'step');
+
+      // Observer & scrollend callbacks during/right after the click must NOT overwrite Step 3 back to Step 2 or Step 4.
+      act(() => {
+        ioCallback?.([{ target: focus, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+        window.dispatchEvent(new Event('scrollend'));
+        ioCallback?.([{ target: focus, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
+      });
+      expect(within(nav).getByRole('button', { name: /3 · Findings/i })).toHaveAttribute('aria-current', 'step');
+
+      // Once the user scrolls up (scrollY changes), scroll-spy resumes and highlights Step 1.
+      setScroll(0, 900, 3000);
+      vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(120, 320));
+      vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(332, 1200));
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+        const pending = rafQueue; rafQueue = []; pending.forEach((cb) => cb(0));
+      });
+      expect(within(nav).getByRole('button', { name: /1 · Focus Guide/i })).toHaveAttribute('aria-current', 'step');
+
+      // Manual scroll to max bottom highlights the last visible step (Step 4).
+      setScroll(2100, 900, 3000);
+      vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(-1900, -1680));
+      vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(-1668, 660));
+      vi.spyOn(findings, 'getBoundingClientRect').mockReturnValue(rect(672, 820));
+      vi.spyOn(tests, 'getBoundingClientRect').mockReturnValue(rect(832, 890));
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+        const pending = rafQueue; rafQueue = []; pending.forEach((cb) => cb(0));
+      });
+      expect(within(nav).getByRole('button', { name: /4 · Tests & Verification/i })).toHaveAttribute('aria-current', 'step');
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+      Element.prototype.scrollIntoView = origScroll;
+      window.requestAnimationFrame = origRAF;
+      document.documentElement.style.removeProperty('--header-h');
+      if (origScrollY) Object.defineProperty(window, 'scrollY', origScrollY);
+      if (origInnerH) Object.defineProperty(window, 'innerHeight', origInnerH);
+      if (origScrollH) Object.defineProperty(document.documentElement, 'scrollHeight', origScrollH);
     }
   });
 

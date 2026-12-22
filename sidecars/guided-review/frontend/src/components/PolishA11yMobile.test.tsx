@@ -247,6 +247,20 @@ describe('#256 AC3: Target sizes, native <dialog>, Escape + focus return, Inline
     fireEvent.click(trigger);
     fireEvent.click(within(screen.getByRole('dialog', { name: /Finish review/i })).getByRole('button', { name: /^Close$/i }));
     expect(trigger).toHaveFocus();
+
+    // When a native top-layer <dialog open> is open, Escape must not be intercepted by FinishReviewPanel.
+    fireEvent.click(trigger);
+    const topDialog = document.createElement('dialog');
+    topDialog.setAttribute('open', '');
+    document.body.appendChild(topDialog);
+    try {
+      const esc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      document.dispatchEvent(esc);
+      expect(esc.defaultPrevented).toBe(false);
+      expect(screen.getByRole('dialog', { name: /Finish review/i })).toBeInTheDocument();
+    } finally {
+      topDialog.remove();
+    }
   });
 
   it('implements complete tablist/tabpanel keyboard support and cancel focus restoration on InlineComposer', () => {

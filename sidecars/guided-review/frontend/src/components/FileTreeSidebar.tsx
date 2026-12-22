@@ -61,7 +61,7 @@ export function FileTreeSidebar({
               <button
                 type="button" className={`file-tree-dir-btn is-${node.completion}`}
                 data-testid={`tree-dir-${node.path}`} data-folder-state={node.completion}
-                aria-expanded={isOpen} aria-controls={sublistId}
+                aria-expanded={isOpen} aria-controls={isOpen ? sublistId : undefined}
                 style={{ paddingLeft: `${8 + depth * 12}px` }} onClick={() => toggleDir(node.path)}
               >
                 <span className="file-tree-chevron" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
@@ -111,7 +111,7 @@ export function FileTreeSidebar({
       <div className="file-tree-head">
         <button
           type="button" className="file-tree-head-toggle" data-testid="file-tree-toggle"
-          aria-expanded={treeOpen} aria-controls={bodyId} onClick={() => setTreeOpen((v) => !v)}
+          aria-expanded={treeOpen} aria-controls={treeOpen ? bodyId : undefined} onClick={() => setTreeOpen((v) => !v)}
         >
           <span className="file-tree-head-label">
             <span className="file-tree-chevron" aria-hidden="true">{treeOpen ? '▾' : '▸'}</span>

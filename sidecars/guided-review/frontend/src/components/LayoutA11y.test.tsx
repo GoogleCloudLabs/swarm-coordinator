@@ -251,13 +251,36 @@ describe('#244 Colorblind mode diff palette contrast and hue separation', () => 
     return `#${ch(r, br)}${ch(g, bg)}${ch(b, bb)}`;
   }
 
+  const cbTokenRule = focusCss.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line\s*\{([^}]*)\}/)?.[1] ?? '';
+  const cbTextOverrides: Array<[string, string]> = [
+    ['--muted', '--cb-muted'],
+    ['--accent-text', '--cb-accent-text'],
+    ['--syn-keyword', '--cb-syn-keyword'],
+    ['--syn-string', '--cb-syn-string'],
+    ['--syn-comment', '--cb-syn-comment'],
+    ['--syn-number', '--cb-syn-number'],
+    ['--syn-type', '--cb-syn-type'],
+    ['--syn-key', '--cb-syn-key'],
+  ];
+
   for (const [theme, t, block, minAlpha] of [
     ['light', LIGHT, lightBlock, 0.22],
     ['dark', DARK, darkBlock, 0.24],
   ] as const) {
-    it(`${theme}: defines distinct blue/orange base fills and higher-contrast stripes with >= 4.5:1 text contrast`, () => {
-      for (const token of ['--cb-add-bg', '--cb-del-bg', '--cb-add-border', '--cb-del-border', '--cb-add-stripe', '--cb-del-stripe']) {
+    it(`${theme}: defines distinct blue/orange base fills and higher-contrast stripes with >= 4.5:1 contrast for every diff text token`, () => {
+      for (const token of [
+        '--cb-add-bg', '--cb-del-bg', '--cb-add-border', '--cb-del-border', '--cb-add-stripe', '--cb-del-stripe',
+        ...cbTextOverrides.map(([, cbVar]) => cbVar),
+      ]) {
         expect(block, `${theme} block defines ${token}`).toContain(`${token}:`);
+      }
+
+      // Resolve effective diff-row text tokens under [data-colorblind-patterns='true']
+      const effectiveTokens: Record<string, string> = { '--fg': t['--fg'] };
+      for (const [baseVar, cbVar] of cbTextOverrides) {
+        const mapped = cbTokenRule.includes(`${baseVar}: var(${cbVar})`);
+        effectiveTokens[baseVar] = mapped ? t[cbVar] : t[baseVar];
+        expect(effectiveTokens[baseVar], `${theme} ${baseVar} resolved`).toBeDefined();
       }
 
       const addBg = t['--cb-add-bg'];
@@ -297,13 +320,26 @@ describe('#244 Colorblind mode diff palette contrast and hue separation', () => 
       expect(addStripe![3]).toBeGreaterThanOrEqual(minAlpha);
       expect(delStripe![3]).toBeGreaterThanOrEqual(minAlpha);
 
-      // WCAG 2.2 AA (>= 4.5:1) text contrast on base fills and composited stripe overlays
-      expect(ratio(t['--fg'], addBg)).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(t['--fg'], delBg)).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(t['--muted'], addBg)).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(t['--muted'], delBg)).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(t['--fg'], blendHex(addStripe!, addBg))).toBeGreaterThanOrEqual(4.5);
-      expect(ratio(t['--fg'], blendHex(delStripe!, delBg))).toBeGreaterThanOrEqual(4.5);
+      // WCAG 2.2 AA (>= 4.5:1) for every text token in a diff row on base fills, stripes, selected, and moved surfaces
+      const selBg = blendHex([...hexToRgb(t['--primary']), 0.16], t['--card']);
+      const movedBg = blendHex([...hexToRgb(t['--primary']), 0.06], t['--card']);
+      const surfaces: Array<[string, string]> = [
+        ['add-base', addBg],
+        ['add-stripe', blendHex(addStripe!, addBg)],
+        ['del-base', delBg],
+        ['del-stripe', blendHex(delStripe!, delBg)],
+        ['selected-base', selBg],
+        ['selected-add-stripe', blendHex(addStripe!, selBg)],
+        ['selected-del-stripe', blendHex(delStripe!, selBg)],
+        ['moved-base', movedBg],
+        ['moved-add-stripe', blendHex(addStripe!, movedBg)],
+        ['moved-del-stripe', blendHex(delStripe!, movedBg)],
+      ];
+      for (const [surfaceName, surfaceHex] of surfaces) {
+        for (const [tokenName, fgHex] of Object.entries(effectiveTokens)) {
+          expect(ratio(fgHex, surfaceHex), `${theme}: ${tokenName} (${fgHex}) on ${surfaceName} (${surfaceHex})`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
 
       // >= 3:1 non-text contrast for 4px left accent bars against card surface
       expect(ratio(addBorder, t['--card'])).toBeGreaterThanOrEqual(3);

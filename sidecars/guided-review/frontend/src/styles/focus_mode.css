@@ -36,6 +36,14 @@
   --cb-del-bg: #ffedd5;
   --cb-del-border: #c2410c;
   --cb-del-stripe: rgba(194, 65, 12, 0.24);
+  --cb-muted: #334155;
+  --cb-accent-text: #1e40af;
+  --cb-syn-keyword: #6b21a8;
+  --cb-syn-string: #064e3b;
+  --cb-syn-comment: #334155;
+  --cb-syn-number: #7c2d12;
+  --cb-syn-type: #0c4a6e;
+  --cb-syn-key: #1e40af;
   --syn-keyword: #7e22ce;
   --syn-string: #047857;
   --syn-comment: #475569;
@@ -61,12 +69,20 @@
     --tone-amber: #fbbf24;
     --tone-red: #f87171;
     --tone-purple: #c4b5fd;
-    --cb-add-bg: #112b45;
+    --cb-add-bg: #0e253d;
     --cb-add-border: #38bdf8;
     --cb-add-stripe: rgba(56, 189, 248, 0.26);
-    --cb-del-bg: #3a1f10;
+    --cb-del-bg: #361c0e;
     --cb-del-border: #fb923c;
     --cb-del-stripe: rgba(251, 146, 60, 0.28);
+    --cb-muted: #cbd5e1;
+    --cb-accent-text: #bfdbfe;
+    --cb-syn-keyword: #e9d5ff;
+    --cb-syn-string: #a7f3d0;
+    --cb-syn-comment: #cbd5e1;
+    --cb-syn-number: #fde68a;
+    --cb-syn-type: #bae6fd;
+    --cb-syn-key: #bfdbfe;
     --syn-keyword: #d8b4fe;
     --syn-string: #6ee7b7;
     --syn-comment: #94a3b8;
@@ -297,6 +313,16 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .shortcut-row dd { margin: 0; color: var(--muted); font-size: 0.875rem; text-align: right; }
 .shortcut-kbd { display: inline-block; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-weight: 600; }
 
+[data-colorblind-patterns='true'] .diff-line {
+  --muted: var(--cb-muted);
+  --accent-text: var(--cb-accent-text);
+  --syn-keyword: var(--cb-syn-keyword);
+  --syn-string: var(--cb-syn-string);
+  --syn-comment: var(--cb-syn-comment);
+  --syn-number: var(--cb-syn-number);
+  --syn-type: var(--cb-syn-type);
+  --syn-key: var(--cb-syn-key);
+}
 [data-colorblind-patterns='true'] .diff-line-add {
   background-color: var(--cb-add-bg);
   background-image: repeating-linear-gradient(45deg, var(--cb-add-stripe), var(--cb-add-stripe) 6px, transparent 6px, transparent 12px);
@@ -306,6 +332,22 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
   background-color: var(--cb-del-bg);
   background-image: repeating-linear-gradient(-45deg, var(--cb-del-stripe), var(--cb-del-stripe) 6px, transparent 6px, transparent 12px);
   box-shadow: inset 4px 0 0 var(--cb-del-border);
+}
+[data-colorblind-patterns='true'] .diff-line.diff-line-moved {
+  background-color: color-mix(in srgb, var(--primary) 6%, var(--card));
+}
+[data-colorblind-patterns='true'] .diff-line.is-selected,
+[data-colorblind-patterns='true'] .diff-line.is-highlighted {
+  background-color: color-mix(in srgb, var(--primary) 16%, var(--card));
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+}
+[data-colorblind-patterns='true'] .diff-line-add.is-selected,
+[data-colorblind-patterns='true'] .diff-line-add.is-highlighted {
+  box-shadow: inset 4px 0 0 var(--cb-add-border), inset 0 0 0 1px var(--accent-text);
+}
+[data-colorblind-patterns='true'] .diff-line-del.is-selected,
+[data-colorblind-patterns='true'] .diff-line-del.is-highlighted {
+  box-shadow: inset 4px 0 0 var(--cb-del-border), inset 0 0 0 1px var(--accent-text);
 }
 
 @media (max-width: 1279px) {

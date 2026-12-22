@@ -372,4 +372,33 @@ describe('#227/#244 Colorblind mode toggle and diff patterns', () => {
   it('omits duplicate + and − prefixes from .diff-line-no::before', () => {
     expect(FOCUS_CSS).not.toMatch(/\.diff-line-no::before/);
   });
+
+  it('preserves distinct selected, highlighted, and moved diff-line states after colorblind rules', () => {
+    const addIdx = FOCUS_CSS.search(/\[data-colorblind-patterns='true'\]\s+\.diff-line-add\s*\{/);
+    const delIdx = FOCUS_CSS.search(/\[data-colorblind-patterns='true'\]\s+\.diff-line-del\s*\{/);
+    const movedMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line\.diff-line-moved\s*\{([^}]*)\}/);
+    const selMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line\.is-selected,\s*\[data-colorblind-patterns='true'\]\s+\.diff-line\.is-highlighted\s*\{([^}]*)\}/);
+    const addSelMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line-add\.is-selected,\s*\[data-colorblind-patterns='true'\]\s+\.diff-line-add\.is-highlighted\s*\{([^}]*)\}/);
+    const delSelMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line-del\.is-selected,\s*\[data-colorblind-patterns='true'\]\s+\.diff-line-del\.is-highlighted\s*\{([^}]*)\}/);
+
+    expect(addIdx).toBeGreaterThan(-1);
+    expect(delIdx).toBeGreaterThan(-1);
+    expect(movedMatch, 'moved override exists').not.toBeNull();
+    expect(selMatch, 'selected/highlighted override exists').not.toBeNull();
+    expect(addSelMatch, 'selected/highlighted add shadow override exists').not.toBeNull();
+    expect(delSelMatch, 'selected/highlighted del shadow override exists').not.toBeNull();
+
+    // Overrides must appear after the plain colorblind add/del rules in source order, with selection after moved
+    expect(movedMatch!.index!).toBeGreaterThan(Math.max(addIdx, delIdx));
+    expect(selMatch!.index!).toBeGreaterThan(movedMatch!.index!);
+    expect(addSelMatch!.index!).toBeGreaterThan(selMatch!.index!);
+    expect(delSelMatch!.index!).toBeGreaterThan(selMatch!.index!);
+
+    // Moved and selected rows get distinct background fills and selection preserves both 4px accent bar and 1px outline
+    expect(movedMatch![1]).toMatch(/background-color:\s*color-mix\(in srgb,\s*var\(--primary\)\s+6%,\s*var\(--card\)\)/);
+    expect(selMatch![1]).toMatch(/background-color:\s*color-mix\(in srgb,\s*var\(--primary\)\s+16%,\s*var\(--card\)\)/);
+    expect(selMatch![1]).toMatch(/box-shadow:\s*inset\s+0\s+0\s+0\s+1px\s+var\(--accent-text\)/);
+    expect(addSelMatch![1]).toMatch(/box-shadow:\s*inset\s+4px\s+0\s+0\s+var\(--cb-add-border\),\s*inset\s+0\s+0\s+0\s+1px\s+var\(--accent-text\)/);
+    expect(delSelMatch![1]).toMatch(/box-shadow:\s*inset\s+4px\s+0\s+0\s+var\(--cb-del-border\),\s*inset\s+0\s+0\s+0\s+1px\s+var\(--accent-text\)/);
+  });
 });

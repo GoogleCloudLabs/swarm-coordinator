@@ -25,6 +25,8 @@ export interface FileDiffCardProps {
   expanded: boolean;
   reviewed: boolean;
   isActive: boolean;
+  /** Hide the per-file ticket pill when the surrounding chapter already names the ticket (By Ticket). */
+  hideTicket?: boolean;
   diffLayout?: DiffLayout;
   contextSource?: ContextSource;
   selectedLine: SelectedLine | null;
@@ -40,6 +42,7 @@ export function FileDiffCard({
   expanded,
   reviewed,
   isActive,
+  hideTicket = false,
   diffLayout = 'unified',
   contextSource,
   selectedLine,
@@ -66,7 +69,7 @@ export function FileDiffCard({
             aria-label={`Mark ${file.path} reviewed`}
             onChange={(e) => onToggleReviewed(file.path, e.target.checked)}
           />
-          <span>Reviewed</span>
+          <span className="sr-only">Reviewed</span>
         </label>
 
         <button
@@ -80,12 +83,12 @@ export function FileDiffCard({
           <svg className="file-card-chevron" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
             <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <span className="file-card-path mono">{file.path}</span>
+          <span className="file-card-path mono" title={file.path}>{file.path}</span>
           <span className="file-card-stats mono muted">
             +{file.additions}/-{file.deletions}
           </span>
           <span className={`pill tier-pill tier-pill-${file.tier}`}>{file.tier.replace('_', ' ')}</span>
-          {file.ticket_id ? <span className="pill mono">{ticketLabel(file.ticket_id)}</span> : null}
+          {file.ticket_id && !hideTicket ? <span className="pill mono">{ticketLabel(file.ticket_id)}</span> : null}
           {showUnitPill(file.virtual_unit, file.path) ? <span className="pill mono">{file.virtual_unit}</span> : null}
           {fileCommentCount > 0 ? (
             <span className="pill comment-pill">{fileCommentCount} staged</span>

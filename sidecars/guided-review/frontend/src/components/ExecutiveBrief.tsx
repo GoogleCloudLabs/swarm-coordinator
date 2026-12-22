@@ -46,6 +46,7 @@ function computeBuckets(lb: LineBreakdown): BucketRow[] {
 
 export function ExecutiveBrief({ bundle }: ExecutiveBriefProps) {
   const buckets = computeBuckets(bundle.line_breakdown);
+  const shown = buckets.filter((b) => b.total > 0);
   const totalAdded = buckets.reduce((acc, b) => acc + b.added, 0);
   const totalDeleted = buckets.reduce((acc, b) => acc + b.deleted, 0);
   const mustReadCount = bundle.files.filter((f) => effectiveTier(f) === 'must_read').length;
@@ -67,9 +68,9 @@ export function ExecutiveBrief({ bundle }: ExecutiveBriefProps) {
         <div
           className="breakdown-bar"
           role="img"
-          aria-label={buckets.map((b) => `${b.label} ${b.pct}%`).join(', ')}
+          aria-label={shown.map((b) => `${b.label} ${b.pct}%`).join(', ')}
         >
-          {buckets.map((b) => (
+          {shown.map((b) => (
             <span
               key={b.key}
               className={`breakdown-seg breakdown-${b.key}`}
@@ -81,7 +82,7 @@ export function ExecutiveBrief({ bundle }: ExecutiveBriefProps) {
         </div>
 
         <ul className="breakdown-legend">
-          {buckets.map((b) => (
+          {shown.map((b) => (
             <li key={b.key} className="breakdown-legend-item">
               <span className={`breakdown-swatch breakdown-${b.key}`} />
               <span>

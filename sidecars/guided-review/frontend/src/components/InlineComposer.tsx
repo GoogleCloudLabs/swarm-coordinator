@@ -123,7 +123,7 @@ export function InlineComposer({ selection }: InlineComposerProps) {
           <form className="inline-comment-form" onSubmit={handleStage}>
             <textarea
               ref={textareaRef} aria-label="Inline comment" className="input-compact inline-textarea" rows={3}
-              placeholder={`Comment on ${label}…`} value={draft} onChange={(e) => setDraft(e.target.value)}
+              placeholder={selection.startLine && selection.startLine < selection.line ? 'Comment on these lines…' : 'Comment on this line…'} value={draft} onChange={(e) => setDraft(e.target.value)}
             />
             <div className="inline-composer-actions">
               <button type="submit" className="btn btn-primary">Stage Comment</button>

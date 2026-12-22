@@ -39,13 +39,6 @@ export interface FileTreeFileNode {
 
 export type FileTreeNode = FileTreeDirNode | FileTreeFileNode;
 
-export interface DiffStats {
-  files: number;
-  additions: number;
-  deletions: number;
-  lines: number;
-}
-
 interface MutableDir {
   path: string;
   name: string;
@@ -57,16 +50,6 @@ export function folderCompletionState(reviewedCount: number, fileCount: number):
   if (fileCount > 0 && reviewedCount >= fileCount) return 'all';
   if (reviewedCount > 0) return 'partial';
   return 'none';
-}
-
-export function computeDiffStats(files: FileEntry[]): DiffStats {
-  let additions = 0;
-  let deletions = 0;
-  for (const f of files) {
-    additions += f.additions;
-    deletions += f.deletions;
-  }
-  return { files: files.length, additions, deletions, lines: additions + deletions };
 }
 
 function finalizeDir(dir: MutableDir): FileTreeDirNode {

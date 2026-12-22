@@ -17,12 +17,13 @@ import { useRef, type KeyboardEvent } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { FileEntry, TicketMeta } from '../contracts/review_bundle';
 import type { ContextSource } from '../lib/context_gaps';
-import { unitTitle } from '../lib/display_labels';
 import type { DiffLayout } from '../lib/display_prefs';
-import { groupByVirtualUnit, type ViewMode } from '../lib/file_grouping';
+import type { ViewMode } from '../lib/file_grouping';
 import { FileDiffCard } from './FileDiffCard';
+import { FilteredEmptyState } from './FilteredEmptyState';
 import { RiskTierSection } from './RiskTierSection';
 import { TicketChaptersList } from './TicketChaptersList';
+import { VirtualUnitList } from './VirtualUnitList';
 
 export interface FileChaptersViewProps {
   files: FileEntry[];
@@ -42,6 +43,9 @@ export interface FileChaptersViewProps {
   onToggleExpand: (path: string) => void;
   onToggleReviewed: (path: string, checked: boolean) => void;
   onSelectLine: (sel: SelectedLine) => void;
+  /** Files hidden by active noise filters; with zero visible files this shows the Reset filters empty state. */
+  hiddenCount?: number;
+  onResetFilters?: () => void;
 }
 
 const VIEW_MODES: Array<{ key: ViewMode; label: string }> = [
@@ -77,6 +81,7 @@ export function FileChaptersView(props: FileChaptersViewProps) {
       expanded={Boolean(expandedFiles[file.path])}
       reviewed={Boolean(reviewedFiles[file.path])}
       isActive={activeFile === file.path}
+      hideTicket={mode === 'ticket'}
       selectedLine={selectedLine}
       highlightedLine={highlightedLine}
       stagedComments={stagedComments}
@@ -109,37 +114,15 @@ export function FileChaptersView(props: FileChaptersViewProps) {
       </div>
 
       <div role="tabpanel" id="view-mode-panel" aria-labelledby={`view-tab-${mode}`} className="view-mode-panel">
-      {mode === 'risk' ? <RiskTierSection {...props} /> : null}
-
-      {mode === 'virtual' ? (
-        <div className="virtual-unit-list">
-          {groupByVirtualUnit(files).map((group) => (
-            <section
-              key={group.unit}
-              className="tier-chapter"
-              data-testid={`virtual-unit-${group.unit}`}
-            >
-              <div className="tier-chapter-head">
-                <h3>{unitTitle(group.unit)}</h3>
-                <span className="muted mono">
-                  {group.files.length} {group.files.length === 1 ? 'file' : 'files'} · +{group.additions}/-
-                  {group.deletions}
-                </span>
-              </div>
-              <div className="file-card-list">{group.files.map(renderCard)}</div>
-            </section>
-          ))}
-        </div>
-      ) : null}
-
-      {mode === 'ticket' ? (
-        <TicketChaptersList
-          files={files}
-          tickets={props.tickets}
-          reviewedFiles={reviewedFiles}
-          renderCard={renderCard}
-        />
-      ) : null}
+        {files.length === 0 && (props.hiddenCount ?? 0) > 0 ? (
+          <FilteredEmptyState hiddenCount={props.hiddenCount ?? 0} onResetFilters={props.onResetFilters} />
+        ) : (
+          <>
+            {mode === 'risk' ? <RiskTierSection {...props} /> : null}
+            {mode === 'virtual' ? <VirtualUnitList files={files} renderCard={renderCard} /> : null}
+            {mode === 'ticket' ? <TicketChaptersList files={files} tickets={props.tickets} reviewedFiles={reviewedFiles} renderCard={renderCard} /> : null}
+          </>
+        )}
       </div>
     </section>
   );

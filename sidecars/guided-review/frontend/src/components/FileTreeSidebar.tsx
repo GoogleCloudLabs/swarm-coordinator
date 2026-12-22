@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Collapsible folder-tree file navigator using semantic nested disclosure lists and Diff Stats footer.
+// AGENT_UNIT: Collapsible folder-tree file navigator using semantic nested disclosure lists.
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { FileEntry } from '../contracts/review_bundle';
 import { useNarrowHeaderViewport } from '../lib/display_prefs';
-import { buildFileTree, computeDiffStats, type FileTreeNode } from '../lib/file_tree';
-import { DiffStatsFooter } from './DiffStatsFooter';
+import { buildFileTree, type FileTreeNode } from '../lib/file_tree';
 
 export interface FileTreeSidebarProps {
   files: FileEntry[];
@@ -39,7 +38,6 @@ export function FileTreeSidebar({
   const [treeOpen, setTreeOpen] = useState<boolean>(() => !isNarrow);
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const tree = useMemo(() => buildFileTree(files, reviewedFiles), [files, reviewedFiles]);
-  const stats = useMemo(() => computeDiffStats(files), [files]);
   const reviewedTotal = useMemo(
     () => files.filter((f) => Boolean(reviewedFiles[f.path])).length,
     [files, reviewedFiles],
@@ -125,7 +123,6 @@ export function FileTreeSidebar({
           <div className="file-tree-scroll">
             {tree.length > 0 ? renderNodes(tree, 0) : <p className="muted file-tree-empty">No changed files.</p>}
           </div>
-          <DiffStatsFooter stats={stats} />
         </div>
       ) : null}
     </aside>

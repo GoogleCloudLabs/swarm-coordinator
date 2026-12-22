@@ -142,17 +142,16 @@ describe('#219 AC5/AC6/AC9: focus ring, target sizes, text floor, reduced motion
   it('draws a 2px focus-visible ring', () => {
     expect(CSS).toMatch(/:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--focus-ring\)/);
   });
-  it('sizes checkboxes, line select, range actions, and buttons to at least 24px, and 44px on coarse pointers', () => {
+  it('sizes checkboxes, line select, and buttons to at least 24px, and 44px on coarse pointers', () => {
     expect(CSS).toMatch(/input\[type='checkbox'\][^{]*\{[^}]*width:\s*24px;[^}]*height:\s*24px/);
     expect(CSS).toMatch(/\.diff-line-select[^{]*\{[^}]*min-height:\s*24px/);
     expect(CSS).toMatch(/\.diff-line-select[^{]*\{[^}]*(min-)?width:\s*(2[4-9]|[3-9]\d)px/);
     expect(CSS).not.toMatch(/\.diff-line-select[^{]*\{[^}]*(?<!min-)width:\s*(1\d|2[0-3]|\d)px/);
-    expect(CSS).toMatch(/\.line-range-actions \.btn[^{]*\{[^}]*min-height:\s*(2[4-9]|[3-9]\d)px/);
     expect(CSS).toMatch(/\.btn[^{]*\{[^}]*min-height:\s*(3[2-9]|[4-9]\d)px/);
     const coarseBlocks = [...CSS.matchAll(/@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]).join('\n');
     const coarseRules = [...coarseBlocks.matchAll(/([^{}]+)\{([^}]*)\}/g)].map((m) => ({ sel: m[1].split(',').map((s) => s.trim()), body: m[2] }));
     const coarseMin = (selector: string) => coarseRules.some((r) => r.sel.includes(selector) && /min-height:\s*(4[4-9]|[5-9]\d)px/.test(r.body));
-    for (const selector of ['.btn', '.mark-reviewed-label', '.guide-item-label', '.diff-line-select', '.line-range-actions .btn', '.input-compact']) {
+    for (const selector of ['.btn', '.mark-reviewed-label', '.guide-item-label', '.diff-line-select', '.input-compact']) {
       expect(coarseMin(selector), `${selector} is at least 44px tall on a coarse pointer`).toBe(true);
     }
   });

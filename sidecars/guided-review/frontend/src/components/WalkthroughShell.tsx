@@ -108,7 +108,7 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
     focus: (
       <>
         <ReviewControlsToolbar allFiles={bundle.files} searchInputRef={nav.searchInputRef} onSelectSearchMatch={(m: PrSearchMatch) => jumpRevealing(m.path, m.line, m.side)} diffLayout={nav.diffLayout} effectiveDiffLayout={nav.effectiveDiffLayout} isNarrowViewport={nav.isNarrowViewport} onDiffLayoutChange={nav.setDiffLayout} colorblindPatterns={nav.colorblindPatterns} onColorblindPatternsChange={nav.setColorblindPatterns} onOpenLegend={() => nav.setLegendOpen(true)} filters={nav.filters} onFiltersChange={nav.setFilters} hiddenCount={nav.hiddenCount} />
-        <FileChaptersView {...props} files={nav.visibleFiles} tickets={bundle.tickets} mode={props.viewMode} diffLayout={nav.effectiveDiffLayout} contextSource={contextSource} onModeChange={props.onViewModeChange} />
+        <FileChaptersView {...props} files={nav.visibleFiles} tickets={bundle.tickets} mode={props.viewMode} diffLayout={nav.effectiveDiffLayout} contextSource={contextSource} onModeChange={props.onViewModeChange} hiddenCount={nav.hiddenCount} onResetFilters={() => nav.setFilters(DEFAULT_FILE_FILTERS)} />
       </>
     ),
     findings: <TriagedFindings findings={findings} onJumpToFile={onJumpToFile} />,

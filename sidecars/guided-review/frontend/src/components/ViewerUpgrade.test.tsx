@@ -124,7 +124,7 @@ beforeEach(() => { window.localStorage.clear(); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('#231 Deliverable 1: Collapsible folder-tree left nav and Diff Stats footer', () => {
-  it('groups files into collapsible folders, rolls up reviewed checkmarks, jumps on click, and shows Diff Stats', () => {
+  it('groups files into collapsible folders, rolls up reviewed checkmarks, and jumps on click', () => {
     render(<StatefulShell bundle={makeBundle()} />);
 
     const sidebar = screen.getByTestId('file-tree-sidebar');
@@ -155,18 +155,14 @@ describe('#231 Deliverable 1: Collapsible folder-tree left nav and Diff Stats fo
     fireEvent.click(within(within(sidebar).getByTestId('tree-file-frontend/styles/theme.css')).getByRole('button', { name: /^theme\.css/i }));
     expect(document.querySelector('[data-file-path="frontend/styles/theme.css"]')).toHaveClass('is-active');
 
-    // Diff Stats footer shows Files, Additions, Deletions, Lines
-    const footer = screen.getByTestId('diff-stats-footer');
-    expect(within(footer).getByTestId('stat-files')).toHaveTextContent('4');
-    expect(within(footer).getByTestId('stat-additions')).toHaveTextContent('+9');
-    expect(within(footer).getByTestId('stat-deletions')).toHaveTextContent('-2');
-    expect(within(footer).getByTestId('stat-lines')).toHaveTextContent('11');
+    // #257: the sidebar no longer repeats the Diff Stats already shown in the Executive Brief
+    expect(screen.queryByTestId('diff-stats-footer')).not.toBeInTheDocument();
   });
 });
 
 describe('#231 Deliverable 2: Dynamic hover + gutter comment trigger in Unified and Split views', () => {
-  it('hides + at rest via CSS, reveals on hover/focus, and opens focused inline composer in Unified and Split views', () => {
-    expect(FOCUS_CSS).toMatch(/\.diff-line-select\s*\{[^}]*opacity:\s*0/);
+  it('shows a faint + at rest via CSS, reveals it fully on hover/focus, and opens focused inline composer in Unified and Split views', () => {
+    expect(FOCUS_CSS).toMatch(/\.diff-line-select\s*\{[^}]*opacity:\s*0?\.\d+/);
     expect(FOCUS_CSS).toMatch(/\.diff-line:hover\s+\.diff-line-select[^{]*\{[^}]*opacity:\s*1/);
 
     render(<StatefulShell bundle={makeBundle()} />);

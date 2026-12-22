@@ -17,11 +17,13 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import type { SelectedLine } from '../contracts/panel_contract';
 import type { QAResponse } from '../contracts/review_bundle';
 import { openAskDrawerWith } from '../lib/ask_drawer_bus';
+import { friendlyError } from '../lib/friendly_error';
 import { askReviewAgent } from '../lib/interaction_api';
-import { locationLabel, rangeStart, selectionContext } from '../lib/line_selection';
+import { rangeStart, selectionContext } from '../lib/line_selection';
 import type { ReviewActions } from '../lib/review_actions_context';
 import { AskAgentNotice, isAskSubmitShortcut } from './AskAgentNotice';
 import { CitationPills } from './AskAgentResponse';
+import { ErrorNotice } from './ErrorNotice';
 
 export interface InlineAskTabProps {
   selection: SelectedLine;
@@ -69,7 +71,7 @@ export function InlineAskTab({ selection, actions, autoFocusInput = true, onEdit
       setQuestion('');
     } catch (err) {
       if (seq !== reqSeq.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyError(err));
     } finally {
       if (seq === reqSeq.current) setLoading(false);
     }
@@ -84,14 +86,14 @@ export function InlineAskTab({ selection, actions, autoFocusInput = true, onEdit
     <div className="inline-ask-tab" data-testid="inline-ask-tab">
       <AskAgentNotice mode={mode} qaMode={actions.qaMode} />
       <details className="inline-ask-context" data-testid="inline-ask-context">
-        <summary className="mono">{`Context: ${locationLabel(selection)} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`}</summary>
+        <summary className="mono">{`Context · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}`}</summary>
         <pre className="line-range-snippet mono">{ctxText}</pre>
       </details>
 
       <form className="ask-agent-form" onSubmit={handleSubmit}>
         <textarea
           ref={inputRef} aria-label="Ask Agent about selected lines" className="input-compact inline-textarea" rows={3}
-          placeholder={`Ask Agent about ${locationLabel(selection)}…`}
+          placeholder={lineCount > 1 ? 'Ask about these lines…' : 'Ask about this line…'}
           value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={handleKeyDown}
         />
         <div className="inline-composer-actions">
@@ -101,7 +103,7 @@ export function InlineAskTab({ selection, actions, autoFocusInput = true, onEdit
         </div>
       </form>
 
-      {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
+      {error ? <ErrorNotice message={error} retryDisabled={loading} onRetry={() => void submitQuestion()} /> : null}
 
       {response ? (
         <div className="ask-agent-response">

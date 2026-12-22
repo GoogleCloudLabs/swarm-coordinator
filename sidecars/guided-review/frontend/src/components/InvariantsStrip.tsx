@@ -26,9 +26,11 @@ export function InvariantsStrip({ bundle }: InvariantsStripProps) {
   const invariants = bundle.invariants;
   const signals = invariants?.signals ?? [];
   const verdict = invariants?.gate_verdict?.trim() ?? '';
-  const triaged = triageFindings(bundle.findings);
+  const allFindings = bundle.findings ?? [];
+  const openTriaged = triageFindings(allFindings.filter((f) => !f.resolved));
+  const resolvedCount = allFindings.filter((f) => Boolean(f.resolved)).length;
 
-  if (!verdict && signals.length === 0 && triaged.length === 0) {
+  if (!verdict && signals.length === 0 && allFindings.length === 0) {
     return null;
   }
 
@@ -48,7 +50,15 @@ export function InvariantsStrip({ bundle }: InvariantsStripProps) {
           >
             {gateLabel(verdict)}
           </span>
-        ) : null}
+        ) : (
+          <span
+            className="pill invariant-badge invariant-unknown"
+            data-testid="gate-verdict-badge"
+            title="Gate verdict: not recorded"
+          >
+            Gate verdict: not recorded
+          </span>
+        )}
         {signals.map((sig) => (
           <span
             key={sig.id}
@@ -59,9 +69,9 @@ export function InvariantsStrip({ bundle }: InvariantsStripProps) {
             {sig.label}: {statusWord(sig.status)}
           </span>
         ))}
-        {triaged.length > 0 ? (
+        {allFindings.length > 0 ? (
           <div className="invariants-findings-summary">
-            {triaged.map((g) => (
+            {openTriaged.map((g) => (
               <span
                 key={g.bucket}
                 className={`pill severity-${g.bucket}`}
@@ -70,6 +80,11 @@ export function InvariantsStrip({ bundle }: InvariantsStripProps) {
                 {g.label}: {g.findings.length}
               </span>
             ))}
+            {resolvedCount > 0 ? (
+              <span className="pill invariant-unknown" data-testid="strip-findings-resolved">
+                {resolvedCount} resolved
+              </span>
+            ) : null}
             <button
               type="button"
               className="btn btn-secondary invariants-toggle"

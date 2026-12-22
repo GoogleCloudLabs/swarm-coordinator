@@ -55,12 +55,12 @@ export function ExecutiveBrief({ bundle }: ExecutiveBriefProps) {
       <div className="exec-brief-head">
         <h2 className="section-heading">Executive Brief</h2>
         <span className="muted mono">
-          {bundle.files.length} files · +{totalAdded}/-{totalDeleted} · {mustReadCount} must-read
+          {bundle.files.length} {bundle.files.length === 1 ? 'file' : 'files'} · +{totalAdded}/-{totalDeleted} · {mustReadCount} must-read
         </span>
       </div>
 
       <p className="exec-summary">
-        {bundle.summary || `Reviewing ${bundle.files.length} changed files from ${bundle.head_ref}.`}
+        {bundle.summary || `Reviewing ${bundle.files.length} changed ${bundle.files.length === 1 ? 'file' : 'files'} from ${bundle.head_ref}.`}
       </p>
 
       <div className="line-breakdown" data-testid="line-breakdown">

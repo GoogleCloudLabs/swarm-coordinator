@@ -15,10 +15,10 @@
 // AGENT_UNIT: Scrolls a cited diff line or file card into view while honoring prefers-reduced-motion.
 import type { CommentSide } from '../contracts/review_bundle';
 
-function prefersReducedMotion(): boolean {
+export function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    && Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
 }
 
 function findByTestId(testId: string): Element | null {
@@ -58,7 +58,8 @@ export function scrollToReviewTarget(path: string, line?: number, side?: Comment
   const run = () => {
     const target = findTargetElement(path, line, side);
     if (!target || typeof target.scrollIntoView !== 'function') return;
-    target.scrollIntoView({ behavior: prefersReducedMotion() ? 'instant' : 'smooth', block: 'center' });
+    const block: ScrollLogicalPosition = line !== undefined ? 'center' : 'start';
+    target.scrollIntoView({ behavior: prefersReducedMotion() ? 'instant' : 'smooth', block });
   };
   if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
     window.requestAnimationFrame(run);

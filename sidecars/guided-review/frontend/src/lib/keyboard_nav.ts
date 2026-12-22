@@ -15,6 +15,7 @@
 // AGENT_UNIT: Pure keyboard navigation helpers (editable target guard, file/hunk stepping, DOM scroll-into-view).
 import type { CommentSide, FileEntry } from '../contracts/review_bundle';
 import { parseUnifiedDiff } from './diff_parser';
+import { prefersReducedMotion } from './scroll_to_target';
 
 export interface HunkTarget {
   path: string;
@@ -84,18 +85,19 @@ export function stepHunkTarget(
 export function scrollToFileOrLine(path: string, line?: number, side?: CommentSide): void {
   if (typeof document === 'undefined') return;
   const run = () => {
+    const behavior: ScrollBehavior = prefersReducedMotion() ? 'instant' : 'smooth';
     if (line !== undefined) {
       const testId = side === 'LEFT' ? `diff-line-${path}-left-${line}` : `diff-line-${path}-${line}`;
       const lineEl = document.querySelector(`[data-testid="${CSS.escape ? CSS.escape(testId) : testId}"]`);
       if (lineEl) {
-        lineEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        lineEl.scrollIntoView?.({ behavior, block: 'center' });
         return;
       }
     }
     const cards = document.querySelectorAll<HTMLElement>('[data-file-path]');
     for (const card of cards) {
       if (card.dataset.filePath === path) {
-        card.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        card.scrollIntoView?.({ behavior, block: 'start' });
         return;
       }
     }

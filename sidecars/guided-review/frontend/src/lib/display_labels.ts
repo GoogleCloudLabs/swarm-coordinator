@@ -32,9 +32,10 @@ export function showUnitPill(unit: string | undefined, path: string): boolean {
   return !(path === trimmed || path.startsWith(`${trimmed.replace(/\/+$/, '')}/`));
 }
 
-/** Last path segment for a filesystem path ("/home/dev/widget" -> "widget"); other repo names pass through. */
+/** Last path segment for a filesystem path ("/home/dev/widget" -> "widget"); "." becomes "repo root". */
 export function repoDisplayName(repo: string): string {
   const trimmed = repo.trim().replace(/\/+$/, '');
+  if (trimmed === '.') return 'repo root';
   if (!trimmed.startsWith('/')) return trimmed;
   return trimmed.slice(trimmed.lastIndexOf('/') + 1) || trimmed;
 }
@@ -74,9 +75,45 @@ export function gateLabel(verdict: string): string {
   return tone === 'warn' ? 'Checks need attention' : `Checks: ${verdict}`;
 }
 
-/** Focus guide text without "Step N (Label):" prefixes or raw action tokens, for bundles made before the plain labels. */
+/** Focus guide text with plain labels, proper singular/plural forms, and "repo root" instead of ".". */
 export function formatGuideItem(item: string): string {
   return item
     .replace(/^Step\s+\d+\s*\(([^)]+)\):\s*/i, (_m, label: string) => `${label.replace(/-/g, ' ')}: `)
-    .replace(/\brequest_changes\b/g, 'request changes');
+    .replace(/\brequest_changes\b/g, 'request changes')
+    .replace(/\b(\d+)\s+((?:[a-z-]+\s+){0,3})([a-z]+)\(s\)/gi, (_m, count: string, mods: string, noun: string) =>
+      `${count} ${mods}${Number(count) === 1 ? noun : `${noun}s`}`,
+    )
+    .replace(/\b([a-z]+)\(s\)/gi, '$1s')
+    .replace(/\bacross\s+\.\.(?=$|\s)/g, 'across repo root.')
+    .replace(/\bacross\s+\.(?=,|\s|$)/g, 'across repo root')
+    .replace(/,\s*\.\.(?=$|\s)/g, ', repo root.')
+    .replace(/,\s*\.(?=,|\s|$)/g, ', repo root');
+}
+
+/** Trims duplicate ref names like "Local Review: HEAD (HEAD~3..HEAD)" -> "Local Review: HEAD~3..HEAD". */
+export function formatReviewTitle(title: string): string {
+  const match = /^Local Review:\s+(\S+)\s+\(([^)]+)\)$/.exec(title.trim());
+  if (!match) return title;
+  const [, head, range] = match;
+  if (range === head || range.endsWith(`..${head}`)) {
+    return `Local Review: ${range}`;
+  }
+  return title;
+}
+
+/** Truncates a long path/scope from the start so the trailing filename and line anchor stay visible. */
+export function truncateScopeLabel(label: string, maxLen = 34): string {
+  if (label.length <= maxLen) return label;
+  if (label.includes('/')) {
+    const parts = label.split('/').filter(Boolean);
+    const tail: string[] = [parts[parts.length - 1]];
+    for (let i = parts.length - 2; i >= 0; i -= 1) {
+      const candidate = `…/${parts[i]}/${tail.join('/')}`;
+      if (candidate.length > maxLen) break;
+      tail.unshift(parts[i]);
+    }
+    return `…/${tail.join('/')}`;
+  }
+  const keep = Math.max(4, Math.floor((maxLen - 1) / 2));
+  return `${label.slice(0, keep)}…${label.slice(-keep)}`;
 }

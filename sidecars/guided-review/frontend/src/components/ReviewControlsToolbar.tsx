@@ -13,10 +13,10 @@
 // limitations under the License.
 
 // AGENT_UNIT: Combined power-reviewer controls bar (PR search, Unified/Split toggle, colorblind patterns, shortcuts, noise filters).
-import type { RefObject } from 'react';
+import { useState, type RefObject } from 'react';
 import type { FileEntry } from '../contracts/review_bundle';
 import type { DiffLayout } from '../lib/display_prefs';
-import type { FileFilterState } from '../lib/file_filters';
+import { DEFAULT_FILE_FILTERS, hasActiveFilters, type FileFilterState } from '../lib/file_filters';
 import type { PrSearchMatch } from '../lib/pr_search';
 import { NoiseFilterBar } from './NoiseFilterBar';
 import { PrSearchBar } from './PrSearchBar';
@@ -43,6 +43,10 @@ export function ReviewControlsToolbar({
   colorblindPatterns, onColorblindPatternsChange, onOpenLegend,
   filters, onFiltersChange, hiddenCount,
 }: ReviewControlsToolbarProps) {
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersActive = hasActiveFilters(filters);
+  const activeCount = [filters.hideWhitespace, filters.hideLockfiles, filters.hideSnapshots, filters.hideGenerated, Boolean(filters.query.trim())].filter(Boolean).length;
+
   return (
     <div className="review-controls-toolbar" data-testid="review-controls-toolbar">
       <div className="review-controls-row">
@@ -86,6 +90,16 @@ export function ReviewControlsToolbar({
           </button>
           <button
             type="button"
+            className={`btn filter-chip${filtersOpen || filtersActive ? ' is-active' : ''}`}
+            aria-expanded={filtersOpen}
+            aria-controls={filtersOpen ? 'step-noise-filters' : undefined}
+            data-testid="filters-toggle"
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            {activeCount > 0 ? `Filters (${activeCount})` : 'Filters'}
+          </button>
+          <button
+            type="button"
             className="btn btn-secondary"
             aria-label="Keyboard shortcuts"
             data-testid="shortcut-legend-trigger"
@@ -96,12 +110,27 @@ export function ReviewControlsToolbar({
         </div>
       </div>
 
-      <NoiseFilterBar
-        filters={filters}
-        onChange={onFiltersChange}
-        totalFiles={allFiles.length}
-        hiddenCount={hiddenCount}
-      />
+      {!filtersOpen && hiddenCount > 0 ? (
+        <div className="noise-filter-query-row">
+          <span className="pill hidden-files-pill" data-testid="hidden-files-indicator" aria-live="polite">
+            {hiddenCount} of {allFiles.length} {allFiles.length === 1 ? 'file' : 'files'} hidden
+          </span>
+          <button type="button" className="btn btn-secondary" data-testid="clear-noise-filters" onClick={() => onFiltersChange(DEFAULT_FILE_FILTERS)}>
+            Reset filters
+          </button>
+        </div>
+      ) : null}
+
+      {filtersOpen ? (
+        <div id="step-noise-filters">
+          <NoiseFilterBar
+            filters={filters}
+            onChange={onFiltersChange}
+            totalFiles={allFiles.length}
+            hiddenCount={hiddenCount}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

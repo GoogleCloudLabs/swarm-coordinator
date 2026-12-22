@@ -21,7 +21,7 @@ import {
 } from './display_prefs';
 import { DEFAULT_FILE_FILTERS, filterFiles, orderedFilesForMode, type FileFilterState } from './file_filters';
 import type { ViewMode } from './file_grouping';
-import { collectHunkTargets, isEditableTarget, scrollToFileOrLine, stepFilePath, stepHunkTarget } from './keyboard_nav';
+import { collectHunkTargets, isEditableTarget, stepFilePath, stepHunkTarget } from './keyboard_nav';
 
 export interface UseReviewControlsArgs {
   files: FileEntry[];
@@ -61,7 +61,6 @@ export function useReviewControls({
 
   const jumpAndScroll = (path: string, line?: number, side?: CommentSide) => {
     onJumpToFile(path, line, side);
-    scrollToFileOrLine(path, line, side);
   };
 
   useEffect(() => {

@@ -196,8 +196,9 @@ describe('#226: Invariants strip and severity-triaged findings', () => {
     expect(screen.getByTestId('invariant-signal-line_cap')).toHaveTextContent('150-line cap: passed');
     expect(screen.getByTestId('invariant-signal-adv_review')).toHaveTextContent('Adversarial review: needs attention');
     expect(screen.getByTestId('strip-severity-critical')).toHaveTextContent('Critical: 1');
-    expect(screen.getByTestId('strip-severity-risky')).toHaveTextContent('Risky: 1');
+    expect(screen.queryByTestId('strip-severity-risky')).toBeNull();
     expect(screen.getByTestId('strip-severity-info')).toHaveTextContent('Info: 1');
+    expect(screen.getByTestId('strip-findings-resolved')).toHaveTextContent('1 resolved');
 
     expect(screen.getByRole('button', { name: /View findings/i })).toBeInTheDocument();
     expect(screen.queryByTestId('triaged-findings')).toBeNull();

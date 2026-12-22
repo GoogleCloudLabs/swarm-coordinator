@@ -205,7 +205,7 @@ describe('#218 AC5/AC6: Finish review panel', () => {
     for (const name of [/^Approve$/i, /^Request Changes$/i, /^Comment Only$/i]) {
       expect(within(dialog).getByRole('button', { name })).toBeInTheDocument();
     }
-    expect(panelCss).toMatch(/\.finish-review-panel\s*\{[^}]*position:\s*absolute/);
+    expect(panelCss).toMatch(/\.finish-review-panel\s*\{[^}]*position:\s*(?:absolute|fixed)/);
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: /Finish review/i })).not.toBeInTheDocument();
   });

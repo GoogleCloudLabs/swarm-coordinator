@@ -75,7 +75,8 @@ export function DiffViewer({
         </div>
       ) : null}
 
-      {hunks.map((hunk, hunkIdx) => {
+      <div className="diff-hunks-body">
+        {hunks.map((hunk, hunkIdx) => {
         const gap = computeHunkGapBefore(hunks, hunkIdx);
         const segments = showRaw
           ? hunk.lines.map((line, lineIdx) => ({ kind: 'line' as const, item: { line, lineIdx } }))
@@ -118,7 +119,7 @@ export function DiffViewer({
                     onClick={() => setExpandedMoves((prev) => ({ ...prev, [seg.key]: !prev[seg.key] }))}
                   >
                     <span className="mono">Moved unchanged from {range} — {isOpen ? 'Collapse' : 'Expand'}</span>
-                    <span className="muted">({seg.items.length} lines)</span>
+                    <span className="muted">({seg.items.length} {seg.items.length === 1 ? 'line' : 'lines'})</span>
                   </button>
                   {isOpen ? (useSplit ? (
                     <SplitDiffHunk {...shared} hunkIdx={hunkIdx} lines={seg.items.map((i) => i.line)} moved />
@@ -131,6 +132,7 @@ export function DiffViewer({
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

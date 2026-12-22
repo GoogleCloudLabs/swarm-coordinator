@@ -20,9 +20,10 @@ import { LineRangeContext } from '../components/LineRangeActionBar';
 import type { PanelMeta, ReviewPanelProps, SelectedLine } from '../contracts/panel_contract';
 import type { QAResponse } from '../contracts/review_bundle';
 import { subscribeAskDrawer } from '../lib/ask_drawer_bus';
-import { repoDisplayName } from '../lib/display_labels';
+import { repoDisplayName, truncateScopeLabel } from '../lib/display_labels';
 import { askReviewAgent } from '../lib/interaction_api';
 import { locationLabel, rangeStart, selectionContext } from '../lib/line_selection';
+import { useBackdropDismiss, useDocumentEscape } from '../lib/use_overlay_a11y';
 import '../styles/review_panels.css';
 
 export const panelMeta: PanelMeta = { id: 'ask-agent', slot: 'bar', order: 5 };
@@ -40,6 +41,7 @@ export default function AskAgentPanel({
   const reqSeq = useRef(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     reqSeq.current += 1;
@@ -54,6 +56,8 @@ export default function AskAgentPanel({
   useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
 
   const closeDrawer = () => { setOpen(false); triggerRef.current?.focus(); };
+  useDocumentEscape(open, closeDrawer);
+  useBackdropDismiss(open, backdropRef, closeDrawer);
   const activeSel = handoffSel ?? selectedLine;
   const focusPath = activeSel?.path ?? activeFile ?? '';
   const selection = selectionContext(activeSel);
@@ -108,32 +112,32 @@ export default function AskAgentPanel({
       </button>
 
       {open ? (
-        <section
-          className="ask-agent-drawer ask-agent-overlay is-open" role="dialog" aria-label="Ask Agent" data-testid="ask-agent-drawer"
-          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); closeDrawer(); } }}
-        >
-          <div className="ask-agent-header">
-            <h2 className="finish-review-title">Ask Agent</h2>
-            <span className="pill mono ask-agent-scope" data-testid="ask-agent-scope" title={scopeLabel}>{scopeLabel}</span>
-            <button type="button" className="btn btn-secondary" onClick={closeDrawer}>Close</button>
-          </div>
-          <div className="ask-agent-body">
-            <AskAgentNotice mode={mode} qaMode={qaMode} />
-            {showContext && activeSel ? <LineRangeContext selection={activeSel} /> : null}
-            <form className="ask-agent-form" onSubmit={handleAsk}>
-              <textarea
-                ref={inputRef} aria-label="Ask about this PR" className="input-compact ask-agent-input" rows={3}
-                placeholder="Ask about this PR, selected file, or diff line…"
-                value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={handleTextareaKeyDown}
-              />
-              <button type="submit" className="btn btn-primary" disabled={loading}>{loading ? 'Asking…' : 'Ask'}</button>
-            </form>
-            {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
-            {response ? (
-              <AskAgentResponse response={response} mode={mode} stagedNotice={stagedNotice} onJumpToFile={onJumpToFile} onStageDraft={handleStageDraft} />
-            ) : null}
-          </div>
-        </section>
+        <>
+          <div ref={backdropRef} className="ask-agent-backdrop" data-testid="ask-agent-backdrop" aria-hidden="true" />
+          <section className="ask-agent-drawer ask-agent-overlay is-open" role="dialog" aria-labelledby="ask-agent-title" data-testid="ask-agent-drawer">
+            <div className="ask-agent-header">
+              <h2 id="ask-agent-title" className="finish-review-title ask-agent-heading">Ask Agent</h2>
+              <span className="pill mono ask-agent-scope" data-testid="ask-agent-scope" title={scopeLabel}>{truncateScopeLabel(scopeLabel)}</span>
+              <button type="button" className="btn btn-secondary" onClick={closeDrawer}>Close</button>
+            </div>
+            <div className="ask-agent-body">
+              <AskAgentNotice mode={mode} qaMode={qaMode} />
+              {showContext && activeSel ? <LineRangeContext selection={activeSel} /> : null}
+              <form className="ask-agent-form" onSubmit={handleAsk}>
+                <textarea
+                  ref={inputRef} aria-label="Ask about this PR" className="input-compact ask-agent-input" rows={3}
+                  placeholder="Ask about this PR, selected file, or diff line…"
+                  value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={handleTextareaKeyDown}
+                />
+                <button type="submit" className="btn btn-primary" disabled={loading}>{loading ? 'Asking…' : 'Ask'}</button>
+              </form>
+              {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
+              {response ? (
+                <AskAgentResponse response={response} mode={mode} stagedNotice={stagedNotice} onJumpToFile={onJumpToFile} onStageDraft={handleStageDraft} />
+              ) : null}
+            </div>
+          </section>
+        </>
       ) : null}
     </div>
   );

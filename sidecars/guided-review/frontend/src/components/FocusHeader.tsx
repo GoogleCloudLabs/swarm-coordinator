@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Slim sticky Focus Mode header with target switcher, auth/mode badge, review progress bar, and bar panel slot.
+// AGENT_UNIT: Slim sticky Focus Mode header with compact narrow Change ref toggle, auth/mode badge, progress, and bar slot.
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { MeResponse, ReviewBundle } from '../contracts/review_bundle';
+import { formatReviewTitle } from '../lib/display_labels';
+import { useNarrowHeaderViewport } from '../lib/display_prefs';
+import { TargetSwitcherForm } from './TargetSwitcherForm';
 
 export interface FocusHeaderProps {
   bundle: ReviewBundle | null;
@@ -42,10 +45,12 @@ export function FocusHeader({
 }: FocusHeaderProps) {
   const [repoInput, setRepoInput] = useState(repo);
   const [refInput, setRefInput] = useState(refName);
+  const [refOpen, setRefOpen] = useState(false);
   const [, setLocTick] = useState(0);
+  const isNarrow = useNarrowHeaderViewport();
   const headerRef = useRef<HTMLElement>(null);
 
-  // Publish the header's real height so the sticky step list and Ask Agent panel sit just below it.
+  // Publish the header's real height so the sticky step list and overlay panels sit just below it.
   useEffect(() => {
     const el = headerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
@@ -56,6 +61,7 @@ export function FocusHeader({
 
   useEffect(() => setRepoInput(repo), [repo]);
   useEffect(() => setRefInput(refName), [refName]);
+  useEffect(() => { if (!isNarrow) setRefOpen(false); }, [isNarrow]);
   useEffect(() => {
     const onNav = () => setLocTick((n) => n + 1);
     window.addEventListener('popstate', onNav);
@@ -64,17 +70,27 @@ export function FocusHeader({
   }, []);
 
   const loginHref = buildLoginHref();
-  const showRefPill = Boolean(bundle && !(bundle.title || '').includes(bundle.head_ref));
+  const displayTitle = formatReviewTitle(bundle?.title || 'Guided PR Review');
+  const showRefPill = Boolean(bundle && !displayTitle.includes(bundle.head_ref));
   const pct = totalFiles > 0 ? Math.round((reviewedCount / totalFiles) * 100) : 0;
   const complete = totalFiles > 0 && reviewedCount >= totalFiles;
 
-  const handleSubmit = (e: FormEvent) => { e.preventDefault(); onLoadTarget(provider, repoInput.trim(), refInput.trim()); };
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (isNarrow) setRefOpen(false);
+    onLoadTarget(provider, repoInput.trim(), refInput.trim());
+  };
+  const handleSelectBranch = (branch: string) => {
+    setRefInput(branch);
+    if (isNarrow) setRefOpen(false);
+    onLoadTarget('local', repoInput.trim(), branch);
+  };
 
   return (
     <header className="focus-header" data-testid="focus-header" ref={headerRef}>
       <div className="focus-header-top">
         <div className="focus-title-group">
-          <h1 className="focus-title">{bundle?.title || 'Guided PR Review'}</h1>
+          <h1 className="focus-title">{displayTitle}</h1>
           {bundle && showRefPill ? <span className="focus-ref-pill mono" title="base ← head">{bundle.base_ref} ← {bundle.head_ref}</span> : null}
         </div>
         <div className="focus-header-meta">
@@ -93,46 +109,25 @@ export function FocusHeader({
         </div>
       </div>
       <div className="focus-header-controls">
-        <form className="target-switcher" data-testid="target-switcher-form" onSubmit={handleSubmit}>
-          {provider === 'local' ? (
-            <>
-              {heads.length > 0 ? (
-                <label className="field-inline">
-                  <span>Branch</span>
-                  <select
-                    aria-label="Select branch"
-                    className="input-compact mono"
-                    value={heads.includes(refInput) ? refInput : ''}
-                    onChange={(e) => {
-                      if (!e.target.value) return;
-                      setRefInput(e.target.value);
-                      onLoadTarget('local', repoInput.trim(), e.target.value);
-                    }}
-                  >
-                    {!heads.includes(refInput) ? <option value="">Custom ref</option> : null}
-                    {heads.map((h) => <option key={h} value={h}>{h}</option>)}
-                  </select>
-                </label>
-              ) : null}
-              <label className="field-inline">
-                <span>Ref</span>
-                <input aria-label="Branch or ref" className="input-compact mono" type="text" placeholder="preview/wave-1" value={refInput} onChange={(e) => setRefInput(e.target.value)} />
-              </label>
-            </>
-          ) : (
-            <>
-              <label className="field-inline">
-                <span>Repo</span>
-                <input aria-label="Repository" className="input-compact mono" type="text" placeholder="owner/repo" value={repoInput} onChange={(e) => setRepoInput(e.target.value)} />
-              </label>
-              <label className="field-inline">
-                <span>PR</span>
-                <input aria-label="PR number or ref" className="input-compact mono" type="text" placeholder="42" value={refInput} onChange={(e) => setRefInput(e.target.value)} />
-              </label>
-            </>
-          )}
-          <button type="submit" className="btn btn-secondary">Load</button>
-        </form>
+        {isNarrow ? (
+          <button
+            type="button"
+            className="btn btn-secondary change-ref-toggle"
+            data-testid="change-ref-toggle"
+            aria-expanded={refOpen}
+            aria-controls={refOpen ? 'target-switcher-form' : undefined}
+            onClick={() => setRefOpen((v) => !v)}
+          >
+            {refOpen ? 'Hide ref' : 'Change ref'}
+          </button>
+        ) : null}
+        {!isNarrow || refOpen ? (
+          <TargetSwitcherForm
+            provider={provider} heads={heads} repoInput={repoInput} refInput={refInput}
+            onRepoChange={setRepoInput} onRefChange={setRefInput}
+            onSelectBranch={handleSelectBranch} onSubmit={handleSubmit}
+          />
+        ) : null}
         {barPanels ? <div className="panel-slot-bar" data-testid="panel-slot-bar">{barPanels}</div> : null}
       </div>
     </header>

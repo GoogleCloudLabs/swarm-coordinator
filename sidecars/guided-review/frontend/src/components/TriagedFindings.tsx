@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Severity-triaged automated findings renderer grouped by Critical, Risky, and Info with file/line jump links.
+// AGENT_UNIT: Severity-triaged findings renderer: open findings first, resolved ones folded behind a toggle, with jump links.
+import { useState } from 'react';
 import type { ReviewFinding } from '../contracts/review_bundle';
+import { findingLabel } from '../lib/display_labels';
 import { triageFindings } from '../lib/findings_triage';
 
 export interface TriagedFindingsProps {
@@ -21,20 +23,15 @@ export interface TriagedFindingsProps {
   onJumpToFile: (path: string, line?: number) => void;
 }
 
-export function TriagedFindings({ findings, onJumpToFile }: TriagedFindingsProps) {
-  const groups = triageFindings(findings);
-  if (groups.length === 0) {
-    return <p className="muted">No automated findings recorded for this review.</p>;
-  }
+interface FindingGroupsProps extends TriagedFindingsProps {
+  testIdPrefix: string;
+}
 
+function FindingGroups({ findings, onJumpToFile, testIdPrefix }: FindingGroupsProps) {
   return (
-    <div className="triaged-findings" data-testid="triaged-findings">
-      {groups.map((group) => (
-        <section
-          key={group.bucket}
-          className="finding-bucket"
-          data-testid={`findings-bucket-${group.bucket}`}
-        >
+    <>
+      {triageFindings(findings).map((group) => (
+        <section key={group.bucket} className="finding-bucket" data-testid={`${testIdPrefix}-${group.bucket}`}>
           <h4 className={`finding-bucket-head severity-${group.bucket}`}>
             <span>{group.label}</span>
             <span className={`pill severity-${group.bucket}`}>{group.findings.length}</span>
@@ -45,10 +42,8 @@ export function TriagedFindings({ findings, onJumpToFile }: TriagedFindingsProps
               return (
                 <li key={`${group.bucket}-${f.title}-${idx}`} className="finding-item">
                   <span className={`pill severity-${group.bucket}`}>{group.label}</span>
-                  <span className={`pill${f.resolved ? ' finding-resolved' : ''}`}>
-                    {f.resolved ? 'resolved' : 'open'}
-                  </span>
-                  <strong>{f.title}</strong>
+                  <span className={`pill${f.resolved ? ' finding-resolved' : ''}`}>{f.resolved ? 'resolved' : 'open'}</span>
+                  <strong>{findingLabel(f.title)}</strong>
                   <span className="muted">{f.detail}</span>
                   {f.file ? (
                     <button
@@ -66,6 +61,40 @@ export function TriagedFindings({ findings, onJumpToFile }: TriagedFindingsProps
           </ul>
         </section>
       ))}
+    </>
+  );
+}
+
+export function TriagedFindings({ findings, onJumpToFile }: TriagedFindingsProps) {
+  const [showResolved, setShowResolved] = useState(false);
+  if (findings.length === 0) {
+    return <p className="muted">No automated findings recorded for this review.</p>;
+  }
+  const open = findings.filter((f) => !f.resolved);
+  const resolved = findings.filter((f) => f.resolved);
+
+  return (
+    <div className="triaged-findings" data-testid="triaged-findings">
+      {open.length > 0 ? (
+        <FindingGroups findings={open} onJumpToFile={onJumpToFile} testIdPrefix="findings-bucket" />
+      ) : (
+        <p className="muted">No open findings.</p>
+      )}
+      {resolved.length > 0 ? (
+        <>
+          <button
+            type="button"
+            className="btn btn-secondary findings-resolved-toggle"
+            aria-expanded={showResolved}
+            onClick={() => setShowResolved((prev) => !prev)}
+          >
+            {showResolved ? 'Hide resolved' : `Show ${resolved.length} resolved`}
+          </button>
+          {showResolved ? (
+            <FindingGroups findings={resolved} onJumpToFile={onJumpToFile} testIdPrefix="resolved-findings-bucket" />
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

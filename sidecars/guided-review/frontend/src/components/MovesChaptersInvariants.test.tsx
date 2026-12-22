@@ -21,6 +21,7 @@ import { triageFindings } from '../lib/findings_triage';
 import { DiffViewer } from './DiffViewer';
 import { FileChaptersView } from './FileChaptersView';
 import { InvariantsStrip } from './InvariantsStrip';
+import { TriagedFindings } from './TriagedFindings';
 
 afterEach(cleanup);
 
@@ -166,7 +167,7 @@ describe('#226: Invariants strip and severity-triaged findings', () => {
   };
 
   it('degrades cleanly with no empty placeholder box when no invariants or findings exist', () => {
-    const { container } = render(<InvariantsStrip bundle={baseBundle} onJumpToFile={vi.fn()} />);
+    const { container } = render(<InvariantsStrip bundle={baseBundle} />);
     expect(container).toBeEmptyDOMElement();
   });
 
@@ -190,15 +191,19 @@ describe('#226: Invariants strip and severity-triaged findings', () => {
 
     expect(triageFindings(bundle.findings).map((g) => g.bucket)).toEqual(['critical', 'risky', 'info']);
 
-    render(<InvariantsStrip bundle={bundle} onJumpToFile={onJumpToFile} />);
-    expect(screen.getByTestId('gate-verdict-badge')).toHaveTextContent('Gate: pass');
-    expect(screen.getByTestId('invariant-signal-line_cap')).toHaveTextContent('150-line cap: pass');
-    expect(screen.getByTestId('invariant-signal-adv_review')).toHaveTextContent('Adversarial review: warn');
+    render(<InvariantsStrip bundle={bundle} />);
+    expect(screen.getByTestId('gate-verdict-badge')).toHaveTextContent('Checks passed');
+    expect(screen.getByTestId('invariant-signal-line_cap')).toHaveTextContent('150-line cap: passed');
+    expect(screen.getByTestId('invariant-signal-adv_review')).toHaveTextContent('Adversarial review: needs attention');
     expect(screen.getByTestId('strip-severity-critical')).toHaveTextContent('Critical: 1');
     expect(screen.getByTestId('strip-severity-risky')).toHaveTextContent('Risky: 1');
     expect(screen.getByTestId('strip-severity-info')).toHaveTextContent('Info: 1');
 
-    fireEvent.click(screen.getByRole('button', { name: /Show findings/i }));
+    expect(screen.getByRole('button', { name: /View findings/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('triaged-findings')).toBeNull();
+
+    cleanup();
+    render(<TriagedFindings findings={bundle.findings!} onJumpToFile={onJumpToFile} />);
     const critBucket = screen.getByTestId('findings-bucket-critical');
     fireEvent.click(within(critBucket).getByRole('button', { name: /Jump to internal\/auth\.go:42/i }));
     expect(onJumpToFile).toHaveBeenCalledWith('internal/auth.go', 42);

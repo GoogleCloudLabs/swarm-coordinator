@@ -13,13 +13,14 @@
 // limitations under the License.
 
 // AGENT_UNIT: 4-step Focus Mode walkthrough shell with left file-tree nav, keyboard nav, search, split diff, and filters.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide, ReviewBundle } from '../contracts/review_bundle';
 import { formatGuideItem } from '../lib/display_labels';
 import { DEFAULT_FILE_FILTERS } from '../lib/file_filters';
 import { effectiveTier, type ViewMode } from '../lib/file_grouping';
 import type { PrSearchMatch } from '../lib/pr_search';
+import { subscribeOpenStep } from '../lib/step_nav_bus';
 import { useReviewControls } from '../lib/use_review_controls';
 import { DiffViewer } from './DiffViewer';
 import { FileChaptersView } from './FileChaptersView';
@@ -83,6 +84,7 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
     setCurrentStep(key); onToggleStep(key, true);
     document.getElementById(`step-${key}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   };
+  useEffect(() => subscribeOpenStep(goToStep));
 
   const bodies: Record<string, ReactNode> = {
     guide: guideItems.length > 0 ? (

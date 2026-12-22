@@ -58,7 +58,8 @@ func (p *LocalProvider) GetBundle(ctx context.Context, _ string, repo, ref strin
 	if err != nil {
 		return model.ReviewBundle{}, err
 	}
-	return buildLocalBundle(repoDir, repo, baseRef, headRef, headSHA, files, collectCommitTickets(ctx, repoDir, diffBase, headSHA)), nil
+	tickets, subjects := collectCommitTickets(ctx, repoDir, diffBase, headSHA)
+	return buildLocalBundle(repoDir, repo, baseRef, headRef, headSHA, files, tickets, subjects), nil
 }
 
 // ListLocalHeads returns local branch names with preview/wave-* branches first (highest wave first).
@@ -111,18 +112,19 @@ func runGitCmd(ctx context.Context, repo string, args ...string) ([]byte, error)
 	return stdout.Bytes(), nil
 }
 
-func collectCommitTickets(ctx context.Context, repo, diffBase, headSHA string) map[string]string {
+// collectCommitTickets maps changed paths to the newest commit ticket and returns commit subjects newest first.
+func collectCommitTickets(ctx context.Context, repo, diffBase, headSHA string) (map[string]string, []string) {
 	out, err := runGitCmd(ctx, repo, "log", "--no-merges", "--format=COMMIT:%s", "--name-only", diffBase+".."+headSHA)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	tickets, cur := map[string]string{}, ""
+	tickets, cur, subjects := map[string]string{}, "", []string(nil)
 	for _, line := range strings.Split(string(out), "\n") {
 		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
 		if subj, ok := strings.CutPrefix(line, "COMMIT:"); ok {
-			cur = ""
+			cur, subjects = "", append(subjects, subj)
 			if m := commitTicketRe.FindStringSubmatch(subj); len(m) == 2 {
 				cur = "#" + m[1]
 			}
@@ -130,5 +132,5 @@ func collectCommitTickets(ctx context.Context, repo, diffBase, headSHA string) m
 			tickets[p] = cur
 		}
 	}
-	return tickets
+	return tickets, subjects
 }

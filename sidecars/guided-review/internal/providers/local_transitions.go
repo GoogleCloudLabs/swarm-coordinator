@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Coordinator transitions.jsonl parser, finding deduplicator, and CODE_BUG-only hotspot extractor.
+// AGENT_UNIT: Coordinator transitions.jsonl parser, diff-scoped finding deduplicator, and CODE_BUG-only hotspot extractor.
 package providers
 
 import (
@@ -34,7 +34,7 @@ type transitionRecord struct {
 	resolved bool
 }
 
-func loadTransitions(repoDir string, files []model.FileEntry) ([]model.ReviewFinding, map[string]bool) {
+func loadTransitions(repoDir string, scope diffScope) ([]model.ReviewFinding, map[string]bool) {
 	raw, err := os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(runtimeRelDir), "transitions.jsonl"))
 	if err != nil {
 		return nil, nil
@@ -75,26 +75,27 @@ func loadTransitions(repoDir string, files []model.FileEntry) ([]model.ReviewFin
 			}
 		}
 	}
-	return finalizeFindings(perIssue, issueOrder, files)
+	return finalizeFindings(perIssue, issueOrder, scope)
 }
 
-func finalizeFindings(perIssue map[int][]*transitionRecord, issueOrder []int, files []model.FileEntry) ([]model.ReviewFinding, map[string]bool) {
+func finalizeFindings(perIssue map[int][]*transitionRecord, issueOrder []int, scope diffScope) ([]model.ReviewFinding, map[string]bool) {
 	hotspots := map[string]bool{}
 	seenIdx := map[string]int{}
 	var findings []model.ReviewFinding
 	for _, issue := range issueOrder {
 		ticket := fmt.Sprintf("#%d", issue)
 		for _, rf := range perIssue[issue] {
-			if rf.Reason == "" {
+			matchedFile := scope.matchFile(rf)
+			// Scope before dedup so an off-diff duplicate never swallows an in-diff finding.
+			if rf.Reason == "" || !scope.includes(ticket, matchedFile) {
 				continue
 			}
-			matchedFile := firstNonEmpty(rf.File, matchFileInReason(rf.Reason, files))
 			// CRITICAL: Only CODE_BUG findings populate hotspots; never WEAK_TESTS.
 			if rf.Origin == "CODE_BUG" {
 				if matchedFile != "" {
 					hotspots[matchedFile] = true
-				} else {
-					for _, f := range files {
+				} else if rf.File == "" {
+					for _, f := range scope.files {
 						if f.TicketID == ticket {
 							hotspots[f.Path] = true
 						}
@@ -114,16 +115,6 @@ func finalizeFindings(perIssue map[int][]*transitionRecord, issueOrder []int, fi
 		}
 	}
 	return findings, hotspots
-}
-
-func matchFileInReason(reason string, files []model.FileEntry) string {
-	best := ""
-	for _, f := range files {
-		if f.Path != "" && len(f.Path) > len(best) && strings.Contains(reason, f.Path) {
-			best = f.Path
-		}
-	}
-	return best
 }
 
 func normalizeFindingKey(s string) string {

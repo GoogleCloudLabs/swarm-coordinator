@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Local review bundle metadata synthesis and deterministic fallback focus guide.
+// AGENT_UNIT: Local review bundle metadata synthesis (one-sentence brief) and deterministic fallback focus guide.
 package providers
 
 import (
@@ -23,11 +23,10 @@ import (
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/model"
 )
 
-func synthesizeMetadata(brief *waveBriefDoc, baseRef, headRef string, files []model.FileEntry, br model.LineBreakdown, findings []model.ReviewFinding) (string, string, []string) {
+func synthesizeMetadata(brief *waveBriefDoc, baseRef, headRef string, subjects []string, files []model.FileEntry, br model.LineBreakdown, findings []model.ReviewFinding) (string, string, []string) {
 	var mustRead, guide []string
-	skim, other, add, del, unitSet := 0, 0, 0, 0, map[string]bool{}
+	skim, unitSet := 0, map[string]bool{}
 	for _, f := range files {
-		add, del = add+f.Additions, del+f.Deletions
 		if f.Tier == model.TierMustRead {
 			mustRead = append(mustRead, f.Path)
 		} else if f.Tier == model.TierSkim {
@@ -35,12 +34,11 @@ func synthesizeMetadata(brief *waveBriefDoc, baseRef, headRef string, files []mo
 			if f.VirtualUnit != "" {
 				unitSet[f.VirtualUnit] = true
 			}
-		} else {
-			other++
 		}
 	}
 	title := fmt.Sprintf("Local Review: %s (%s..%s)", headRef, baseRef, headRef)
-	summary := fmt.Sprintf("%d file(s) changed (+%d/-%d lines) from %s to %s: %d must-read, %d skim, %d tests/styles/generated.", len(files), add, del, baseRef, headRef, len(mustRead), skim, other)
+	// File and line counts live in the header badge and breakdown bar; the brief says what the change does.
+	summary := commitHeadline(subjects, baseRef, headRef)
 	if brief != nil {
 		if t := strings.TrimSpace(brief.Title); t != "" {
 			title = t

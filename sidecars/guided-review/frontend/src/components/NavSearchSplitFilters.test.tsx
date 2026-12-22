@@ -315,24 +315,90 @@ describe('#224 File noise filters', () => {
   });
 });
 
-describe('#227 Colorblind-safe diff patterns', () => {
-  it('toggles data-colorblind-patterns, persists in localStorage, and defines light/dark hatch CSS rules', () => {
+describe('#227/#244 Colorblind mode toggle and diff patterns', () => {
+  it('renders Colorblind mode button with descriptive tooltip, toggles aria-pressed, and persists across reloads', () => {
     const first = render(<StatefulWalkthrough bundle={makeTestBundle()} />);
     expect(screen.getByTestId('walkthrough-shell')).toHaveAttribute('data-colorblind-patterns', 'false');
+    expect(screen.queryByRole('button', { name: 'Diff patterns' })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('colorblind-patterns-toggle'));
+    const toggle = screen.getByRole('button', { name: 'Colorblind mode' });
+    expect(toggle).toHaveAttribute('data-testid', 'colorblind-patterns-toggle');
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    const tooltip = toggle.getAttribute('title') ?? '';
+    expect(tooltip).toMatch(/blue/i);
+    expect(tooltip).toMatch(/orange/i);
+    expect(tooltip).toMatch(/accent/i);
+    expect(tooltip).toMatch(/red-green|accessibility/i);
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('walkthrough-shell')).toHaveAttribute('data-colorblind-patterns', 'true');
     expect(window.localStorage.getItem(COLORBLIND_PATTERNS_STORAGE_KEY)).toBe('true');
     first.unmount();
 
-    // Reload restores persisted preference
-    render(<StatefulWalkthrough bundle={makeTestBundle()} />);
+    // Reload restores persisted enabled preference
+    const second = render(<StatefulWalkthrough bundle={makeTestBundle()} />);
+    const restored = screen.getByRole('button', { name: 'Colorblind mode' });
+    expect(restored).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('walkthrough-shell')).toHaveAttribute('data-colorblind-patterns', 'true');
 
-    // Verify stylesheet defines distinct diagonal patterns and high-contrast tokens for both themes
-    expect(FOCUS_CSS).toContain("--cb-add-border:");
-    expect(FOCUS_CSS).toContain("--cb-del-border:");
-    expect(FOCUS_CSS).toContain("repeating-linear-gradient(45deg");
-    expect(FOCUS_CSS).toContain("repeating-linear-gradient(-45deg");
+    // Toggling off updates aria-pressed, DOM attribute, and persisted storage
+    fireEvent.click(restored);
+    expect(restored).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('walkthrough-shell')).toHaveAttribute('data-colorblind-patterns', 'false');
+    expect(window.localStorage.getItem(COLORBLIND_PATTERNS_STORAGE_KEY)).toBe('false');
+    second.unmount();
+
+    render(<StatefulWalkthrough bundle={makeTestBundle()} />);
+    expect(screen.getByRole('button', { name: 'Colorblind mode' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('walkthrough-shell')).toHaveAttribute('data-colorblind-patterns', 'false');
+  });
+
+  it('replaces green/red fills with blue/orange backgrounds, diagonal stripes, and 4px left accent bars', () => {
+    const addRule = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line-add\s*\{([^}]*)\}/)?.[1] ?? '';
+    const delRule = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line-del\s*\{([^}]*)\}/)?.[1] ?? '';
+
+    expect(addRule).toMatch(/background-color:\s*var\(--cb-add-bg\)/);
+    expect(addRule).toMatch(/background-image:\s*repeating-linear-gradient\(\s*45deg/);
+    expect(addRule).toContain('var(--cb-add-stripe)');
+    expect(addRule).toMatch(/box-shadow:\s*inset\s+4px\s+0\s+0\s+var\(--cb-add-border\)/);
+
+    expect(delRule).toMatch(/background-color:\s*var\(--cb-del-bg\)/);
+    expect(delRule).toMatch(/background-image:\s*repeating-linear-gradient\(\s*-45deg/);
+    expect(delRule).toContain('var(--cb-del-stripe)');
+    expect(delRule).toMatch(/box-shadow:\s*inset\s+4px\s+0\s+0\s+var\(--cb-del-border\)/);
+  });
+
+  it('omits duplicate + and − prefixes from .diff-line-no::before', () => {
+    expect(FOCUS_CSS).not.toMatch(/\.diff-line-no::before/);
+  });
+
+  it('preserves distinct selected, highlighted, and moved diff-line states after colorblind rules', () => {
+    const addIdx = FOCUS_CSS.search(/\[data-colorblind-patterns='true'\]\s+\.diff-line-add\s*\{/);
+    const delIdx = FOCUS_CSS.search(/\[data-colorblind-patterns='true'\]\s+\.diff-line-del\s*\{/);
+    const movedMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line\.diff-line-moved\s*\{([^}]*)\}/);
+    const selMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line\.is-selected,\s*\[data-colorblind-patterns='true'\]\s+\.diff-line\.is-highlighted\s*\{([^}]*)\}/);
+    const addSelMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line-add\.is-selected,\s*\[data-colorblind-patterns='true'\]\s+\.diff-line-add\.is-highlighted\s*\{([^}]*)\}/);
+    const delSelMatch = FOCUS_CSS.match(/\[data-colorblind-patterns='true'\]\s+\.diff-line-del\.is-selected,\s*\[data-colorblind-patterns='true'\]\s+\.diff-line-del\.is-highlighted\s*\{([^}]*)\}/);
+
+    expect(addIdx).toBeGreaterThan(-1);
+    expect(delIdx).toBeGreaterThan(-1);
+    expect(movedMatch, 'moved override exists').not.toBeNull();
+    expect(selMatch, 'selected/highlighted override exists').not.toBeNull();
+    expect(addSelMatch, 'selected/highlighted add shadow override exists').not.toBeNull();
+    expect(delSelMatch, 'selected/highlighted del shadow override exists').not.toBeNull();
+
+    // Overrides must appear after the plain colorblind add/del rules in source order, with selection after moved
+    expect(movedMatch!.index!).toBeGreaterThan(Math.max(addIdx, delIdx));
+    expect(selMatch!.index!).toBeGreaterThan(movedMatch!.index!);
+    expect(addSelMatch!.index!).toBeGreaterThan(selMatch!.index!);
+    expect(delSelMatch!.index!).toBeGreaterThan(selMatch!.index!);
+
+    // Moved and selected rows get distinct background fills and selection preserves both 4px accent bar and 1px outline
+    expect(movedMatch![1]).toMatch(/background-color:\s*color-mix\(in srgb,\s*var\(--primary\)\s+6%,\s*var\(--card\)\)/);
+    expect(selMatch![1]).toMatch(/background-color:\s*color-mix\(in srgb,\s*var\(--primary\)\s+16%,\s*var\(--card\)\)/);
+    expect(selMatch![1]).toMatch(/box-shadow:\s*inset\s+0\s+0\s+0\s+1px\s+var\(--accent-text\)/);
+    expect(addSelMatch![1]).toMatch(/box-shadow:\s*inset\s+4px\s+0\s+0\s+var\(--cb-add-border\),\s*inset\s+0\s+0\s+0\s+1px\s+var\(--accent-text\)/);
+    expect(delSelMatch![1]).toMatch(/box-shadow:\s*inset\s+4px\s+0\s+0\s+var\(--cb-del-border\),\s*inset\s+0\s+0\s+0\s+1px\s+var\(--accent-text\)/);
   });
 });

@@ -79,9 +79,10 @@ export function ReviewControlsToolbar({
             className={`btn filter-chip${colorblindPatterns ? ' is-active' : ''}`}
             aria-pressed={colorblindPatterns}
             data-testid="colorblind-patterns-toggle"
+            title="Switch diff highlights to blue and orange patterns with left accent bars for red-green accessibility"
             onClick={() => onColorblindPatternsChange(!colorblindPatterns)}
           >
-            Diff patterns
+            Colorblind mode
           </button>
           <button
             type="button"

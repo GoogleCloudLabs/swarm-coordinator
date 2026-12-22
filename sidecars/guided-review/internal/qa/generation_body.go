@@ -18,14 +18,17 @@ package qa
 import (
 	"encoding/json"
 	"regexp"
+	"strings"
 )
 
 // RefusalMessage is the fixed answer for off-topic questions and prompt-injection attempts.
 const RefusalMessage = "I can only answer questions about the changes in this pull request."
 
 const (
-	maxOutputTokens       = 1024
+	maxOutputTokens       = 2048
 	generationTemperature = 0.2
+	// legacyProThinkingBudget is the smallest useful budget gemini-2.5-pro accepts (it rejects 0).
+	legacyProThinkingBudget = 512
 
 	questionOpen, questionClose = "<user_question>\n", "\n</user_question>\n"
 	diffOpen, diffClose         = "<pr_diff>\n", "\n</pr_diff>"
@@ -48,15 +51,34 @@ func neutralizeTags(s string) string {
 	return framingTag.ReplaceAllStringFunc(s, func(m string) string { return "&lt;" + m[1:] })
 }
 
-func buildGenerateContentBody(prompt string) ([]byte, error) {
+// thinkingConfigFor keeps reasoning tokens from eating the JSON answer budget, or returns nil for models without thinking.
+func thinkingConfigFor(modelName string) map[string]any {
+	m := strings.ToLower(strings.TrimSpace(modelName))
+	m = m[strings.LastIndex(m, "/")+1:]
+	switch {
+	case strings.HasPrefix(m, "gemini-helium"), strings.HasPrefix(m, "gemini-4"), strings.HasPrefix(m, "gemini-3"):
+		return map[string]any{"thinkingLevel": "LOW"}
+	case strings.HasPrefix(m, "gemini-2.5-flash"):
+		return map[string]any{"thinkingBudget": 0}
+	case strings.HasPrefix(m, "gemini-2.5-pro"):
+		return map[string]any{"thinkingBudget": legacyProThinkingBudget}
+	}
+	return nil
+}
+
+func buildGenerateContentBody(prompt, modelName string) ([]byte, error) {
+	gen := map[string]any{
+		"responseMimeType": "application/json",
+		"maxOutputTokens":  maxOutputTokens,
+		"temperature":      generationTemperature,
+	}
+	if cfg := thinkingConfigFor(modelName); cfg != nil {
+		gen["thinkingConfig"] = cfg
+	}
 	payload := map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": systemPolicy}}},
 		"contents":          []map[string]any{{"role": "user", "parts": []map[string]string{{"text": prompt}}}},
-		"generationConfig": map[string]any{
-			"responseMimeType": "application/json",
-			"maxOutputTokens":  maxOutputTokens,
-			"temperature":      generationTemperature,
-		},
+		"generationConfig":  gen,
 	}
 	return json.Marshal(payload)
 }

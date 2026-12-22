@@ -113,6 +113,12 @@ func TestVertexResponder_EndpointURLsAuthRetryAndRedaction(t *testing.T) {
 		t.Fatalf("global URL=%q want %q", got, wantGlobal)
 	}
 
+	defaults := qa.NewVertexResponder(qa.VertexConfig{Project: "my-proj"})
+	wantDefault := "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/publishers/google/models/gemini-helium:generateContent"
+	if got := defaults.EndpointURL(); got != wantDefault {
+		t.Fatalf("default URL=%q want %q", got, wantDefault)
+	}
+
 	// Live mock server: first call returns 401 with stale token, second call succeeds with refreshed token.
 	const staleTok = "stale-vertex-token-secret"
 	const freshTok = "fresh-vertex-token-secret"

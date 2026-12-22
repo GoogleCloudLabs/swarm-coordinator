@@ -30,8 +30,8 @@ import (
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/model"
 )
 
-// DefaultVertexLocation is the default Google Cloud region for Vertex AI requests.
-const DefaultVertexLocation = "us-central1"
+// DefaultVertexLocation is the default Vertex AI location; "global" serves gemini-helium without a region pick.
+const DefaultVertexLocation = "global"
 
 // VertexConfig configures VertexResponder.
 type VertexConfig struct {
@@ -95,7 +95,7 @@ func (v *VertexResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 	if v == nil || v.project == "" {
 		return model.QAResponse{}, errors.New("vertex ai project is not configured")
 	}
-	bodyBytes, err := buildGenerateContentBody(prompt)
+	bodyBytes, err := buildGenerateContentBody(prompt, v.model)
 	if err != nil {
 		return model.QAResponse{}, err
 	}
@@ -117,11 +117,11 @@ func (v *VertexResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 			cleaned := truncateUTF8(strings.ReplaceAll(strings.TrimSpace(string(raw)), tok, "[redacted]"), 256)
 			return model.QAResponse{}, fmt.Errorf("vertex http %d: %s", status, cleaned)
 		}
-		text, err := extractGeminiText(raw)
+		text, finish, err := extractGeminiText(raw)
 		if err != nil {
 			return model.QAResponse{}, err
 		}
-		return ParseStructuredResponse(text, bundle), nil
+		return parseModelOutput(text, finish, bundle), nil
 	}
 	return model.QAResponse{}, errors.New("vertex ai request failed after token refresh")
 }

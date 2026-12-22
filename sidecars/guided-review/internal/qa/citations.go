@@ -12,12 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Citation parsing, normalization against bundle files, Gemini/structured response parsing, and diff hunk line-range extraction.
+// AGENT_UNIT: Citation parsing, normalization against bundle files, and diff hunk line-range extraction.
 package qa
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -51,46 +49,6 @@ func ParseCitations(text string, bundle model.ReviewBundle) []model.QACitation {
 	return normalizeCitations(raw, bundle)
 }
 
-// ParseStructuredResponse parses a JSON or plain-text model output into a grounded QAResponse.
-func ParseStructuredResponse(raw string, bundle model.ReviewBundle) model.QAResponse {
-	trimmed := strings.TrimSpace(raw)
-	var parsed model.QAResponse
-	if trimmed == "" {
-		return parsed
-	}
-	if json.Unmarshal([]byte(stripCodeFence(trimmed)), &parsed) == nil && strings.TrimSpace(parsed.Answer) != "" {
-		parsed.Answer, parsed.DraftComment = strings.TrimSpace(parsed.Answer), strings.TrimSpace(parsed.DraftComment)
-		if parsed.Citations = normalizeCitations(parsed.Citations, bundle); len(parsed.Citations) == 0 {
-			parsed.Citations = ParseCitations(parsed.Answer, bundle)
-		}
-		return parsed
-	}
-	return model.QAResponse{Answer: trimmed, Citations: ParseCitations(trimmed, bundle)}
-}
-
-func extractGeminiText(raw []byte) (string, error) {
-	var decoded struct {
-		Candidates []struct {
-			Content struct{ Parts []struct{ Text string } }
-		}
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return "", fmt.Errorf("decode gemini response: %w", err)
-	}
-	var parts []string
-	if len(decoded.Candidates) > 0 {
-		for _, p := range decoded.Candidates[0].Content.Parts {
-			if t := strings.TrimSpace(p.Text); t != "" {
-				parts = append(parts, t)
-			}
-		}
-	}
-	if len(parts) == 0 {
-		return "", errors.New("gemini returned empty response")
-	}
-	return strings.Join(parts, "\n"), nil
-}
-
 func normalizeCitations(cites []model.QACitation, bundle model.ReviewBundle) []model.QACitation {
 	if len(cites) == 0 {
 		return nil
@@ -119,15 +77,6 @@ func normalizeCitations(cites []model.QACitation, bundle model.ReviewBundle) []m
 		}
 	}
 	return out
-}
-
-func stripCodeFence(s string) string {
-	if strings.HasPrefix(s, "```") {
-		if _, rest, ok := strings.Cut(s, "\n"); ok {
-			return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), "```"))
-		}
-	}
-	return s
 }
 
 func extractPatchLineRange(patch string) (int, int) {

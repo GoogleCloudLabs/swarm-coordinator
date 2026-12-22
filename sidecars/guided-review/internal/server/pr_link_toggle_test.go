@@ -114,7 +114,7 @@ func TestPRLinkToggleManifestAndDocs(t *testing.T) {
 
 	docs := map[string][]string{
 		"github-action.md":    {"enabled:", "GUIDED_REVIEW_ENABLED", "review_app_url", "skipped"},
-		"deploy-cloud-run.md": {"ASK_AGENT_ENABLED", "disabled", "403", "2,000", "1,024", "systemInstruction", "<user_question>", "<pr_diff>"},
+		"deploy-cloud-run.md": {"ASK_AGENT_ENABLED", "disabled", "403", "2,000", "2,048", "systemInstruction", "<user_question>", "<pr_diff>"},
 	}
 	for name, tokens := range docs {
 		body, err := os.ReadFile(filepath.Join(root, "docs", name))

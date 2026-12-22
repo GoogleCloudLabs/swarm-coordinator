@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	DefaultGeminiModel   = "gemini-2.5-flash"
+	DefaultGeminiModel   = "gemini-helium"
 	DefaultGeminiAPIBase = "https://generativelanguage.googleapis.com"
 	maxGeminiBodyBytes   = 2 << 20
 )
@@ -68,7 +68,7 @@ func (g *GeminiResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 	if g == nil || g.apiKey == "" {
 		return model.QAResponse{}, errors.New("gemini api key is not configured")
 	}
-	bodyBytes, err := buildGenerateContentBody(prompt)
+	bodyBytes, err := buildGenerateContentBody(prompt, g.model)
 	if err != nil {
 		return model.QAResponse{}, err
 	}
@@ -92,9 +92,9 @@ func (g *GeminiResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 		cleaned := truncateUTF8(strings.ReplaceAll(strings.TrimSpace(string(raw)), g.apiKey, "[redacted]"), 256)
 		return model.QAResponse{}, fmt.Errorf("gemini http %d: %s", resp.StatusCode, cleaned)
 	}
-	text, err := extractGeminiText(raw)
+	text, finish, err := extractGeminiText(raw)
 	if err != nil {
 		return model.QAResponse{}, err
 	}
-	return ParseStructuredResponse(text, bundle), nil
+	return parseModelOutput(text, finish, bundle), nil
 }

@@ -149,6 +149,8 @@ func decomposerLeafBody(target string, leaf decomposerLeaf, srcFile string, p de
 }
 
 func decomposerApplyPhase3Guidance(target string, lines, maxUnitLines int, ac []string, body string) ([]string, string) {
+	ac = append(ac, fmt.Sprintf("Verify facade export parity for `%s` using superset compatibility (legacy public exports are a subset of current `__all__` / barrel exports, e.g. `legacy <= current`, NEVER exact-set `==` equality) so future features that auto-register new public exports do not break the parity test", target))
+	body += " Export parity: assert superset compatibility (legacy public exports are a subset of current `__all__` / barrel exports, NEVER exact-set `==` equality) so future features that auto-register new public exports do not break the old refactor parity test."
 	clean := path.Clean(target)
 	if lines <= giantTSXMinLines || !strings.EqualFold(path.Ext(clean), ".tsx") {
 		return ac, body

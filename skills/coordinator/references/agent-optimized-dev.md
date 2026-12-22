@@ -58,6 +58,14 @@ Repositories may give agents a code graph so they orient in one read instead of 
   - **Affected tests (advisory):** Set `spannercg_affected_tests: true` (default `false`) to have `coord_cli.py verify-gate` run `spannercg affected <changed files>` with a 10-second limit when the `spannercg` program is on PATH. The answer is reported under `spannercg_affected` and handed to the gate command in `COORD_AFFECTED_TESTS`, one test file per line. The configured `gate_command` or `scoped_gates` entry still runs and still decides the gate; a gate script may read the variable to order or narrow its own run. A missing program, an error, a timeout, an empty answer, an answer that is not a list of existing repo-relative test files, or a list too long to pass in one variable leaves the variable unset and the gate unchanged.
 - **Freshness verification in `verify-wave`:** Configure `semantic_graph_check_cmd` (for example `"python3 scripts/gen_graph.py --check"`) in `.agents/coordinator/coordinator.json`. `coord_cli.py verify-wave` runs it fail-fast before `wave_gate_command` (or standalone when `wave_gate_command` is unset) so waves never merge with a stale graph.
 
+### Scale-Aware Code Graph Routing
+
+Choose the code graph setup that fits the size of the repository rather than defaulting to the heaviest option:
+
+- **Small repositories (under 300 files):** Use direct search or a compact `.agent/graph.json` file. A dedicated graph server is unnecessary overhead at this scale.
+- **Medium repositories (100 to 400 files):** Use a compact `.agent/graph.json` file so workers orient in one read on Turn 1 without external infrastructure.
+- **Large repositories (500+ files):** Prefer the optional SpannerCG MCP tools (`explore`, `node`, `impact`, and `affected`) over loading a multi-megabyte `.agent/graph.json` file or folder-only shards, which can miss cross-file regression tests. Instruct workers to trust the verbatim source and caller blocks returned by MCP rather than re-grepping the repository to double-check them.
+
 ## 5. Auto-discovery registration
 
 Do not add imports or registration lists to central router, plugin registry, or app shell files. Register new capabilities through the auto-discovery directories listed in `AGENTS.md`:

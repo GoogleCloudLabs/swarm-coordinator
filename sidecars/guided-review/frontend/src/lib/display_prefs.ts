@@ -20,6 +20,7 @@ export type DiffLayout = 'unified' | 'split';
 export const DIFF_LAYOUT_STORAGE_KEY = 'guided_review_diff_layout';
 export const COLORBLIND_PATTERNS_STORAGE_KEY = 'guided_review_colorblind_patterns';
 export const NARROW_SPLIT_MEDIA_QUERY = '(max-width: 959px)';
+export const NARROW_HEADER_MEDIA_QUERY = '(max-width: 900px)';
 
 export function loadDiffLayout(): DiffLayout {
   try {
@@ -53,24 +54,32 @@ export function saveColorblindPatterns(enabled: boolean): void {
   }
 }
 
-export function useNarrowDiffViewport(): boolean {
-  const [narrow, setNarrow] = useState<boolean>(() => {
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return Boolean(window.matchMedia(NARROW_SPLIT_MEDIA_QUERY)?.matches);
+    return Boolean(window.matchMedia(query)?.matches);
   });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia(NARROW_SPLIT_MEDIA_QUERY);
+    const mq = window.matchMedia(query);
     if (!mq) return;
-    const update = () => setNarrow(Boolean(mq.matches));
+    const update = () => setMatches(Boolean(mq.matches));
     update();
     if (typeof mq.addEventListener === 'function') {
       mq.addEventListener('change', update);
       return () => mq.removeEventListener('change', update);
     }
     return undefined;
-  }, []);
+  }, [query]);
 
-  return narrow;
+  return matches;
+}
+
+export function useNarrowDiffViewport(): boolean {
+  return useMediaQuery(NARROW_SPLIT_MEDIA_QUERY);
+}
+
+export function useNarrowHeaderViewport(): boolean {
+  return useMediaQuery(NARROW_HEADER_MEDIA_QUERY);
 }

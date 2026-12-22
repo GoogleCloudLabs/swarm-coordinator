@@ -44,7 +44,7 @@ export function TicketChaptersList({ files, tickets, reviewedFiles, renderCard }
                 <h3>
                   {group.url ? (
                     <a
-                      className="btn-link"
+                      className="btn btn-link"
                       href={group.url}
                       target="_blank"
                       rel="noopener noreferrer"

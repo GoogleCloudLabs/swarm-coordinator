@@ -293,6 +293,7 @@ describe('#224 File noise filters', () => {
   it('hides whitespace-only, lockfiles, snapshots, generated files, and glob mismatches with hidden-count indicator', () => {
     render(<StatefulWalkthrough bundle={makeTestBundle()} />);
 
+    fireEvent.click(screen.getByTestId('filters-toggle'));
     fireEvent.click(screen.getByTestId('filter-hideWhitespace'));
     expect(document.querySelector('[data-file-path="src/core/format.ts"]')).toBeNull();
     expect(screen.getByTestId('hidden-files-indicator')).toHaveTextContent('1 of 6 files hidden');

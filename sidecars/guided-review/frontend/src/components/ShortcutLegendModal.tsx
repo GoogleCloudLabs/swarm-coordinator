@@ -30,24 +30,49 @@ const SHORTCUTS: Array<{ keys: string; desc: string }> = [
 ];
 
 export function ShortcutLegendModal({ open, onClose }: ShortcutLegendModalProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
-    if (open) closeBtnRef.current?.focus();
+    if (!open) return;
+    const dialog = dialogRef.current;
+    const prev = document.activeElement as HTMLElement | null;
+    if (dialog) {
+      if (typeof dialog.showModal === 'function') {
+        if (!dialog.open) dialog.showModal();
+      } else {
+        dialog.setAttribute('open', '');
+      }
+    }
+    closeBtnRef.current?.focus();
+    return () => {
+      if (dialog) {
+        if (typeof dialog.close === 'function') {
+          if (dialog.open) dialog.close();
+        } else {
+          dialog.removeAttribute('open');
+        }
+      }
+      if (prev && prev !== document.body && prev.isConnected) {
+        prev.focus();
+      } else {
+        document.querySelector<HTMLElement>('[data-testid="shortcut-legend-trigger"]')?.focus();
+      }
+    };
   }, [open]);
 
   if (!open) return null;
 
   return (
-    <div className="shortcut-modal-backdrop" onClick={onClose} data-testid="shortcut-legend-backdrop">
-      <div
-        className="shortcut-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="shortcut-legend-title"
-        data-testid="shortcut-legend-modal"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <dialog
+      ref={dialogRef}
+      className="shortcut-modal"
+      aria-labelledby="shortcut-legend-title"
+      data-testid="shortcut-legend-modal"
+      onCancel={(e) => { e.preventDefault(); onClose(); }}
+      onClick={(e) => { if (e.target === dialogRef.current) onClose(); }}
+    >
+      <div className="shortcut-modal-inner">
         <div className="shortcut-modal-head">
           <h2 id="shortcut-legend-title" className="section-heading">Keyboard Shortcuts</h2>
           <button ref={closeBtnRef} type="button" className="btn btn-secondary" onClick={onClose}>
@@ -63,6 +88,6 @@ export function ShortcutLegendModal({ open, onClose }: ShortcutLegendModalProps)
           ))}
         </dl>
       </div>
-    </div>
+    </dialog>
   );
 }

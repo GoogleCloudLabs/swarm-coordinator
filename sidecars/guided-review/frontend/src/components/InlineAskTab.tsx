@@ -26,11 +26,12 @@ import { CitationPills } from './AskAgentResponse';
 export interface InlineAskTabProps {
   selection: SelectedLine;
   actions: ReviewActions;
+  autoFocusInput?: boolean;
   onEditAsComment: (draft: string) => void;
   onCancel: () => void;
 }
 
-export function InlineAskTab({ selection, actions, onEditAsComment, onCancel }: InlineAskTabProps) {
+export function InlineAskTab({ selection, actions, autoFocusInput = true, onEditAsComment, onCancel }: InlineAskTabProps) {
   const [question, setQuestion] = useState('');
   const [askedQuestion, setAskedQuestion] = useState('');
   const [loading, setLoading] = useState(false);
@@ -42,8 +43,8 @@ export function InlineAskTab({ selection, actions, onEditAsComment, onCancel }: 
   useEffect(() => {
     reqSeq.current += 1;
     setQuestion(''); setAskedQuestion(''); setLoading(false); setResponse(null); setError('');
-    inputRef.current?.focus();
-  }, [selection.path, selection.line, selection.startLine, selection.side]);
+    if (autoFocusInput) inputRef.current?.focus();
+  }, [selection.path, selection.line, selection.startLine, selection.side, autoFocusInput]);
 
   const ctxText = selectionContext(selection);
   const lineCount = selection.line - rangeStart(selection) + 1;

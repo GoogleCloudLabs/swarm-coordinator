@@ -13,9 +13,10 @@
 // limitations under the License.
 
 // AGENT_UNIT: Finish review overlay with summary, staged comments, unread Must Read warning, and the three decisions.
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useRef } from 'react';
 import type { StagedComment } from '../contracts/panel_contract';
 import type { CommentSide } from '../contracts/review_bundle';
+import { useDocumentEscape } from '../lib/use_overlay_a11y';
 import { StagedCommentList } from './InlineCommentBox';
 
 export type SubmitAction = 'approve' | 'request_changes' | 'comment';
@@ -43,23 +44,18 @@ export function FinishReviewPanel(props: FinishReviewPanelProps) {
     summaryRef.current?.focus();
   }, []);
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
-    }
-  };
+  useDocumentEscape(true, onClose);
 
   const busy = submitting !== null;
   return (
-    <div className="finish-review-panel" role="dialog" aria-label="Finish review" onKeyDown={handleKeyDown}>
+    <div className="finish-review-panel" role="dialog" aria-labelledby="finish-review-title">
       <div className="finish-review-head">
-        <h2 className="finish-review-title">Finish review</h2>
+        <h2 id="finish-review-title" className="finish-review-title">Finish review</h2>
         <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
       </div>
       {unreadMustRead > 0 ? (
         <p className="finish-review-warning">
-          {unreadMustRead} of {totalMustRead} Must Read files not marked reviewed.
+          {unreadMustRead} of {totalMustRead} Must Read {totalMustRead === 1 ? 'file' : 'files'} not marked reviewed.
         </p>
       ) : null}
       <label className="finish-review-field">

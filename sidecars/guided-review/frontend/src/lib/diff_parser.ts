@@ -30,7 +30,9 @@ export interface DiffHunk {
 }
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-const META_RE = /^(diff --git |index |--- |\+\+\+ |new file|deleted file|similarity|rename |\\ )/;
+const RAW_GIT_HEADER_RE = /^(diff --git |index |--- |\+\+\+ )/;
+const PREAMBLE_META_RE = /^(new file|deleted file|old mode|new mode|similarity|rename |Binary files )/;
+const HUNK_META_RE = /^\\ /;
 
 export function parseUnifiedDiff(patch: string | undefined): DiffHunk[] {
   if (!patch) return [];
@@ -40,6 +42,7 @@ export function parseUnifiedDiff(patch: string | undefined): DiffHunk[] {
   }
   const hunks: DiffHunk[] = [];
   let current: DiffHunk | null = null;
+  let inHunk = false;
   let oldNum = 0;
   let newNum = 0;
 
@@ -57,13 +60,25 @@ export function parseUnifiedDiff(patch: string | undefined): DiffHunk[] {
         lines: [],
       };
       hunks.push(current);
+      inHunk = true;
       continue;
+    }
+    if (!inHunk) {
+      if (RAW_GIT_HEADER_RE.test(line)) continue;
+      if (!current) {
+        current = { header: '', oldStart: 0, oldCount: 0, newStart: 0, newCount: 0, lines: [] };
+        hunks.push(current);
+      }
+      if (PREAMBLE_META_RE.test(line)) {
+        current.lines.push({ type: 'meta', text: line });
+        continue;
+      }
     }
     if (!current) {
       current = { header: '', oldStart: 0, oldCount: 0, newStart: 0, newCount: 0, lines: [] };
       hunks.push(current);
     }
-    if (META_RE.test(line)) {
+    if (HUNK_META_RE.test(line)) {
       current.lines.push({ type: 'meta', text: line });
     } else if (line.startsWith('+')) {
       current.lines.push({ type: 'add', text: line, newLine: newNum });

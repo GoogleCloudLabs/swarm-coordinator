@@ -156,6 +156,21 @@ describe('#256 AC1: Split view polish, raw git header stripping, scroll margins,
     // A real deleted line starting with "-- " inside a hunk is preserved as a del line, not stripped as meta.
     expect(hunks[0].lines.some((l) => l.type === 'del' && l.text === '--- divider')).toBe(true);
 
+    // New-file patch with "new file mode" before index/---/+++ still strips raw git headers cleanly.
+    const newFilePatch = [
+      `diff --git a/pkg/new.go ${DIFF_B_PREFIX}pkg/new.go`,
+      'new file mode 100644',
+      'index 0000000..1234567',
+      '--- /dev/null',
+      `+++ ${DIFF_B_PREFIX}pkg/new.go`,
+      '@@ -0,0 +1,2 @@',
+      '+package pkg',
+      '+var Ok = true',
+    ].join('\n');
+    const newFileTexts = parseUnifiedDiff(newFilePatch).flatMap((h) => h.lines.map((l) => l.text));
+    expect(newFileTexts.some((t) => /^(diff --git |index |--- |\+\+\+ )/.test(t))).toBe(false);
+    expect(newFileTexts).toContain('+var Ok = true');
+
     for (const layout of ['unified', 'split'] as const) {
       const { container, unmount } = render(
         <DiffViewer

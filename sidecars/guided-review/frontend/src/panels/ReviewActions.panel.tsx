@@ -38,6 +38,7 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const reqSeq = useRef(0);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const storeKey = `${repo}::${refName}`;
   const loadedKey = useRef<string | null>(null);
   const skipSave = useRef(false);
@@ -77,12 +78,12 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
   const reviewed = open ? loadReviewedFiles(repo || bundle.repo, bundle.head_ref) : {};
   const unreadMustRead = mustRead.filter((f) => !reviewed[f.path]).length;
 
+  const closePanel = () => { setOpen(false); triggerRef.current?.focus(); };
+
   const handleDecision = async (action: SubmitAction) => {
     if (submitting !== null) return;
     const seq = ++reqSeq.current;
-    setSubmitting(action);
-    setError('');
-    setNotice('');
+    setSubmitting(action); setError(''); setNotice('');
     const comments = stagedComments.map(({ path, start_line, start_side, line, side, body }) => ({
       path,
       ...(line !== undefined && start_line !== undefined && start_line < line
@@ -98,7 +99,7 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
       onClearComments();
       saveStagedComments(repo, refName, []);
       setSummary('');
-      setOpen(false);
+      closePanel();
       setNotice(`${ACTION_LABEL[action]} submitted.`);
     } catch (err) {
       if (seq !== reqSeq.current) return;
@@ -112,27 +113,17 @@ export default function ReviewActionsPanel(props: ReviewPanelProps) {
     <section className="review-actions-panel" data-testid="review-actions-panel" aria-label="Review actions">
       <div className="decision-bar">
         {notice ? <span className="panel-feedback panel-feedback-ok" role="status">{notice}</span> : null}
-        {stagedComments.length > 0 ? (
-          <span className="pill staged-count-pill">{stagedComments.length} staged</span>
-        ) : null}
-        <button type="button" className="btn btn-primary" aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen((v) => !v)}>
+        {stagedComments.length > 0 ? <span className="pill staged-count-pill">{stagedComments.length} staged</span> : null}
+        <button ref={triggerRef} type="button" className="btn btn-primary" aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? closePanel() : setOpen(true))}>
           Finish review
         </button>
       </div>
       {open ? (
         <FinishReviewPanel
-          summary={summary}
-          onSummaryChange={setSummary}
-          stagedComments={stagedComments}
-          unreadMustRead={unreadMustRead}
-          totalMustRead={mustRead.length}
-          submitting={submitting}
-          error={error}
-          onDecision={(a) => void handleDecision(a)}
-          onClose={() => setOpen(false)}
-          onUpdateComment={props.onUpdateComment}
-          onRemoveComment={props.onRemoveComment}
-          onJumpToFile={props.onJumpToFile}
+          summary={summary} onSummaryChange={setSummary} stagedComments={stagedComments}
+          unreadMustRead={unreadMustRead} totalMustRead={mustRead.length} submitting={submitting} error={error}
+          onDecision={(a) => void handleDecision(a)} onClose={closePanel}
+          onUpdateComment={props.onUpdateComment} onRemoveComment={props.onRemoveComment} onJumpToFile={props.onJumpToFile}
         />
       ) : null}
     </section>

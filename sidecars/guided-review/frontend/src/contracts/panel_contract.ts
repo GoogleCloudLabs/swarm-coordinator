@@ -14,7 +14,7 @@
 
 // AGENT_UNIT: Auto-discovered panel module contract and shared live review state props for Issue #8 panels.
 import type { ComponentType } from 'react';
-import type { CommentSide, ReviewBundle, ReviewComment } from './review_bundle';
+import type { CommentSide, QAMode, ReviewBundle, ReviewComment } from './review_bundle';
 
 export interface StagedComment extends ReviewComment {
   id: string;
@@ -47,6 +47,7 @@ export interface ReviewPanelProps {
   repo: string;
   refName: string;
   mode: 'local' | 'hosted';
+  qaMode?: QAMode;
   authenticated: boolean;
   activeFile: string | null;
   selectedLine: SelectedLine | null;

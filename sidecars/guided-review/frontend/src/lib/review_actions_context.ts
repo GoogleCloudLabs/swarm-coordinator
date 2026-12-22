@@ -12,13 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: React context that hands the live stage-comment and clear-selection actions to diff views.
+// AGENT_UNIT: React context that hands live review actions and Q&A context to inline diff composers.
 import { createContext } from 'react';
-import type { ReviewComment } from '../contracts/review_bundle';
+import type { CommentSide, QAMode, ReviewComment } from '../contracts/review_bundle';
 
 export interface ReviewActions {
+  provider?: 'local' | 'github';
+  repo?: string;
+  refName?: string;
+  mode?: 'local' | 'hosted';
+  qaMode?: QAMode;
   onStageComment: (comment: ReviewComment) => void;
   onClearSelectedLine: () => void;
+  onJumpToFile?: (path: string, line?: number, side?: CommentSide) => void;
 }
 
 /** Null outside the App shell, so a standalone diff view renders without a comment box. */

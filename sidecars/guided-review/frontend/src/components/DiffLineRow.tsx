@@ -19,7 +19,6 @@ import type { DiffHunk, DiffLine } from '../lib/diff_parser';
 import { clickTarget, extendSelection, isRowSelected } from '../lib/line_selection';
 import { HighlightedCode } from './HighlightedCode';
 import { InlineComposer } from './InlineComposer';
-import { LineRangeActionBar } from './LineRangeActionBar';
 
 export interface DiffLineRowProps {
   path: string;
@@ -85,12 +84,7 @@ export function DiffLineRow({
         <span className="diff-line-no mono">{targetLine ?? ''}</span>
         <HighlightedCode path={path} text={line.text} />
       </div>
-      {showActions && selectedLine ? (
-        <>
-          <LineRangeActionBar selection={selectedLine} onSelectLine={onSelectLine} />
-          <InlineComposer selection={selectedLine} />
-        </>
-      ) : null}
+      {showActions && selectedLine ? <InlineComposer selection={selectedLine} /> : null}
       {lineComments.length > 0 ? (
         <ul className="diff-inline-comments">
           {lineComments.map((c) => (

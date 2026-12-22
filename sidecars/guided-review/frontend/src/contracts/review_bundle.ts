@@ -105,10 +105,13 @@ export interface QAResponse {
   draft_comment?: string;
 }
 
+export type QAMode = 'gemini' | 'vertex' | 'offline';
+
 export interface MeResponse {
   authenticated: boolean;
   login: string;
   mode: 'local' | 'hosted';
+  qa_mode?: QAMode;
 }
 
 export interface HeadsResponse {

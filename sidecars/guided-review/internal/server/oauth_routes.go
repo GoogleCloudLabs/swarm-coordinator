@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/qa"
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/registry"
 )
 
@@ -120,5 +121,10 @@ func handleAPIMe(w http.ResponseWriter, r *http.Request) {
 func writeMeJSON(w http.ResponseWriter, authenticated bool, login, mode string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": authenticated, "login": login, "mode": mode})
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"authenticated": authenticated,
+		"login":         login,
+		"mode":          mode,
+		"qa_mode":       qa.ActiveMode(),
+	})
 }

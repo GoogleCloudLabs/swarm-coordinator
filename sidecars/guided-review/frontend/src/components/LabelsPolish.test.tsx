@@ -14,7 +14,7 @@
 
 // Issue #220: plain labels, heading order, scope pill, first Must Read diff, and one parse per patch.
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import type { ReviewPanelProps } from '../contracts/panel_contract';
@@ -135,6 +135,7 @@ describe('#220 AC7: Ask Agent scope pill', () => {
       onUpdateComment: vi.fn(), onClearComments: vi.fn(), onJumpToFile: vi.fn(), onClearSelectedLine: vi.fn(),
     };
     render(<AskAgentPanel {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Ask Agent$/i }));
     const pill = screen.getByTestId('ask-agent-scope');
     expect(pill).toHaveTextContent('widget · HEAD~3..HEAD');
     expect(pill.textContent).not.toMatch(/^\//);

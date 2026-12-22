@@ -12,31 +12,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Inline comment composer rendered inside the diff, directly under the selected line range.
+// AGENT_UNIT: Unified 2-tab inline diff card (Comment | Ask Agent) rendered directly under the selected line or range.
 import { useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { SelectedLine } from '../contracts/panel_contract';
 import { locationLabel, rangeComment } from '../lib/line_selection';
 import { ReviewActionsContext } from '../lib/review_actions_context';
+import { InlineAskTab } from './InlineAskTab';
 
 export interface InlineComposerProps {
   selection: SelectedLine;
 }
 
+type InlineTab = 'comment' | 'ask';
+
 export function InlineComposer({ selection }: InlineComposerProps) {
   const actions = useContext(ReviewActionsContext);
+  const [tab, setTab] = useState<InlineTab>(selection.intent === 'ask' ? 'ask' : 'comment');
   const [draft, setDraft] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const focusCommentNext = useRef(false);
   const label = locationLabel(selection);
 
   useEffect(() => {
     setDraft('');
+    setTab(selection.intent === 'ask' ? 'ask' : 'comment');
   }, [selection.path, selection.line, selection.startLine, selection.side]);
 
   useEffect(() => {
-    if (selection.intent === 'comment' || (!selection.intent && !selection.startLine)) {
+    if (selection.intent === 'ask') setTab('ask');
+    else if (selection.intent === 'comment') setTab('comment');
+  }, [selection.intent]);
+
+  useEffect(() => {
+    if (tab === 'comment' && (focusCommentNext.current || selection.intent === 'comment' || (!selection.intent && !selection.startLine))) {
+      focusCommentNext.current = false;
       textareaRef.current?.focus();
     }
-  }, [selection]);
+  }, [tab, selection]);
 
   if (!actions) return null;
 
@@ -54,30 +66,70 @@ export function InlineComposer({ selection }: InlineComposerProps) {
     actions.onClearSelectedLine();
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+  const handleCardKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
       cancel();
     }
   };
 
+  const handleEditAsComment = (prefill: string) => {
+    focusCommentNext.current = true;
+    setDraft(prefill);
+    setTab('comment');
+  };
+
   return (
-    <form className="inline-composer" data-testid="inline-comment-box" onSubmit={handleStage} onKeyDown={handleKeyDown}>
-      <span className="pill mono inline-composer-loc">{label}</span>
-      <textarea
-        ref={textareaRef}
-        aria-label="Inline comment"
-        className="input-compact inline-textarea"
-        rows={3}
-        placeholder={`Comment on ${label}…`}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-      />
-      <div className="inline-composer-actions">
-        <button type="submit" className="btn btn-primary">Stage Comment</button>
-        <button type="button" className="btn btn-secondary" onClick={cancel}>Cancel</button>
-        <span className="muted inline-composer-hint">Esc to cancel</span>
+    <div className="inline-composer" data-testid="inline-comment-box" onKeyDown={handleCardKeyDown}>
+      <div className="inline-composer-head">
+        <div className="inline-composer-tabs" role="tablist" aria-label="Inline line actions">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'comment'}
+            className={`inline-tab${tab === 'comment' ? ' is-active' : ''}`}
+            onClick={() => { focusCommentNext.current = true; setTab('comment'); }}
+          >
+            Comment
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'ask'}
+            className={`inline-tab${tab === 'ask' ? ' is-active' : ''}`}
+            onClick={() => setTab('ask')}
+          >
+            Ask Agent
+          </button>
+        </div>
+        <span className="pill mono inline-composer-loc">{label}</span>
       </div>
-    </form>
+
+      {tab === 'comment' ? (
+        <form className="inline-comment-form" onSubmit={handleStage}>
+          <textarea
+            ref={textareaRef}
+            aria-label="Inline comment"
+            className="input-compact inline-textarea"
+            rows={3}
+            placeholder={`Comment on ${label}…`}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <div className="inline-composer-actions">
+            <button type="submit" className="btn btn-primary">Stage Comment</button>
+            <button type="button" className="btn btn-secondary" onClick={cancel}>Cancel</button>
+            <span className="muted inline-composer-hint">Esc to cancel</span>
+          </div>
+        </form>
+      ) : (
+        <InlineAskTab
+          selection={selection}
+          actions={actions}
+          onEditAsComment={handleEditAsComment}
+          onCancel={cancel}
+        />
+      )}
+    </div>
   );
 }

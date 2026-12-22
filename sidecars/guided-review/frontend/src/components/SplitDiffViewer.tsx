@@ -20,7 +20,6 @@ import { extendSelection, isRowSelected } from '../lib/line_selection';
 import { buildSplitRows } from '../lib/split_diff';
 import { HighlightedCode } from './HighlightedCode';
 import { InlineComposer } from './InlineComposer';
-import { LineRangeActionBar } from './LineRangeActionBar';
 
 export interface SplitDiffHunkProps {
   path: string;
@@ -122,12 +121,7 @@ export function SplitDiffHunk({
               <SplitCell path={path} hunks={hunks} hunkIdx={hunkIdx} side="LEFT" line={row.left} moved={moved} selectedLine={selectedLine} highlightedLine={highlightedLine} onSelectLine={onSelectLine} />
               <SplitCell path={path} hunks={hunks} hunkIdx={hunkIdx} side="RIGHT" line={row.right} moved={moved} selectedLine={selectedLine} highlightedLine={highlightedLine} onSelectLine={onSelectLine} />
             </div>
-            {showActions && selectedLine ? (
-              <>
-                <LineRangeActionBar selection={selectedLine} onSelectLine={onSelectLine} />
-                <InlineComposer selection={selectedLine} />
-              </>
-            ) : null}
+            {showActions && selectedLine ? <InlineComposer selection={selectedLine} /> : null}
             {allComments.length > 0 ? (
               <ul className="diff-inline-comments">
                 {allComments.map((c) => (

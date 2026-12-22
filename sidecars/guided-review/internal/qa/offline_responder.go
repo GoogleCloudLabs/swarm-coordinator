@@ -28,7 +28,7 @@ type OfflineResponder struct{}
 
 // Ask returns a deterministic grounded answer derived from bundle and req.
 func (OfflineResponder) Ask(_ context.Context, _ string, req model.QARequest, bundle model.ReviewBundle) (model.QAResponse, error) {
-	ordered, q := prioritizeFiles(bundle.Files, req.FocusPath), truncateUTF8(strings.TrimSpace(req.Question), 120)
+	ordered, q := prioritizeFiles(bundle.Files, req.FocusPath, req.Question), truncateUTF8(strings.TrimSpace(req.Question), 120)
 	answer, draft := "Offline grounded summary", "Please clarify: "+q
 	if title := strings.TrimSpace(bundle.Title); title != "" {
 		answer += fmt.Sprintf(" for %q", title)

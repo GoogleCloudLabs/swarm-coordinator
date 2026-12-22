@@ -289,6 +289,46 @@ class TieredSelectionAndCrossFamilyTests(unittest.TestCase):
         self.assertEqual(frontier_decision["routing_tier"], "frontier")
         self.assertEqual(frontier_decision["recommended"]["catalog_id"], "claude-sonnet-4")
 
+        # Default test-rev (risk omitted, model_tiers omitted) uses the frontier pool and
+        # must continue honoring quota_fallback_models (including cross_family_review=False).
+        default_test_rev = cli.select_reviewer_model(
+            catalog,
+            role="test-rev",
+            cross_family_review=False,
+            quota_fallback_models=["claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"],
+        )
+        self.assertEqual(default_test_rev["recommended"]["catalog_id"], "claude-sonnet-4")
+        self.assertIn(
+            "claude-sonnet-4",
+            [b["catalog_id"] for b in default_test_rev["healthy_fallback_buckets"]],
+        )
+
+        # Depleting model_tiers["standard"] on dev --risk low must fall back to another
+        # healthy flash model instead of jumping straight to a higher-quota frontier model.
+        flash_failover_catalog = [
+            {**m, "pct": 5 if m["catalog_id"] == "gemini-2.5-flash" else m["pct"]} for m in catalog
+        ] + [
+            {
+                "catalog_id": "gemini-helium-medium",
+                "label": "Gemini Helium (Medium)",
+                "vendor_family": "Gemini",
+                "tier": "flash",
+                "cost_rank": 1,
+                "pct": 60,
+                "quota_pool": "gemini-helium",
+            }
+        ]
+        low_dev_failover = cli.select_reviewer_model(
+            flash_failover_catalog,
+            role="dev",
+            risk="low",
+            model_tiers={"standard": ["gemini-2.5-flash"]},
+            quota_fallback_models=frontier_fallbacks,
+        )
+        self.assertEqual(low_dev_failover["routing_tier"], "standard")
+        self.assertEqual(low_dev_failover["recommended"]["tier"], "flash")
+        self.assertEqual(low_dev_failover["recommended"]["catalog_id"], "gemini-helium-medium")
+
 
 class ModelsCliIntegrationTests(unittest.TestCase):
     def test_cli_models_accepts_roles_risk_and_model_tiers_config(self) -> None:

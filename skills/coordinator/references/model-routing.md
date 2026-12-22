@@ -17,6 +17,32 @@ Part of the Coordinator skill (`../SKILL.md`). `<SKILL_DIR>` is the folder that 
    - **Named workstreams for nit and chore lanes:** When a lane has no issue of its own and is only `Part of` a tracker or nit-collector issue, name its workers with one shared slug: `dev-<slug>`, `test-rev-<slug>`, `adv-rev-<slug>` (for example `dev-nit-analyst`). Put the lane title in bold in the developer brief and mention `@dev-<slug>` in gate posts. The board then shows one card for the lane from Gate 1, and links the PR to that card once the lane opens it on its own branch.
    - **15% Cross-Family Reserve & Operator Override (`cross_family_review`):** Cross-family review is **enabled by default** (`"cross_family_review": true`). Never dispatch a new Developer worker onto a model family below `min_cross_family_quota_pct` (`15%` remaining) when `cross_family_review == true`; if an opposite family drops below 15% OR the operator toggles **Cross-Model: OFF** in the board toolbar (`.agents/coordinator/coordinator.local.json`), `coord_cli.py models` automatically allows same-family frontier review so deadline work never stalls.
    - **Native Quota-Bucket Failover (`quota_fallback_models` / `quota_threshold_pct` in `coordinator.local.json`):** Configure optional `"quota_fallback_models": ["claude-sonnet-4", "gemini-2.5-pro", "gpt-4o"]` (model IDs, labels, quota pool names, or vendor families in priority order) and `"quota_threshold_pct": 20` (integer `1..100`; defaults to `min_cross_family_quota_pct` when unset) in `.agents/coordinator/coordinator.local.json`. Run `python3 <SKILL_DIR>/scripts/coord_cli.py models --role <dev|test-rev|adv-rev> --primary-model <model> --json` to detect depleted primary buckets (including shared quota pools) and automatically select the highest-priority healthy fallback bucket without repetitive prompt boilerplate.
+   - **Optional 3-Tier Role & Risk Routing (`model_tiers` in `coordinator.json` / `coordinator.local.json`):**
+     Configure an optional `"model_tiers"` object with any subset of `"mechanical"`, `"standard"`, and `"frontier"` keys (each accepting a model string or priority list of model IDs, labels, quota pools, or vendor families; omitted keys default to empty lists and preserve existing routing behavior):
+
+     ```json
+     {
+       "model_tiers": {
+         "mechanical": ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
+         "standard": ["gemini-2.5-flash", "claude-sonnet-4"],
+         "frontier": ["claude-opus-4", "claude-sonnet-4", "gemini-2.5-pro"]
+       }
+     }
+     ```
+
+     Query a role- and risk-aware recommendation with:
+     `python3 <SKILL_DIR>/scripts/coord_cli.py models --role <monitor|pr-mgr|test-rev|dev|adv-rev|adv-rerev|adv-rev-wave> [--risk <low|standard|high>] [--dev-model <model>] --json`
+
+     Tier mapping by role and `--risk` (defaults to `standard` when omitted):
+
+     | Role | `--risk low` | `--risk standard` (default) | `--risk high` |
+     | :--- | :--- | :--- | :--- |
+     | `monitor`, `pr-mgr` | `mechanical` | `mechanical` | `mechanical` |
+     | `test-rev` | `standard` | `standard` | `frontier` |
+     | `dev` | `standard` | `frontier` | `frontier` |
+     | `adv-rev`, `adv-rerev`, `adv-rev-wave` | `frontier` | `frontier` | `frontier` |
+
+     Gate 4 adversarial roles (`adv-rev`, `adv-rerev`, `adv-rev-wave`) always resolve to the `frontier` tier regardless of `--risk` and enforce opposite-family selection against `--dev-model` whenever `cross_family_review` is `true` and a healthy opposite-family frontier model is available.
    - **Selective Pre-Gate Best-of-N (`run_workflow` with `invoke_subagent` fallback):**
      - *Complex architecture, security, or concurrency tickets:* Run `<SKILL_DIR>/scripts/best_of_plan_workflow.py` (`Args={"issue": <N>, "in_flight_files": [...]}`) before spawning `dev-<N>`, or if `run_workflow` is unavailable in the host runtime, dispatch 3 parallel read-only `invoke_subagent` planners (minimal-diff, concurrency/security, and testability lenses) and synthesize `winning_acceptance_criteria` (`AC1..ACk`) plus `final_approved_plan_brief` directly.
      - *Open-ended frontend UX layout tickets:* Run `<SKILL_DIR>/scripts/ui_variants_workflow.py` (`Args={"issue": <N>}`), or if `run_workflow` is unavailable, dispatch an isolated `invoke_subagent` prototype builder to push `?variant=A|B|C` onto throwaway branch `prototype/<N>-variants` (no PR) and let the user pick a layout before TDD.

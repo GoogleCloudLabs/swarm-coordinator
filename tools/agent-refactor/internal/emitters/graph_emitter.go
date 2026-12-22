@@ -65,7 +65,11 @@ type GraphEmitter struct{}
 func (GraphEmitter) Name() string { return "graph" }
 
 // Emit writes scripts/gen_graph.py, .agent/graph.json, and ensures AGENTS.refactor.md includes Turn-1 guidance.
-func (GraphEmitter) Emit(plan model.MigrationPlan, outDir string) ([]string, error) {
+func (g GraphEmitter) Emit(plan model.MigrationPlan, outDir string) ([]string, error) {
+	return g.emitGraph(plan, outDir, false)
+}
+
+func (GraphEmitter) emitGraph(plan model.MigrationPlan, outDir string, compact bool) ([]string, error) {
 	root, err := ensureOutDir(outDir)
 	if err != nil {
 		return nil, err
@@ -85,8 +89,17 @@ func (GraphEmitter) Emit(plan model.MigrationPlan, outDir string) ([]string, err
 		return nil, fmt.Errorf("create .agent dir: %w", err)
 	}
 	graphPath := filepath.Join(root, ".agent", "graph.json")
-	if !sameDir(root, resolveGraphRepoRoot(plan)) || exec.Command("python3", scriptPath, "--root", root, "--out", graphPath).Run() != nil {
-		if err := writeGraphJSON(graphPath, buildInitialGraph(plan)); err != nil {
+	pyArgs := []string{scriptPath, "--root", root, "--out", graphPath}
+	if compact {
+		pyArgs = append(pyArgs, "--compact")
+	}
+	if !sameDir(root, resolveGraphRepoRoot(plan)) || exec.Command("python3", pyArgs...).Run() != nil {
+		graph := buildInitialGraph(plan)
+		if compact {
+			if err := writeCompactGraphJSON(graphPath, graph); err != nil {
+				return nil, err
+			}
+		} else if err := writeGraphJSON(graphPath, graph); err != nil {
 			return nil, err
 		}
 	}

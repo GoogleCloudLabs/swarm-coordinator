@@ -27,9 +27,13 @@ import (
 )
 
 const (
-	emitUsage          = "Usage: agent-refactor emit <repo> --out <dir> [--formats markdown,github-json,ratchet,graph,capsule] [--max-hotspots 5] [--max-leaves-per-hotspot <N>]"
+	emitUsage          = "Usage: agent-refactor emit <repo> --out <dir> [--formats markdown,github-json,ratchet,graph,capsule] [--compact] [--max-hotspots 5] [--max-leaves-per-hotspot <N>]"
 	defaultEmitFormats = "markdown,github-json,ratchet,graph,capsule"
 )
+
+type compactGraphEmitter interface {
+	EmitCompact(plan model.MigrationPlan, outDir string) ([]string, error)
+}
 
 var _ model.Command = EmitCommand{}
 
@@ -58,6 +62,7 @@ func (EmitCommand) Run(args []string, stdout, stderr io.Writer) int {
 	maxHotspots := fs.Int("max-hotspots", planner.DefaultMaxHotspots, "maximum hotspots to decompose")
 	maxLeaves := fs.Int("max-leaves-per-hotspot", 0, "maximum Phase 2 leaf tickets per hotspot; omit to scale with file size")
 	commits := fs.Int("commits", defaultCommitWindow, "git commit history window for churn analysis")
+	compact := fs.Bool("compact", false, "emit compact 1-line-per-node .agent/graph.json for the graph emitter")
 
 	pos, code, ok := parseCommandArgs(fs, args, stdout, stderr, emitUsage)
 	if !ok {
@@ -108,7 +113,12 @@ func (EmitCommand) Run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	for _, em := range selected {
-		paths, err := em.Emit(plan, *outDir)
+		var paths []string
+		if ce, ok := em.(compactGraphEmitter); *compact && ok {
+			paths, err = ce.EmitCompact(plan, *outDir)
+		} else {
+			paths, err = em.Emit(plan, *outDir)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "error: emitter %q failed: %v\n", em.Name(), err)
 			return 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AGENT_UNIT: Idempotently formats and posts Guided PR Review links and wave brief markers to GitHub PRs.
+# AGENT_UNIT: Idempotently formats and posts Guided PR Review links and wave brief markers to GitHub PRs (skips cleanly when disabled or unset).
 # Copyright 2026 Google LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -28,6 +28,9 @@ SRC_EXTS = set(".go .py .js .mjs .cjs .jsx .ts .tsx .vue .svelte .rs .rb .java .
 
 def die(msg: str) -> None:
     print(f"error: {msg}", file=sys.stderr); sys.exit(1)
+
+def skip(reason: str) -> None:
+    print(f"Guided PR Review link skipped: {reason}.", file=sys.stderr); sys.exit(0)
 
 def classify_path(raw: str) -> str:
     parts = [s for s in re.sub(r"^(?:\./)+", "", raw.replace("\\", "/").strip()).lstrip("/").lower().split("/") if s]
@@ -109,6 +112,7 @@ def resolve_pr_number(raw: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--format-only", action="store_true")
+    ap.add_argument("--enabled", default=os.environ.get("GUIDED_REVIEW_ENABLED", "true"))
     ap.add_argument("--review-app-url", default=os.environ.get("REVIEW_APP_URL", ""))
     ap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     ap.add_argument("--pr", default=os.environ.get("PR_NUMBER", ""))
@@ -116,9 +120,11 @@ def main() -> None:
     ap.add_argument("--files-json", default=os.environ.get("FILES_JSON_PATH", ""))
     ap.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL", "https://api.github.com"))
     args = ap.parse_args()
+    if args.enabled.strip().lower() in ("false", "0", "no", "off"): skip("enabled is false")
+    if not args.review_app_url.strip(): skip("review_app_url is empty")
     app_url, repo, pr = args.review_app_url.strip().rstrip("/"), args.repo.strip(), resolve_pr_number(args.pr)
     api_url, token = (args.api_url.strip() or "https://api.github.com").rstrip("/"), os.environ.get("GITHUB_TOKEN", "").strip()
-    if not app_url or not re.match(r"^https?://", app_url): die("REVIEW_APP_URL is required and must start with http:// or https://")
+    if not re.match(r"^https?://", app_url): die("REVIEW_APP_URL must start with http:// or https://")
     if not re.match(r"^[^/\s]+/[^/\s]+$", repo) or ".." in repo.split("/"): die("GITHUB_REPOSITORY is required in <owner>/<repo> format")
     if not pr.isdigit() or int(pr) <= 0: die("PR_NUMBER is required and must be a positive integer")
     if not args.format_only and not token: die("GITHUB_TOKEN is required when posting PR comments")

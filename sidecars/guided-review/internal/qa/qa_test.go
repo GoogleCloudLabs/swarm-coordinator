@@ -94,8 +94,8 @@ func TestBuildPrompt_IncludesSummaryFocusSelectionAndInstructions(t *testing.T) 
 		"Could seen map leak memory?",
 		"internal/charge/store.go",
 		"seen[k] = true",
-		"path:start-end",
-		"draft_comment",
+		"<user_question>",
+		"<pr_diff>",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing expected content %q", want)

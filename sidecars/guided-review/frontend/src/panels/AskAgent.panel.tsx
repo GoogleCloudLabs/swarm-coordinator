@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Header-launched slide-over Ask Agent Q&A drawer with offline notice, shortcuts, citations, and handoff support.
+// AGENT_UNIT: Header-launched slide-over Ask Agent Q&A drawer with offline notice, kill switch, shortcuts, citations, and handoff support.
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { AskAgentNotice, isAskSubmitShortcut } from '../components/AskAgentNotice';
 import { AskAgentResponse } from '../components/AskAgentResponse';
@@ -95,6 +95,8 @@ export default function AskAgentPanel({
   };
 
   const scopeLabel = activeSel ? locationLabel(activeSel) : activeFile || `${repoDisplayName(repo || bundle.repo)} · ${refName}`;
+  // ASK_AGENT_ENABLED kill switch: hide the header button and drawer entirely (hooks above still run).
+  if (qaMode === 'disabled') return null;
 
   return (
     <div className="ask-agent-panel" data-testid="ask-agent-panel">

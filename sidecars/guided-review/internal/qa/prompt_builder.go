@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Bounded prompt assembly prioritizing focused files, selections, and must-read patches.
+// AGENT_UNIT: Bounded prompt assembly wrapping the question and PR diff in untrusted-data tags, prioritizing focused files.
 package qa
 
 import (
@@ -26,50 +26,55 @@ import (
 // DefaultMaxPromptBytes is the default upper bound on assembled Q&A prompts.
 const DefaultMaxPromptBytes = 24 * 1024
 
-const promptInstructions = "You are a grounded code-review assistant. Answer strictly from the PR diff below. " +
-	"Cite exact path:start-end line ranges and optionally include a concise draft_comment. " +
-	"Respond as JSON: {\"answer\":\"...\",\"citations\":[{\"path\":\"...\",\"start_line\":1,\"end_line\":2}],\"draft_comment\":\"...\"}.\n"
-
 // BuildPrompt assembles a bounded Q&A prompt using DefaultMaxPromptBytes.
 func BuildPrompt(bundle model.ReviewBundle, req model.QARequest) string {
 	return BuildPromptWithLimit(bundle, req, DefaultMaxPromptBytes)
 }
 
-// BuildPromptWithLimit assembles a bounded Q&A prompt capped at maxBytes.
+// BuildPromptWithLimit assembles a <user_question> block then a <pr_diff> block, capped at maxBytes.
+// Framing tags inside untrusted text are neutralized and the closing tags always survive the cap.
 func BuildPromptWithLimit(bundle model.ReviewBundle, req model.QARequest, maxBytes int) string {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxPromptBytes
 	}
+	body := max(maxBytes-len(questionOpen)-len(questionClose)-len(diffOpen)-len(diffClose), 0)
+	question := buildQuestionBlock(req, maxBytes, body/2)
+	diff := buildDiffBlock(bundle, req, body-len(question))
+	return questionOpen + question + questionClose + diffOpen + diff + diffClose
+}
+
+func buildQuestionBlock(req model.QARequest, maxBytes, budget int) string {
 	var b strings.Builder
-	appendBounded(&b, promptInstructions, maxBytes)
-	appendBounded(&b, "Question: "+strings.TrimSpace(req.Question)+"\n", maxBytes)
+	appendBounded(&b, "Question: "+strings.TrimSpace(req.Question)+"\n", budget)
 	if fp := normalizePath(req.FocusPath); fp != "" {
-		appendBounded(&b, "FocusPath: "+fp+"\n", maxBytes)
+		appendBounded(&b, "FocusPath: "+fp+"\n", budget)
 	}
 	if sel := strings.TrimSpace(req.Selection); sel != "" {
-		selCap := max(maxBytes/4, 256)
-		appendBounded(&b, "Selection:\n"+truncateUTF8(sel, selCap)+"\n", maxBytes)
+		appendBounded(&b, "Selection:\n"+truncateUTF8(sel, max(maxBytes/4, 256))+"\n", budget)
 	}
-	writeBundleHeader(&b, bundle, maxBytes)
-	appendBounded(&b, "\nDiffs:\n", maxBytes)
+	return strings.TrimRight(b.String(), "\n")
+}
 
+func buildDiffBlock(bundle model.ReviewBundle, req model.QARequest, maxBytes int) string {
+	var b strings.Builder
+	writeBundleHeader(&b, bundle, maxBytes)
+	appendBounded(&b, "Diffs:\n", maxBytes)
 	ordered := prioritizeFiles(bundle.Files, req.FocusPath, req.Question)
 	for i, f := range ordered {
 		rem := maxBytes - b.Len()
 		if rem <= 32 {
 			break
 		}
-		header := fmt.Sprintf("\n--- %s (%s, %s) ---\n", f.Path, f.Tier, f.Status)
+		header := neutralizeTags(fmt.Sprintf("\n--- %s (%s, %s) ---\n", f.Path, f.Tier, f.Status))
 		if len(header) >= rem {
 			break
 		}
 		b.WriteString(header)
-		patch := strings.TrimSpace(f.Patch)
+		patch := neutralizeTags(strings.TrimSpace(f.Patch))
 		if patch == "" {
 			continue
 		}
-		rem = maxBytes - b.Len()
-		patchCap := rem - 1
+		patchCap := maxBytes - b.Len() - 1
 		if i == 0 && len(ordered) > 1 && patchCap > maxBytes/2 {
 			patchCap = maxBytes / 2
 		}
@@ -80,7 +85,7 @@ func BuildPromptWithLimit(bundle model.ReviewBundle, req model.QARequest, maxByt
 			}
 		}
 	}
-	return truncateUTF8(b.String(), maxBytes)
+	return strings.TrimRight(truncateUTF8(b.String(), maxBytes), "\n")
 }
 
 func writeBundleHeader(b *strings.Builder, bundle model.ReviewBundle, maxBytes int) {
@@ -108,7 +113,7 @@ func appendBounded(b *strings.Builder, s string, maxBytes int) {
 	if rem <= 0 || s == "" {
 		return
 	}
-	b.WriteString(truncateUTF8(s, rem))
+	b.WriteString(truncateUTF8(neutralizeTags(s), rem))
 }
 
 func truncateUTF8(s string, maxBytes int) string {

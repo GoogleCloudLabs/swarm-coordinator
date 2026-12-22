@@ -16,9 +16,14 @@ name: 'Guided PR Review Link'
 description: 'Idempotently posts or updates an Open Guided Review link, diff breakdown, and optional wave_brief.json marker on a pull request.'
 
 inputs:
+  enabled:
+    description: 'Set to false to skip posting the review link (the step still succeeds).'
+    required: false
+    default: 'true'
   review_app_url:
-    description: 'Base URL of the hosted Guided PR Review web application (e.g. https://guided-review.example.com).'
-    required: true
+    description: 'Base URL of the hosted Guided PR Review web application (e.g. https://guided-review.example.com). When empty, the step skips posting and succeeds.'
+    required: false
+    default: ''
   wave_brief_path:
     description: 'Optional path to Swarm Coordinator wave_brief.json to embed for agent-optimized wave PRs.'
     required: false
@@ -34,6 +39,7 @@ runs:
     - name: Post or update Guided PR Review comment
       shell: bash
       env:
+        GUIDED_REVIEW_ENABLED: ${{ inputs.enabled }}
         REVIEW_APP_URL: ${{ inputs.review_app_url }}
         WAVE_BRIEF_PATH: ${{ inputs.wave_brief_path }}
         GITHUB_TOKEN: ${{ inputs.github_token }}

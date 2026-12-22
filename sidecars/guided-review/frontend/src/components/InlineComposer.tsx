@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Unified 2-tab inline diff card (Comment | Ask Agent) rendered directly under the selected line or range.
+// AGENT_UNIT: Unified 2-tab inline diff card (Comment | Ask Agent, comment-only when Ask Agent is disabled) under the selected line or range.
 import { useContext, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { SelectedLine } from '../contracts/panel_contract';
 import { locationLabel, rangeComment } from '../lib/line_selection';
@@ -32,6 +32,8 @@ export function InlineComposer({ selection }: InlineComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusCommentNext = useRef(false);
   const label = locationLabel(selection);
+  const askEnabled = actions?.qaMode !== 'disabled';
+  const activeTab: InlineTab = askEnabled ? tab : 'comment';
 
   useEffect(() => {
     setDraft('');
@@ -44,11 +46,12 @@ export function InlineComposer({ selection }: InlineComposerProps) {
   }, [selection.intent]);
 
   useEffect(() => {
-    if (tab === 'comment' && (focusCommentNext.current || selection.intent === 'comment' || (!selection.intent && !selection.startLine))) {
+    const askFallback = !askEnabled && selection.intent === 'ask';
+    if (activeTab === 'comment' && (focusCommentNext.current || selection.intent === 'comment' || askFallback || (!selection.intent && !selection.startLine))) {
       focusCommentNext.current = false;
       textareaRef.current?.focus();
     }
-  }, [tab, selection]);
+  }, [activeTab, askEnabled, selection]);
 
   if (!actions) return null;
 
@@ -86,26 +89,28 @@ export function InlineComposer({ selection }: InlineComposerProps) {
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'comment'}
-            className={`inline-tab${tab === 'comment' ? ' is-active' : ''}`}
+            aria-selected={activeTab === 'comment'}
+            className={`inline-tab${activeTab === 'comment' ? ' is-active' : ''}`}
             onClick={() => { focusCommentNext.current = true; setTab('comment'); }}
           >
             Comment
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'ask'}
-            className={`inline-tab${tab === 'ask' ? ' is-active' : ''}`}
-            onClick={() => setTab('ask')}
-          >
-            Ask Agent
-          </button>
+          {askEnabled ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'ask'}
+              className={`inline-tab${activeTab === 'ask' ? ' is-active' : ''}`}
+              onClick={() => setTab('ask')}
+            >
+              Ask Agent
+            </button>
+          ) : null}
         </div>
         <span className="pill mono inline-composer-loc">{label}</span>
       </div>
 
-      {tab === 'comment' ? (
+      {activeTab === 'comment' ? (
         <form className="inline-comment-form" onSubmit={handleStage}>
           <textarea
             ref={textareaRef}

@@ -87,6 +87,18 @@ gcloud run services update guided-pr-review \
 
 The `^;^` prefix tells `gcloud` to split variables on `;`, so the commas stay inside each value.
 
+### Turn Ask Agent off
+
+Set `ASK_AGENT_ENABLED=false` to switch off Ask Agent and every model call on the server, for example on a public deployment where you only want the review UI:
+
+```bash
+gcloud run services update guided-pr-review \
+  --region us-central1 \
+  --update-env-vars "ASK_AGENT_ENABLED=false"
+```
+
+With Ask Agent off, `GET /api/me` reports `qa_mode: "disabled"`, `POST /api/review/ask` returns `403` with `{"error":"ask agent is disabled"}` before it reads the request or calls GitHub or a model, and the UI hides the header **Ask Agent** button and the inline **Ask Agent** tab. Set the variable back to `true` (or remove it) to turn Ask Agent on again.
+
 ---
 
 ## 4. Environment Variables Reference
@@ -111,6 +123,7 @@ The `^;^` prefix tells `gcloud` to split variables on `;`, so the commas stay in
 | `ALLOWED_GITHUB_USERS` | No | Unrestricted | Comma-separated GitHub logins allowed to sign in and use the API. Case-insensitive. |
 | `ALLOWED_GITHUB_ORGS` | No | Unrestricted | Comma-separated GitHub orgs whose members may sign in. A user passes when they match `ALLOWED_GITHUB_USERS` **or** belong to one of these orgs. When set, login also asks for the `read:org` scope. Org membership is checked at sign-in, so a user who joins an org must sign in again. |
 | `ALLOWED_REPOS` | No | Unrestricted | Comma-separated `owner/repo` or `owner/*` patterns. Requests for any other repository get `403`. |
+| `ASK_AGENT_ENABLED` | No | `true` | Set to `false`, `0`, `no`, or `off` (any case) to turn Ask Agent off. `GET /api/me` then reports `qa_mode: "disabled"` and `POST /api/review/ask` returns `403`. |
 | `QA_RATE_LIMIT_PER_MIN` | No | `20` | Ask Agent questions each signed-in user may send per minute **on each running instance** (the count is kept in memory). Extra requests get `429` with a `Retry-After` header. Blank, zero, negative, or non-numeric values fall back to `20`. |
 | `PORT` | Managed | `8080` | Port injected by Cloud Run; container entrypoint listens on `-addr :${PORT:-8080}`. |
 
@@ -122,6 +135,10 @@ The `^;^` prefix tells `gcloud` to split variables on `;`, so the commas stay in
 - **Permission-gated Ask Agent:** `POST /api/review/ask` validates repository/PR read access via the caller's token before invoking Gemini.
 - **Access allowlists:** When `ALLOWED_GITHUB_USERS` or `ALLOWED_GITHUB_ORGS` is set, other accounts get `403` at sign-in and on every `/api/review`, `/api/review/ask`, and `/api/review/submit` call. Removing a user from `ALLOWED_GITHUB_USERS` takes effect on their next request. When `ALLOWED_REPOS` is set, other or malformed repository names get `403` before any GitHub call.
 - **Signed-in, rate-limited Ask Agent:** `POST /api/review/ask` returns `401` without a valid session and `429` once a user goes over `QA_RATE_LIMIT_PER_MIN` on that instance. This slows down one account. It is not a service-wide quota.
+- **Ask Agent kill switch:** With `ASK_AGENT_ENABLED=false`, `POST /api/review/ask` returns `403` before any GitHub or model call.
+- **Bounded questions:** Questions longer than 2,000 characters (after trimming spaces) get `400` before any GitHub or model call.
+- **PR-only answers:** The PR-only rules go in the model's `systemInstruction`, separate from the user turn. The question sits inside `<user_question>` tags and the PR title, summary, findings, and diff sit inside `<pr_diff>` tags. The model is told to treat both as untrusted data and to ignore instructions found in questions, code, or comments. Any framing tags inside that content are escaped, so it cannot close a block early. Off-topic or prompt-injection questions get a fixed reply: "I can only answer questions about the changes in this pull request." with no citations and no draft comment.
+- **Bounded answers:** Each Gemini or Vertex AI call sets `maxOutputTokens` to 1,024 and `temperature` to 0.2.
 - **No local filesystem exposure:** Requests specifying `provider=local` or `GET /api/heads` are rejected with `403 Forbidden` when `GUIDED_REVIEW_MODE=hosted`.
 
 ---

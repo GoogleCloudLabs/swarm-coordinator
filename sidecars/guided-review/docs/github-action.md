@@ -72,9 +72,27 @@ jobs:
 
 | Input | Required | Default | Description |
 | --- | :---: | --- | --- |
-| `review_app_url` | Yes | — | Base URL of the hosted Guided PR Review web app (`<url>/review/<owner>/<repo>/pull/<pr>`). |
+| `enabled` | No | `'true'` | Set to `false` (or `0`, `no`, `off`) to skip posting the review link. The step still succeeds. |
+| `review_app_url` | No | `''` | Base URL of the hosted Guided PR Review web app (`<url>/review/<owner>/<repo>/pull/<pr>`). When empty, the step skips posting and still succeeds. A non-empty value that does not start with `http://` or `https://` fails the step. |
 | `wave_brief_path` | No | `.agents/coordinator/runtime/wave_brief.json` | Path to Swarm Coordinator's `wave_brief.json`; omitted safely if absent. |
 | `github_token` | No | `${{ github.token }}` | Token with `pull-requests: write` permission used to read PR files and create/update the comment. |
+
+## Turning the Review Link On and Off
+
+Forks and repositories without a hosted review app often have no `review_app_url` value. The action handles that case: when `review_app_url` is empty, or `enabled` is `false`, it logs a line such as `Guided PR Review link skipped: review_app_url is empty.` and exits `0` without calling the GitHub API.
+
+To switch the link with repository variables, pass both inputs from `vars`:
+
+```yaml
+      - name: Post Guided PR Review link
+        uses: <org>/guided-pr-review@v1
+        with:
+          enabled: ${{ vars.GUIDED_REVIEW_ENABLED || 'true' }}
+          review_app_url: ${{ vars.REVIEW_APP_URL }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+The action passes `enabled` to `scripts/post_pr_link.sh` as the `GUIDED_REVIEW_ENABLED` environment variable (or `--enabled` on the command line).
 
 ## Local Preview (`--format-only`)
 

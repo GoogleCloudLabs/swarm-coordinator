@@ -992,6 +992,120 @@ class GuidedReviewBundleTests(unittest.TestCase):
         self.assertEqual(res_err["guided_review"]["posted"], False)
         self.assertIn("simulated guided comment failure", res_err["guided_review"].get("error", ""))
 
+    def test_245_guided_review_enabled_toggle_skips_lookup_and_publish(self) -> None:
+        """#245: guided_review_enabled=false or unset guided_review_url skips lookup and publish."""
+        head1 = self._seed_wave_branch()
+        rg = sys.modules["coord_lib.reading_guide"]
+        bundle_file = self.repo / ".agents" / "coordinator" / "runtime" / "review-bundle.json"
+        trusted_existing = [
+            {
+                "id": 905,
+                "user": {"login": "leaddev"},
+                "author_association": "OWNER",
+                "created_at": "2026-12-20T00:01:00Z",
+                "body": f"{LINK_MARKER}\n## Guided PR Review\n",
+            }
+        ]
+        url = "https://review.example.com"
+        cases: list[tuple[str, dict[str, Any], bool]] = [
+            ("enabled false", {"guided_review_url": url, "guided_review_enabled": False}, False),
+            (
+                "enabled 'false' string",
+                {"guided_review_url": url, "guided_review_enabled": "false"},
+                False,
+            ),
+            ("url unset", {}, False),
+            (
+                "url blank, enabled true",
+                {"guided_review_url": "  ", "guided_review_enabled": True},
+                False,
+            ),
+            ("enabled omitted defaults on", {"guided_review_url": url}, True),
+            ("enabled true", {"guided_review_url": url, "guided_review_enabled": True}, True),
+        ]
+        for label, extra, expect_active in cases:
+            with self.subTest(label):
+                if bundle_file.exists():
+                    bundle_file.unlink()
+                write_config(self.repo, delivery_mode="wave_preview", **extra)
+                find_spy = mock.Mock(wraps=rg.find_existing_guided_review_comment_id)
+                publish_spy = mock.Mock(wraps=rg.publish_guided_review_handoff)
+                with (
+                    mock.patch.object(rg, "find_existing_guided_review_comment_id", find_spy),
+                    mock.patch.object(rg, "publish_guided_review_handoff", publish_spy),
+                ):
+                    _, pay, writes, _ = self._run_reading_guide(
+                        pr_num=42,
+                        head_oid=head1,
+                        issue_comments=[dict(c) for c in trusted_existing],
+                        extra_args=["--post"],
+                    )
+                guided = [w for w in writes if w["body"].lstrip().startswith(LINK_MARKER)]
+                if expect_active:
+                    self.assertEqual(find_spy.call_count, 1)
+                    self.assertEqual(publish_spy.call_count, 1)
+                    self.assertEqual(len(guided), 1)
+                    self.assertEqual(pay["guided_review"]["comment_action"], "updated")
+                    continue
+                self.assertEqual(find_spy.call_count, 0, "lookup must be skipped")
+                self.assertEqual(publish_spy.call_count, 0, "publish must be skipped")
+                self.assertEqual(guided, [])
+                self.assertFalse(bundle_file.exists())
+                self.assertIsNone(pay["existing_guided_review_comment_id"])
+                self.assertIsNone(pay["guided_review_url"])
+                self.assertEqual(pay["guided_review"]["posted"], False)
+                self.assertEqual(pay["guided_review"]["comment_action"], "skipped")
+                self.assertIsNone(pay["guided_review"]["url"])
+
+    def test_245_promote_ready_respects_guided_review_enabled_false(self) -> None:
+        head1 = self._seed_wave_branch()
+        record_gate_pass(self.repo, head1, issue=501)
+        bundle_file = self.repo / ".agents" / "coordinator" / "runtime" / "review-bundle.json"
+        write_config(
+            self.repo,
+            settle_seconds=0,
+            default_reviewers=[],
+            delivery_mode="wave_preview",
+            guided_review_url="https://review.example.com",
+            guided_review_enabled=False,
+        )
+        _, res, writes, _ = self._run_promote_ready(pr_num=42, issue_num=501, head_sha=head1)
+        self.assertTrue(res["promoted"])
+        self.assertEqual(res["guided_review"]["posted"], False)
+        self.assertEqual(res["guided_review"]["comment_action"], "skipped")
+        self.assertEqual([w for w in writes if w["body"].lstrip().startswith(LINK_MARKER)], [])
+        self.assertFalse(bundle_file.exists())
+
+    def test_245_publish_handoff_returns_skipped_when_disabled(self) -> None:
+        mod = self._load_bundle_module()
+        remote = mock.Mock(repo_slug="acme-org/widget-api", host="github.com")
+        remote.owner, remote.name = "acme-org", "widget-api"
+        for cfg in (
+            {"guided_review_url": "https://review.example.com", "guided_review_enabled": False},
+            {"guided_review_url": "https://review.example.com", "guided_review_enabled": "off"},
+            {"guided_review_enabled": True},
+        ):
+            bundle = self.repo / ".agents" / "coordinator" / "runtime" / "review-bundle.json"
+            bundle.unlink(missing_ok=True)
+            with self.subTest(cfg=cfg), mock.patch.object(self.cli, "run_gh_cli") as gh:
+                res = mod.publish_guided_review_handoff(
+                    self.repo, cfg, remote, "gh", 42, {"schema_version": "1.0"}, 905
+                )
+                self.assertEqual(res["comment_action"], "skipped")
+                self.assertEqual(res["posted"], False)
+                self.assertIsNone(res["url"])
+                gh.assert_not_called()
+                self.assertFalse(bundle.exists())
+
+    def test_245_readme_documents_guided_review_enabled(self) -> None:
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        row = next(
+            (ln for ln in readme.splitlines() if ln.startswith('| `"guided_review_enabled"`')), ""
+        )
+        self.assertTrue(row, "README.md config table must document guided_review_enabled")
+        self.assertIn("true", row)
+        self.assertIn("false", row)
+
     def test_ac4_scrubs_local_paths_secrets_and_env_tokens_from_bundle_and_comment(self) -> None:
         head_sha = self._seed_wave_branch()
         write_config(

@@ -294,6 +294,7 @@ describe('AC4 & AC5: Live review decision submission and error preservation', ()
     openFinish();
     fireEvent.change(screen.getByLabelText(/Review summary/i), { target: { value: 'Looks solid overall.' } });
     fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve anyway/i }));
 
     await waitFor(() => {
       expect(onClearComments).toHaveBeenCalledTimes(1);
@@ -574,6 +575,7 @@ describe('AC9: Target reset and end-to-end App auto-discovered interaction flow'
 
     openFinish();
     fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve anyway/i }));
     expect(await screen.findByRole('status')).toBeInTheDocument();
 
     const toggleBtn = screen.getByRole('button', { name: /Ask Agent/i });

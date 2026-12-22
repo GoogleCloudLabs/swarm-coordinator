@@ -229,7 +229,8 @@ describe('#218 AC5/AC6: Finish review panel', () => {
     const onClearComments = vi.fn();
     render(<ReviewActionsPanel {...baseProps({ onClearComments })} />);
     fireEvent.click(screen.getByRole('button', { name: /Finish review/i }));
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Approve$/i })); });
+    fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Approve anyway/i })); });
     await waitFor(() => expect(onClearComments).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent(/approve submitted/i);

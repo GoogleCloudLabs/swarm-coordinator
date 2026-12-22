@@ -196,7 +196,7 @@ describe('#237: header slide-over drawer, 2-tab inline card (Unified & Split), h
     const card = screen.getByTestId('inline-comment-box');
     fireEvent.click(within(card).getByRole('tab', { name: /^Ask Agent$/i }));
     expect(within(card).getByTestId('ask-agent-offline-notice')).toBeInTheDocument();
-    expect(within(card).getByTestId('inline-ask-context')).toHaveTextContent(`Context: ${AUTH_PATH}:6 · 1 line`);
+    expect(within(card).getByTestId('inline-ask-context')).toHaveTextContent('Context · 1 line');
 
     const askInput = within(card).getByLabelText(/Ask Agent about selected lines/i);
     fireEvent.change(askInput, { target: { value: 'Does this check expiry?' } });

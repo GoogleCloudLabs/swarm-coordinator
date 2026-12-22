@@ -110,28 +110,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('AC9 & AC10: Shift-click multi-line selection and range action bar', () => {
+describe('AC9 & AC10: Shift-click multi-line selection and unified 2-tab inline card', () => {
   it('selects a contiguous same-side range with Shift-click and normalizes reversed ranges', async () => {
     await renderHostedReview();
 
     fireEvent.click(lineBtn(11));
     expect(selectedRows()).toEqual(['11']);
-    expect(screen.getByRole('button', { name: 'Ask Agent about line 11' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Comment on line 11' })).toBeInTheDocument();
+    let box = screen.getByTestId('inline-comment-box');
+    expect(within(box).getByRole('tab', { name: /^Comment$/i })).toHaveAttribute('aria-selected', 'true');
+    expect(within(box).getByRole('tab', { name: /^Ask Agent$/i })).toHaveAttribute('aria-selected', 'false');
+    expect(box).toHaveTextContent(`${PATH}:11`);
 
     fireEvent.click(lineBtn(13), { shiftKey: true });
     expect(selectedRows()).toEqual(['11', '12', '13']);
-    expect(screen.getByRole('button', { name: 'Ask Agent about lines 11–13' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Comment on lines 11–13' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Ask Agent about line 11' })).not.toBeInTheDocument();
+    box = screen.getByTestId('inline-comment-box');
+    expect(box).toHaveTextContent(`${PATH}:11–13`);
 
     fireEvent.click(lineBtn(14));
     fireEvent.click(lineBtn(10), { shiftKey: true });
     expect(selectedRows()).toEqual(['10', '11', '12', '13', '14']);
-    expect(screen.getByRole('button', { name: 'Comment on lines 10–14' })).toBeInTheDocument();
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${PATH}:10–14`);
 
     fireEvent.click(lineBtn(12));
     expect(selectedRows()).toEqual(['12']);
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${PATH}:12`);
   });
 
   it('starts a fresh single-line selection when Shift-click crosses diff side or hunk', async () => {
@@ -140,12 +142,12 @@ describe('AC9 & AC10: Shift-click multi-line selection and range action bar', ()
     fireEvent.click(lineBtn(12));
     fireEvent.click(leftBtn(11), { shiftKey: true });
     expect(selectedRows()).toEqual(['left-11']);
-    expect(screen.getByRole('button', { name: 'Comment on line 11' })).toBeInTheDocument();
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${PATH}:11 (LEFT)`);
 
     fireEvent.click(lineBtn(13));
     fireEvent.click(lineBtn(43), { shiftKey: true });
     expect(selectedRows()).toEqual(['43']);
-    expect(screen.getByRole('button', { name: 'Ask Agent about line 43' })).toBeInTheDocument();
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${PATH}:43`);
   });
 
   it('keeps the plain-clicked anchor across consecutive Shift-clicks in both directions', async () => {
@@ -156,7 +158,7 @@ describe('AC9 & AC10: Shift-click multi-line selection and range action bar', ()
     expect(selectedRows()).toEqual(['11', '12', '13']);
     fireEvent.click(lineBtn(12), { shiftKey: true });
     expect(selectedRows()).toEqual(['12', '13']);
-    expect(screen.getByRole('button', { name: 'Comment on lines 12–13' })).toBeInTheDocument();
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${PATH}:12–13`);
 
     fireEvent.click(lineBtn(11));
     fireEvent.click(lineBtn(13), { shiftKey: true });
@@ -174,7 +176,7 @@ describe('AC9 & AC10: Shift-click multi-line selection and range action bar', ()
     fireEvent.click(lineBtn(13, OTHER), { shiftKey: true });
     expect(selectedRows()).toEqual([]);
     expect(selectedRows(OTHER)).toEqual(['13']);
-    expect(screen.getByRole('button', { name: 'Comment on line 13' })).toBeInTheDocument();
+    expect(screen.getByTestId('inline-comment-box')).toHaveTextContent(`${OTHER}:13`);
   });
 });
 
@@ -189,19 +191,19 @@ describe('AC9, AC11 & AC12: deleted-side range spanning an unchanged row', () =>
     expect(rowSelected(LEGACY, '10')).toBe('true'); // unchanged row: old 11, new 10
     expect(rowSelected(LEGACY, 'left-12')).toBe('true');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ask Agent about lines 10–12' }));
-    const context = within(screen.getByTestId('ask-agent-drawer')).getByTestId('ask-agent-context');
+    const box = screen.getByTestId('inline-comment-box');
+    fireEvent.click(within(box).getByRole('tab', { name: /^Ask Agent$/i }));
+    const context = within(box).getByTestId('inline-ask-context');
     expect(context).toHaveTextContent(`${LEGACY}:10–12 (LEFT)`);
     for (const text of ['dropFirst()', 'keepMiddle()', 'dropLast()']) expect(context).toHaveTextContent(text);
-    const input = within(screen.getByTestId('ask-agent-drawer')).getByLabelText(/Ask about this PR/i);
+    const input = within(box).getByLabelText(/Ask Agent about selected lines/i);
     fireEvent.change(input, { target: { value: 'Why drop both?' } });
     fireEvent.submit(input.closest('form') as HTMLFormElement);
     await waitFor(() => expect(callsTo(fetchMock, '/api/review/ask')).toHaveLength(1));
     const askBody = JSON.parse(String(callsTo(fetchMock, '/api/review/ask')[0][1]?.body));
     for (const text of ['dropFirst()', 'keepMiddle()', 'dropLast()']) expect(askBody.selection).toContain(text);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Comment on lines 10–12' }));
-    const box = screen.getByTestId('inline-comment-box');
+    fireEvent.click(within(box).getByRole('tab', { name: /^Comment$/i }));
     fireEvent.change(within(box).getByLabelText(/Inline comment/i), { target: { value: 'Removed block' } });
     fireEvent.click(within(box).getByRole('button', { name: /Stage Comment/i }));
     submitCommentOnly();
@@ -214,19 +216,18 @@ describe('AC9, AC11 & AC12: deleted-side range spanning an unchanged row', () =>
 });
 
 describe('AC11: Ask Agent about a selected range', () => {
-  it('opens and focuses the Ask Agent drawer with path, range, and selected lines as grounded context', async () => {
+  it('switches the inline card to Ask Agent with path, range, and selected lines as grounded context', async () => {
     const fetchMock = await renderHostedReview();
-    const drawer = screen.getByTestId('ask-agent-drawer');
-    fireEvent.click(within(drawer).getByRole('button', { name: /Hide Ask Agent/i }));
-    expect(within(drawer).queryByLabelText(/Ask about this PR/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: /Ask Agent/i })).not.toBeInTheDocument();
 
     fireEvent.click(lineBtn(11));
     fireEvent.click(lineBtn(13), { shiftKey: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Ask Agent about lines 11–13' }));
+    const box = screen.getByTestId('inline-comment-box');
+    fireEvent.click(within(box).getByRole('tab', { name: /^Ask Agent$/i }));
 
-    const input = within(drawer).getByLabelText(/Ask about this PR/i);
+    const input = within(box).getByLabelText(/Ask Agent about selected lines/i);
     expect(input).toHaveFocus();
-    const context = within(drawer).getByTestId('ask-agent-context');
+    const context = within(box).getByTestId('inline-ask-context');
     expect(context).toHaveTextContent(PATH);
     expect(context).toHaveTextContent('11–13');
     expect(context).toHaveTextContent('if token == "" {');
@@ -261,11 +262,9 @@ describe('AC12: Multi-line review comment submission', () => {
 
     fireEvent.click(lineBtn(13));
     fireEvent.click(lineBtn(11), { shiftKey: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Comment on lines 11–13' }));
 
     const box = screen.getByTestId('inline-comment-box');
     const textarea = within(box).getByLabelText(/Inline comment/i);
-    expect(textarea).toHaveFocus();
     expect(box).toHaveTextContent(`${PATH}:11–13`);
 
     fireEvent.change(textarea, { target: { value: '  Return a typed error here.  ' } });
@@ -286,7 +285,6 @@ describe('AC12: Multi-line review comment submission', () => {
     const fetchMock = await renderHostedReview();
 
     fireEvent.click(lineBtn(12));
-    fireEvent.click(screen.getByRole('button', { name: 'Comment on line 12' }));
     const box = screen.getByTestId('inline-comment-box');
     fireEvent.change(within(box).getByLabelText(/Inline comment/i), { target: { value: 'Single note' } });
     fireEvent.click(within(box).getByRole('button', { name: /Stage Comment/i }));

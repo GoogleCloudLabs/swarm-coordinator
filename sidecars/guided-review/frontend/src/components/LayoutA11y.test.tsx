@@ -98,11 +98,12 @@ describe('#219 AC3: Ask Agent starts collapsed below 1280px', () => {
     expect(screen.queryByLabelText(/Ask about this PR/i)).not.toBeInTheDocument();
   });
 
-  it('is open on a wide viewport', () => {
+  it('also starts closed on a wide viewport so the diff keeps full width (#237)', () => {
     window.matchMedia ??= (() => null) as unknown as typeof window.matchMedia;
     stubWidth(true);
     render(<AskAgentPanel {...props()} />);
-    expect(screen.getByLabelText(/Ask about this PR/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Ask Agent$/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('dialog', { name: /Ask Agent/i })).not.toBeInTheDocument();
   });
 });
 

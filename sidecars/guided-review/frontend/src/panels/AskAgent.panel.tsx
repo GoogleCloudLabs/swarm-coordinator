@@ -12,71 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Auto-discovered slide-over Ask Agent Q&A drawer with clickable citations and one-click comment staging.
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { PanelMeta, ReviewPanelProps } from '../contracts/panel_contract';
-import type { QAResponse } from '../contracts/review_bundle';
+// AGENT_UNIT: Header-launched slide-over Ask Agent Q&A drawer with offline notice, shortcuts, citations, and handoff support.
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { AskAgentNotice, isAskSubmitShortcut } from '../components/AskAgentNotice';
 import { AskAgentResponse } from '../components/AskAgentResponse';
 import { LineRangeContext } from '../components/LineRangeActionBar';
-import { askReviewAgent } from '../lib/interaction_api';
+import type { PanelMeta, ReviewPanelProps, SelectedLine } from '../contracts/panel_contract';
+import type { QAResponse } from '../contracts/review_bundle';
+import { subscribeAskDrawer } from '../lib/ask_drawer_bus';
 import { repoDisplayName } from '../lib/display_labels';
+import { askReviewAgent } from '../lib/interaction_api';
 import { locationLabel, rangeStart, selectionContext } from '../lib/line_selection';
 import '../styles/review_panels.css';
 
-export const panelMeta: PanelMeta = { id: 'ask-agent', slot: 'drawer', order: 10 };
-
-/** Open by default only on wide screens; below 1280px the panel stacks above the review and starts collapsed. */
-function startsOpen(): boolean {
-  return typeof window.matchMedia !== 'function' || window.matchMedia('(min-width: 1280px)').matches;
-}
+export const panelMeta: PanelMeta = { id: 'ask-agent', slot: 'bar', order: 5 };
 
 export default function AskAgentPanel({
-  bundle, provider, repo, refName, activeFile, selectedLine, onStageComment, onJumpToFile,
+  bundle, provider, repo, refName, mode, qaMode, activeFile, selectedLine, onStageComment, onJumpToFile,
 }: ReviewPanelProps) {
-  const [open, setOpen] = useState(startsOpen);
+  const [open, setOpen] = useState(false);
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<QAResponse | null>(null);
+  const [handoffSel, setHandoffSel] = useState<SelectedLine | null>(null);
   const [error, setError] = useState('');
   const [stagedNotice, setStagedNotice] = useState('');
   const reqSeq = useRef(0);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const askIntent = selectedLine?.intent === 'ask';
 
   useEffect(() => {
     reqSeq.current += 1;
-    setQuestion('');
-    setLoading(false);
-    setResponse(null);
-    setError('');
-    setStagedNotice('');
+    setOpen(false); setQuestion(''); setLoading(false); setResponse(null); setHandoffSel(null); setError(''); setStagedNotice('');
   }, [provider, repo, refName]);
 
-  // "Ask Agent about lines X–Y" opens the drawer and focuses the question box.
-  useEffect(() => {
-    if (askIntent) setOpen(true);
-  }, [askIntent, selectedLine]);
-  useEffect(() => {
-    if (open && askIntent) inputRef.current?.focus();
-  }, [open, askIntent, selectedLine]);
+  useEffect(() => subscribeAskDrawer((payload) => {
+    setQuestion(payload.question); setResponse(payload.response); setHandoffSel(payload.selection);
+    setError(''); setStagedNotice(''); setOpen(true);
+  }), []);
 
-  const focusPath = selectedLine?.path ?? activeFile ?? '';
-  const selection = selectionContext(selectedLine);
-  const showContext = Boolean(selectedLine && (askIntent || rangeStart(selectedLine) < selectedLine.line));
+  useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
 
-  const handleAsk = async (e: FormEvent) => {
-    e.preventDefault();
+  const closeDrawer = () => { setOpen(false); triggerRef.current?.focus(); };
+  const activeSel = handoffSel ?? selectedLine;
+  const focusPath = activeSel?.path ?? activeFile ?? '';
+  const selection = selectionContext(activeSel);
+  const showContext = Boolean(activeSel && (handoffSel || rangeStart(activeSel) < activeSel.line));
+
+  const submitQuestion = async () => {
     const trimmed = question.trim();
     if (!trimmed || loading) return;
     const seq = ++reqSeq.current;
-    setLoading(true);
-    setResponse(null);
-    setError('');
-    setStagedNotice('');
+    setLoading(true); setResponse(null); setError(''); setStagedNotice('');
     try {
-      const data = await askReviewAgent({
-        provider, repo, ref: refName, question: trimmed, focus_path: focusPath, selection,
-      });
+      const data = await askReviewAgent({ provider, repo, ref: refName, question: trimmed, focus_path: focusPath, selection });
       if (seq !== reqSeq.current) return;
       setResponse(data);
       setQuestion('');
@@ -88,61 +77,62 @@ export default function AskAgentPanel({
     }
   };
 
+  const handleAsk = (e: FormEvent) => { e.preventDefault(); void submitQuestion(); };
+  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isAskSubmitShortcut(e)) { e.preventDefault(); void submitQuestion(); }
+  };
+
   const handleStageDraft = () => {
     const draft = response?.draft_comment?.trim();
     if (!draft) return;
     const firstCitation = response?.citations?.find((c) => Boolean(c.path));
-    const path = firstCitation?.path || selectedLine?.path || activeFile || bundle.files[0]?.path || '';
-    const line = firstCitation
-      ? (firstCitation.start_line > 0 ? firstCitation.start_line : undefined)
-      : selectedLine?.line;
-    const sameAnchor = !firstCitation || (firstCitation.path === selectedLine?.path && firstCitation.start_line === selectedLine?.line);
-    const side = line !== undefined && sameAnchor ? selectedLine?.side : undefined;
+    const path = firstCitation?.path || activeSel?.path || activeFile || bundle.files[0]?.path || '';
+    const line = firstCitation ? (firstCitation.start_line > 0 ? firstCitation.start_line : undefined) : activeSel?.line;
+    const sameAnchor = !firstCitation || (firstCitation.path === activeSel?.path && firstCitation.start_line === activeSel?.line);
+    const side = line !== undefined && sameAnchor ? activeSel?.side : undefined;
     onStageComment({ path, ...(line !== undefined ? { line } : {}), ...(side ? { side } : {}), body: draft });
     setStagedNotice('Draft comment staged.');
   };
 
-  const scopeLabel = selectedLine ? locationLabel(selectedLine) : activeFile || `${repoDisplayName(repo || bundle.repo)} · ${refName}`;
+  const scopeLabel = activeSel ? locationLabel(activeSel) : activeFile || `${repoDisplayName(repo || bundle.repo)} · ${refName}`;
 
   return (
-    <section className={`ask-agent-drawer${open ? ' is-open' : ''}`} data-testid="ask-agent-drawer">
-      <div className="ask-agent-header">
-        <button
-          type="button"
-          className="btn btn-secondary ask-agent-toggle"
-          aria-expanded={open}
-          onClick={() => setOpen((prev) => !prev)}
-        >
-          {open ? 'Hide Ask Agent' : 'Ask Agent'}
-        </button>
-        <span className="pill mono ask-agent-scope" data-testid="ask-agent-scope" title={scopeLabel}>{scopeLabel}</span>
-      </div>
+    <div className="ask-agent-panel" data-testid="ask-agent-panel">
+      <button
+        ref={triggerRef} type="button" className="btn btn-secondary ask-agent-toggle"
+        aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? closeDrawer() : setOpen(true))}
+      >
+        Ask Agent
+      </button>
 
       {open ? (
-        <div className="ask-agent-body">
-          {showContext && selectedLine ? <LineRangeContext selection={selectedLine} /> : null}
-          <form className="ask-agent-form" onSubmit={(e) => void handleAsk(e)}>
-            <textarea
-              ref={inputRef}
-              aria-label="Ask about this PR"
-              className="input-compact ask-agent-input"
-              rows={3}
-              placeholder="Ask about this PR, selected file, or diff line…"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-            />
-            <button type="submit" className="btn btn-primary" disabled={loading}>
-              {loading ? 'Asking…' : 'Ask'}
-            </button>
-          </form>
-
-          {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
-
-          {response ? (
-            <AskAgentResponse response={response} stagedNotice={stagedNotice} onJumpToFile={onJumpToFile} onStageDraft={handleStageDraft} />
-          ) : null}
-        </div>
+        <section
+          className="ask-agent-drawer ask-agent-overlay is-open" role="dialog" aria-label="Ask Agent" data-testid="ask-agent-drawer"
+          onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); closeDrawer(); } }}
+        >
+          <div className="ask-agent-header">
+            <h2 className="finish-review-title">Ask Agent</h2>
+            <span className="pill mono ask-agent-scope" data-testid="ask-agent-scope" title={scopeLabel}>{scopeLabel}</span>
+            <button type="button" className="btn btn-secondary" onClick={closeDrawer}>Close</button>
+          </div>
+          <div className="ask-agent-body">
+            <AskAgentNotice mode={mode} qaMode={qaMode} />
+            {showContext && activeSel ? <LineRangeContext selection={activeSel} /> : null}
+            <form className="ask-agent-form" onSubmit={handleAsk}>
+              <textarea
+                ref={inputRef} aria-label="Ask about this PR" className="input-compact ask-agent-input" rows={3}
+                placeholder="Ask about this PR, selected file, or diff line…"
+                value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={handleTextareaKeyDown}
+              />
+              <button type="submit" className="btn btn-primary" disabled={loading}>{loading ? 'Asking…' : 'Ask'}</button>
+            </form>
+            {error ? <div className="panel-feedback panel-feedback-err" role="alert">{error}</div> : null}
+            {response ? (
+              <AskAgentResponse response={response} mode={mode} stagedNotice={stagedNotice} onJumpToFile={onJumpToFile} onStageDraft={handleStageDraft} />
+            ) : null}
+          </div>
+        </section>
       ) : null}
-    </section>
+    </div>
   );
 }

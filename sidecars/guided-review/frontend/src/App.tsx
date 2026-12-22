@@ -25,6 +25,7 @@ import { ReviewActionsContext } from './lib/review_actions_context';
 import { ApiError, bootstrapSession, fetchReviewBundle, logoutSession } from './lib/review_api';
 import { loadReviewedFiles, updateReviewedMap } from './lib/reviewed_storage';
 import { buildReviewPath, parseReviewRoute } from './lib/route_parser';
+import { scrollToReviewTarget } from './lib/scroll_to_target';
 import './styles/focus_mode.css';
 
 const DISCOVERED = sortPanelModules(import.meta.glob<PanelModule>('./panels/*.panel.tsx', { eager: true }));
@@ -95,6 +96,7 @@ export function App({ panels }: AppProps) {
     setExpandedFiles((prev) => ({ ...prev, [path]: true }));
     const nextSel = line !== undefined ? (side ? { path, line, side } : { path, line }) : null;
     setSel({ activeFile: path, selectedLine: nextSel, highlightedLine: line ?? null });
+    scrollToReviewTarget(path, line, side);
   };
   const handleLogout = () => {
     void logoutSession().then((nextMe) => {
@@ -104,7 +106,7 @@ export function App({ panels }: AppProps) {
   };
   const panelProps: ReviewPanelProps | null = bundle ? {
     bundle, provider: target.provider, repo: bundle.repo || target.repo, refName: target.refName || bundle.head_ref,
-    mode: me?.mode ?? (target.provider === 'local' ? 'local' : 'hosted'), authenticated: Boolean(me?.authenticated),
+    mode: me?.mode ?? (target.provider === 'local' ? 'local' : 'hosted'), qaMode: me?.qa_mode ?? 'offline', authenticated: Boolean(me?.authenticated),
     activeFile: sel.activeFile, selectedLine: sel.selectedLine, stagedComments,
     onStageComment: (c: ReviewComment) => setStagedComments((prev) => [...prev, { ...c, id: `c-${++commentSeq.current}` }]),
     onRemoveComment: (id: string) => setStagedComments((prev) => prev.filter((c) => c.id !== id)),

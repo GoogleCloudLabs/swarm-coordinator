@@ -118,6 +118,7 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 
 .review-workspace { display: flex; gap: 16px; align-items: flex-start; }
 .review-main { flex: 1 1 auto; min-width: 0; max-width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.panel-slot-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .panel-slot-drawer:empty, .panel-slot-section:empty { display: none; }
 .panel-slot-drawer { width: 360px; flex: 0 0 360px; position: sticky; top: calc(var(--header-h, 88px) + 12px); }
 

@@ -17,7 +17,6 @@ package qa
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -54,7 +53,7 @@ func BuildPromptWithLimit(bundle model.ReviewBundle, req model.QARequest, maxByt
 	writeBundleHeader(&b, bundle, maxBytes)
 	appendBounded(&b, "\nDiffs:\n", maxBytes)
 
-	ordered := prioritizeFiles(bundle.Files, req.FocusPath)
+	ordered := prioritizeFiles(bundle.Files, req.FocusPath, req.Question)
 	for i, f := range ordered {
 		rem := maxBytes - b.Len()
 		if rem <= 32 {
@@ -102,28 +101,6 @@ func writeBundleHeader(b *strings.Builder, bundle model.ReviewBundle, maxBytes i
 		line := fmt.Sprintf("Finding [%s] %s (%s): %s\n", f.Severity, f.Title, f.File, f.Detail)
 		appendBounded(b, truncateUTF8(line, 256), maxBytes)
 	}
-}
-
-func prioritizeFiles(files []model.FileEntry, focusPath string) []model.FileEntry {
-	focus := normalizePath(focusPath)
-	out := make([]model.FileEntry, len(files))
-	copy(out, files)
-	slices.SortStableFunc(out, func(a, b model.FileEntry) int {
-		return filePriority(a, focus) - filePriority(b, focus)
-	})
-	return out
-}
-
-var tierPriority = map[model.RiskTier]int{model.TierMustRead: 1, model.TierSkim: 2, model.TierTests: 3, model.TierStyles: 4}
-
-func filePriority(f model.FileEntry, focus string) int {
-	if focus != "" && normalizePath(f.Path) == focus {
-		return 0
-	}
-	if p, ok := tierPriority[f.Tier]; ok {
-		return p
-	}
-	return 5
 }
 
 func appendBounded(b *strings.Builder, s string, maxBytes int) {

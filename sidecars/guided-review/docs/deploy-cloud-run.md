@@ -100,8 +100,12 @@ The `^;^` prefix tells `gcloud` to split variables on `;`, so the commas stay in
 | `GITHUB_CLIENT_SECRET` | Hosted: Yes | — | GitHub OAuth App Client Secret (mount from Secret Manager). |
 | `SESSION_SECRET` | Hosted: Yes | — | Secret key for AES-GCM encrypted session cookies and CSRF state HMAC. |
 | `OAUTH_CALLBACK_URL` | Recommended | GitHub App default | Full callback URL (`https://<service-url>/auth/callback`) sent as `redirect_uri`. |
-| `GEMINI_API_KEY` | No | Offline fallback | Gemini API key for grounded **Ask Agent** Q&A; when unset, uses deterministic offline summary fallback. |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID used by `POST /api/review/ask`. |
+| `GEMINI_API_KEY` | No | Offline fallback | Gemini Developer API key for grounded **Ask Agent** Q&A; ignored when Vertex AI is enabled (`GOOGLE_GENAI_USE_VERTEXAI=true` + `GOOGLE_CLOUD_PROJECT`). When neither auth path is set, uses deterministic offline summary fallback. |
+| `GOOGLE_GENAI_USE_VERTEXAI` | No | `false` | Set to `true` or `1` with `GOOGLE_CLOUD_PROJECT` to call Vertex AI instead of `GEMINI_API_KEY`. On Cloud Run, grants the service account `roles/aiplatform.user` and authenticates via the GCE metadata server without static keys. |
+| `GOOGLE_CLOUD_PROJECT` | Vertex AI: Yes | — | Google Cloud project ID used for Vertex AI `generateContent` requests when `GOOGLE_GENAI_USE_VERTEXAI` is enabled. |
+| `GOOGLE_CLOUD_LOCATION` | No | `us-central1` | Vertex AI location (for example `us-central1`, `europe-west4`, or `global`). |
+| `VERTEX_API_BASE` | No | Regional / `global` Vertex AI endpoint | Optional Vertex AI base URL override for local proxies or unit tests. |
+| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model ID used by `POST /api/review/ask` on both Gemini Developer API and Vertex AI. |
 | `GUIDED_REVIEW_DIST_DIR` | No | `frontend/dist` | Directory containing built Vite SPA assets (`/app/frontend/dist` inside the container). |
 | `GUIDED_REVIEW_REPO` | Local only | `.` | Path to the local Git repository served in Local Mode. |
 | `ALLOWED_GITHUB_USERS` | No | Unrestricted | Comma-separated GitHub logins allowed to sign in and use the API. Case-insensitive. |

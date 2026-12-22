@@ -121,12 +121,13 @@ afterEach(() => {
 });
 
 describe('AC1: Panel auto-discovery and slot contracts', () => {
-  it('auto-discovers ReviewActions (bar) and AskAgent (drawer) inside App without App.tsx overrides', async () => {
+  it('auto-discovers AskAgent (bar, order 5) ahead of ReviewActions (bar, order 10) with an empty drawer slot', async () => {
     expect(reviewActionsMeta.slot).toBe('bar');
-    expect(askAgentMeta.slot).toBe('drawer');
+    expect(askAgentMeta.slot).toBe('bar');
+    expect(askAgentMeta.order).toBeLessThan(reviewActionsMeta.order);
 
     window.history.replaceState({}, '', '/local/feat/auth-hardening');
-    const me: MeResponse = { authenticated: true, login: 'local', mode: 'local' };
+    const me: MeResponse = { authenticated: true, login: 'local', mode: 'local', qa_mode: 'offline' };
     const heads: HeadsResponse = { heads: ['feat/auth-hardening'], default_base: 'main', repo: 'acme/widget' };
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -140,13 +141,18 @@ describe('AC1: Panel auto-discovery and slot contracts', () => {
     expect(await screen.findByText('PR #42 Auth Hardening')).toBeInTheDocument();
 
     const barSlot = screen.getByTestId('panel-slot-bar');
+    const askBtn = within(barSlot).getByRole('button', { name: /^Ask Agent$/i });
+    const finishBtn = within(barSlot).getByRole('button', { name: /Finish review/i });
+    expect(askBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(askBtn.compareDocumentPosition(finishBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    const drawerSlot = screen.getByTestId('panel-slot-drawer');
+    expect(drawerSlot).toBeEmptyDOMElement();
+
     const dialog = openFinish(barSlot);
     expect(within(dialog).getByRole('button', { name: /^Approve$/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /^Request Changes$/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /^Comment Only$/i })).toBeInTheDocument();
-
-    const drawerSlot = screen.getByTestId('panel-slot-drawer');
-    expect(within(drawerSlot).getByRole('button', { name: /Ask Agent/i })).toBeInTheDocument();
   });
 });
 
@@ -642,23 +648,23 @@ describe('AC9: Target reset and end-to-end App auto-discovered interaction flow'
       comments: [{ path: 'internal/core/auth.go', line: 6, side: 'RIGHT', body: 'Check nil and expiry' }],
     });
 
-    // 3. Ask Agent -> click citation pill -> expands collapsed Tests bucket & highlights line 2
-    const drawerSlot = screen.getByTestId('panel-slot-drawer');
-    const toggleBtn = within(drawerSlot).getByRole('button', { name: /Ask Agent/i });
+    // 3. Ask Agent (header slide-over drawer) -> click citation pill -> expands collapsed Tests bucket & highlights line 2
+    const toggleBtn = within(barSlot).getByRole('button', { name: /^Ask Agent$/i });
     if (toggleBtn.getAttribute('aria-expanded') === 'false') fireEvent.click(toggleBtn);
+    const drawerDialog = screen.getByRole('dialog', { name: /Ask Agent/i });
 
-    fireEvent.change(within(drawerSlot).getByLabelText(/Ask about this PR/i), { target: { value: 'Where are tests?' } });
-    fireEvent.click(within(drawerSlot).getByRole('button', { name: /^Ask$/i }));
+    fireEvent.change(within(drawerDialog).getByLabelText(/Ask about this PR/i), { target: { value: 'Where are tests?' } });
+    fireEvent.click(within(drawerDialog).getByRole('button', { name: /^Ask$/i }));
 
-    const citationBtn = await within(drawerSlot).findByRole('button', { name: /internal\/core\/auth_test\.go:2/i });
+    const citationBtn = await within(drawerDialog).findByRole('button', { name: /internal\/core\/auth_test\.go:2/i });
     expect(screen.queryByText(/assertOK/)).not.toBeInTheDocument();
     fireEvent.click(citationBtn);
 
     expect(await screen.findByText(/assertOK/)).toBeInTheDocument();
     expect(screen.getByTestId('diff-line-internal/core/auth_test.go-2')).toHaveAttribute('data-highlighted', 'true');
 
-    // 4. One-click Stage as GitHub Comment -> appears in pending comments in the Finish review panel
-    fireEvent.click(within(drawerSlot).getByRole('button', { name: /Stage as GitHub Comment/i }));
+    // 4. One-click Stage Draft Comment (Local Mode) -> appears in pending comments in the Finish review panel
+    fireEvent.click(within(drawerDialog).getByRole('button', { name: /Stage Draft Comment/i }));
     expect(within(barSlot).getByText(/1 staged/i)).toBeInTheDocument();
     expect(within(openFinish(barSlot)).getByText('Add expiry assertion to TestAuth.')).toBeInTheDocument();
   });

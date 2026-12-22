@@ -12,14 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Pluggable Responder interface, Gemini generateContent HTTP client, offline fallback, and thread-safe Ask entrypoint.
+// AGENT_UNIT: Gemini Developer API generateContent HTTP client using pure Go net/http.
 package qa
 
 import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +26,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/GoogleCloudLabs/swarm-coordinator/sidecars/guided-review/internal/model"
@@ -39,34 +37,30 @@ const (
 	maxGeminiBodyBytes   = 2 << 20
 )
 
-var (
-	defaultGeminiHTTPClient = &http.Client{Timeout: 30 * time.Second}
-	responderMu             sync.RWMutex
-	defaultResponder        Responder
-)
+var defaultGeminiHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
-type (
-	// Responder answers a grounded review question given a bounded prompt and bundle context.
-	Responder interface {
-		Ask(ctx context.Context, prompt string, req model.QARequest, bundle model.ReviewBundle) (model.QAResponse, error)
-	}
-	// GeminiConfig configures GeminiResponder.
-	GeminiConfig struct {
-		APIKey, Model, BaseURL string
-		HTTPClient             *http.Client
-	}
-	// GeminiResponder calls the Gemini generateContent REST API using pure Go net/http.
-	GeminiResponder struct {
-		apiKey, model, baseURL string
-		httpClient             *http.Client
-	}
-)
+// GeminiConfig configures GeminiResponder.
+type GeminiConfig struct {
+	APIKey, Model, BaseURL string
+	HTTPClient             *http.Client
+}
+
+// GeminiResponder calls the Gemini generateContent REST API using pure Go net/http.
+type GeminiResponder struct {
+	apiKey, model, baseURL string
+	httpClient             *http.Client
+}
 
 // NewGeminiResponder constructs a GeminiResponder from cfg with env fallbacks.
 func NewGeminiResponder(cfg GeminiConfig) *GeminiResponder {
 	m := cmp.Or(strings.TrimSpace(cfg.Model), strings.TrimSpace(os.Getenv("GEMINI_MODEL")), DefaultGeminiModel)
 	base := strings.TrimRight(cmp.Or(strings.TrimSpace(cfg.BaseURL), strings.TrimSpace(os.Getenv("GEMINI_API_BASE")), DefaultGeminiAPIBase), "/")
-	return &GeminiResponder{apiKey: strings.TrimSpace(cfg.APIKey), model: m, baseURL: base, httpClient: cmp.Or(cfg.HTTPClient, defaultGeminiHTTPClient)}
+	return &GeminiResponder{
+		apiKey:     strings.TrimSpace(cfg.APIKey),
+		model:      m,
+		baseURL:    base,
+		httpClient: cmp.Or(cfg.HTTPClient, defaultGeminiHTTPClient),
+	}
 }
 
 // Ask sends prompt to Gemini generateContent and parses a structured QAResponse.
@@ -74,7 +68,7 @@ func (g *GeminiResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 	if g == nil || g.apiKey == "" {
 		return model.QAResponse{}, errors.New("gemini api key is not configured")
 	}
-	bodyBytes, err := json.Marshal(map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]string{{"text": prompt}}}}, "generationConfig": map[string]any{"responseMimeType": "application/json"}})
+	bodyBytes, err := buildGenerateContentBody(prompt)
 	if err != nil {
 		return model.QAResponse{}, err
 	}
@@ -95,40 +89,12 @@ func (g *GeminiResponder) Ask(ctx context.Context, prompt string, _ model.QARequ
 		return model.QAResponse{}, redactErr(err, g.apiKey)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.QAResponse{}, fmt.Errorf("gemini http %d: %s", resp.StatusCode, truncateUTF8(strings.ReplaceAll(strings.TrimSpace(string(raw)), g.apiKey, "[redacted]"), 256))
+		cleaned := truncateUTF8(strings.ReplaceAll(strings.TrimSpace(string(raw)), g.apiKey, "[redacted]"), 256)
+		return model.QAResponse{}, fmt.Errorf("gemini http %d: %s", resp.StatusCode, cleaned)
 	}
 	text, err := extractGeminiText(raw)
 	if err != nil {
 		return model.QAResponse{}, err
 	}
 	return ParseStructuredResponse(text, bundle), nil
-}
-
-// SetDefaultResponder installs a thread-safe Responder override; nil restores env-based selection.
-func SetDefaultResponder(r Responder) { responderMu.Lock(); defaultResponder = r; responderMu.Unlock() }
-
-// DefaultResponder returns the active Responder (override, GeminiResponder, or OfflineResponder).
-func DefaultResponder() Responder {
-	responderMu.RLock()
-	r := defaultResponder
-	responderMu.RUnlock()
-	if r != nil {
-		return r
-	}
-	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
-		return NewGeminiResponder(GeminiConfig{APIKey: key})
-	}
-	return OfflineResponder{}
-}
-
-// Ask validates req, builds a bounded prompt, and invokes DefaultResponder.
-func Ask(ctx context.Context, bundle model.ReviewBundle, req model.QARequest) (model.QAResponse, error) {
-	if strings.TrimSpace(req.Question) == "" {
-		return model.QAResponse{}, errors.New("question is required")
-	}
-	return DefaultResponder().Ask(ctx, BuildPrompt(bundle, req), req, bundle)
-}
-
-func redactErr(err error, s string) error {
-	return errors.New(strings.ReplaceAll(err.Error(), s, "[redacted]"))
 }

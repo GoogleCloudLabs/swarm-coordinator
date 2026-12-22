@@ -16,8 +16,11 @@
 package server
 
 import (
+	"bytes"
+	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -83,14 +86,52 @@ func serveEmbeddedSPA(w http.ResponseWriter, r *http.Request, forceIndex bool) b
 		return false
 	}
 	cleanRel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if !forceIndex && cleanRel != "" && cleanRel != "." && fs.ValidPath(cleanRel) {
+	if !forceIndex && cleanRel != "" && cleanRel != "." && cleanRel != "index.html" && fs.ValidPath(cleanRel) {
 		if info, err := fs.Stat(fsys, cleanRel); err == nil && !info.IsDir() {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			http.ServeFileFS(w, r, fsys, cleanRel)
 			return true
 		}
 	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeFileFS(w, r, fsys, "index.html")
+	serveEmbeddedIndex(w, r, fsys)
 	return true
+}
+
+func serveDiskIndex(w http.ResponseWriter, r *http.Request, indexPath string) {
+	f, err := os.Open(indexPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	serveIndexFile(w, r, f)
+}
+
+func serveEmbeddedIndex(w http.ResponseWriter, r *http.Request, fsys fs.FS) {
+	f, err := fsys.Open("index.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	serveIndexFile(w, r, f)
+}
+
+func serveIndexFile(w http.ResponseWriter, r *http.Request, f fs.File) {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	rs, ok := f.(io.ReadSeeker)
+	if !ok {
+		data, err := io.ReadAll(f)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		rs = bytes.NewReader(data)
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, "index.html", info.ModTime(), rs)
 }

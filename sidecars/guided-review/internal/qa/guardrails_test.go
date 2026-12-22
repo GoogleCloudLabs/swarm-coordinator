@@ -123,8 +123,11 @@ func assertGuardedBody(t *testing.T, label string, body map[string]any, question
 	if gen["responseMimeType"] != "application/json" {
 		t.Errorf("%s: responseMimeType=%v want application/json", label, gen["responseMimeType"])
 	}
-	if got, _ := gen["maxOutputTokens"].(float64); got != 1024 {
-		t.Errorf("%s: maxOutputTokens=%v want 1024", label, gen["maxOutputTokens"])
+	if got, _ := gen["maxOutputTokens"].(float64); got != 2048 {
+		t.Errorf("%s: maxOutputTokens=%v want 2048", label, gen["maxOutputTokens"])
+	}
+	if cfg, _ := gen["thinkingConfig"].(map[string]any); cfg["thinkingLevel"] != "LOW" {
+		t.Errorf("%s: default model thinkingConfig=%v want thinkingLevel LOW", label, gen["thinkingConfig"])
 	}
 	if got, ok := gen["temperature"].(float64); !ok || got != 0.2 {
 		t.Errorf("%s: temperature=%v want 0.2", label, gen["temperature"])

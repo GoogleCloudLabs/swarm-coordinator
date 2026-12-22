@@ -256,7 +256,7 @@ func TestGeminiResponder_MockHTTPHeaderAndStructuredDecode(t *testing.T) {
 	if gotMethod != http.MethodPost {
 		t.Errorf("request method=%q want POST", gotMethod)
 	}
-	const wantPath = "/v1beta/models/gemini-2.5-flash:generateContent"
+	const wantPath = "/v1beta/models/gemini-helium:generateContent"
 	if gotPath != wantPath {
 		t.Errorf("request path=%q want %q", gotPath, wantPath)
 	}

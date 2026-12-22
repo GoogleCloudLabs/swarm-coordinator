@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Auto-registered POST /api/review/ask HTTP handler with strict per-user provider permission gate.
+// AGENT_UNIT: Auto-registered POST /api/review/ask HTTP handler with kill switch, question cap, and strict per-user provider permission gate.
 package server
 
 import (
@@ -46,6 +46,9 @@ func init() {
 
 func handleReviewAsk(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if rejectDisabledAsk(w) {
+		return
+	}
 	var payload qaAskPayload
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxQARequestBytes)).Decode(&payload); err != nil {
 		writeQAError(w, http.StatusBadRequest, "invalid JSON request body")
@@ -63,9 +66,8 @@ func handleReviewAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	repo := qaFirstNonEmpty(payload.Repo, q.Get("repo"))
 	ref := qaFirstNonEmpty(payload.Ref, q.Get("ref"))
-	question := strings.TrimSpace(payload.Question)
-	if question == "" {
-		writeQAError(w, http.StatusBadRequest, "question is required")
+	question, ok := validateQuestion(w, payload.Question)
+	if !ok {
 		return
 	}
 
@@ -129,19 +131,4 @@ func qaProviderStatus(provider string, err error) int {
 		return http.StatusBadRequest
 	}
 	return http.StatusBadGateway
-}
-
-func qaFirstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
-}
-
-func writeQAError(w http.ResponseWriter, status int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }

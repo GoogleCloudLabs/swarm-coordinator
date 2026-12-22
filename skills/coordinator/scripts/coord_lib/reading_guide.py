@@ -54,6 +54,7 @@ from coord_lib.guided_review_bundle import (
     build_guided_review_pr_url,
     build_pr_review_bundle,
     find_existing_guided_review_comment_id,
+    guided_review_enabled,
     publish_guided_review_handoff,
 )
 from coord_lib.pr_enrichment import _resolve_repo_dir
@@ -1890,8 +1891,13 @@ def build_reading_guide_data(
         viewer_resolver=_viewer_login,
     )
     existing_guide_comment_id = _find_existing_reading_guide_comment_id(comments, remote, gh_cli)
-    existing_guided_comment_id = find_existing_guided_review_comment_id(
-        comments, remote, gh_cli, trusted_logins=trusted_logins
+    guided_on = guided_review_enabled(cfg)
+    existing_guided_comment_id = (
+        find_existing_guided_review_comment_id(
+            comments, remote, gh_cli, trusted_logins=trusted_logins
+        )
+        if guided_on
+        else None
     )
     risk_band = cli_attr("evaluate_risk_band", evaluate_risk_band)(
         repo_root,
@@ -1952,8 +1958,10 @@ def build_reading_guide_data(
     linked_tickets: set[int] = set(closing_issues) | set(related_issues)
     if issue_num is not None and issue_num > 0:
         linked_tickets.add(issue_num)
-    guided_review_pr_url = build_guided_review_pr_url(
-        cfg.get("guided_review_url"), remote.repo_slug, pr_num
+    guided_review_pr_url = (
+        build_guided_review_pr_url(cfg.get("guided_review_url"), remote.repo_slug, pr_num)
+        if guided_on
+        else None
     )
     review_bundle = build_pr_review_bundle(
         repo_root,
@@ -2310,7 +2318,7 @@ def publish_reading_guide(
     data["posted"] = posted
     data["comment_action"] = action
     data["comment_id"] = comment_id
-    if post:
+    if post and guided_review_enabled(cfg):
         data["guided_review"] = publish_guided_review_handoff(
             repo_root,
             cfg,
@@ -2327,7 +2335,7 @@ def publish_reading_guide(
     else:
         data["guided_review"] = {
             "posted": False,
-            "comment_action": "none",
+            "comment_action": "skipped" if post else "none",
             "comment_id": data.get("existing_guided_review_comment_id"),
             "url": data.get("guided_review_url"),
             "bundle_written": False,

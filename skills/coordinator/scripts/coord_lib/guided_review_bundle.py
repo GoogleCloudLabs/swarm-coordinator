@@ -73,6 +73,7 @@ __all__ = [
     "build_pr_review_bundle",
     "find_existing_guided_review_comment_id",
     "format_guided_review_comment",
+    "guided_review_enabled",
     "normalize_guided_review_url",
     "publish_guided_review_handoff",
     "sanitize_portable_bundle",
@@ -377,6 +378,14 @@ def format_guided_review_comment(
     return f"{header}{GUIDED_REVIEW_BUNDLE_PREFIX}{compact_json}{GUIDED_REVIEW_BUNDLE_SUFFIX}\n"
 
 
+def guided_review_enabled(cfg: dict[str, Any]) -> bool:
+    """True when `guided_review_enabled` is on (the default) and `guided_review_url` is valid."""
+    flag = cfg.get("guided_review_enabled", True)
+    if flag is False or str(flag).strip().lower() in {"false", "0", "no", "off"}:
+        return False
+    return normalize_guided_review_url(cfg.get("guided_review_url")) is not None
+
+
 def _current_gh_login(gh_cli: str, host: str) -> str | None:
     try:
         user = cli_attr("gh_rest_json", gh_rest_json)(gh_cli, "user", host=host)
@@ -514,7 +523,11 @@ def publish_guided_review_handoff(
     post_non_fatal: bool = False,
 ) -> dict[str, Any]:
     """Write portable runtime/review-bundle.json and idempotently upsert PR review comment."""
-    base_url = normalize_guided_review_url(cfg.get("guided_review_url"))
+    base_url = (
+        normalize_guided_review_url(cfg.get("guided_review_url"))
+        if guided_review_enabled(cfg)
+        else None
+    )
     review_url = (
         build_guided_review_pr_url(base_url, remote.repo_slug, pr_num) if base_url else None
     )

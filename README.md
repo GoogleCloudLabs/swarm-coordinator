@@ -334,6 +334,7 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | `"wave_gate_command"` | A command `verify-wave` runs once on the combined wave branch, such as an end-to-end smoke test. Empty (`null`) by default, which skips it. |
 | `"wave_preview_url"` | Optional `http://` or `https://` URL template (using `{wave}`) shown as a Live preview link in the board's **Wave Review** tab. |
 | `"guided_review_url"` | Optional `http://` or `https://` base URL of the standalone Guided PR Review web app (e.g. `https://review.example.com` or `http://localhost:8080`). Emits portable `review-bundle.json` with an **Open Guided Review** PR comment and links the sidecar's **Wave Review** tab (falls back locally to `guided-review serve`). |
+| `"guided_review_enabled"` | `true` by default. Set to `false` to stop publishing the **Open Guided Review** PR comment and `review-bundle.json` without removing `guided_review_url`. Nothing is published when `guided_review_url` is unset either. |
 | `"ci"` | Set to `"none"` if your repo has no CI. The local check result then stands in for it. |
 | `"default_reviewers"` | People to ask for review before a merge, for example `["teammate"]`. Empty by default. |
 | `"auto_merge"` | `false` by default, so clean pull requests wait for you to merge them. Set to `true` to merge clean, settled pull requests automatically. |

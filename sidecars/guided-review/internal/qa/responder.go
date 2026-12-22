@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Responder interface, thread-safe env-based selection (Vertex AI, Gemini API, offline), and Ask entrypoint.
+// AGENT_UNIT: Responder interface, ASK_AGENT_ENABLED kill switch, thread-safe env-based selection (Vertex AI, Gemini API, offline), and Ask entrypoint.
 package qa
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -30,7 +29,12 @@ const (
 	ModeGemini  = "gemini"
 	ModeVertex  = "vertex"
 	ModeOffline = "offline"
+	// ModeDisabled reports that ASK_AGENT_ENABLED turned Ask Agent off.
+	ModeDisabled = "disabled"
 )
+
+// ErrAskAgentDisabled is returned by Ask when ASK_AGENT_ENABLED turns Ask Agent off.
+var ErrAskAgentDisabled = errors.New("ask agent is disabled")
 
 var (
 	responderMu      sync.RWMutex
@@ -68,8 +72,20 @@ func DefaultResponder() Responder {
 	return OfflineResponder{}
 }
 
-// ActiveMode reports the active Q&A responder mode: "vertex", "gemini", or "offline".
+// AskAgentEnabled reports whether ASK_AGENT_ENABLED leaves Ask Agent on (default on; false/0/no/off turn it off).
+func AskAgentEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ASK_AGENT_ENABLED"))) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return true
+}
+
+// ActiveMode reports the active Q&A mode: "disabled", "vertex", "gemini", or "offline".
 func ActiveMode() string {
+	if !AskAgentEnabled() {
+		return ModeDisabled
+	}
 	switch DefaultResponder().(type) {
 	case *VertexResponder:
 		return ModeVertex
@@ -82,8 +98,11 @@ func ActiveMode() string {
 	}
 }
 
-// Ask validates req, builds a bounded prompt, and invokes DefaultResponder.
+// Ask refuses when Ask Agent is disabled, validates req, builds a bounded prompt, and invokes DefaultResponder.
 func Ask(ctx context.Context, bundle model.ReviewBundle, req model.QARequest) (model.QAResponse, error) {
+	if !AskAgentEnabled() {
+		return model.QAResponse{}, ErrAskAgentDisabled
+	}
 	if strings.TrimSpace(req.Question) == "" {
 		return model.QAResponse{}, errors.New("question is required")
 	}
@@ -93,14 +112,6 @@ func Ask(ctx context.Context, bundle model.ReviewBundle, req model.QARequest) (m
 func useVertexAI() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("GOOGLE_GENAI_USE_VERTEXAI")))
 	return v == "true" || v == "1"
-}
-
-func buildGenerateContentBody(prompt string) ([]byte, error) {
-	payload := map[string]any{
-		"contents":         []map[string]any{{"role": "user", "parts": []map[string]string{{"text": prompt}}}},
-		"generationConfig": map[string]any{"responseMimeType": "application/json"},
-	}
-	return json.Marshal(payload)
 }
 
 func redactErr(err error, secret string) error {

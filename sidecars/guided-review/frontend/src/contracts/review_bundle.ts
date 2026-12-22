@@ -105,7 +105,7 @@ export interface QAResponse {
   draft_comment?: string;
 }
 
-export type QAMode = 'gemini' | 'vertex' | 'offline';
+export type QAMode = 'gemini' | 'vertex' | 'offline' | 'disabled';
 
 export interface MeResponse {
   authenticated: boolean;

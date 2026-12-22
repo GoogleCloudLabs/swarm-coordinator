@@ -106,7 +106,9 @@ func TestPRLinkActionManifest(t *testing.T) {
 		"using:",
 		"composite",
 		"review_app_url:",
-		"required: true",
+		"enabled:",
+		"default: 'true'",
+		"GUIDED_REVIEW_ENABLED:",
 		"wave_brief_path:",
 		".agents/coordinator/runtime/wave_brief.json",
 		"github_token:",
@@ -454,7 +456,8 @@ func TestPRLinkIdempotentUpdatePaginated(t *testing.T) {
 	}
 }
 
-// AC7: Missing required inputs fail non-zero, and API errors never leak GITHUB_TOKEN.
+// AC7: Missing required inputs (and a malformed non-empty REVIEW_APP_URL) fail non-zero; API errors never leak GITHUB_TOKEN.
+// An empty REVIEW_APP_URL is a clean skip since #245 (see TestPRLinkSkipsWhenDisabledOrURLEmpty).
 func TestPRLinkValidationAndTokenRedaction(t *testing.T) {
 	missingCases := []struct {
 		name    string
@@ -463,8 +466,8 @@ func TestPRLinkValidationAndTokenRedaction(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:    "missing review app url",
-			env:     map[string]string{"GITHUB_REPOSITORY": "acme/r", "PR_NUMBER": "1"},
+			name:    "malformed non-empty review app url",
+			env:     map[string]string{"REVIEW_APP_URL": "review.example.com", "GITHUB_REPOSITORY": "acme/r", "PR_NUMBER": "1"},
 			args:    []string{"--format-only"},
 			wantErr: "REVIEW_APP_URL",
 		},
@@ -568,6 +571,7 @@ func TestPRLinkScriptInvariantsAndDocs(t *testing.T) {
 		"review_app_url",
 		"wave_brief_path",
 		"github_token",
+		"enabled",
 		"pull-requests: write",
 		"<!-- guided-pr-review-link -->",
 	} {

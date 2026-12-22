@@ -63,7 +63,10 @@ describe('#257: decluttered collapsed file rows', () => {
   it('tightens collapsed rows to a single ~52px line instead of wrapping pills onto a second row', () => {
     expect(ruleBody(FOCUS_CSS, '.file-card-toggle')).toMatch(/flex-wrap:\s*nowrap/);
     expect(ruleBody(FOCUS_CSS, '.file-card')).toMatch(/padding:\s*[4-6]px 12px/);
-    expect(ruleBody(FOCUS_CSS, '.file-card-path')).toMatch(/text-overflow:\s*ellipsis/);
+    const path = ruleBody(FOCUS_CSS, '.file-card-path');
+    expect(path).toMatch(/text-overflow:\s*ellipsis/);
+    expect(path).toMatch(/overflow:\s*hidden/);
+    expect(path).toMatch(/white-space:\s*nowrap/);
   });
 
   it('omits the duplicate #ticket pill on file rows in By Ticket but keeps it in other modes', () => {

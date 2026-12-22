@@ -15,7 +15,7 @@
 // Issue #257 item 2: error boundaries, empty filter states, retryable API errors, and the Approve guardrail.
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { ComponentType, ReactNode } from 'react';
+import { useState, type ComponentType, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewPanelProps } from '../contracts/panel_contract';
 import type { FileEntry, ReviewBundle } from '../contracts/review_bundle';
@@ -23,9 +23,11 @@ import type { ViewMode } from '../lib/file_grouping';
 import { ApiError } from '../lib/review_api';
 import { ReviewActionsContext } from '../lib/review_actions_context';
 import AskAgentPanel from '../panels/AskAgent.panel';
+import ReviewActionsPanel from '../panels/ReviewActions.panel';
 import { FileChaptersView } from './FileChaptersView';
 import { FinishReviewPanel, type FinishReviewPanelProps } from './FinishReviewPanel';
 import { InlineComposer } from './InlineComposer';
+import { WalkthroughShell } from './WalkthroughShell';
 
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -93,14 +95,43 @@ describe('#257: empty filter results', () => {
     });
   }
 
-  it('does not show the filter empty state when nothing is hidden', () => {
+  it('does not label a genuinely empty PR as filtered', () => {
     render(
-      <FileChaptersView files={FILES} mode="virtual" onModeChange={vi.fn()} expandedFiles={{}} expandedBuckets={{}} reviewedFiles={{}}
+      <FileChaptersView files={[]} {...{ hiddenCount: 0, onResetFilters: vi.fn() }} mode="virtual" onModeChange={vi.fn()} expandedFiles={{}} expandedBuckets={{}} reviewedFiles={{}}
         activeFile={null} selectedLine={null} highlightedLine={null} stagedComments={[]} onToggleBucket={vi.fn()}
         onToggleExpand={vi.fn()} onToggleReviewed={vi.fn()} onSelectLine={vi.fn()} />,
     );
     expect(screen.queryByTestId('filters-empty-state')).not.toBeInTheDocument();
   });
+});
+
+describe('#257: empty filter wiring through WalkthroughShell', () => {
+  function Shell() {
+    const [viewMode, setViewMode] = useState<ViewMode>('risk');
+    return (
+      <WalkthroughShell bundle={BUNDLE} viewMode={viewMode} onViewModeChange={setViewMode} openSteps={{ guide: true, focus: true, findings: false, tests: false }}
+        onToggleStep={vi.fn()} expandedFiles={{}} expandedBuckets={{}} reviewedFiles={{}} activeFile={null} selectedLine={null} highlightedLine={null}
+        stagedComments={[]} onToggleBucket={vi.fn()} onToggleExpand={vi.fn()} onToggleReviewed={vi.fn()} onSelectLine={vi.fn()} onJumpToFile={vi.fn()} />
+    );
+  }
+
+  for (const tab of ['Virtual File', 'By Ticket']) {
+    it(`shows the empty state and restores files with Reset filters in ${tab}`, () => {
+      render(<Shell />);
+      fireEvent.click(screen.getByRole('tab', { name: tab }));
+      expect(within(screen.getByRole('tabpanel')).getAllByTestId('file-diff-card')).toHaveLength(1);
+      fireEvent.click(screen.getByTestId('filters-toggle'));
+      fireEvent.change(screen.getByLabelText('Filter file paths'), { target: { value: 'zzz-no-such-file' } });
+      const panel = screen.getByRole('tabpanel');
+      expect(within(panel).queryAllByTestId('file-diff-card')).toHaveLength(0);
+      const empty = within(panel).getByTestId('filters-empty-state');
+      expect(empty).toHaveTextContent('All files hidden by active filters');
+      fireEvent.click(within(empty).getByRole('button', { name: 'Reset filters' }));
+      expect(within(screen.getByRole('tabpanel')).queryByTestId('filters-empty-state')).not.toBeInTheDocument();
+      expect(within(screen.getByRole('tabpanel')).getAllByTestId('file-diff-card')).toHaveLength(1);
+      expect(screen.getByLabelText('Filter file paths')).toHaveValue('');
+    });
+  }
 });
 
 describe('#257: plain-language API errors with retry', () => {
@@ -139,6 +170,7 @@ describe('#257: plain-language API errors with retry', () => {
     const alert = await within(card).findByRole('alert');
     expect(alert).toHaveClass('panel-feedback-err');
     expect(alert).toHaveTextContent('qa backend down');
+    expect(alert).toHaveTextContent(/try again/i);
     fireEvent.click(within(alert).getByRole('button', { name: /Retry/i }));
     expect(await within(card).findByText('Recovered answer')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -160,8 +192,36 @@ describe('#257: plain-language API errors with retry', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Ask$/i }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('qa responder failed');
+    expect(alert).toHaveTextContent(/try again/i);
     fireEvent.click(within(alert).getByRole('button', { name: /Retry/i }));
     expect(await screen.findByText('Drawer recovered')).toBeInTheDocument();
+  });
+});
+
+describe('#257: ReviewActionsPanel submit retry', () => {
+  it('shows a plain-language submit error and Retry re-submits the same decision', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonResponse({ error: 'gateway down' }, 502))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+    const props: ReviewPanelProps = {
+      bundle: BUNDLE, provider: 'github', repo: 'acme/widget', refName: '42', mode: 'hosted', authenticated: true, activeFile: null,
+      selectedLine: null, stagedComments: [], onStageComment: vi.fn(), onRemoveComment: vi.fn(), onUpdateComment: vi.fn(),
+      onClearComments: vi.fn(), onJumpToFile: vi.fn(), onClearSelectedLine: vi.fn(),
+    };
+    render(<ReviewActionsPanel {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: /Finish review/i }));
+    fireEvent.change(screen.getByLabelText(/Review summary/i), { target: { value: 'Please split this.' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Request Changes$/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveClass('panel-feedback-err');
+    expect(alert).toHaveTextContent(/try again/i);
+    expect(alert).toHaveTextContent('gateway down');
+    fireEvent.click(within(alert).getByRole('button', { name: /Retry/i }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/Request changes submitted/i);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const bodies = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[1]).toMatchObject({ action: 'request_changes', summary: 'Please split this.' });
   });
 });
 

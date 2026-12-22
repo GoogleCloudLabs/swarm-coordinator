@@ -161,8 +161,8 @@ describe('#231 Deliverable 1: Collapsible folder-tree left nav and Diff Stats fo
 });
 
 describe('#231 Deliverable 2: Dynamic hover + gutter comment trigger in Unified and Split views', () => {
-  it('hides + at rest via CSS, reveals on hover/focus, and opens focused inline composer in Unified and Split views', () => {
-    expect(FOCUS_CSS).toMatch(/\.diff-line-select\s*\{[^}]*opacity:\s*0/);
+  it('shows a faint + at rest via CSS, reveals it fully on hover/focus, and opens focused inline composer in Unified and Split views', () => {
+    expect(FOCUS_CSS).toMatch(/\.diff-line-select\s*\{[^}]*opacity:\s*0?\.\d+/);
     expect(FOCUS_CSS).toMatch(/\.diff-line:hover\s+\.diff-line-select[^{]*\{[^}]*opacity:\s*1/);
 
     render(<StatefulShell bundle={makeBundle()} />);

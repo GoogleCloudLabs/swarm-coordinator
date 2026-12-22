@@ -141,7 +141,7 @@ describe('#257: race-free target switching in App', () => {
     expect(screen.getByText('PR #99 Switched')).toBeInTheDocument();
   });
 
-  it('clears guide checks, search, and resolved-findings UI state when the review changes', async () => {
+  it('clears guide checks, search, tree, step, and resolved-findings UI state when the review changes', async () => {
     window.history.replaceState({}, '', '/local/preview/wave-1');
     const heads: HeadsResponse = { heads: ['preview/wave-1', 'preview/wave-2'], default_base: 'main', repo: 'acme/guided-review' };
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -158,7 +158,11 @@ describe('#257: race-free target switching in App', () => {
     fireEvent.click(guide);
     expect(guide).toBeChecked();
     fireEvent.change(screen.getByLabelText('Search PR files and diffs'), { target: { value: 'verify' } });
-    fireEvent.click(within(screen.getByRole('navigation', { name: /Review steps/i })).getByRole('button', { name: /Findings/i }));
+    fireEvent.click(screen.getByTestId('tree-dir-internal/core'));
+    expect(screen.getByTestId('tree-dir-internal/core')).toHaveAttribute('aria-expanded', 'false');
+    const steps = () => within(screen.getByRole('navigation', { name: /Review steps/i }));
+    fireEvent.click(steps().getByRole('button', { name: /Findings/i }));
+    expect(steps().getByRole('button', { name: /Findings/i })).toHaveAttribute('aria-current', 'step');
     fireEvent.click(screen.getByRole('button', { name: /Show 1 resolved/i }));
     expect(screen.getByRole('button', { name: /Hide resolved/i })).toBeInTheDocument();
 
@@ -166,6 +170,11 @@ describe('#257: race-free target switching in App', () => {
     expect(await screen.findByText('Wave 2')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /Inspect auth first/i })).not.toBeChecked();
     expect(screen.getByLabelText('Search PR files and diffs')).toHaveValue('');
+    expect(screen.getByTestId('tree-dir-internal/core')).toHaveAttribute('aria-expanded', 'true');
+    expect(steps().getByRole('button', { name: /Focus Guide/i })).toHaveAttribute('aria-current', 'step');
+    expect(steps().getByRole('button', { name: /Findings/i })).not.toHaveAttribute('aria-current');
+    fireEvent.click(steps().getByRole('button', { name: /Findings/i }));
+    expect(screen.getByRole('button', { name: /Show 1 resolved/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Hide resolved/i })).not.toBeInTheDocument();
   });
 });

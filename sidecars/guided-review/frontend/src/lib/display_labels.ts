@@ -39,6 +39,41 @@ export function repoDisplayName(repo: string): string {
   return trimmed.slice(trimmed.lastIndexOf('/') + 1) || trimmed;
 }
 
+const FINDING_LABELS: Record<string, string> = {
+  CODE_BUG: 'Code issue', WEAK_TESTS: 'Test issue', SPEC: 'Spec gap', PLAN: 'Plan gap', INFRA: 'Build or CI issue',
+};
+
+/** Plain label for a raw coordinator finding origin ("CODE_BUG" -> "Code issue"); other titles pass through. */
+export function findingLabel(title: string): string {
+  return FINDING_LABELS[title.trim()] ?? title;
+}
+
+export type StatusTone = 'pass' | 'warn' | 'fail' | 'unknown';
+
+/** Normalizes gate and signal statuses (pass/clean/ok, warn/risky, fail/error) into one tone. */
+export function statusTone(status: string): StatusTone {
+  const s = status.trim().toLowerCase();
+  if (s === 'pass' || s === 'passed' || s === 'clean' || s === 'ok') return 'pass';
+  if (s === 'warn' || s === 'warning' || s === 'risky') return 'warn';
+  if (s === 'fail' || s === 'failed' || s === 'critical' || s === 'error') return 'fail';
+  return 'unknown';
+}
+
+const STATUS_WORDS: Record<StatusTone, string> = { pass: 'passed', warn: 'needs attention', fail: 'failed', unknown: '' };
+
+/** Signal status in plain words ("pass" -> "passed"); unknown statuses pass through. */
+export function statusWord(status: string): string {
+  return STATUS_WORDS[statusTone(status)] || status;
+}
+
+/** Gate verdict as a plain badge ("clean" -> "Checks passed"). */
+export function gateLabel(verdict: string): string {
+  const tone = statusTone(verdict);
+  if (tone === 'pass') return 'Checks passed';
+  if (tone === 'fail') return 'Checks failed';
+  return tone === 'warn' ? 'Checks need attention' : `Checks: ${verdict}`;
+}
+
 /** Focus guide text without "Step N (Label):" prefixes or raw action tokens, for bundles made before the plain labels. */
 export function formatGuideItem(item: string): string {
   return item

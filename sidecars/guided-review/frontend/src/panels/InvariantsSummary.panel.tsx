@@ -22,6 +22,6 @@ export const panelMeta: PanelMeta = {
   order: 10,
 };
 
-export default function InvariantsSummaryPanel({ bundle, onJumpToFile }: ReviewPanelProps) {
-  return <InvariantsStrip bundle={bundle} onJumpToFile={onJumpToFile} />;
+export default function InvariantsSummaryPanel({ bundle }: ReviewPanelProps) {
+  return <InvariantsStrip bundle={bundle} />;
 }

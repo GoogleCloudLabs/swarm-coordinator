@@ -84,7 +84,7 @@ func buildGitHubBundle(repo string, pr ghPullRequest, ghFiles []ghPullFile, comm
 		BaseRef:       pr.Base.Ref,
 		HeadRef:       pr.Head.Ref,
 		Title:         pr.Title,
-		Summary:       cmp.Or(strings.TrimSpace(pr.Body), strings.TrimSpace(pr.Title)),
+		Summary:       prSummarySentence(pr.Body, pr.Title),
 		Breakdown:     classifier.ComputeBreakdown(classified),
 		Files:         classified,
 	}

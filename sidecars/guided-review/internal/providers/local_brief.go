@@ -44,17 +44,17 @@ type waveBriefDoc struct {
 	GateVerdict           string                     `json:"gate_verdict"`
 }
 
-func buildLocalBundle(repoDir, displayRepo, baseRef, headRef, headSHA string, files []model.FileEntry, commitTickets map[string]string) model.ReviewBundle {
+func buildLocalBundle(repoDir, displayRepo, baseRef, headRef, headSHA string, files []model.FileEntry, commitTickets map[string]string, subjects []string) model.ReviewBundle {
 	brief := loadWaveBrief(repoDir, headRef, headSHA)
 	briefTickets := extractBriefTickets(brief)
 	for i := range files {
 		files[i].TicketID = firstNonEmpty(briefTickets[files[i].Path], commitTickets[files[i].Path])
 	}
-	findings, hotspots := loadTransitions(repoDir, files)
+	findings, hotspots := loadTransitions(repoDir, newDiffScope(files, subjects))
 	classified := classifier.ClassifyFiles(files, classifier.ClassifyOptions{HotspotPaths: hotspots, ProtectedWiring: loadProtectedWiring(repoDir)})
 	classifier.DetectMovedBlocks(classified)
 	breakdown := classifier.ComputeBreakdown(classified)
-	title, summary, guide := synthesizeMetadata(brief, baseRef, headRef, classified, breakdown, findings)
+	title, summary, guide := synthesizeMetadata(brief, baseRef, headRef, subjects, classified, breakdown, findings)
 	var tickets map[string]model.TicketMeta
 	var invariants *model.InvariantsSummary
 	if brief != nil {

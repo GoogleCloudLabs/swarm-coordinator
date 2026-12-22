@@ -12,32 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Compact Invariants & Gate Verdict summary strip with severity-triaged findings and clean degradation.
-import { useState } from 'react';
+// AGENT_UNIT: Compact Invariants & Gate Verdict status bar with plain labels and a View findings link to Step 3.
 import type { ReviewBundle } from '../contracts/review_bundle';
+import { gateLabel, statusTone, statusWord } from '../lib/display_labels';
 import { triageFindings } from '../lib/findings_triage';
-import { TriagedFindings } from './TriagedFindings';
+import { requestOpenStep } from '../lib/step_nav_bus';
 
 export interface InvariantsStripProps {
   bundle: ReviewBundle;
-  onJumpToFile: (path: string, line?: number) => void;
 }
 
-function statusClass(status: string): string {
-  const s = status.trim().toLowerCase();
-  if (s === 'pass' || s === 'clean' || s === 'ok') return 'invariant-pass';
-  if (s === 'warn' || s === 'warning' || s === 'risky') return 'invariant-warn';
-  if (s === 'fail' || s === 'failed' || s === 'critical' || s === 'error') return 'invariant-fail';
-  return 'invariant-unknown';
-}
-
-export function InvariantsStrip({ bundle, onJumpToFile }: InvariantsStripProps) {
-  const [showFindings, setShowFindings] = useState(false);
+export function InvariantsStrip({ bundle }: InvariantsStripProps) {
   const invariants = bundle.invariants;
   const signals = invariants?.signals ?? [];
   const verdict = invariants?.gate_verdict?.trim() ?? '';
-  const findings = bundle.findings ?? [];
-  const triaged = triageFindings(findings);
+  const triaged = triageFindings(bundle.findings);
 
   if (!verdict && signals.length === 0 && triaged.length === 0) {
     return null;
@@ -53,20 +42,21 @@ export function InvariantsStrip({ bundle, onJumpToFile }: InvariantsStripProps) 
         <span className="invariants-title">Invariants &amp; Gate Verdict</span>
         {verdict ? (
           <span
-            className={`pill invariant-badge ${statusClass(verdict)}`}
+            className={`pill invariant-badge invariant-${statusTone(verdict)}`}
             data-testid="gate-verdict-badge"
+            title={`Gate verdict: ${verdict}`}
           >
-            Gate: {verdict}
+            {gateLabel(verdict)}
           </span>
         ) : null}
         {signals.map((sig) => (
           <span
             key={sig.id}
-            className={`pill invariant-badge ${statusClass(sig.status)}`}
+            className={`pill invariant-badge invariant-${statusTone(sig.status)}`}
             data-testid={`invariant-signal-${sig.id}`}
             title={sig.detail || `${sig.label}: ${sig.status}`}
           >
-            {sig.label}: {sig.status}
+            {sig.label}: {statusWord(sig.status)}
           </span>
         ))}
         {triaged.length > 0 ? (
@@ -83,19 +73,13 @@ export function InvariantsStrip({ bundle, onJumpToFile }: InvariantsStripProps) 
             <button
               type="button"
               className="btn btn-secondary invariants-toggle"
-              aria-expanded={showFindings}
-              onClick={() => setShowFindings((prev) => !prev)}
+              onClick={() => requestOpenStep('findings')}
             >
-              {showFindings ? 'Hide findings' : 'Show findings'}
+              View findings
             </button>
           </div>
         ) : null}
       </div>
-      {showFindings && triaged.length > 0 ? (
-        <div className="invariants-findings-body">
-          <TriagedFindings findings={findings} onJumpToFile={onJumpToFile} />
-        </div>
-      ) : null}
     </section>
   );
 }

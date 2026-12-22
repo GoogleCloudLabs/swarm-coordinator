@@ -66,6 +66,11 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   unattended: false,
   quota_fallback_models: [],
   quota_threshold_pct: null,
+  model_tiers: {
+    mechanical: [],
+    standard: [],
+    frontier: [],
+  },
   scoped_gates: {},
   path_gates: {},
   max_parallel_gates: null,
@@ -144,6 +149,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
       'min_cross_family_quota_pct',
       'quota_fallback_models',
       'quota_threshold_pct',
+      'model_tiers',
       'settle_seconds',
       'merged_retention_hours',
     ],
@@ -301,6 +307,13 @@ const FIELD_DEFS = {
     max: 100,
     description:
       'Optional 1–100% remaining-quota threshold that triggers automatic quota_fallback_models failover (null = min_cross_family_quota_pct).',
+    policy: true,
+  },
+  model_tiers: {
+    label: 'Role & risk model tiers',
+    type: 'model_tiers_map',
+    description:
+      'Optional map of mechanical, standard, and frontier tiers to ordered model IDs, labels, quota pools, or vendor families.',
     policy: true,
   },
   settle_seconds: {
@@ -906,6 +919,61 @@ function validateSingleField(key, rawVal) {
         return { ok: false, error: `Issue for "${k}" must be a positive integer or null.` };
       }
       clean[String(k).trim()] = v;
+    }
+    return { ok: true, value: clean };
+  }
+
+  if (def.type === 'model_tiers_map') {
+    if (rawVal === null) {
+      return { ok: true, value: { mechanical: [], standard: [], frontier: [] } };
+    }
+    if (!isPlainObject(rawVal)) {
+      return {
+        ok: false,
+        error: 'Must be a JSON object mapping mechanical, standard, and/or frontier to model lists.',
+      };
+    }
+    const allowed = ['mechanical', 'standard', 'frontier'];
+    const unknown = Object.keys(rawVal).filter((k) => !allowed.includes(k));
+    if (unknown.length > 0) {
+      return {
+        ok: false,
+        error: `Unknown tier(s): ${unknown.join(', ')}. Use mechanical, standard, or frontier.`,
+      };
+    }
+    const clean = { mechanical: [], standard: [], frontier: [] };
+    for (const tier of allowed) {
+      if (!Object.hasOwn(rawVal, tier) || rawVal[tier] === null) continue;
+      const val = rawVal[tier];
+      if (typeof val === 'string') {
+        if (!val.trim() || hasUnsafeControlChars(val)) {
+          return { ok: false, error: `model_tiers.${tier} must be a non-empty string.` };
+        }
+        clean[tier] = [val.trim()];
+        continue;
+      }
+      if (!Array.isArray(val)) {
+        return {
+          ok: false,
+          error: `model_tiers.${tier} must be a string or an array of strings.`,
+        };
+      }
+      const seen = new Set();
+      for (let i = 0; i < val.length; i += 1) {
+        const item = val[i];
+        if (typeof item !== 'string' || !item.trim() || hasUnsafeControlChars(item)) {
+          return {
+            ok: false,
+            error: `model_tiers.${tier}[${i}] must be a non-empty string.`,
+          };
+        }
+        const trimmed = item.trim();
+        const keyLower = trimmed.toLowerCase();
+        if (!seen.has(keyLower)) {
+          seen.add(keyLower);
+          clean[tier].push(trimmed);
+        }
+      }
     }
     return { ok: true, value: clean };
   }

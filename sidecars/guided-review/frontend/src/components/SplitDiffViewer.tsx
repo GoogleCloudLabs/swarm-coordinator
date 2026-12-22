@@ -18,6 +18,7 @@ import type { CommentSide } from '../contracts/review_bundle';
 import type { DiffHunk, DiffLine } from '../lib/diff_parser';
 import { extendSelection, isRowSelected } from '../lib/line_selection';
 import { buildSplitRows } from '../lib/split_diff';
+import { HighlightedCode } from './HighlightedCode';
 import { InlineComposer } from './InlineComposer';
 import { LineRangeActionBar } from './LineRangeActionBar';
 
@@ -46,7 +47,7 @@ interface CellProps {
 }
 
 function SplitCell({ path, hunks, hunkIdx, side, line, moved, selectedLine, highlightedLine, onSelectLine }: CellProps) {
-  if (!line) return <div className="split-cell split-cell-empty" aria-hidden="true" />;
+  if (!line) return <div className="split-cell split-cell-empty" data-empty-band="true" aria-hidden="true" />;
   const lineNo = side === 'LEFT' ? line.oldLine : line.newLine;
   const lineForSide: DiffLine = line.type === 'ctx' ? { ...line, oldLine: side === 'LEFT' ? line.oldLine : undefined, newLine: side === 'RIGHT' ? line.newLine : undefined } : line;
   const isSelected = lineNo !== undefined && isRowSelected(selectedLine, path, lineForSide);
@@ -67,6 +68,8 @@ function SplitCell({ path, hunks, hunkIdx, side, line, moved, selectedLine, high
         <button
           type="button"
           className="diff-line-select"
+          data-gutter-trigger="true"
+          title="Add inline comment (Shift+click for multi-line range)"
           aria-label={label}
           onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
           onClick={(e) =>
@@ -79,7 +82,7 @@ function SplitCell({ path, hunks, hunkIdx, side, line, moved, selectedLine, high
         <span className="diff-line-btn-gap" />
       )}
       <span className="diff-line-no mono">{lineNo ?? ''}</span>
-      <code className="mono diff-code">{line.text}</code>
+      <HighlightedCode path={path} text={line.text} />
     </div>
   );
 }

@@ -22,6 +22,8 @@ export interface DiffLine {
 
 export interface DiffHunk {
   header: string;
+  oldStart: number;
+  oldCount: number;
   newStart: number;
   newCount: number;
   lines: DiffLine[];
@@ -48,6 +50,8 @@ export function parseUnifiedDiff(patch: string | undefined): DiffHunk[] {
       newNum = Number(match[3]);
       current = {
         header: line,
+        oldStart: oldNum,
+        oldCount: match[2] === undefined ? 1 : Number(match[2]),
         newStart: newNum,
         newCount: match[4] === undefined ? 1 : Number(match[4]),
         lines: [],
@@ -56,7 +60,7 @@ export function parseUnifiedDiff(patch: string | undefined): DiffHunk[] {
       continue;
     }
     if (!current) {
-      current = { header: '', newStart: 0, newCount: 0, lines: [] };
+      current = { header: '', oldStart: 0, oldCount: 0, newStart: 0, newCount: 0, lines: [] };
       hunks.push(current);
     }
     if (META_RE.test(line)) {

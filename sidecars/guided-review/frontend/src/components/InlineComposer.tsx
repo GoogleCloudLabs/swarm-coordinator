@@ -33,7 +33,9 @@ export function InlineComposer({ selection }: InlineComposerProps) {
   }, [selection.path, selection.line, selection.startLine, selection.side]);
 
   useEffect(() => {
-    if (selection.intent === 'comment') textareaRef.current?.focus();
+    if (selection.intent === 'comment' || (!selection.intent && !selection.startLine)) {
+      textareaRef.current?.focus();
+    }
   }, [selection]);
 
   if (!actions) return null;

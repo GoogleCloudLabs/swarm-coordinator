@@ -17,6 +17,7 @@ import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide } from '../contracts/review_bundle';
 import type { DiffHunk, DiffLine } from '../lib/diff_parser';
 import { clickTarget, extendSelection, isRowSelected } from '../lib/line_selection';
+import { HighlightedCode } from './HighlightedCode';
 import { InlineComposer } from './InlineComposer';
 import { LineRangeActionBar } from './LineRangeActionBar';
 
@@ -68,6 +69,8 @@ export function DiffLineRow({
           <button
             type="button"
             className="diff-line-select"
+            data-gutter-trigger="true"
+            title="Add inline comment (Shift+click for multi-line range)"
             aria-label={selectLabel}
             onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
             onClick={(e) =>
@@ -80,7 +83,7 @@ export function DiffLineRow({
           <span className="diff-line-btn-gap" />
         )}
         <span className="diff-line-no mono">{targetLine ?? ''}</span>
-        <code className="mono diff-code">{line.text}</code>
+        <HighlightedCode path={path} text={line.text} />
       </div>
       {showActions && selectedLine ? (
         <>

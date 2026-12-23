@@ -57,15 +57,15 @@ def resolve_gate_budget(cfg: dict[str, Any]) -> tuple[float | int | None, str, s
     """
     raw_secs = cfg.get("gate_budget_seconds")
     raw_mode = cfg.get("gate_budget_mode")
-    error: str | None = None
+    errors: list[str] = []
     mode = "warn"
     if raw_mode is not None:
         if not isinstance(raw_mode, str):
-            error = f"gate_budget_mode must be one of {', '.join(GATE_BUDGET_MODES)}."
+            errors.append(f"gate_budget_mode must be one of {', '.join(GATE_BUDGET_MODES)}.")
         elif raw_mode.strip():
             mode = raw_mode.strip().lower()
             if mode not in GATE_BUDGET_MODES:
-                error = (
+                errors.append(
                     f"gate_budget_mode {raw_mode!r} is unknown; "
                     f"use one of {', '.join(GATE_BUDGET_MODES)}."
                 )
@@ -77,13 +77,13 @@ def resolve_gate_budget(cfg: dict[str, Any]) -> tuple[float | int | None, str, s
             or not math.isfinite(raw_secs)
             or raw_secs < MIN_GATE_BUDGET_SECONDS
         ):
-            error = (
+            errors.append(
                 f"gate_budget_seconds must be null or a number >= {MIN_GATE_BUDGET_SECONDS} "
                 f"(got {raw_secs!r})."
             )
         else:
             secs = raw_secs
-    return secs, mode, error
+    return secs, mode, (" ".join(errors) if errors else None)
 
 
 def resolve_wave_gate_command(cfg: dict[str, Any]) -> tuple[str | None, str | None]:

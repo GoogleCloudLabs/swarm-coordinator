@@ -773,6 +773,140 @@ class CapsuleAndFacadeRuleTests(_RepoCase):
         self.assertEqual(payload.get("capsule_test_cmd"), "./scripts/test_capsule.sh <name>")
         self.assertEqual(payload.get("touched_capsules"), ["auth", "billing/invoices"])
 
+    def test_272_detect_touched_capsules_domain_init_and_input_orders(self) -> None:
+        detect = _workflow_profiles_module().detect_touched_capsules
+
+        # AC4 + AC7: domain initializer + single nested capsule in both input orders.
+        expected_single = ["billing/invoices"]
+        self.assertEqual(detect(["units/billing/invoices/handler.py"]), expected_single)
+        self.assertEqual(
+            detect(["units/billing/__init__.py", "units/billing/invoices/handler.py"]),
+            expected_single,
+        )
+        self.assertEqual(
+            detect(["units/billing/invoices/handler.py", "units/billing/__init__.py"]),
+            expected_single,
+        )
+
+        # AC5 + AC7: multiple nested capsules + duplicate files in sorted order, both orders.
+        expected_two = ["billing/invoices", "billing/refunds"]
+        self.assertEqual(
+            detect(
+                [
+                    "units/billing/__init__.py",
+                    "units/billing/invoices/handler.py",
+                    "units/billing/refunds/handler.py",
+                    "units/billing/invoices/test_handler.py",
+                ]
+            ),
+            expected_two,
+        )
+        self.assertEqual(
+            detect(
+                [
+                    "units/billing/refunds/handler.py",
+                    "units/billing/invoices/test_handler.py",
+                    "units/billing/invoices/handler.py",
+                    "units/billing/__init__.py",
+                ]
+            ),
+            expected_two,
+        )
+
+        # AC6 + AC7: nested capsules with domain initializer + sibling flat capsule, mixed orders.
+        expected_mixed = ["billing/invoices", "billing/refunds", "search"]
+        self.assertEqual(
+            detect(
+                [
+                    "units/billing/__init__.py",
+                    "units/billing/invoices/handler.py",
+                    "units/billing/refunds/handler.py",
+                    "units/search/query.py",
+                ]
+            ),
+            expected_mixed,
+        )
+        self.assertEqual(
+            detect(
+                [
+                    "units/search/query.py",
+                    "units/billing/refunds/handler.py",
+                    "units/billing/invoices/handler.py",
+                    "units/billing/__init__.py",
+                ]
+            ),
+            expected_mixed,
+        )
+
+        # AC6: flat-only (including __init__.py alone) and nested-only stay intact.
+        self.assertEqual(detect(["units/auth/handler.py", "units/auth/test_handler.py"]), ["auth"])
+        self.assertEqual(detect(["units/auth/__init__.py"]), ["auth"])
+        self.assertEqual(detect(["units/billing/invoices/calc.py"]), ["billing/invoices"])
+
+        # AC6 + AC7: flat capsule with direct file + helper subdirectory stays flat, both orders.
+        for paths in (
+            ["units/auth/handler.py", "units/auth/helpers/token.py"],
+            ["units/auth/helpers/token.py", "units/auth/handler.py"],
+            ["units/auth/__init__.py", "units/auth/handler.py", "units/auth/helpers/token.py"],
+            ["units/auth/helpers/token.py", "units/auth/__init__.py", "units/auth/handler.py"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertEqual(detect(paths), ["auth"])
+
+    def test_272_verify_gate_keeps_nested_capsules_when_domain_initializer_changes(self) -> None:
+        write_config(self.repo, capsule_test_cmd="./scripts/test_capsule.sh <name>")
+        _commit_files(
+            self.repo,
+            {
+                "units/billing/__init__.py": "",
+                "units/billing/invoices/handler.py": (
+                    "# AGENT_UNIT: invoice handler\ndef run():\n    return True\n"
+                ),
+            },
+            "touch billing domain init and invoices capsule",
+        )
+        code, payload = self._gate()
+        self.assertEqual(code, 0, payload)
+        self.assertEqual(payload.get("touched_capsules"), ["billing/invoices"])
+
+        _commit_files(
+            self.repo,
+            {
+                "units/billing/refunds/handler.py": (
+                    "# AGENT_UNIT: refund handler\ndef run():\n    return True\n"
+                ),
+                "units/billing/invoices/test_handler.py": "def test_run():\n    assert True\n",
+                "units/search/query.py": (
+                    "# AGENT_UNIT: search query\ndef search():\n    return []\n"
+                ),
+            },
+            "add refunds capsule and search flat capsule",
+        )
+        code2, payload2 = self._gate()
+        self.assertEqual(code2, 0, payload2)
+        self.assertEqual(
+            payload2.get("touched_capsules"), ["billing/invoices", "billing/refunds", "search"]
+        )
+
+        _commit_files(
+            self.repo,
+            {
+                "units/auth/handler.py": (
+                    "# AGENT_UNIT: auth handler\ndef handle():\n    return True\n"
+                ),
+                "units/auth/helpers/token.py": (
+                    "# AGENT_UNIT: token helper\ndef parse():\n    return ''\n"
+                ),
+            },
+            "add flat auth capsule with helper subdir",
+        )
+        code3, payload3 = self._gate()
+        self.assertEqual(code3, 0, payload3)
+        self.assertEqual(
+            payload3.get("touched_capsules"),
+            ["auth", "billing/invoices", "billing/refunds", "search"],
+        )
+
     def test_ac6_forbid_barrel_files_allows_small_python_leaf_subpackages_and_capsules(
         self,
     ) -> None:

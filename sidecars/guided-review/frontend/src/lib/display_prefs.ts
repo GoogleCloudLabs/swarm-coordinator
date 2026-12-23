@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Persisted display preferences (split/unified diff layout, colorblind patterns) and narrow-viewport media hook.
+// AGENT_UNIT: Persisted display preferences (diff layout, code font size, colorblind patterns) and narrow-viewport media hook.
 import { useEffect, useState } from 'react';
 
 export type DiffLayout = 'unified' | 'split';
+export type CodeFontSize = 'sm' | 'md' | 'lg';
 
 export const DIFF_LAYOUT_STORAGE_KEY = 'guided_review_diff_layout';
+export const CODE_FONT_SIZE_STORAGE_KEY = 'guided_review_code_font_size';
 export const COLORBLIND_PATTERNS_STORAGE_KEY = 'guided_review_colorblind_patterns';
 export const NARROW_SPLIT_MEDIA_QUERY = '(max-width: 959px)';
 export const NARROW_HEADER_MEDIA_QUERY = '(max-width: 900px)';
@@ -33,6 +35,23 @@ export function loadDiffLayout(): DiffLayout {
 export function saveDiffLayout(layout: DiffLayout): void {
   try {
     window.localStorage.setItem(DIFF_LAYOUT_STORAGE_KEY, layout);
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+export function loadCodeFontSize(): CodeFontSize {
+  try {
+    const raw = window.localStorage.getItem(CODE_FONT_SIZE_STORAGE_KEY);
+    return raw === 'sm' || raw === 'md' || raw === 'lg' ? raw : 'md';
+  } catch {
+    return 'md';
+  }
+}
+
+export function saveCodeFontSize(size: CodeFontSize): void {
+  try {
+    window.localStorage.setItem(CODE_FONT_SIZE_STORAGE_KEY, size);
   } catch {
     // Ignore storage errors in restricted environments.
   }

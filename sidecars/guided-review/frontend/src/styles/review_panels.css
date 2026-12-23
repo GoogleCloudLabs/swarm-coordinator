@@ -42,7 +42,8 @@
 .finish-review-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.875rem; font-weight: 600; }
 .finish-review-field textarea, .inline-textarea, .ask-agent-input { width: 100%; resize: vertical; font-family: inherit; }
 
-.inline-composer { margin: 4px 8px 8px 72px; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); white-space: normal; }
+.inline-composer { margin: 4px 8px 8px 72px; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.inline-composer > [role='tabpanel'] { min-width: 0; max-width: 100%; }
 .inline-composer-head { justify-content: space-between; }
 .inline-composer-tabs { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
 .inline-tab { min-height: 28px; border: none; background: transparent; color: var(--fg); padding: 4px 12px; cursor: pointer; font: inherit; font-size: 0.8125rem; font-weight: 600; }
@@ -58,7 +59,9 @@
 .staged-comment-view { flex: 1 1 auto; justify-content: space-between; }
 .staged-comment-body { font-size: 0.875rem; overflow-wrap: anywhere; }
 .staged-count-pill { font-variant-numeric: tabular-nums; }
-.diff-inline-comment { display: flex; gap: 8px; align-items: baseline; white-space: normal; font-size: 0.875rem; }
+.diff-inline-comment { display: flex; gap: 8px; align-items: baseline; white-space: normal; font-size: 0.875rem; min-width: 0; }
+.diff-inline-comment > .pill { flex: 0 0 auto; }
+.diff-inline-comment-body { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
 .ask-agent-backdrop { position: fixed; inset: 0; z-index: 34; background: rgba(15, 23, 42, 0.16); }
 .ask-agent-drawer { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -72,18 +75,18 @@
 .ask-agent-toggle { flex: 0 0 auto; white-space: nowrap; }
 .pill.ask-agent-scope { display: inline-block; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask-agent-offline-notice { font-size: 0.8125rem; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--tone-amber); color: var(--fg); background: color-mix(in srgb, var(--tone-amber) 10%, var(--card)); overflow-wrap: anywhere; }
-.ask-agent-answer { margin: 0; font-size: 0.9375rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-agent-answer { margin: 0; font-size: 0.9375rem; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
 .pill.citation-pill { min-height: 24px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; background: var(--bg); color: var(--accent-text); cursor: pointer; font: inherit; }
 .pill.citation-pill:hover { border-color: var(--accent-text); }
 .ask-agent-draft { padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); min-width: 0; }
-.ask-agent-draft-text { margin: 0; font-size: 0.875rem; overflow-wrap: anywhere; }
+.ask-agent-draft-text { margin: 0; font-size: 0.875rem; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
 
 .panel-feedback { font-size: 0.8125rem; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--border); }
 .panel-feedback-ok { border-color: var(--tone-green); color: var(--tone-green); }
 .panel-feedback-err { border-color: var(--tone-red); color: var(--tone-red); }
 
 .line-range-context { display: flex; flex-direction: column; gap: 4px; padding: 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); min-width: 0; }
-.line-range-snippet { margin: 0; max-height: 160px; overflow: auto; font-size: 0.8125rem; white-space: pre; }
+.line-range-snippet, .line-range-snippet.mono { margin: 0; max-height: 160px; overflow: auto; font-size: var(--code-font-size, 12px); line-height: var(--code-line-height, 20px); white-space: pre; }
 
 @media (max-width: 900px) {
   .inline-composer { margin-left: 0; padding-left: 8px; }

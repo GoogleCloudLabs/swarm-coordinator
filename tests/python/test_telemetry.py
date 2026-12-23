@@ -368,6 +368,173 @@ class TelemetryCoreTests(unittest.TestCase):
         self.assertIsNone(events[3]["payload"]["checks"])
         self.assertEqual(events[4]["payload"]["files"], ["src/app.py"])
 
+    def test_ci_checks_snapshot_head_provenance_and_gaps(self) -> None:
+        sample_checks = [
+            {
+                "kind": "CheckRun",
+                "name": "verify",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "created_at": None,
+                "check_suite_created_at": "2026-12-23T01:00:00Z",
+                "started_at": "2026-12-23T01:00:10Z",
+                "completed_at": "2026-12-23T01:01:00Z",
+            }
+        ]
+        full_sha = "abc1234" + "0" * 33
+        self.cli.update_gh_meta_cache(
+            self.repo,
+            open_prs=[
+                {
+                    "number": 70,
+                    "head_oid": full_sha,
+                    "checks_unknown": False,
+                    "check_run_timings": sample_checks,
+                },
+                {
+                    "number": 71,
+                    "head_oid": "",
+                    "checks_unknown": False,
+                    "check_run_timings": sample_checks,
+                },
+                {
+                    "number": 72,
+                    "head_oid": full_sha,
+                    "checks_unknown": True,
+                    "check_run_timings": sample_checks,
+                },
+            ],
+            sync_ok=True,
+        )
+
+        # Missing caller head_oid must stay unknown and never borrow cached checks or row SHA.
+        r_missing_caller = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=70, issue_num=1, head_oid="", trigger_event="MERGED"
+        )
+        p = r_missing_caller["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "missing_head_oid")
+        self.assertIsNone(p["head_oid"])
+        self.assertEqual(p["row_head_oid"], full_sha)
+        self.assertIsNone(p["head_matches"])
+        self.assertEqual(p["source"], "gh_meta_cache")
+        self.assertIsNotNone(p["cache_fetched_at"])
+        self.assertIsNone(p["checks"])
+
+        # Missing cached row head_oid must stay unknown.
+        r_missing_row_head = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=71, issue_num=2, head_oid="abc1234", trigger_event="MERGED"
+        )
+        p = r_missing_row_head["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "missing_row_head_oid")
+        self.assertIsNone(p["row_head_oid"])
+        self.assertIsNone(p["head_matches"])
+        self.assertIsNone(p["checks"])
+
+        # Too-short prefix cannot establish a revision match.
+        r_short = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=70, issue_num=1, head_oid="abc", trigger_event="MERGED"
+        )
+        p = r_short["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "ambiguous_head_prefix")
+        self.assertIsNone(p["head_matches"])
+        self.assertIsNone(p["checks"])
+
+        # Stale/mismatched cached revision must not attach timings.
+        r_mismatch = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=70, issue_num=1, head_oid="deadbeef99", trigger_event="MERGED"
+        )
+        p = r_mismatch["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "head_mismatch")
+        self.assertFalse(p["head_matches"])
+        self.assertEqual(p["row_head_oid"], full_sha)
+        self.assertIsNone(p["checks"])
+
+        # Missing PR row in cache.
+        r_no_row = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=999, issue_num=9, head_oid="abc1234", trigger_event="MERGED"
+        )
+        p = r_no_row["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "missing_pr_row")
+        self.assertEqual(p["source"], "none")
+        self.assertIsNone(p["checks"])
+
+        # Matching head with checks_unknown=True keeps fetch_gap=True.
+        r_unknown = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=72, issue_num=3, head_oid=full_sha, trigger_event="TAKEOVER"
+        )
+        p = r_unknown["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "checks_unknown")
+        self.assertTrue(p["head_matches"])
+        self.assertIsNone(p["checks"])
+
+        # Valid 7-char uppercase prefix matches full lowercase cached SHA; not blocked by earlier
+        # empty-head MERGED key because head_oid was never backfilled.
+        r_valid_prefix = self.cli.record_ci_checks_snapshot(
+            self.repo, pr_num=70, issue_num=1, head_oid="ABC1234", trigger_event="MERGED"
+        )
+        self.assertTrue(r_valid_prefix["written"])
+        p = r_valid_prefix["record"]["payload"]
+        self.assertFalse(p["fetch_gap"])
+        self.assertIsNone(p["fetch_gap_reason"])
+        self.assertTrue(p["head_matches"])
+        self.assertEqual(p["head_oid"], "abc1234")
+        self.assertEqual(len(p["checks"]), 1)
+
+        # Valid caller-supplied row omits cache timestamp and tags source=caller_row.
+        r_caller = self.cli.record_ci_checks_snapshot(
+            self.repo,
+            pr_num=70,
+            issue_num=1,
+            head_oid=full_sha,
+            trigger_event="TAKEOVER",
+            row={
+                "number": 70,
+                "head_oid": full_sha,
+                "checks_unknown": False,
+                "check_run_timings": sample_checks,
+            },
+        )
+        p = r_caller["record"]["payload"]
+        self.assertFalse(p["fetch_gap"])
+        self.assertEqual(p["source"], "caller_row")
+        self.assertIsNone(p["cache_fetched_at"])
+        self.assertEqual(len(p["checks"]), 1)
+
+        # Caller-supplied row with omitted checks_unknown stays unknown.
+        r_caller_incomplete = self.cli.record_ci_checks_snapshot(
+            self.repo,
+            pr_num=73,
+            issue_num=4,
+            head_oid=full_sha,
+            trigger_event="TAKEOVER",
+            row={"number": 73, "head_oid": full_sha, "check_run_timings": sample_checks},
+        )
+        p = r_caller_incomplete["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "checks_unknown")
+        self.assertIsNone(p["checks"])
+
+        # Missing check_run_timings list on a matching head stays a fetch gap.
+        r_no_timings = self.cli.record_ci_checks_snapshot(
+            self.repo,
+            pr_num=74,
+            issue_num=5,
+            head_oid=full_sha,
+            trigger_event="TAKEOVER",
+            row={"number": 74, "head_oid": full_sha, "checks_unknown": False},
+        )
+        p = r_no_timings["record"]["payload"]
+        self.assertTrue(p["fetch_gap"])
+        self.assertEqual(p["fetch_gap_reason"], "missing_check_run_timings")
+        self.assertTrue(p["head_matches"])
+        self.assertIsNone(p["checks"])
+
 
 class TelemetryHookIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -442,6 +609,21 @@ class TelemetryHookIntegrationTests(unittest.TestCase):
     def test_transition_merged_and_blocked_promote_ready_under_corrupt_telemetry(self) -> None:
         t_path = self.cli.telemetry_file_path(self.repo, ensure_dir=True)
         t_path.write_text("{corrupt\n", encoding="utf-8")
+        # Seed a cached PR #101 with checks to prove `transition MERGED` without --head does
+        # not attach cached timings or backfill head_oid.
+        self.cli.update_gh_meta_cache(
+            self.repo,
+            open_prs=[
+                {"number": "not-an-int", "head_oid": "bad1234"},
+                {
+                    "number": 101,
+                    "head_oid": "abc1234",
+                    "checks_unknown": False,
+                    "check_run_timings": [{"name": "verify", "conclusion": "SUCCESS"}],
+                },
+            ],
+            sync_ok=True,
+        )
 
         with mock.patch.dict(os.environ, self.env, clear=True):
             with redirect_stdout(io.StringIO()):
@@ -467,6 +649,10 @@ class TelemetryHookIntegrationTests(unittest.TestCase):
                 [(e["kind"], e["evidence_class"]) for e in events],
                 [("CI_CHECKS_SNAPSHOT", "observed"), ("LOCK_RELEASED", "inferred")],
             )
+            self.assertTrue(events[0]["payload"]["fetch_gap"])
+            self.assertEqual(events[0]["payload"]["fetch_gap_reason"], "missing_head_oid")
+            self.assertIsNone(events[0]["payload"]["head_oid"])
+            self.assertIsNone(events[0]["payload"]["checks"])
 
             # Corrupt telemetry never authorizes a blocked promote-ready.
             t_path.write_text("{corrupt-again", encoding="utf-8")

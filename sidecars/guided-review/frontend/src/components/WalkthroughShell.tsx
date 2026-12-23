@@ -107,7 +107,7 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
     ) : <p className="muted">Review Must Read files in Step 2, then skim remaining chapters.</p>,
     focus: (
       <>
-        <ReviewControlsToolbar allFiles={bundle.files} searchInputRef={nav.searchInputRef} onSelectSearchMatch={(m: PrSearchMatch) => jumpRevealing(m.path, m.line, m.side)} diffLayout={nav.diffLayout} effectiveDiffLayout={nav.effectiveDiffLayout} isNarrowViewport={nav.isNarrowViewport} onDiffLayoutChange={nav.setDiffLayout} colorblindPatterns={nav.colorblindPatterns} onColorblindPatternsChange={nav.setColorblindPatterns} onOpenLegend={() => nav.setLegendOpen(true)} filters={nav.filters} onFiltersChange={nav.setFilters} hiddenCount={nav.hiddenCount} />
+        <ReviewControlsToolbar allFiles={bundle.files} searchInputRef={nav.searchInputRef} onSelectSearchMatch={(m: PrSearchMatch) => jumpRevealing(m.path, m.line, m.side)} diffLayout={nav.diffLayout} effectiveDiffLayout={nav.effectiveDiffLayout} isNarrowViewport={nav.isNarrowViewport} onDiffLayoutChange={nav.setDiffLayout} codeFontSize={nav.codeFontSize} onCodeFontSizeChange={nav.setCodeFontSize} colorblindPatterns={nav.colorblindPatterns} onColorblindPatternsChange={nav.setColorblindPatterns} onOpenLegend={() => nav.setLegendOpen(true)} filters={nav.filters} onFiltersChange={nav.setFilters} hiddenCount={nav.hiddenCount} />
         <FileChaptersView {...props} files={nav.visibleFiles} tickets={bundle.tickets} mode={props.viewMode} diffLayout={nav.effectiveDiffLayout} contextSource={contextSource} onModeChange={props.onViewModeChange} hiddenCount={nav.hiddenCount} onResetFilters={() => nav.setFilters(DEFAULT_FILE_FILTERS)} />
       </>
     ),
@@ -126,7 +126,7 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
   };
 
   return (
-    <div className="steps-layout" data-testid="walkthrough-shell" data-colorblind-patterns={nav.colorblindPatterns ? 'true' : 'false'}>
+    <div className="steps-layout" data-testid="walkthrough-shell" data-code-font-size={nav.codeFontSize} data-colorblind-patterns={nav.colorblindPatterns ? 'true' : 'false'}>
       <div className="left-nav-rail">
         <nav className="step-outline" aria-label="Review steps">
           {STEPS.map((s) => (

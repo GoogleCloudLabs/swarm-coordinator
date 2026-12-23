@@ -155,6 +155,7 @@ def _normalize_rest_issue_to_gql_node(
         "author": author_node,
         "authorAssociation": str(raw_assoc).strip().upper(),
         "locked": bool(raw.get("locked", False)),
+        "createdAt": str(raw.get("created_at") or raw.get("createdAt") or ""),
         "updatedAt": str(raw.get("updated_at") or raw.get("updatedAt") or ""),
         "comments": comments_meta,
         "milestone": (

@@ -595,18 +595,24 @@ from coord_lib.escapes import (  # noqa: E402
 )
 from coord_lib.telemetry import (  # noqa: E402
     EVIDENCE_CLASSES as EVIDENCE_CLASSES,
+    TELEMETRY_ACTIONS as TELEMETRY_ACTIONS,
+    TELEMETRY_CONFLICT_CONTEXTS as TELEMETRY_CONFLICT_CONTEXTS,
     TELEMETRY_DEFAULT_LOCK_TIMEOUT_S as TELEMETRY_DEFAULT_LOCK_TIMEOUT_S,
     TELEMETRY_FILENAME as TELEMETRY_FILENAME,
     TELEMETRY_KINDS as TELEMETRY_KINDS,
+    TELEMETRY_LOCK_MODES as TELEMETRY_LOCK_MODES,
     TELEMETRY_MAX_BYTES as TELEMETRY_MAX_BYTES,
     TELEMETRY_MAX_DEDUP_KEYS as TELEMETRY_MAX_DEDUP_KEYS,
     TELEMETRY_MAX_ROTATIONS as TELEMETRY_MAX_ROTATIONS,
+    TELEMETRY_REBASE_OUTCOMES as TELEMETRY_REBASE_OUTCOMES,
     TELEMETRY_SCHEMA_VERSION as TELEMETRY_SCHEMA_VERSION,
     TELEMETRY_STATE_FILENAME as TELEMETRY_STATE_FILENAME,
     append_telemetry_event as append_telemetry_event,
+    cmd_telemetry as cmd_telemetry,
     emit_telemetry_best_effort as emit_telemetry_best_effort,
     read_telemetry_events as read_telemetry_events,
     record_ci_checks_snapshot as record_ci_checks_snapshot,
+    record_spawn_capacity_snapshot as record_spawn_capacity_snapshot,
     record_transition_lock_released as record_transition_lock_released,
     record_workspace_pruned as record_workspace_pruned,
     record_workspace_ready as record_workspace_ready,
@@ -1675,6 +1681,63 @@ def build_parser() -> argparse.ArgumentParser:
     sr_cf.add_argument("--force-cross-family", action="store_true")
     sp_sr.add_argument("--json", action="store_true")
     sp_sr.set_defaults(func=cmd_spawn_reviewer)
+
+    sp_tel = sub.add_parser(
+        "telemetry",
+        help=(
+            "Record bounded, non-blocking operational telemetry "
+            "(.agents/coordinator/runtime/telemetry.jsonl)"
+        ),
+    )
+    sp_tel.add_argument("action", choices=list(TELEMETRY_ACTIONS), help="Telemetry event action")
+    sp_tel.add_argument("--config-file", dest="sub_config_file", default=None)
+    sp_tel.add_argument("--issue", type=int, default=None, help="Optional issue number")
+    sp_tel.add_argument("--pr", type=int, default=None, help="Optional pull request number")
+    sp_tel.add_argument("--wave", type=int, default=None, help="Optional wave number")
+    sp_tel.add_argument("--agent", default="coordinator", help="Emitting role handle")
+    sp_tel.add_argument("--idempotency-key", default=None, help="Optional deduplication key")
+    sp_tel.add_argument("--correlation-id", default=None, help="Optional shared correlation ID")
+    sp_tel.add_argument("--telemetry-file", default=None, help="Override path to telemetry.jsonl")
+    sp_tel.add_argument(
+        "--lock-timeout-ms",
+        type=int,
+        default=50,
+        help="Bounded wait in milliseconds when telemetry.jsonl.lock is contended",
+    )
+    sp_tel.add_argument("--ready", action="append", default=None, help="Ready issue numbers (CSV)")
+    sp_tel.add_argument(
+        "--chosen", action="append", default=None, help="Chosen issue numbers (CSV)"
+    )
+    sp_tel.add_argument("--held-json", default=None, help="JSON list of held issue entries")
+    sp_tel.add_argument("--tie-break", default=None, help="Tie-break policy name")
+    sp_tel.add_argument("--active-lanes", type=int, default=None, help="Active lane count")
+    sp_tel.add_argument("--files", action="append", default=None, help="File paths (CSV)")
+    sp_tel.add_argument("--mode", choices=list(TELEMETRY_LOCK_MODES), default="exclusive")
+    sp_tel.add_argument("--reason", default="", help="Optional short reason")
+    sp_tel.add_argument("--quota-json", default=None, help="Manual quota JSON (skips RPC probe)")
+    sp_tel.add_argument(
+        "--no-quota-probe",
+        action="store_true",
+        help="Skip live model quota discovery RPC probe",
+    )
+    sp_tel.add_argument(
+        "--backlog-json",
+        default=None,
+        help="Path to saved backlog JSON (or '-' for stdin); tagged agent_reported",
+    )
+    sp_tel.add_argument("--branch", default=None, help="Source branch name")
+    sp_tel.add_argument("--target-branch", default=None, help="Target branch name")
+    sp_tel.add_argument("--head-oid", default=None, help="Head commit SHA")
+    sp_tel.add_argument("--base-oid", default=None, help="Base commit SHA")
+    sp_tel.add_argument("--new-head-oid", default=None, help="New head commit SHA after rebase")
+    sp_tel.add_argument("--conflict-count", type=int, default=None, help="Conflict count")
+    sp_tel.add_argument("--hunk-count", type=int, default=None, help="Conflicting hunk count")
+    sp_tel.add_argument("--duration-ms", type=int, default=None, help="Elapsed duration in ms")
+    sp_tel.add_argument("--context", choices=list(TELEMETRY_CONFLICT_CONTEXTS), default=None)
+    sp_tel.add_argument("--outcome", choices=list(TELEMETRY_REBASE_OUTCOMES), default=None)
+    sp_tel.add_argument("--conflict-files-count", type=int, default=None)
+    sp_tel.add_argument("--json", action="store_true")
+    sp_tel.set_defaults(func=cmd_telemetry)
 
     # --repo-dir is a global flag, but it is easy to type it after the subcommand. Accept
     # it in both places on every subcommand.

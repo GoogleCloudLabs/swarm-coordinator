@@ -39,6 +39,7 @@ from coord_lib.config import (
     _runtime_context,
     _utc_now,
 )
+from coord_lib.telemetry import record_spawn_capacity_snapshot
 from coord_lib.transitions import (
     _append_board_entry,
     _atomic_write_text,
@@ -1378,6 +1379,16 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         issue_num=issue_num,
         kind="brief",
         channel="main",
+    )
+    cli_attr("record_spawn_capacity_snapshot", record_spawn_capacity_snapshot)(
+        repo_root,
+        cfg,
+        models=models,
+        issue_num=issue_num,
+        worker_name=worker_name,
+        role=role,
+        selected_model=selected_model,
+        conversation_id=conv_id,
     )
 
     out = {

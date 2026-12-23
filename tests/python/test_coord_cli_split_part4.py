@@ -111,7 +111,7 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
         "transitions",
     },
     "ci_failures": {"__init__", "config", "pr_queries", "transitions"},
-    "models": {"__init__", "config", "transitions"},
+    "models": {"__init__", "config", "telemetry", "transitions"},
     "scorecard_ops": {"__init__", "config", "backlog"},
     "escapes": {"__init__", "config", "transitions", "verdicts", "scorecard_ops"},
     "wave_gate": {

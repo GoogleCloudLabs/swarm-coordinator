@@ -877,7 +877,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                         "orderBy:{field:CREATED_AT,direction:ASC}){"
                         " pageInfo{hasNextPage endCursor}"
                         " nodes{ id number title body milestone{title}"
-                        " author{login} authorAssociation locked updatedAt"
+                        " author{login} authorAssociation locked createdAt updatedAt"
                         " assignees(first:10){nodes{login}}"
                         " labels(first:20){nodes{name}}"
                         " parent{number title} blockedBy(first:20){nodes{number state}} } } } }",
@@ -921,6 +921,11 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             text_open_blockers = {
                 b for b in extract_text_blockers(iss.get("body") or "") if b in open_issue_nums
             }
+            dep_refs = [
+                n
+                for n in _extract_dependency_refs(f"{iss['title']}\n{iss.get('body') or ''}")
+                if n != num
+            ]
             parent = iss.get("parent")
             lbl_names = [lbl["name"] for lbl in iss["labels"]["nodes"]]
             url_str = f"{remote.web_base_url}/issues/{num}"
@@ -949,6 +954,10 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                 "labels": lbl_names,
                 "url": url_str,
                 "closedAt": "",
+                "createdAt": iss.get("createdAt") or "",
+                "native_open_blockers": sorted(native_open_blockers),
+                "text_open_blockers": sorted(text_open_blockers),
+                "depends_on_refs": dep_refs,
             }
 
         fallback_warn = _merge_board_warnings(prs_rest_warning, issues_rest_warning)
@@ -1306,6 +1315,7 @@ def cmd_ticket(args: argparse.Namespace) -> int:
                               author { login }
                               authorAssociation
                               locked
+                              createdAt
                               updatedAt
                               milestone { title }
                               parent { number }

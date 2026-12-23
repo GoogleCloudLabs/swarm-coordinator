@@ -21,6 +21,7 @@ within a short bounded deadline so contended or slow storage never stalls delive
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import errno
 import fcntl
@@ -38,8 +39,12 @@ from coord_lib import cli_attr
 from coord_lib.config import (
     DEFAULT_RUNTIME_REL,
     SCRIPT_DIR,
+    _configured_base_branch,
+    _resolve_max_parallel_gates,
+    _runtime_context,
     _utc_now,
     _view_only,
+    detect_host_capacity,
     read_gh_meta_cache,
 )
 from coord_lib.transitions import (
@@ -74,6 +79,19 @@ TELEMETRY_KINDS: tuple[str, ...] = (
     "REBASE_DONE",
 )
 
+TELEMETRY_ACTIONS: tuple[str, ...] = (
+    "dispatch",
+    "lock-acquired",
+    "lock-released",
+    "preview-merged",
+    "conflict",
+    "rebase-start",
+    "rebase-done",
+)
+TELEMETRY_LOCK_MODES: tuple[str, ...] = ("exclusive", "settled_depth1", "optimistic")
+TELEMETRY_CONFLICT_CONTEXTS: tuple[str, ...] = ("rebase", "merge", "preview")
+TELEMETRY_REBASE_OUTCOMES: tuple[str, ...] = ("clean", "conflict", "aborted")
+_MAX_DEPENDENCY_SNAPSHOT_ISSUES = 200
 _BRANCH_ISSUE_RE = re.compile(r"(?:^|/)(?:feat|fix|chore|docs|refactor|test)/(\d+)(?:[-/]|$)")
 _LOCK_CONTENDED_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN})
 
@@ -488,3 +506,571 @@ def record_transition_lock_released(
             "files": files,
         },
     )
+
+
+def _norm_ts(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned.startswith("0001-01-01T00:00:00"):
+        return None
+    return cleaned
+
+
+def _summarize_model_quota(
+    models: list[dict[str, Any]] | None,
+) -> tuple[bool, dict[str, dict[str, Any]] | None]:
+    if not isinstance(models, list) or not models:
+        return False, None
+    out: dict[str, dict[str, Any]] = {}
+    any_known = False
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("catalog_id") or "").strip()
+        if not cid:
+            continue
+        raw_pct = item.get("pct")
+        pct: int | None = (
+            int(raw_pct)
+            if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool)
+            else None
+        )
+        if pct is not None:
+            any_known = True
+        out[cid] = {
+            "pct": pct,
+            "vendor_family": str(item.get("vendor_family") or "Other"),
+            "quota_pool": str(item.get("quota_pool") or "") or None,
+            "quota_source": str(item.get("quota_source") or "") or None,
+        }
+    return (any_known, out) if out else (False, None)
+
+
+def _build_capacity_payload(
+    repo_root: Path,
+    cfg: dict[str, Any],
+    *,
+    models: list[dict[str, Any]] | None,
+    quota_source_label: str,
+) -> dict[str, Any]:
+    try:
+        host_cap = cli_attr("detect_host_capacity", detect_host_capacity)(cfg)
+    except TypeError:
+        host_cap = cli_attr("detect_host_capacity", detect_host_capacity)()
+    except Exception:  # noqa: BLE001 - missing host metadata stays None
+        host_cap = None
+    try:
+        members = cli_attr("_read_runtime_members")(repo_root)
+        active_workers = (
+            sum(1 for m in members.values() if isinstance(m, dict) and not m.get("killed"))
+            if isinstance(members, dict)
+            else None
+        )
+    except Exception:  # noqa: BLE001 - missing member roster stays None
+        active_workers = None
+    try:
+        max_gates = cli_attr("_resolve_max_parallel_gates", _resolve_max_parallel_gates)(cfg)
+    except Exception:  # noqa: BLE001
+        max_gates = cfg.get("max_parallel_gates")
+    rec_lanes = (
+        host_cap.get("recommended_wave_lanes")
+        if isinstance(host_cap, dict)
+        else cfg.get("max_wave_lanes")
+    )
+    quota_available, quota_by_model = _summarize_model_quota(models)
+    return {
+        "host_capacity": host_cap,
+        "max_parallel_gates": max_gates,
+        "recommended_wave_lanes": rec_lanes,
+        "delivery_mode": str(cfg.get("delivery_mode") or "github_pr"),
+        "workflow_profile": str(cfg.get("workflow_profile") or "traditional"),
+        "cross_family_review": bool(cfg.get("cross_family_review", True)),
+        "active_workers": active_workers,
+        "quota_available": quota_available,
+        "quota_source": quota_source_label,
+        "quota_pct_by_model": quota_by_model,
+    }
+
+
+def record_spawn_capacity_snapshot(
+    repo_root: Path,
+    cfg: dict[str, Any],
+    *,
+    models: list[dict[str, Any]] | None,
+    issue_num: int | None,
+    worker_name: str,
+    role: str,
+    selected_model: str,
+    conversation_id: str,
+) -> dict[str, Any] | None:
+    """Best-effort `CAPACITY_SNAPSHOT` (observed) reusing already-fetched reviewer models."""
+    source_label = "discover_available_models" if models else "unavailable"
+    payload = _build_capacity_payload(
+        repo_root, cfg, models=models, quota_source_label=source_label
+    )
+    payload["trigger"] = "spawn_reviewer"
+    payload["worker_name"] = str(worker_name or "")
+    payload["role"] = str(role or "")
+    payload["selected_model"] = str(selected_model or "")
+    idem = f"spawn_capacity:{conversation_id}" if conversation_id else None
+    return emit_telemetry_best_effort(
+        repo_root,
+        "CAPACITY_SNAPSHOT",
+        evidence_class="observed",
+        issue=int(issue_num) if issue_num and int(issue_num) > 0 else None,
+        idempotency_key=idem,
+        payload=payload,
+    )
+
+
+def _sorted_int_list(raw: Any) -> list[int] | None:
+    if not isinstance(raw, list):
+        return None
+    out: set[int] = set()
+    for val in raw:
+        if isinstance(val, bool):
+            continue
+        try:
+            num = int(val)
+        except (TypeError, ValueError):
+            continue
+        if num > 0:
+            out.add(num)
+    return sorted(out)
+
+
+def _build_dependency_payloads(
+    repo_root: Path,
+    cfg: dict[str, Any],
+    *,
+    scope_issues: set[int],
+    backlog_data: dict[str, Any] | None,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    """Build strictly separated dependency snapshot and inferred dependency refs payloads."""
+    observed_issues: list[dict[str, Any]] = []
+    inferred_issues: list[dict[str, Any]] = []
+
+    if isinstance(backlog_data, dict):
+        # Caller-supplied JSON could be constructed or edited by an agent; never tag observed.
+        seen_nums: set[int] = set()
+        buckets = ("dispatchable_ready", "soft_ready", "blocked", "in_flight_pr", "not_ready")
+        for bucket in buckets:
+            rows = backlog_data.get(bucket)
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    num = int(row.get("number") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if num <= 0 or num in seen_nums or (scope_issues and num not in scope_issues):
+                    continue
+                seen_nums.add(num)
+                native = _sorted_int_list(row.get("native_open_blockers"))
+                text_blk = _sorted_int_list(row.get("text_open_blockers"))
+                dep_refs = _sorted_int_list(row.get("depends_on_refs"))
+                legacy_blk = _sorted_int_list(row.get("open_blockers")) if native is None else None
+                observed_issues.append(
+                    {
+                        "issue": num,
+                        "bucket": bucket,
+                        "native_open_blockers": native,
+                        "created_at": _norm_ts(row.get("createdAt") or row.get("created_at")),
+                        "ready_labeled_at": _norm_ts(row.get("ready_labeled_at")),
+                    }
+                )
+                if text_blk is not None or dep_refs is not None or legacy_blk is not None:
+                    inferred_issues.append(
+                        {
+                            "issue": num,
+                            "text_open_blockers": text_blk,
+                            "depends_on_refs": dep_refs,
+                            **(
+                                {"legacy_open_blockers": legacy_blk}
+                                if legacy_blk is not None
+                                else {}
+                            ),
+                        }
+                    )
+        active_files = backlog_data.get("active_edit_files")
+        settled_files = backlog_data.get("settled_review_files")
+        dep_snapshot = {
+            "source": "backlog_json_arg",
+            "cache_fetched_at": None,
+            "issues": sorted(observed_issues, key=lambda r: r["issue"])[
+                :_MAX_DEPENDENCY_SNAPSHOT_ISSUES
+            ],
+            "active_edit_files": sorted(active_files.keys())
+            if isinstance(active_files, dict)
+            else [],
+            "settled_review_files": sorted(settled_files.keys())
+            if isinstance(settled_files, dict)
+            else [],
+        }
+        dep_refs_payload = {
+            "source": "backlog_json_arg",
+            "issues": sorted(inferred_issues, key=lambda r: r["issue"])[
+                :_MAX_DEPENDENCY_SNAPSHOT_ISSUES
+            ],
+        }
+        return dep_snapshot, "agent_reported", dep_refs_payload
+
+    try:
+        cache = read_gh_meta_cache(repo_root)
+    except Exception:  # noqa: BLE001
+        cache = {}
+    cached_issues = cache.get("issues") if isinstance(cache, dict) else {}
+    if isinstance(cached_issues, dict):
+        items = []
+        for k, row in cached_issues.items():
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("state") or "OPEN").upper() != "OPEN":
+                continue
+            try:
+                num = int(row.get("number") or k)
+            except (TypeError, ValueError):
+                continue
+            if num <= 0 or (scope_issues and num not in scope_issues):
+                continue
+            items.append((num, row))
+        items.sort(key=lambda pair: pair[0])
+        for num, row in items[:_MAX_DEPENDENCY_SNAPSHOT_ISSUES]:
+            native = _sorted_int_list(row.get("native_open_blockers"))
+            text_blk = _sorted_int_list(row.get("text_open_blockers"))
+            dep_refs = _sorted_int_list(row.get("depends_on_refs"))
+            # Legacy combined open_blockers may mix text regex matches; never tag observed.
+            legacy_blk = _sorted_int_list(row.get("open_blockers")) if native is None else None
+            observed_issues.append(
+                {
+                    "issue": num,
+                    "native_open_blockers": native,
+                    "created_at": _norm_ts(row.get("createdAt") or row.get("created_at")),
+                    "ready_labeled_at": _norm_ts(row.get("ready_labeled_at")),
+                }
+            )
+            if text_blk is not None or dep_refs is not None or legacy_blk is not None:
+                inferred_issues.append(
+                    {
+                        "issue": num,
+                        "text_open_blockers": text_blk,
+                        "depends_on_refs": dep_refs,
+                        **({"legacy_open_blockers": legacy_blk} if legacy_blk is not None else {}),
+                    }
+                )
+
+    base_branch = _configured_base_branch(cfg)
+    try:
+        _, wt_files = cli_attr("collect_local_worktree_locks")(repo_root, base_branch=base_branch)
+        local_files = sorted(wt_files.keys()) if isinstance(wt_files, dict) else []
+    except Exception:  # noqa: BLE001
+        local_files = []
+    cached_pr_files: set[str] = set()
+    for pr_row in (cache.get("open_prs") or []) if isinstance(cache, dict) else []:
+        if isinstance(pr_row, dict) and isinstance(pr_row.get("changed_files"), list):
+            cached_pr_files.update(str(p) for p in pr_row["changed_files"] if p)
+    cache_ts = None
+    if isinstance(cache, dict):
+        cache_ts = cache.get("updated_at") or cache.get("open_prs_raw_fetched_at")
+    dep_snapshot = {
+        "source": "gh_meta_cache",
+        "cache_fetched_at": cache_ts,
+        "issues": observed_issues,
+        "active_edit_files": sorted(set(local_files) | cached_pr_files),
+        "settled_review_files": [],
+    }
+    dep_refs_payload = {"source": "gh_meta_cache", "issues": inferred_issues}
+    return dep_snapshot, "observed", dep_refs_payload
+
+
+def _parse_int_csv(values: list[str] | None, flag: str) -> list[int]:
+    if not values:
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for chunk in values:
+        for part in str(chunk).split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            try:
+                num = int(tok)
+            except ValueError as exc:
+                raise ValueError(f"{flag}: expected integer issue number, got {tok!r}") from exc
+            if num <= 0:
+                raise ValueError(f"{flag}: issue number must be positive, got {num}")
+            if num not in seen:
+                seen.add(num)
+                out.append(num)
+    return out
+
+
+def _parse_str_csv(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for chunk in values:
+        for part in str(chunk).split(","):
+            tok = part.strip()
+            if tok and tok not in seen:
+                seen.add(tok)
+                out.append(tok)
+    return out
+
+
+def _safe_append(repo_root: Path, kind: str, **kwargs: Any) -> dict[str, Any]:
+    try:
+        res = cli_attr("append_telemetry_event", append_telemetry_event)(repo_root, kind, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - storage error must exit 0 with written=false
+        return {"written": False, "error": str(exc), "kind": kind}
+    return {"kind": kind, **res}
+
+
+def cmd_telemetry(args: argparse.Namespace) -> int:
+    """Record structured dispatch, reservation, and optional merge/rebase telemetry events."""
+    action = str(getattr(args, "action", "") or "").strip()
+    if action not in TELEMETRY_ACTIONS:
+        print(f"telemetry: unsupported action {action!r}", file=sys.stderr)
+        return 2
+
+    try:
+        ready_set = _parse_int_csv(getattr(args, "ready", None), "--ready")
+        chosen_set = _parse_int_csv(getattr(args, "chosen", None), "--chosen")
+        files = _parse_str_csv(getattr(args, "files", None))
+        held: list[Any] = []
+        held_raw = getattr(args, "held_json", None)
+        if held_raw is not None:
+            parsed_held = json.loads(held_raw)
+            if not isinstance(parsed_held, list):
+                raise ValueError("--held-json must be a JSON list")
+            held = parsed_held
+        quota_reported: Any = None
+        quota_raw = getattr(args, "quota_json", None)
+        if quota_raw is not None:
+            quota_reported = json.loads(quota_raw)
+            if not isinstance(quota_reported, (dict, list)):
+                raise ValueError("--quota-json must be a JSON object or list")
+        backlog_data: dict[str, Any] | None = None
+        backlog_arg = getattr(args, "backlog_json", None)
+        if backlog_arg is not None:
+            if backlog_arg == "-":
+                raw_bl = sys.stdin.read()
+            else:
+                raw_bl = Path(backlog_arg).expanduser().read_text(encoding="utf-8")
+            parsed_bl = json.loads(raw_bl)
+            if not isinstance(parsed_bl, dict):
+                raise ValueError("--backlog-json must be a JSON object")
+            backlog_data = parsed_bl
+        timeout_ms = getattr(args, "lock_timeout_ms", 50)
+        if timeout_ms is None or int(timeout_ms) < 0:
+            raise ValueError("--lock-timeout-ms must be >= 0")
+        lock_timeout_s = int(timeout_ms) / 1000.0
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        print(f"telemetry: invalid argument: {exc}", file=sys.stderr)
+        return 2
+
+    repo_root, cfg, _, _, _ = cli_attr("_runtime_context", _runtime_context)(args)
+    agent = str(getattr(args, "agent", None) or "coordinator")
+    issue = getattr(args, "issue", None)
+    pr = getattr(args, "pr", None)
+    wave = getattr(args, "wave", None)
+    t_file = getattr(args, "telemetry_file", None)
+    idem = getattr(args, "idempotency_key", None)
+    corr_in = getattr(args, "correlation_id", None)
+    corr_id = str(corr_in).strip() if corr_in else uuid.uuid4().hex
+    common: dict[str, Any] = {
+        "issue": issue,
+        "pr": pr,
+        "wave": wave,
+        "agent": agent,
+        "correlation_id": corr_id,
+        "telemetry_path": t_file,
+        "lock_timeout_s": lock_timeout_s,
+    }
+
+    results: list[dict[str, Any]] = []
+    if action == "dispatch":
+        no_probe = bool(getattr(args, "no_quota_probe", False))
+        if quota_reported is not None:
+            models: list[dict[str, Any]] | None = None
+            q_source = "agent_reported_separate"
+        elif no_probe:
+            models = None
+            q_source = "skipped"
+        else:
+            try:
+                models = cli_attr("discover_available_models")()
+            except Exception:  # noqa: BLE001
+                models = []
+            q_source = "discover_available_models" if models else "unavailable"
+        cap_payload = _build_capacity_payload(
+            repo_root, cfg, models=models, quota_source_label=q_source
+        )
+        scope = set(ready_set) | set(chosen_set)
+        for h in held:
+            if isinstance(h, dict) and isinstance(h.get("issue"), int) and h["issue"] > 0:
+                scope.add(h["issue"])
+        dep_payload, dep_ev_class, refs_payload = _build_dependency_payloads(
+            repo_root, cfg, scope_issues=scope, backlog_data=backlog_data
+        )
+        decision_payload: dict[str, Any] = {
+            "ready_set": ready_set,
+            "chosen_set": chosen_set,
+            "held": held,
+            "tie_break": getattr(args, "tie_break", None) or None,
+            "active_lanes": getattr(args, "active_lanes", None),
+        }
+        if quota_reported is not None:
+            decision_payload["quota_reported"] = quota_reported
+
+        plan: list[tuple[str, str, str, dict[str, Any]]] = [
+            ("CAPACITY_SNAPSHOT", "observed", f"capacity:{idem or corr_id}", cap_payload),
+            ("DEPENDENCY_SNAPSHOT", dep_ev_class, f"deps:{idem or corr_id}", dep_payload),
+            ("DEPENDENCY_REFS", "inferred", f"dep_refs:{idem or corr_id}", refs_payload),
+            (
+                "DISPATCH_DECISION",
+                "agent_reported",
+                f"dispatch:{idem or corr_id}",
+                decision_payload,
+            ),
+        ]
+        if files:
+            plan.append(
+                (
+                    "LOCK_ACQUIRED",
+                    "agent_reported",
+                    f"lock_acquired:{idem or corr_id}",
+                    {
+                        "files": files,
+                        "mode": str(getattr(args, "mode", None) or "exclusive"),
+                        "reason": str(getattr(args, "reason", None) or "dispatch"),
+                    },
+                )
+            )
+        for kind, ev_cls, key, pl in plan:
+            res = _safe_append(
+                repo_root, kind, evidence_class=ev_cls, idempotency_key=key, payload=pl, **common
+            )
+            results.append(res)
+            if res.get("dropped") or res.get("error") or res.get("skipped"):
+                break
+    elif action == "lock-acquired":
+        results.append(
+            _safe_append(
+                repo_root,
+                "LOCK_ACQUIRED",
+                evidence_class="agent_reported",
+                idempotency_key=idem,
+                payload={
+                    "files": files,
+                    "mode": str(getattr(args, "mode", None) or "exclusive"),
+                    "reason": str(getattr(args, "reason", None) or ""),
+                },
+                **common,
+            )
+        )
+    elif action == "lock-released":
+        results.append(
+            _safe_append(
+                repo_root,
+                "LOCK_RELEASED",
+                evidence_class="agent_reported",
+                idempotency_key=idem,
+                payload={
+                    "source": "explicit",
+                    "files": files,
+                    "reason": str(getattr(args, "reason", None) or ""),
+                },
+                **common,
+            )
+        )
+    elif action == "preview-merged":
+        results.append(
+            _safe_append(
+                repo_root,
+                "PREVIEW_MERGED",
+                evidence_class="agent_reported",
+                idempotency_key=idem,
+                payload={
+                    "branch": getattr(args, "branch", None) or None,
+                    "target_branch": getattr(args, "target_branch", None) or None,
+                    "head_oid": getattr(args, "head_oid", None) or None,
+                    "conflict_count": getattr(args, "conflict_count", None),
+                    "duration_ms": getattr(args, "duration_ms", None),
+                },
+                **common,
+            )
+        )
+    elif action == "conflict":
+        results.append(
+            _safe_append(
+                repo_root,
+                "CONFLICT_DETECTED",
+                evidence_class="agent_reported",
+                idempotency_key=idem,
+                payload={
+                    "files": files,
+                    "hunk_count": getattr(args, "hunk_count", None),
+                    "base_oid": getattr(args, "base_oid", None) or None,
+                    "head_oid": getattr(args, "head_oid", None) or None,
+                    "context": getattr(args, "context", None) or None,
+                },
+                **common,
+            )
+        )
+    elif action == "rebase-start":
+        results.append(
+            _safe_append(
+                repo_root,
+                "REBASE_START",
+                evidence_class="agent_reported",
+                idempotency_key=idem,
+                payload={
+                    "base_oid": getattr(args, "base_oid", None) or None,
+                    "head_oid": getattr(args, "head_oid", None) or None,
+                },
+                **common,
+            )
+        )
+    elif action == "rebase-done":
+        results.append(
+            _safe_append(
+                repo_root,
+                "REBASE_DONE",
+                evidence_class="agent_reported",
+                idempotency_key=idem,
+                payload={
+                    "new_head_oid": getattr(args, "new_head_oid", None) or None,
+                    "outcome": getattr(args, "outcome", None) or None,
+                    "duration_ms": getattr(args, "duration_ms", None),
+                    "conflict_files_count": getattr(args, "conflict_files_count", None),
+                },
+                **common,
+            )
+        )
+
+    any_written = any(bool(r.get("written")) for r in results)
+    summary: dict[str, Any] = {
+        "written": any_written,
+        "action": action,
+        "correlation_id": corr_id,
+        "results": [
+            {k: v for k, v in r.items() if k != "record"}
+            | ({"event_id": r["record"]["event_id"]} if isinstance(r.get("record"), dict) else {})
+            for r in results
+        ],
+    }
+    if any(r.get("dropped") for r in results):
+        summary["dropped"] = True
+    if any(r.get("error") for r in results):
+        summary["error"] = next(r["error"] for r in results if r.get("error"))
+    if getattr(args, "json", False):
+        print(json.dumps(summary, indent=2))
+    else:
+        status = "written" if any_written else ("dropped" if summary.get("dropped") else "skipped")
+        print(f"telemetry {action}: {status} ({len(results)} event(s))")
+    return 0

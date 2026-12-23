@@ -66,6 +66,106 @@ import { LEGACY_GATE5_ACTIVE_CAP_MS, isTicketWaitingOnHuman } from './workstream
 
 export const LEDGER_FORMAT = 2;
 const LEDGER_VOLATILE_FLUSH_MS = 60_000;
+const QUOTA_ERROR_CLASSES = ['429', '503', 'other'];
+const MAX_LEDGER_QUOTA_STEPS = 50;
+const MAX_LEDGER_QUOTA_SEEN_KEYS = 2048;
+
+function isPlainObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function setOwnProp(obj, key, value) {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function emptyQuotaByClass() {
+  return { '429': 0, '503': 0, other: 0 };
+}
+
+function normalizeQuotaByClass(raw) {
+  const out = emptyQuotaByClass();
+  if (!isPlainObject(raw)) return out;
+  for (const cls of QUOTA_ERROR_CLASSES) {
+    const n = Object.hasOwn(raw, cls) ? Number(raw[cls] || 0) : 0;
+    if (Number.isFinite(n) && n > 0) out[cls] = Math.floor(n);
+  }
+  return out;
+}
+
+function mergeWorkerQuotaEntry(prevEntry, incoming, meta = {}) {
+  const prev = isPlainObject(prevEntry) ? prevEntry : null;
+  const next = isPlainObject(incoming) ? incoming : null;
+  if (!prev && !next) return null;
+  const seenSteps = {};
+  let truncated = Boolean(prev?.truncated || next?.truncated);
+  let seenCount = 0;
+  const absorbSeen = (src) => {
+    if (!isPlainObject(src)) return;
+    for (const [k, v] of Object.entries(src)) {
+      const key = String(k || '').trim();
+      const cls = QUOTA_ERROR_CLASSES.includes(v) ? v : '';
+      if (!key || !cls || Object.hasOwn(seenSteps, key)) continue;
+      if (seenCount < MAX_LEDGER_QUOTA_SEEN_KEYS) {
+        setOwnProp(seenSteps, key, cls);
+        seenCount += 1;
+      } else {
+        truncated = true;
+      }
+    }
+  };
+  absorbSeen(prev?.seenSteps);
+  absorbSeen(next?.seenSteps);
+
+  const stepMap = new Map();
+  const absorbSteps = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!isPlainObject(item)) continue;
+      const key = String(item.step ?? '').trim();
+      const cls = QUOTA_ERROR_CLASSES.includes(item.class) ? item.class : '';
+      if (!key || !cls) continue;
+      if (!stepMap.has(key)) {
+        stepMap.set(key, {
+          step: key,
+          class: cls,
+          ts: typeof item.ts === 'string' ? item.ts : '',
+          retryAttempt: Math.max(0, Math.floor(Number(item.retryAttempt || 0) || 0)),
+        });
+      }
+      if (!Object.hasOwn(seenSteps, key)) {
+        if (seenCount < MAX_LEDGER_QUOTA_SEEN_KEYS) {
+          setOwnProp(seenSteps, key, cls);
+          seenCount += 1;
+        } else {
+          truncated = true;
+        }
+      }
+    }
+  };
+  absorbSteps(prev?.steps);
+  absorbSteps(next?.steps);
+
+  const prevBy = normalizeQuotaByClass(prev?.byClass);
+  const nextBy = normalizeQuotaByClass(next?.byClass);
+  const seenBy = emptyQuotaByClass();
+  for (const cls of Object.values(seenSteps)) seenBy[cls] += 1;
+  const byClass = emptyQuotaByClass();
+  for (const cls of QUOTA_ERROR_CLASSES) {
+    byClass[cls] = Math.max(prevBy[cls], nextBy[cls], seenBy[cls]);
+  }
+  const total = byClass['429'] + byClass['503'] + byClass.other;
+  const name = String(meta.name || next?.name || prev?.name || '').trim();
+  const conversationId = String(meta.conversationId || next?.conversationId || prev?.conversationId || '').trim();
+  return {
+    name,
+    conversationId,
+    total,
+    byClass,
+    seenSteps,
+    steps: [...stepMap.values()].slice(-MAX_LEDGER_QUOTA_STEPS),
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
 
 function readStrictJsonFile(filePath) {
   const st = statOf(filePath);
@@ -772,7 +872,19 @@ export class LedgerStore {
       const { family: advFamily, model: advModel } = pickFamily(advWorker, prev?.advFamily, prev?.advModel);
 
       const workerMaxSteps = { ...(prev?.workerMaxSteps || {}) };
-      const workerQuota429 = { ...(prev?.workerQuota429 || {}) };
+      const workerQuota429 = {};
+      if (isPlainObject(prev?.workerQuota429)) {
+        for (const [k, v] of Object.entries(prev.workerQuota429)) {
+          setOwnProp(workerQuota429, k, v);
+        }
+      }
+      const workerQuotaErrors = {};
+      if (isPlainObject(prev?.workerQuotaErrors)) {
+        for (const [k, v] of Object.entries(prev.workerQuotaErrors)) {
+          const norm = mergeWorkerQuotaEntry(null, v, { name: v?.name || k });
+          if (norm && norm.total > 0) setOwnProp(workerQuotaErrors, k, norm);
+        }
+      }
       const workerTokenUsage = {};
       if (prev?.workerTokenUsage && typeof prev.workerTokenUsage === 'object') {
         for (const [k, v] of Object.entries(prev.workerTokenUsage)) {
@@ -783,25 +895,70 @@ export class LedgerStore {
       for (const w of workers) {
         const wKey = String(w?.name || w?.kind || '');
         if (!wKey) continue;
+        const convId = String(w?.conversationId || '').trim();
         const wSteps = Number(w?.steps || 0);
         if (wSteps > (workerMaxSteps[wKey] || 0)) {
           workerMaxSteps[wKey] = wSteps;
         }
-        if (w?.quotaError) {
-          workerQuota429[wKey] = Math.max(1, Number(workerQuota429[wKey] || 0));
+        const hasIncomingQuotaErrors = isPlainObject(w?.quotaErrors);
+        if (hasIncomingQuotaErrors) {
+          const qKey = convId || wKey;
+          if (
+            convId &&
+            !Object.hasOwn(workerQuotaErrors, convId) &&
+            Object.hasOwn(workerQuotaErrors, wKey) &&
+            !workerQuotaErrors[wKey].conversationId
+          ) {
+            setOwnProp(workerQuotaErrors, convId, workerQuotaErrors[wKey]);
+            delete workerQuotaErrors[wKey];
+          }
+          const existingQ = Object.hasOwn(workerQuotaErrors, qKey) ? workerQuotaErrors[qKey] : null;
+          const mergedQ = mergeWorkerQuotaEntry(existingQ, w.quotaErrors, {
+            name: String(w?.name || wKey),
+            conversationId: convId,
+          });
+          if (mergedQ && mergedQ.total > 0) setOwnProp(workerQuotaErrors, qKey, mergedQ);
+        }
+        if (w?.quotaError && !hasIncomingQuotaErrors) {
+          const prevCount = Object.hasOwn(workerQuota429, wKey) ? Number(workerQuota429[wKey] || 0) : 0;
+          setOwnProp(workerQuota429, wKey, Math.max(1, prevCount));
         }
         const role = normalizeWorkerRole(w?.kind || w?.role || w?.name);
         if (role && w?.tokenUsage) {
-          const tokKey = String(w?.conversationId || wKey);
+          const tokKey = convId || wKey;
           const mergedTok = mergeWorkerTokenEntry(workerTokenUsage[tokKey] || null, {
             role,
             name: String(w?.name || wKey),
-            conversationId: String(w?.conversationId || ''),
+            conversationId: convId,
             ...w.tokenUsage,
           });
           if (mergedTok) workerTokenUsage[tokKey] = mergedTok;
         }
       }
+      const histQuotaByName = new Map();
+      const quotaErrorsByClass = normalizeQuotaByClass(prev?.quotaErrorsByClass);
+      const summedQuotaByClass = emptyQuotaByClass();
+      for (const [k, qEntry] of Object.entries(workerQuotaErrors)) {
+        const nameKey = String(qEntry.name || k);
+        histQuotaByName.set(nameKey, (histQuotaByName.get(nameKey) || 0) + Number(qEntry.total || 0));
+        for (const cls of QUOTA_ERROR_CLASSES) {
+          summedQuotaByClass[cls] += Number(qEntry.byClass?.[cls] || 0);
+        }
+      }
+      for (const cls of QUOTA_ERROR_CLASSES) {
+        quotaErrorsByClass[cls] = Math.max(quotaErrorsByClass[cls], summedQuotaByClass[cls]);
+      }
+      for (const [nameKey, total] of histQuotaByName.entries()) {
+        if (total > 0) {
+          const prevCount = Object.hasOwn(workerQuota429, nameKey)
+            ? Number(workerQuota429[nameKey] || 0)
+            : 0;
+          setOwnProp(workerQuota429, nameKey, Math.max(prevCount, total));
+        }
+      }
+      const hasWorkerQuotaErrors =
+        Object.keys(workerQuotaErrors).length > 0 ||
+        quotaErrorsByClass['429'] + quotaErrorsByClass['503'] + quotaErrorsByClass.other > 0;
       const hasWorkerTokenUsage = Object.keys(workerTokenUsage).length > 0;
       const steps = Math.max(
         Number(prev?.steps || 0),
@@ -924,6 +1081,8 @@ export class LedgerStore {
             r.reapedSteps || 0,
             r.workerMaxSteps || {},
             r.workerQuota429 || {},
+            r.workerQuotaErrors || null,
+            r.quotaErrorsByClass || null,
             r.workerTokenUsage || null,
             r.subPhaseMs || null,
           ]);
@@ -937,6 +1096,7 @@ export class LedgerStore {
           reapedSteps,
           workerMaxSteps,
           workerQuota429,
+          ...(hasWorkerQuotaErrors ? { workerQuotaErrors, quotaErrorsByClass } : {}),
           ...(hasWorkerTokenUsage ? { workerTokenUsage } : {}),
           subPhaseMs: updatedSubPhaseMs,
           changedFiles,
@@ -1066,6 +1226,7 @@ export class LedgerStore {
         reapedSteps,
         workerMaxSteps,
         workerQuota429,
+        ...(hasWorkerQuotaErrors ? { workerQuotaErrors, quotaErrorsByClass } : {}),
         ...(hasWorkerTokenUsage ? { workerTokenUsage } : {}),
         testRounds,
         advRounds,

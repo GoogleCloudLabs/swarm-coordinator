@@ -705,6 +705,7 @@ function buildFullStateWithoutVersion(
       errorReason: !m?.killed ? tr?.errorReason || '' : '',
       tail: tr?.tail || [],
       tokenUsage: tr?.tokenUsage || m?.tokenUsage || null,
+      quotaErrors: tr?.quotaErrors ?? null,
       tr,
     };
   }

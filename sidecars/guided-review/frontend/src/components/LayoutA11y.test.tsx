@@ -158,10 +158,22 @@ describe('#219 AC5/AC6/AC9: focus ring, target sizes, text floor, reduced motion
   it('keeps mono text in rem units with no em compounding and diff text at 12px or more', () => {
     expect(CSS).not.toMatch(/\.mono\s*\{[^}]*font-size:\s*[\d.]+em/);
     const diff = CSS.match(/\.diff-line\s*\{([^}]*)\}/)?.[1] ?? '';
-    const pxMatch = diff.match(/font-size:\s*([\d.]+)px/);
-    const remMatch = diff.match(/font-size:\s*([\d.]+)rem/);
-    const px = pxMatch ? Number(pxMatch[1]) : remMatch ? Number(remMatch[1]) * 16 : 0;
-    expect(px).toBeGreaterThanOrEqual(12);
+    const parseFontPx = (raw: string): number => {
+      const px = raw.match(/^([\d.]+)px$/);
+      if (px) return Number(px[1]);
+      const rem = raw.match(/^([\d.]+)rem$/);
+      return rem ? Number(rem[1]) * 16 : 0;
+    };
+    const rootBlock = focusCss.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
+    const diffFont = diff.match(/font-size:\s*([^;]+)/)?.[1]?.trim() ?? '';
+    const varMatch = diffFont.match(/^var\(\s*(--[\w-]+)\s*(?:,\s*([^)]+))?\)$/);
+    const resolvedFont = varMatch
+      ? rootBlock.match(new RegExp(`${varMatch[1]}\\s*:\\s*([^;]+)`))?.[1]?.trim() ?? ''
+      : diffFont;
+    expect(parseFontPx(resolvedFont)).toBeGreaterThanOrEqual(12);
+    if (varMatch?.[2]) {
+      expect(parseFontPx(varMatch[2].trim())).toBeGreaterThanOrEqual(12);
+    }
     const mono = CSS.match(/\.mono\s*\{([^}]*)\}/)?.[1] ?? '';
     const monoRem = Number(mono.match(/font-size:\s*([\d.]+)rem/)?.[1] ?? 0);
     expect(monoRem * 16).toBeGreaterThanOrEqual(12);

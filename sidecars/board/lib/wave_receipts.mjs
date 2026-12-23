@@ -38,6 +38,21 @@ function parseRow(line) {
   }
 }
 
+export function parseOptionalFiniteNumber(raw) {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    return raw === 0 ? 0 : raw;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return null;
+    return num === 0 ? 0 : num;
+  }
+  return null;
+}
+
 // null when there is no file or no readable row.
 export function readLatestWaveReceipt(repoRoot) {
   if (!repoRoot) return null;
@@ -46,16 +61,14 @@ export function readLatestWaveReceipt(repoRoot) {
   const rows = text.split('\n').map(parseRow).filter(Boolean);
   if (rows.length === 0) return null;
   const last = rows[rows.length - 1];
-  const exitCode = Number(last.exit_code);
-  const duration = Number(last.duration_seconds);
   return {
     status: last.passed ? 'passed' : 'failed',
     passed: last.passed,
     branch: typeof last.branch === 'string' ? last.branch : '',
     headOid: typeof last.head_oid === 'string' ? last.head_oid : '',
     ts: typeof last.ts === 'string' ? last.ts : '',
-    exitCode: Number.isFinite(exitCode) ? exitCode : null,
-    durationSeconds: Number.isFinite(duration) ? duration : null,
+    exitCode: parseOptionalFiniteNumber(last.exit_code),
+    durationSeconds: parseOptionalFiniteNumber(last.duration_seconds),
     timedOut: last.timed_out === true,
     receiptCount: rows.length,
   };

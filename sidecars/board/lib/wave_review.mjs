@@ -33,6 +33,7 @@ import { executeOperatorAction } from './actions.mjs';
 import { BUNDLED_COORD_CLI } from './pollers.mjs';
 import { runtimeStateDir, safeRealpath } from './runtime.mjs';
 import { buildFullState, workspaceOfRequest } from './state.mjs';
+import { parseOptionalFiniteNumber } from './wave_receipts.mjs';
 
 export const WAVE_REVIEW_CACHE_MAX = 24;
 const CLI_TIMEOUT_MS = 90_000;
@@ -350,14 +351,27 @@ function parseRepoSlugFromPrUrl(prUrl) {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+function parseCachedPrNumber(raw) {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 1 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    return Number.isSafeInteger(num) && num >= 1 ? num : null;
+  }
+  return null;
+}
+
 function findMatchingOpenPr(root, headRef) {
   const cleanHead = String(headRef || '').trim().replace(/^origin\//, '');
   if (!cleanHead) return null;
   let best = null;
   for (const row of openPrRows(root)) {
     if (!row || typeof row !== 'object') continue;
-    const pr = Number(row.number);
-    if (!Number.isInteger(pr) || pr < 1) continue;
+    const pr = parseCachedPrNumber(row.number);
+    if (pr === null) continue;
     const state = String(row.state ?? 'OPEN').trim().toUpperCase();
     if (state && state !== 'OPEN') continue;
     const ref = prHeadRef(row).replace(/^origin\//, '');
@@ -498,14 +512,13 @@ function buildVerifyWave(root, payload) {
   for (const row of rows) {
     if (summary.head_oid && row.head_oid === summary.head_oid) receipt = row;
   }
-  const duration = Number(summary.duration_seconds);
   return {
     passed: summary.passed === true,
     stale: summary.stale === true,
     timedOut: summary.timed_out === true,
     headOid: String(summary.head_oid || ''),
     ts: String(summary.ts || ''),
-    durationSeconds: Number.isFinite(duration) ? duration : null,
+    durationSeconds: parseOptionalFiniteNumber(summary.duration_seconds),
     tests: receipt ? parseTestCounts(receipt.output_tail) : null,
   };
 }
@@ -626,8 +639,8 @@ export async function buildAvailableHeads(root) {
   const prs = new Map();
   for (const row of openPrRows(root)) {
     if (!row || typeof row !== 'object') continue;
-    const pr = Number(row.number);
-    if (!Number.isInteger(pr) || pr < 1 || prs.has(pr)) continue;
+    const pr = parseCachedPrNumber(row.number);
+    if (pr === null || prs.has(pr)) continue;
     const state = String(row.state ?? 'OPEN').trim().toUpperCase();
     if (state && state !== 'OPEN') continue;
     const ref = prHeadRef(row);

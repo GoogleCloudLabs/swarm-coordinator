@@ -69,6 +69,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `skills/coordinator/scripts/coord_lib/pr_queries.py` | Fetches open issues and pull requests over GraphQL or REST, deduplicates CI check runs, and reads bot pull request transitions. |
 | `skills/coordinator/scripts/coord_lib/verdicts.py` | Parses test and adversarial review comments into structured approval, change-request, or unclear verdicts. |
 | `skills/coordinator/scripts/coord_lib/transitions.py` | Validates change-request reasons and review round numbers, appends locked entries to `transitions.jsonl` and `board.jsonl`, and archives old merged records. |
+| `skills/coordinator/scripts/coord_lib/telemetry.py` | Appends bounded, non-blocking operational telemetry rows to `runtime/telemetry.jsonl` apart from gate transitions, with deduplication, rotation, and best-effort workspace, cleanup, and check-run hooks. |
 | `skills/coordinator/scripts/coord_lib/pr_enrichment.py` | Enriches open pull request rows and runs `prs`, `sync-board`, `set-status`, and `append-nits`. |
 | `skills/coordinator/scripts/coord_lib/worktrees_gates.py` | Manages Git worktrees, push-receipt hooks and receipts, the local check queue, and runs `worktrees`, `verify-gate`, `check-push-receipt`, and `audit-ci-parity`. |
 | `skills/coordinator/scripts/coord_lib/gate_settings.py` | Holds the gate budget and wave setting defaults, checks them, scans branch diffs for wall-clock sleeps added to test files, and decides whether a `verify-gate` run went over its budget. |
@@ -152,6 +153,7 @@ Read the picture from the top. The board and the agents run inside Antigravity. 
 | `<repo>/.agents/coordinator/runtime/board_ledger.jsonl` | Atomic JSONL, one row per ticket | Board history: the ticket outcome rows behind the Scorecard, with monotonic high-water marks and active vs human-wait durations. A first line names the format. Every save writes a temporary file and renames it. Read by the board and by `coord_cli.py scorecard`. |
 | `<repo>/.agents/coordinator/runtime/operator_state.json` | Atomic JSON | Persisted UI state (paused tickets, dismissed escalations, and `scorecardActions` records with their state and baseline measure), per project. Read by the board and by `coord_cli.py scorecard`. `coord_cli.py operator-action` updates action records under a lock file; the board reads the file again before each save and keeps the newer record of each action. |
 | `<repo>/.agents/coordinator/runtime/risk_bands.jsonl` | `fcntl.flock` JSONL | Ready-time pull request risk band evaluations (`pr`, `issue`, `repo_slug`, `head_oid`, `band`, `reasons`, `missing_inputs`, `ts`, `is_initial_ready`). First Ready evaluation sets `is_initial_ready: true` for Scorecard calibration; later commit updates append `is_initial_ready: false` for the board card. |
+| `<repo>/.agents/coordinator/runtime/telemetry.jsonl` | Non-blocking `fcntl.flock` JSONL | Bounded operational telemetry log (2 MiB active file, up to 3 rotated backups) paired with `telemetry_state.json` (last 512 `idempotency_key` values). Never read by any gate or merge check. |
 
 ### 3.3 What the records look like
 

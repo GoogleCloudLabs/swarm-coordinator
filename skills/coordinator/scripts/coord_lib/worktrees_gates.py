@@ -66,6 +66,7 @@ from coord_lib.path_policy import (
 )
 from coord_lib.pr_enrichment import _default_worktree
 from coord_lib.pr_queries import _rest_list_all_pages
+from coord_lib.telemetry import record_workspace_pruned, record_workspace_ready
 from coord_lib.transitions import _runtime_dir_path
 
 
@@ -862,9 +863,16 @@ def _cmd_worktrees_install_hooks(args: argparse.Namespace, repo_dir: Path) -> in
     return 0
 
 
+def _git_worktree_prune_quiet(repo_dir: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "worktree", "prune"], capture_output=True, text=True
+    )
+
+
 def _cmd_worktrees_create(
     args: argparse.Namespace, repo_dir: Path, cfg: dict[str, Any], base_branch: str
 ) -> int:
+    started_mono = time.monotonic()
     issue_str, raw_slug = args.create
     issue_num = int(issue_str)
     slug = _sanitize_slug(raw_slug)
@@ -967,11 +975,7 @@ def _cmd_worktrees_create(
         if remote_branch_sha is not None:
             if _has_conflicting_base():
                 return 1
-            subprocess.run(
-                ["git", "-C", str(repo_dir), "worktree", "prune"],
-                capture_output=True,
-                text=True,
-            )
+            _git_worktree_prune_quiet(repo_dir)
             subprocess.run(
                 [
                     "git",
@@ -995,11 +999,7 @@ def _cmd_worktrees_create(
             if _rev_parse_commit(repo_dir, base_ref) is None:
                 print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
                 return 1
-            subprocess.run(
-                ["git", "-C", str(repo_dir), "worktree", "prune"],
-                capture_output=True,
-                text=True,
-            )
+            _git_worktree_prune_quiet(repo_dir)
             subprocess.run(
                 [
                     "git",
@@ -1020,11 +1020,7 @@ def _cmd_worktrees_create(
     else:
         if _has_conflicting_base():
             return 1
-        subprocess.run(
-            ["git", "-C", str(repo_dir), "worktree", "prune"],
-            capture_output=True,
-            text=True,
-        )
+        _git_worktree_prune_quiet(repo_dir)
         if reset_requested:
             if _rev_parse_commit(repo_dir, base_ref) is None:
                 print(f"Cannot resolve base ref '{base_ref}'", file=sys.stderr)
@@ -1077,6 +1073,7 @@ def _cmd_worktrees_create(
         "reset": action == "reset",
         "existing": action == "existing",
     }
+    cli_attr("record_workspace_ready", record_workspace_ready)(repo_dir, payload, started_mono)
     if args.json:
         print(json.dumps(payload, indent=2))
     elif action == "resumed":
@@ -1368,6 +1365,7 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
                     continue
                 removed += 1
                 freed_mb += float(r["size_mb"])
+                cli_attr("record_workspace_pruned", record_workspace_pruned)(repo_root, r)
         if failed_remove_paths:
             kept_rows = [
                 r

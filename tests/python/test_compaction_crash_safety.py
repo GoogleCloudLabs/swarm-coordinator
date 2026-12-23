@@ -134,7 +134,14 @@ class CompactionCrashSafetyTests(unittest.TestCase):
             "seq_state.json",
             "transitions.jsonl",
         }
-        allowed_side_files = {".gitignore", "gh_meta_cache.json", "gh_meta_cache.lock"}
+        allowed_side_files = {
+            ".gitignore",
+            "gh_meta_cache.json",
+            "gh_meta_cache.lock",
+            "telemetry.jsonl",
+            "telemetry.jsonl.lock",
+            "telemetry_state.json",
+        }
         actual = {p.name for p in rt_dir.iterdir()}
         self.assertTrue(required.issubset(actual), f"Missing runtime files: {required - actual}")
         extra = sorted(actual - required - allowed_side_files)

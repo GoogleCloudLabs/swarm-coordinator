@@ -78,6 +78,15 @@ Validates change-request reasons and review round numbers, and appends locked re
 - Starts at: `_runtime_dir_path`
 - Tests: `tests/python/test_transition_reasons.py`, `tests/python/test_coord_cli_split_part2_3.py`
 
+## `skills/coordinator/scripts/coord_lib/telemetry.py`
+
+### Bounded Non-Blocking Operational Telemetry
+
+Appends compact UTC JSONL records to `runtime/telemetry.jsonl` using bounded non-blocking `fcntl.LOCK_EX | fcntl.LOCK_NB` locking, 2 MiB rotation (up to 3 backups), and atomic deduplication state (`telemetry_state.json`, last 512 keys). Never read by any gate or merge check.
+
+- Starts at: `telemetry_file_path`
+- Tests: `tests/python/test_telemetry.py`
+
 ## `skills/coordinator/scripts/coord_lib/pr_enrichment.py`
 
 ### Pull Request Enrichment, Board Sync, and Nits

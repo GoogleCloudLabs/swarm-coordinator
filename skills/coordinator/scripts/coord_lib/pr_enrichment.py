@@ -68,6 +68,7 @@ from coord_lib.pr_queries import (
     _fetch_open_prs_with_fallback,
     _fill_base_branch,
     _fill_review_threads,
+    _normalize_github_timestamp,
     _read_bot_pr_transition_map,
     _safe_parse_iso_timestamp,
     deduplicate_check_contexts,
@@ -258,6 +259,7 @@ def _enrich_open_pr_node(
     pending_checks: list[str] = []
     failing_checks: list[str] = []
     passing_checks: list[str] = []
+    check_run_timings: list[dict[str, Any]] = []
     signal_times: list[datetime] = [committed_dt] if committed_dt else []
 
     for ctx in deduplicate_check_contexts(contexts):
@@ -267,6 +269,29 @@ def _enrich_open_pr_node(
             concl = (ctx.get("conclusion") or "").upper()
             if cname in ignored_checks:
                 continue
+            suite_obj = ctx.get("checkSuite") if isinstance(ctx.get("checkSuite"), dict) else {}
+            wf_obj = (suite_obj.get("workflowRun") or {}).get("workflow") or {}
+            wf_name = wf_obj.get("name") or ctx.get("workflowName") or ""
+            # CheckRun has no individual queue timestamp; check_suite_created_at is suite-level.
+            check_run_timings.append(
+                {
+                    "kind": "CheckRun",
+                    "name": cname,
+                    "workflow": str(wf_name),
+                    "status": status,
+                    "conclusion": concl or None,
+                    "created_at": None,
+                    "check_suite_created_at": _normalize_github_timestamp(
+                        suite_obj.get("createdAt")
+                    ),
+                    "started_at": _normalize_github_timestamp(
+                        ctx.get("startedAt") or ctx.get("started_at")
+                    ),
+                    "completed_at": _normalize_github_timestamp(
+                        ctx.get("completedAt") or ctx.get("completed_at")
+                    ),
+                }
+            )
             comp_dt = _safe_parse_iso_timestamp(
                 ctx.get("completedAt")
             ) or _safe_parse_iso_timestamp(ctx.get("startedAt"))
@@ -282,6 +307,21 @@ def _enrich_open_pr_node(
             state = (ctx.get("state") or "").upper()
             if cname in ignored_checks:
                 continue
+            check_run_timings.append(
+                {
+                    "kind": "StatusContext",
+                    "name": cname,
+                    "workflow": "",
+                    "status": "PENDING" if state == "PENDING" else "COMPLETED",
+                    "conclusion": state or None,
+                    "created_at": _normalize_github_timestamp(
+                        ctx.get("createdAt") or ctx.get("created_at")
+                    ),
+                    "check_suite_created_at": None,
+                    "started_at": None,
+                    "completed_at": None,
+                }
+            )
             c_dt = _safe_parse_iso_timestamp(ctx.get("createdAt"))
             if c_dt:
                 signal_times.append(c_dt)
@@ -803,6 +843,7 @@ def _enrich_open_pr_node(
         "configured_base_branch": base_branch,
         "data_gaps": data_gaps,
         "checks_unknown": checks_unknown,
+        "check_run_timings": check_run_timings,
         "review_comment_count": pr.get("reviewCommentCount"),
         "head_oid": head_oid,
         "verified_local_gate_on_head": local_gate_on_head,

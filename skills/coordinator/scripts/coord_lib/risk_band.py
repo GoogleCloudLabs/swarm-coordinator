@@ -212,6 +212,19 @@ def _all_transition_records(repo_root: Path) -> list[dict[str, Any]]:
     return [*archive_rows, *_read_jsonl_dicts(tx_path)]
 
 
+def _positive_non_bool_int(value: Any) -> int:
+    if isinstance(value, (bool, float)):
+        return 0
+    parsed = _int_or_zero(value)
+    return parsed if parsed > 0 else 0
+
+
+def _normalize_transition_token(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip().lower()
+
+
 def _count_adv_rounds_and_bounces(
     repo_root: Path,
     pr_num: int,
@@ -233,12 +246,14 @@ def _count_adv_rounds_and_bounces(
 
     explicit_rounds: set[int] = set()
     max_explicit_round = 0
-    unnumbered_tx_rounds = 0
+    explicit_keys: set[tuple[int, str, str, str]] = set()
+    unnumbered_by_key: dict[tuple[int, str, str, str], dict[int, int]] = {}
+    uncoalesced_unnumbered = 0
     bounces = 0
     for rec in _all_transition_records(repo_root):
         ev = str(rec.get("event") or "").upper()
-        rec_pr = _int_or_zero(rec.get("pr"))
-        rec_issue = _int_or_zero(rec.get("issue"))
+        rec_pr = _positive_non_bool_int(rec.get("pr"))
+        rec_issue = _positive_non_bool_int(rec.get("issue"))
         matches_pr = pr_num > 0 and rec_pr == pr_num
         matches_issue = (
             rec.get("pr") is None
@@ -251,22 +266,44 @@ def _count_adv_rounds_and_bounces(
         if ev == "REOPENED":
             explicit_rounds.clear()
             max_explicit_round = 0
-            unnumbered_tx_rounds = 0
+            explicit_keys.clear()
+            unnumbered_by_key.clear()
+            uncoalesced_unnumbered = 0
             bounces = 0
             continue
         if ev == "BOUNCE":
             bounces += 1
         elif ev in {"ADV_CHANGES_NEEDED", "ADV_REVIEW_CLEAN"}:
+            norm_head = _normalize_transition_token(rec.get("head_oid"))
+            norm_agent = _normalize_transition_token(rec.get("agent"))
+            key: tuple[int, str, str, str] | None = (
+                (rec_pr, ev, norm_head, norm_agent)
+                if rec_pr > 0 and rec_issue > 0 and norm_head and norm_agent
+                else None
+            )
             raw_round = rec.get("round")
             if isinstance(raw_round, int) and not isinstance(raw_round, bool) and raw_round > 0:
                 explicit_rounds.add(raw_round)
                 max_explicit_round = max(max_explicit_round, raw_round)
+                if key is not None:
+                    explicit_keys.add(key)
+            elif key is not None:
+                issue_counts = unnumbered_by_key.setdefault(key, {})
+                issue_counts[rec_issue] = issue_counts.get(rec_issue, 0) + 1
             else:
-                unnumbered_tx_rounds += 1
+                uncoalesced_unnumbered += 1
 
-    tx_rounds = (
-        max(max_explicit_round, len(explicit_rounds)) if explicit_rounds else unnumbered_tx_rounds
-    )
+    if explicit_rounds:
+        extra_unnumbered = sum(
+            max(counts.values())
+            for k, counts in unnumbered_by_key.items()
+            if k not in explicit_keys
+        )
+        tx_rounds = max(max_explicit_round, len(explicit_rounds) + extra_unnumbered)
+    else:
+        tx_rounds = uncoalesced_unnumbered + sum(
+            max(counts.values()) for counts in unnumbered_by_key.values()
+        )
     return max(comment_rounds, tx_rounds), bounces
 
 

@@ -34,6 +34,7 @@ var (
 	emphasisRe           = regexp.MustCompile("\\*\\*|__|\\*|`")
 	quoteMarkerRe        = regexp.MustCompile(`^(>\s*)+`)
 	listMarkerRe         = regexp.MustCompile(`^([-*+]|\d+[.)])\s+`)
+	headingLineRe        = regexp.MustCompile(`^#{1,6}(\s|$)`)
 	ruleLineRe           = regexp.MustCompile(`^[-*_=]{3,}$`)
 	closesLineRe         = regexp.MustCompile(`(?i)^(closes|fixes|resolves|part of|refs?)\s+#\d+`)
 	summaryPrefixRe      = regexp.MustCompile(`(?i)^(summary|tl;?dr)\s*:\s*`)
@@ -80,7 +81,7 @@ func firstProseSentence(body string) string {
 		line := quoteMarkerRe.ReplaceAllString(strings.TrimSpace(raw), "")
 		isItem := listMarkerRe.MatchString(line)
 		line = cleanInline(listMarkerRe.ReplaceAllString(line, ""))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "<") || strings.HasPrefix(line, "|") ||
+		if line == "" || headingLineRe.MatchString(line) || strings.HasPrefix(line, "<") || strings.HasPrefix(line, "|") ||
 			ruleLineRe.MatchString(line) || closesLineRe.MatchString(line) {
 			if len(para) > 0 {
 				break
@@ -89,6 +90,9 @@ func firstProseSentence(body string) string {
 		}
 		if len(para) == 0 {
 			line = summaryPrefixRe.ReplaceAllString(line, "")
+			if line == "" {
+				continue
+			}
 		}
 		para = append(para, line)
 		if isItem {
@@ -115,7 +119,7 @@ func cleanSubject(s string) string {
 }
 
 func asSentence(s string) string {
-	s = strings.TrimSpace(s)
+	s = strings.TrimRightFunc(strings.TrimSpace(s), func(r rune) bool { return r == ':' || unicode.IsSpace(r) })
 	if s == "" {
 		return ""
 	}

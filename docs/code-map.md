@@ -85,6 +85,7 @@ Validates change-request reasons and review round numbers, and appends locked re
 Appends compact UTC JSONL records to `runtime/telemetry.jsonl` using bounded non-blocking `fcntl.LOCK_EX | fcntl.LOCK_NB` locking, 2 MiB rotation (up to 3 backups), and atomic deduplication state (`telemetry_state.json`, last 512 keys). Never read by any gate or merge check.
 
 - Starts at: `telemetry_file_path`
+- Commands: `telemetry`
 - Tests: `tests/python/test_telemetry.py`
 
 ## `skills/coordinator/scripts/coord_lib/pr_enrichment.py`

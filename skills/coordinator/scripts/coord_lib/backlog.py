@@ -824,20 +824,9 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             enriched_pr_by_num[pr_num] = enriched
             for num in enriched["related_issues"]:
                 pr_related_map.setdefault(num, []).append(pr_num)
-            for fpath in enriched["changed_files"]:
-                in_flight_files.setdefault(fpath, []).append(pr_num)
-        for fpath in sorted(in_flight_files):
-            sorted_prs = sorted(set(in_flight_files[fpath]))
-            in_flight_files[fpath] = sorted_prs
-            single_pr = enriched_pr_by_num.get(sorted_prs[0]) if len(sorted_prs) == 1 else None
-            if single_pr is not None and cli_attr("_is_settled_gate5_review_pr")(single_pr):
-                settled_review_files[fpath] = {
-                    "pr": int(single_pr["number"]),
-                    "head_branch": str(single_pr["head_branch"]),
-                    "head_oid": str(single_pr["head_oid"]),
-                }
-            else:
-                active_edit_files[fpath] = sorted_prs
+        in_flight_files, active_edit_files, settled_review_files = cli_attr(
+            "_classify_open_pr_file_locks"
+        )(list(enriched_pr_by_num.values()))
 
         issues: list[dict[str, Any]] = []
         issues_rest_warning: str | None = None
@@ -877,7 +866,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                         "orderBy:{field:CREATED_AT,direction:ASC}){"
                         " pageInfo{hasNextPage endCursor}"
                         " nodes{ id number title body milestone{title}"
-                        " author{login} authorAssociation locked updatedAt"
+                        " author{login} authorAssociation locked createdAt updatedAt"
                         " assignees(first:10){nodes{login}}"
                         " labels(first:20){nodes{name}}"
                         " parent{number title} blockedBy(first:20){nodes{number state}} } } } }",
@@ -921,6 +910,11 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             text_open_blockers = {
                 b for b in extract_text_blockers(iss.get("body") or "") if b in open_issue_nums
             }
+            dep_refs = [
+                n
+                for n in _extract_dependency_refs(f"{iss['title']}\n{iss.get('body') or ''}")
+                if n != num
+            ]
             parent = iss.get("parent")
             lbl_names = [lbl["name"] for lbl in iss["labels"]["nodes"]]
             url_str = f"{remote.web_base_url}/issues/{num}"
@@ -949,6 +943,10 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                 "labels": lbl_names,
                 "url": url_str,
                 "closedAt": "",
+                "createdAt": iss.get("createdAt") or "",
+                "native_open_blockers": sorted(native_open_blockers),
+                "text_open_blockers": sorted(text_open_blockers),
+                "depends_on_refs": dep_refs,
             }
 
         fallback_warn = _merge_board_warnings(prs_rest_warning, issues_rest_warning)
@@ -1306,6 +1304,7 @@ def cmd_ticket(args: argparse.Namespace) -> int:
                               author { login }
                               authorAssociation
                               locked
+                              createdAt
                               updatedAt
                               milestone { title }
                               parent { number }

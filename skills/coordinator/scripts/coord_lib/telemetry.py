@@ -61,6 +61,7 @@ TELEMETRY_MAX_ROTATIONS = 3
 TELEMETRY_MAX_DEDUP_KEYS = 512
 TELEMETRY_DEFAULT_LOCK_TIMEOUT_S = 0.05
 TELEMETRY_LOCK_POLL_INTERVAL_S = 0.002
+_MIN_HEAD_PREFIX_LEN = 7
 
 EVIDENCE_CLASSES: tuple[str, ...] = ("observed", "inferred", "agent_reported")
 TELEMETRY_KINDS: tuple[str, ...] = (
@@ -350,17 +351,34 @@ def _issue_from_branch(branch: str | None) -> int | None:
     return int(match.group(1))
 
 
-def _cached_open_pr(repo_root: Path, pr_num: int | None) -> dict[str, Any] | None:
+def _cached_open_pr_with_meta(
+    repo_root: Path, pr_num: int | None
+) -> tuple[dict[str, Any] | None, str | None]:
     if not pr_num or pr_num <= 0:
-        return None
+        return None, None
     try:
         cache = read_gh_meta_cache(repo_root)
     except Exception:  # noqa: BLE001 - cache failure falls back to unknown
-        return None
-    for item in cache.get("open_prs") or []:
-        if isinstance(item, dict) and int(item.get("number") or 0) == int(pr_num):
-            return item
-    return None
+        return None, None
+    raw_ts = cache.get("last_good_sync_utc") if isinstance(cache, dict) else None
+    cache_ts = str(raw_ts).strip() or None if isinstance(raw_ts, str) else None
+    for item in (cache.get("open_prs") or []) if isinstance(cache, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        raw_num = item.get("number")
+        if isinstance(raw_num, bool):
+            continue
+        try:
+            item_num = int(raw_num or 0)
+        except (TypeError, ValueError):
+            continue
+        if item_num == int(pr_num):
+            return item, cache_ts
+    return None, cache_ts
+
+
+def _cached_open_pr(repo_root: Path, pr_num: int | None) -> dict[str, Any] | None:
+    return _cached_open_pr_with_meta(repo_root, pr_num)[0]
 
 
 def record_workspace_ready(
@@ -444,24 +462,44 @@ def record_ci_checks_snapshot(
     if not pr_num or int(pr_num) <= 0:
         return None
     pr_int = int(pr_num)
-    norm_head = str(head_oid or "").strip()
-    source_row = row if isinstance(row, dict) else _cached_open_pr(repo_root, pr_int)
+    norm_head = str(head_oid or "").strip().lower()
+    if isinstance(row, dict):
+        source_row: dict[str, Any] | None = row
+        row_source = "caller_row"
+        cache_fetched_at: str | None = None
+    else:
+        source_row, cache_fetched_at = _cached_open_pr_with_meta(repo_root, pr_int)
+        row_source = "gh_meta_cache" if isinstance(source_row, dict) else "none"
+    row_head = (
+        str(source_row.get("head_oid") or "").strip().lower()
+        if isinstance(source_row, dict)
+        else ""
+    )
     checks: list[dict[str, Any]] | None = None
     fetch_gap = True
-    if isinstance(source_row, dict) and not source_row.get("checks_unknown"):
-        row_head = str(source_row.get("head_oid") or "").strip()
-        head_matches = (
-            not norm_head
-            or not row_head
-            or row_head.startswith(norm_head)
-            or norm_head.startswith(row_head)
-        )
+    fetch_gap_reason: str | None = None
+    head_matches: bool | None = None
+    if not norm_head:
+        fetch_gap_reason = "missing_head_oid"
+    elif not isinstance(source_row, dict):
+        fetch_gap_reason = "missing_pr_row"
+    elif not row_head:
+        fetch_gap_reason = "missing_row_head_oid"
+    elif min(len(norm_head), len(row_head)) < _MIN_HEAD_PREFIX_LEN:
+        fetch_gap_reason = "ambiguous_head_prefix"
+    elif not (row_head.startswith(norm_head) or norm_head.startswith(row_head)):
+        head_matches = False
+        fetch_gap_reason = "head_mismatch"
+    else:
+        head_matches = True
         raw_timings = source_row.get("check_run_timings")
-        if head_matches and isinstance(raw_timings, list):
+        if source_row.get("checks_unknown") is not False:
+            fetch_gap_reason = "checks_unknown"
+        elif not isinstance(raw_timings, list):
+            fetch_gap_reason = "missing_check_run_timings"
+        else:
             checks = list(raw_timings)
             fetch_gap = False
-            if not norm_head and row_head:
-                norm_head = row_head
     return emit_telemetry_best_effort(
         repo_root,
         "CI_CHECKS_SNAPSHOT",
@@ -471,8 +509,13 @@ def record_ci_checks_snapshot(
         idempotency_key=f"ci_checks:{pr_int}:{norm_head}:{trigger_event}",
         payload={
             "head_oid": norm_head or None,
+            "row_head_oid": row_head or None,
+            "head_matches": head_matches,
+            "source": row_source,
+            "cache_fetched_at": cache_fetched_at,
             "trigger_event": str(trigger_event),
             "fetch_gap": fetch_gap,
+            "fetch_gap_reason": fetch_gap_reason,
             "checks": checks,
         },
     )

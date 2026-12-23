@@ -337,3 +337,119 @@ test('AC7: missing transcript returns null and steps/seenSteps stay bounded', (t
   assert.equal(Object.keys(q.seenSteps).length, 2048);
   assert.equal(q.truncated, true);
 });
+
+test('AC3/AC6: tool ERROR 429 with structured total 0 does not trigger legacy fallback', (t) => {
+  const dir = makeTempDir(t);
+  const appData = makeTempDir(t);
+  const convId = '55555555-5555-4555-8555-555555555555';
+  writeTranscript(appData, convId, [
+    {
+      step_index: 0,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ id: 'tc-1', name: 'run_command' }],
+    },
+    {
+      step_index: 1,
+      type: 'RUN_COMMAND',
+      status: 'ERROR',
+      content: 'HTTP 429 rate limit in curl output',
+    },
+  ]);
+  const summary = summarizeTranscript(appData, convId);
+  assert.equal(summary.quotaError, true, 'live UI quotaError flag stays true for tool output');
+  assert.equal(summary.quotaErrors.total, 0, 'structured count ignores non-ERROR_MESSAGE steps');
+
+  const ledgerPath = path.join(dir, 'ledger.jsonl');
+  const store = new LedgerStore({ ledgerPath, volatileFlushMs: 0 });
+  store.recordSnapshot({
+    repoSlug: SLUG,
+    nowMs: T0,
+    tickets: [
+      {
+        issue: 20,
+        title: 'Tool error only',
+        gate: 2,
+        merged: false,
+        workers: [
+          {
+            name: 'dev-20',
+            kind: 'dev',
+            conversationId: convId,
+            steps: 1,
+            quotaError: summary.quotaError,
+            quotaErrors: summary.quotaErrors,
+          },
+        ],
+      },
+    ],
+  });
+  const row = store.byKey.get(`${SLUG}#20`);
+  assert.equal(row.quota429Count, 0);
+  assert.equal(Object.hasOwn(row.workerQuota429, 'dev-20'), false);
+  assert.equal(row.workerQuotaErrors, undefined);
+  assert.equal(row.quotaErrorsByClass, undefined);
+});
+
+test('ledger quota maps safely handle prototype keys and array inputs', (t) => {
+  const dir = makeTempDir(t);
+  const ledgerPath = path.join(dir, 'ledger_proto.jsonl');
+  const store = new LedgerStore({ ledgerPath, volatileFlushMs: 0 });
+  const protoSeen = JSON.parse('{"__proto__":"429","1":"503"}');
+  store.recordSnapshot({
+    repoSlug: SLUG,
+    nowMs: T0,
+    tickets: [
+      {
+        issue: 21,
+        title: 'Proto keys',
+        gate: 1,
+        merged: false,
+        workers: [
+          {
+            name: 'constructor',
+            kind: 'dev',
+            conversationId: 'conv-ctor',
+            steps: 1,
+            quotaError: false,
+            quotaErrors: { total: 0, byClass: { '429': 0, '503': 0, other: 0 }, seenSteps: {}, steps: [] },
+          },
+          {
+            name: 'toString',
+            kind: 'dev',
+            conversationId: '__proto__',
+            steps: 2,
+            quotaError: true,
+            quotaErrors: { total: 2, byClass: { '429': 1, '503': 1, other: 0 }, seenSteps: protoSeen, steps: [] },
+          },
+          {
+            name: 'arr-worker',
+            kind: 'dev',
+            steps: 1,
+            quotaError: false,
+            quotaErrors: [],
+          },
+        ],
+      },
+    ],
+  });
+  const row = store.byKey.get(`${SLUG}#21`);
+  assert.equal(Object.getPrototypeOf(row.workerQuotaErrors), Object.prototype);
+  assert.equal(Object.getPrototypeOf(row.workerQuota429), Object.prototype);
+  assert.equal(Object.hasOwn(row.workerQuotaErrors, 'conv-ctor'), false);
+  assert.equal(Object.hasOwn(row.workerQuotaErrors, '__proto__'), true);
+  assert.equal(Object.keys(row.workerQuotaErrors['__proto__'].seenSteps).length, 2);
+  assert.equal(row.workerQuota429.toString, 2);
+  assert.equal(row.quota429Count, 2);
+
+  // Reload persisted JSONL and re-poll to confirm __proto__ round-trips cleanly.
+  const reloaded = new LedgerStore({ ledgerPath, volatileFlushMs: 0 });
+  reloaded.recordSnapshot({
+    repoSlug: SLUG,
+    nowMs: T0 + 1000,
+    tickets: [{ issue: 21, title: 'Proto keys', gate: 1, merged: false, workers: [] }],
+  });
+  const row2 = reloaded.byKey.get(`${SLUG}#21`);
+  assert.equal(Object.getPrototypeOf(row2.workerQuotaErrors), Object.prototype);
+  assert.equal(row2.quota429Count, 2);
+  assert.equal(row2.workerQuota429.toString, 2);
+});

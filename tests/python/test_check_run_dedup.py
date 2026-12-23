@@ -1193,9 +1193,10 @@ class MultiWorkflowSameJobNameTests(CheckRunDedupBase):
         query = " ".join(self.cli._OPEN_PRS_GQL_QUERY.split())
         self.assertRegex(
             query,
-            r"\.\.\. on CheckRun \{[^}]*\bcheckSuite\s*\{\s*"
-            r"workflowRun\s*\{\s*workflow\s*\{\s*name\s*\}\s*\}\s*\}",
+            r"\.\.\. on CheckRun \{[^}]*\bcheckSuite\s*\{[^}]*"
+            r"workflowRun\s*\{\s*workflow\s*\{\s*name\s*\}\s*\}",
         )
+        self.assertRegex(query, r"\.\.\. on CheckRun \{[^}]*\bcheckSuite\s*\{[^}]*\bcreatedAt\b")
         self.assertLessEqual(self.cli.estimate_graphql_query_cost(self.cli._OPEN_PRS_GQL_QUERY), 15)
 
         ci_fail = _gql_check(

@@ -545,6 +545,16 @@ def deduplicate_check_contexts(
     return [item[2] for item in sorted(winners.values(), key=lambda entry: entry[1])]
 
 
+def _normalize_github_timestamp(raw: Any) -> str | None:
+    """Return an ISO timestamp string, or None when absent or GitHub's zero sentinel."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned.startswith("0001-01-01T00:00:00"):
+        return None
+    return cleaned
+
+
 def _rest_check_contexts(
     gh_cli: str, remote: RemoteRepoInfo, head_sha: str
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -613,6 +623,9 @@ def _rest_check_contexts(
             item["workflowName"] = wf_name
         if cr.get("check_suite_id") is not None:
             item["check_suite_id"] = cr.get("check_suite_id")
+        suite_raw = cr.get("check_suite")
+        if isinstance(suite_raw, dict) and suite_raw.get("created_at"):
+            item["checkSuite"] = {"createdAt": suite_raw.get("created_at")}
         nodes.append(item)
 
     try:
@@ -1155,7 +1168,7 @@ query($o:String!, $r:String!, $after:String) {
                       conclusion
                       startedAt
                       completedAt
-                      checkSuite { workflowRun { workflow { name } } }
+                      checkSuite { createdAt workflowRun { workflow { name } } }
                     }
                     ... on StatusContext { context state createdAt }
                   }

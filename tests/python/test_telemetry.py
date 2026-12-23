@@ -1,0 +1,628 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Acceptance tests for Issue #263: bounded, non-blocking operational telemetry."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from _support import REPO_ROOT, load_cli
+
+_SCRIPTS_DIR = REPO_ROOT / "skills" / "coordinator" / "scripts"
+
+
+def _closed_git_env(home_dir: Path) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in {
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_PREFIX",
+            "COORD_VIEW_ONLY",
+        }
+    }
+    env["HOME"] = str(home_dir)
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_TEMPLATE_DIR"] = ""
+    env["GIT_AUTHOR_NAME"] = "Test User"
+    env["GIT_AUTHOR_EMAIL"] = "test@example.com"
+    env["GIT_COMMITTER_NAME"] = "Test User"
+    env["GIT_COMMITTER_EMAIL"] = "test@example.com"
+    return env
+
+
+def _init_git_repo(repo_dir: Path, home_dir: Path) -> dict[str, str]:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    home_dir.mkdir(parents=True, exist_ok=True)
+    env = _closed_git_env(home_dir)
+
+    def run(*args: str) -> None:
+        subprocess.run(
+            ["git", "-C", str(repo_dir), *args], check=True, env=env, capture_output=True
+        )
+
+    run("init", "-b", "main")
+    run("config", "commit.gpgsign", "false")
+    run("config", "push.gpgSign", "false")
+    run("remote", "add", "origin", "https://github.com/acme-org/widget-api.git")
+    (repo_dir / "README.md").write_text("# demo\n", encoding="utf-8")
+    run("add", "README.md")
+    run("commit", "-m", "initial")
+    run("update-ref", "refs/remotes/origin/main", "HEAD")
+    return env
+
+
+def _hold_lock_subprocess(lock_path: Path) -> subprocess.Popen[str]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    code = (
+        "import fcntl, sys, time\n"
+        "fh = open(sys.argv[1], 'a+', encoding='utf-8')\n"
+        "fcntl.flock(fh.fileno(), fcntl.LOCK_EX)\n"
+        "print('LOCKED', flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code, str(lock_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    line = proc.stdout.readline().strip()
+    if line != "LOCKED":
+        proc.kill()
+        raise AssertionError(f"Lock holder failed to start: {line!r}")
+    return proc
+
+
+def _release_lock_subprocess(proc: subprocess.Popen[str]) -> None:
+    try:
+        if proc.stdin:
+            proc.stdin.write("\n")
+            proc.stdin.flush()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=3)
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+class TelemetryCoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cli = load_cli()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        (self.repo / ".agents" / "coordinator").mkdir(parents=True)
+
+    def test_ac1_envelope_validation_and_separate_from_transitions(self) -> None:
+        self.assertNotIn("WORKSPACE_READY", self.cli.TRANSITION_EVENTS)
+        self.assertNotIn("CI_CHECKS_SNAPSHOT", self.cli.TRANSITION_EVENTS)
+        with self.assertRaises(ValueError):
+            self.cli.append_telemetry_event(self.repo, "NOT_A_KIND", evidence_class="observed")
+        with self.assertRaises(ValueError):
+            self.cli.append_telemetry_event(self.repo, "WORKSPACE_READY", evidence_class="guessed")
+
+        res = self.cli.append_telemetry_event(
+            self.repo,
+            "WORKSPACE_READY",
+            evidence_class="observed",
+            issue=7,
+            payload={"branch": "feat/7-demo"},
+            idempotency_key="k1",
+            correlation_id="corr-1",
+        )
+        self.assertTrue(res["written"])
+        rec = res["record"]
+        for field in (
+            "schema_version",
+            "event_id",
+            "idempotency_key",
+            "correlation_id",
+            "ts",
+            "kind",
+            "evidence_class",
+            "issue",
+            "pr",
+            "wave",
+            "agent",
+            "payload",
+        ):
+            self.assertIn(field, rec)
+        self.assertEqual(rec["schema_version"], 1)
+        self.assertEqual(rec["evidence_class"], "observed")
+        self.assertTrue(rec["ts"].endswith("Z"))
+        self.assertFalse((self.repo / ".agents/coordinator/runtime/transitions.jsonl").exists())
+
+    def test_ac2_contended_lock_drops_within_bounded_timeout(self) -> None:
+        t_path = self.cli.telemetry_file_path(self.repo, ensure_dir=True)
+        lock_path = t_path.with_name(f"{t_path.name}.lock")
+        holder = _hold_lock_subprocess(lock_path)
+        self.addCleanup(_release_lock_subprocess, holder)
+
+        t0 = time.monotonic()
+        res = self.cli.append_telemetry_event(
+            self.repo,
+            "WORKSPACE_READY",
+            evidence_class="observed",
+            lock_timeout_s=0.05,
+        )
+        elapsed = time.monotonic() - t0
+        self.assertEqual(res, {"written": False, "dropped": True, "reason": "lock_timeout"})
+        self.assertLess(elapsed, 0.5)
+
+        # Zero timeout returns immediately on contention.
+        t1 = time.monotonic()
+        res0 = self.cli.append_telemetry_event(
+            self.repo,
+            "WORKSPACE_READY",
+            evidence_class="observed",
+            lock_timeout_s=0.0,
+        )
+        self.assertTrue(res0["dropped"])
+        self.assertLess(time.monotonic() - t1, 0.2)
+
+    def test_ac4_multiprocess_concurrency_rotation_and_dedup_cap(self) -> None:
+        t_path = self.cli.telemetry_file_path(self.repo, ensure_dir=True)
+        worker_code = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(_SCRIPTS_DIR)!r})\n"
+            "import coord_cli\n"
+            "repo = Path(sys.argv[1])\n"
+            "wid = int(sys.argv[2])\n"
+            "for i in range(10):\n"
+            "    coord_cli.append_telemetry_event(\n"
+            "        repo, 'WORKSPACE_READY', evidence_class='observed',\n"
+            "        issue=wid, payload={'wid': wid, 'i': i, 'pad': 'x' * 120},\n"
+            "        idempotency_key=f'w{wid}-i{i}',\n"
+            "        lock_timeout_s=3.0, max_bytes=1200, max_rotations=3, max_dedup_keys=12,\n"
+            "    )\n"
+        )
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", worker_code, str(self.repo), str(wid)],
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            for wid in range(6)
+        ]
+        for proc in procs:
+            self.assertEqual(proc.wait(timeout=15), 0)
+
+        events, skipped = self.cli.read_telemetry_events(self.repo, max_rotations=3)
+        self.assertEqual(skipped, 0)
+        self.assertGreater(len(events), 0)
+        self.assertFalse(t_path.with_name("telemetry.4.jsonl").exists())
+        state = json.loads(self.cli.telemetry_state_path(t_path).read_text(encoding="utf-8"))
+        self.assertLessEqual(len(state["idempotency_keys"]), 12)
+        self.assertEqual(len(state["idempotency_keys"]), 12)
+
+    def test_ac5_and_ac6_dedup_partial_line_and_corrupt_state_recovery(self) -> None:
+        self.assertEqual(self.cli.read_telemetry_events(self.repo), ([], 0))
+        t_path = self.cli.telemetry_file_path(self.repo, ensure_dir=True)
+        s_path = self.cli.telemetry_state_path(t_path)
+        t_path.write_text('{"truncated": true', encoding="utf-8")
+        s_path.write_text("{corrupt json", encoding="utf-8")
+
+        r1 = self.cli.append_telemetry_event(
+            self.repo, "WORKSPACE_READY", evidence_class="observed", idempotency_key="dup-1"
+        )
+        self.assertTrue(r1["written"])
+        r2 = self.cli.append_telemetry_event(
+            self.repo, "WORKSPACE_READY", evidence_class="observed", idempotency_key="dup-1"
+        )
+        self.assertEqual(r2, {"written": False, "duplicate": True, "idempotency_key": "dup-1"})
+
+        events, skipped = self.cli.read_telemetry_events(self.repo)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(len(events), 1)
+
+    def test_ac7_view_only_and_uninitialized_plugin_checkout_skip(self) -> None:
+        fresh = self.base / "fresh"
+        fresh.mkdir()
+        with mock.patch.dict(os.environ, {"COORD_VIEW_ONLY": "1"}):
+            res = self.cli.append_telemetry_event(
+                fresh, "WORKSPACE_READY", evidence_class="observed"
+            )
+        self.assertEqual(res, {"written": False, "skipped": True, "reason": "view_only"})
+        self.assertFalse((fresh / ".agents").exists())
+
+        with mock.patch.object(self.cli, "_view_only", return_value=False):
+            if not (REPO_ROOT / ".agents" / "coordinator").exists():
+                res_root = self.cli.append_telemetry_event(
+                    REPO_ROOT, "WORKSPACE_READY", evidence_class="observed"
+                )
+                self.assertEqual(res_root["reason"], "uninitialized_plugin_checkout")
+
+    def test_ac3_unwritable_storage_is_non_fatal(self) -> None:
+        rt_dir = self.repo / ".agents" / "coordinator" / "runtime"
+        rt_dir.mkdir(parents=True)
+        # Turn telemetry.jsonl into a directory so append fails even as root.
+        (rt_dir / "telemetry.jsonl").mkdir()
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            res = self.cli.emit_telemetry_best_effort(
+                self.repo, "WORKSPACE_READY", evidence_class="observed"
+            )
+        self.assertIsNone(res)
+        self.assertIn("telemetry write failed", err_buf.getvalue())
+
+        if os.geteuid() != 0:
+            ro_repo = self.base / "ro"
+            ro_rt = ro_repo / ".agents" / "coordinator" / "runtime"
+            ro_rt.mkdir(parents=True)
+            os.chmod(ro_rt, stat.S_IRUSR | stat.S_IXUSR)
+            self.addCleanup(os.chmod, ro_rt, 0o755)
+            with redirect_stderr(io.StringIO()):
+                res_ro = self.cli.emit_telemetry_best_effort(
+                    ro_repo, "WORKSPACE_READY", evidence_class="observed"
+                )
+            self.assertIsNone(res_ro)
+
+    def test_ac8_provenance_and_no_quota_rpc_on_hooks(self) -> None:
+        self.cli.update_gh_meta_cache(
+            self.repo,
+            open_prs=[
+                {
+                    "number": 42,
+                    "head_oid": "abc1234",
+                    "changed_files": ["src/app.py"],
+                    "checks_unknown": False,
+                    "check_run_timings": [
+                        {
+                            "kind": "CheckRun",
+                            "name": "verify",
+                            "workflow": "CI",
+                            "status": "COMPLETED",
+                            "conclusion": "SUCCESS",
+                            "created_at": None,
+                            "check_suite_created_at": "2026-12-23T01:00:00Z",
+                            "started_at": "2026-12-23T01:01:00Z",
+                            "completed_at": "2026-12-23T01:02:00Z",
+                        }
+                    ],
+                }
+            ],
+        )
+        with mock.patch.object(
+            self.cli, "discover_available_models", side_effect=AssertionError("no RPC on hooks")
+        ):
+            self.cli.record_workspace_pruned(
+                self.repo,
+                {"branch": "feat/9-demo", "head": "deadbee", "verdict": "SAFE_TO_REMOVE"},
+            )
+            self.cli.record_ci_checks_snapshot(
+                self.repo, pr_num=42, issue_num=9, head_oid="abc1234", trigger_event="TAKEOVER"
+            )
+            # Repeat TAKEOVER for the same PR and SHA is deduplicated.
+            self.cli.record_ci_checks_snapshot(
+                self.repo, pr_num=42, issue_num=9, head_oid="abc1234", trigger_event="TAKEOVER"
+            )
+            # Stale head SHA yields fetch_gap=True and checks=None.
+            self.cli.record_ci_checks_snapshot(
+                self.repo, pr_num=42, issue_num=9, head_oid="9999999", trigger_event="MERGED"
+            )
+            self.cli.record_transition_lock_released(
+                self.repo, {"event": "MERGED", "issue": 9, "pr": 42, "seq": 3}
+            )
+
+        events, _ = self.cli.read_telemetry_events(self.repo)
+        by_kind = [(e["kind"], e["evidence_class"]) for e in events]
+        self.assertEqual(
+            by_kind,
+            [
+                ("WORKSPACE_PRUNED", "observed"),
+                ("LOCK_RELEASED", "inferred"),
+                ("CI_CHECKS_SNAPSHOT", "observed"),
+                ("CI_CHECKS_SNAPSHOT", "observed"),
+                ("LOCK_RELEASED", "inferred"),
+            ],
+        )
+        self.assertFalse(events[2]["payload"]["fetch_gap"])
+        self.assertEqual(len(events[2]["payload"]["checks"]), 1)
+        self.assertIsNone(events[2]["payload"]["checks"][0]["created_at"])
+        self.assertEqual(
+            events[2]["payload"]["checks"][0]["check_suite_created_at"], "2026-12-23T01:00:00Z"
+        )
+        self.assertTrue(events[3]["payload"]["fetch_gap"])
+        self.assertIsNone(events[3]["payload"]["checks"])
+        self.assertEqual(events[4]["payload"]["files"], ["src/app.py"])
+
+
+class TelemetryHookIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cli = load_cli()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.repo = self.base / "repo"
+        self.home = self.base / "home"
+        self.env = _init_git_repo(self.repo, self.home)
+        (self.repo / ".agents" / "coordinator").mkdir(parents=True)
+
+    def test_worktrees_create_and_list_only_and_lock_contention(self) -> None:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            # List-only worktrees writes zero telemetry.
+            with redirect_stdout(io.StringIO()):
+                rc_list = self.cli.main(
+                    ["--repo-dir", str(self.repo), "worktrees", "--offline", "--skip-sizes"]
+                )
+            self.assertEqual(rc_list, 0)
+            t_path = self.cli.telemetry_file_path(self.repo)
+            self.assertFalse(t_path.exists())
+
+            # Creating a worktree emits WORKSPACE_READY (observed).
+            wt_root = self.base / "wts"
+            with redirect_stdout(io.StringIO()):
+                rc_create = self.cli.main(
+                    [
+                        "--repo-dir",
+                        str(self.repo),
+                        "worktrees",
+                        "--offline",
+                        "--no-install-hooks",
+                        "--worktree-root",
+                        str(wt_root),
+                        "--create",
+                        "14",
+                        "sample",
+                    ]
+                )
+            self.assertEqual(rc_create, 0)
+            events, _ = self.cli.read_telemetry_events(self.repo)
+            self.assertEqual([e["kind"] for e in events], ["WORKSPACE_READY"])
+            self.assertEqual(events[0]["evidence_class"], "observed")
+            self.assertEqual(events[0]["payload"]["action"], "created")
+            self.assertGreaterEqual(events[0]["payload"]["duration_ms"], 0)
+
+            # Holding the telemetry lock never stalls or fails worktrees --create.
+            lock_path = t_path.with_name(f"{t_path.name}.lock")
+            holder = _hold_lock_subprocess(lock_path)
+            self.addCleanup(_release_lock_subprocess, holder)
+            t0 = time.monotonic()
+            with redirect_stdout(io.StringIO()):
+                rc_create2 = self.cli.main(
+                    [
+                        "--repo-dir",
+                        str(self.repo),
+                        "worktrees",
+                        "--offline",
+                        "--no-install-hooks",
+                        "--worktree-root",
+                        str(wt_root),
+                        "--create",
+                        "15",
+                        "contended",
+                    ]
+                )
+            self.assertEqual(rc_create2, 0)
+            self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertTrue((wt_root / "repo-15-contended").is_dir())
+
+    def test_transition_merged_and_blocked_promote_ready_under_corrupt_telemetry(self) -> None:
+        t_path = self.cli.telemetry_file_path(self.repo, ensure_dir=True)
+        t_path.write_text("{corrupt\n", encoding="utf-8")
+
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            with redirect_stdout(io.StringIO()):
+                rc_m = self.cli.main(
+                    [
+                        "--repo-dir",
+                        str(self.repo),
+                        "transition",
+                        "--issue",
+                        "21",
+                        "--pr",
+                        "101",
+                        "--event",
+                        "MERGED",
+                        "--agent",
+                        "pr-mgr",
+                    ]
+                )
+            self.assertEqual(rc_m, 0)
+            events, skipped = self.cli.read_telemetry_events(self.repo)
+            self.assertEqual(skipped, 1)
+            self.assertEqual(
+                [(e["kind"], e["evidence_class"]) for e in events],
+                [("CI_CHECKS_SNAPSHOT", "observed"), ("LOCK_RELEASED", "inferred")],
+            )
+
+            # Corrupt telemetry never authorizes a blocked promote-ready.
+            t_path.write_text("{corrupt-again", encoding="utf-8")
+            with (
+                mock.patch(
+                    "coord_lib.ready_watch.run_ready_check",
+                    return_value=(
+                        {"head_oid": "abc1234", "is_draft": True},
+                        [{"code": "CI_RED", "detail": "failing check"}],
+                    ),
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                rc_pr = self.cli.main(
+                    ["--repo-dir", str(self.repo), "promote-ready", "--pr", "101", "--no-fetch"]
+                )
+            self.assertEqual(rc_pr, 1)
+
+            # Holding telemetry lock never blocks transition MERGED or changes its outcome.
+            lock_path = t_path.with_name(f"{t_path.name}.lock")
+            holder = _hold_lock_subprocess(lock_path)
+            self.addCleanup(_release_lock_subprocess, holder)
+            t0 = time.monotonic()
+            with redirect_stdout(io.StringIO()):
+                rc_m2 = self.cli.main(
+                    [
+                        "--repo-dir",
+                        str(self.repo),
+                        "transition",
+                        "--issue",
+                        "22",
+                        "--pr",
+                        "102",
+                        "--event",
+                        "MERGED",
+                        "--agent",
+                        "pr-mgr",
+                    ]
+                )
+            self.assertEqual(rc_m2, 0)
+            self.assertLess(time.monotonic() - t0, 2.0)
+            tr_lines = (
+                (self.repo / ".agents/coordinator/runtime/transitions.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+            self.assertEqual(len(tr_lines), 2)
+
+    def test_check_run_timings_schema_and_zero_timestamp(self) -> None:
+        from coord_lib import pr_queries
+
+        self.assertIsNone(pr_queries._normalize_github_timestamp("0001-01-01T00:00:00Z"))
+        self.assertIsNone(pr_queries._normalize_github_timestamp(""))
+        self.assertIsNone(pr_queries._normalize_github_timestamp(None))
+        self.assertEqual(
+            pr_queries._normalize_github_timestamp("2026-12-23T01:02:03Z"),
+            "2026-12-23T01:02:03Z",
+        )
+        src = (_SCRIPTS_DIR / "coord_lib" / "pr_queries.py").read_text(encoding="utf-8")
+        self.assertIn("checkSuite { createdAt workflowRun", src)
+
+        # Read-only `info` writes zero telemetry.
+        fresh = self.base / "info_repo"
+        env_fresh = _init_git_repo(fresh, self.base / "home2")
+        with mock.patch.dict(os.environ, env_fresh, clear=True), redirect_stdout(io.StringIO()):
+            rc_info = self.cli.main(["--repo-dir", str(fresh), "info", "--json"])
+        self.assertEqual(rc_info, 0)
+        self.assertFalse(self.cli.telemetry_file_path(fresh).exists())
+
+    def test_pr_enrichment_normalizes_check_run_timings(self) -> None:
+        from coord_lib.pr_enrichment import _enrich_open_pr_node
+
+        remote = self.cli.RemoteRepoInfo(owner="acme-org", name="widget-api", host="github.com")
+        pr = {
+            "number": 55,
+            "title": "Demo PR",
+            "isDraft": True,
+            "headRefName": "feat/55-demo",
+            "baseRefName": "main",
+            "headRefOid": "1111111",
+            "author": {"login": "octocat"},
+            "commits": {
+                "nodes": [
+                    {
+                        "commit": {
+                            "oid": "1111111",
+                            "committedDate": "2026-12-23T01:00:00Z",
+                            "statusCheckRollup": {
+                                "contexts": {
+                                    "nodes": [
+                                        {
+                                            "__typename": "CheckRun",
+                                            "name": "verify",
+                                            "status": "QUEUED",
+                                            "conclusion": None,
+                                            "startedAt": "0001-01-01T00:00:00Z",
+                                            "completedAt": None,
+                                            "checkSuite": {
+                                                "createdAt": "2026-12-23T01:00:05Z",
+                                                "workflowRun": {"workflow": {"name": "CI"}},
+                                            },
+                                        },
+                                        {
+                                            "__typename": "StatusContext",
+                                            "context": "cla",
+                                            "state": "SUCCESS",
+                                            "createdAt": "2026-12-23T01:00:10Z",
+                                        },
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                ]
+            },
+            "files": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "closingIssuesReferences": {"nodes": []},
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "reviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "reviewRequests": {"nodes": []},
+        }
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            row = _enrich_open_pr_node(
+                pr,
+                repo_root=self.repo,
+                repo_dir=self.repo,
+                remote=remote,
+                gh_cli="gh",
+                now=self.cli._utc_now(),
+                bot_logins=set(),
+                configured_reviewers=[],
+                ignored_checks=set(),
+                shared_patterns=[],
+                nit_nums=set(),
+                base_branch="main",
+                dry_run=False,
+                auto_merge=False,
+                settle_target=0,
+                gate_receipt_map={},
+                verified_gate_shas=set(),
+                existing_ci_ids=set(),
+                allow_ci_ingest=False,
+                owner_login="",
+                workers_share_owner_login=False,
+                ci_required=True,
+                trusted_logins=set(),
+            )
+        timings = row["check_run_timings"]
+        self.assertEqual(len(timings), 2)
+        cr = timings[0]
+        self.assertEqual(cr["kind"], "CheckRun")
+        self.assertIsNone(cr["created_at"])
+        self.assertEqual(cr["check_suite_created_at"], "2026-12-23T01:00:05Z")
+        self.assertIsNone(cr["started_at"])
+        sc = timings[1]
+        self.assertEqual(sc["kind"], "StatusContext")
+        self.assertEqual(sc["created_at"], "2026-12-23T01:00:10Z")
+        self.assertIsNone(sc["check_suite_created_at"])

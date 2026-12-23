@@ -593,6 +593,26 @@ from coord_lib.escapes import (  # noqa: E402
     workers_share_owner_login_setting as workers_share_owner_login_setting,
     write_escape_sweep_file as write_escape_sweep_file,
 )
+from coord_lib.telemetry import (  # noqa: E402
+    EVIDENCE_CLASSES as EVIDENCE_CLASSES,
+    TELEMETRY_DEFAULT_LOCK_TIMEOUT_S as TELEMETRY_DEFAULT_LOCK_TIMEOUT_S,
+    TELEMETRY_FILENAME as TELEMETRY_FILENAME,
+    TELEMETRY_KINDS as TELEMETRY_KINDS,
+    TELEMETRY_MAX_BYTES as TELEMETRY_MAX_BYTES,
+    TELEMETRY_MAX_DEDUP_KEYS as TELEMETRY_MAX_DEDUP_KEYS,
+    TELEMETRY_MAX_ROTATIONS as TELEMETRY_MAX_ROTATIONS,
+    TELEMETRY_SCHEMA_VERSION as TELEMETRY_SCHEMA_VERSION,
+    TELEMETRY_STATE_FILENAME as TELEMETRY_STATE_FILENAME,
+    append_telemetry_event as append_telemetry_event,
+    emit_telemetry_best_effort as emit_telemetry_best_effort,
+    read_telemetry_events as read_telemetry_events,
+    record_ci_checks_snapshot as record_ci_checks_snapshot,
+    record_transition_lock_released as record_transition_lock_released,
+    record_workspace_pruned as record_workspace_pruned,
+    record_workspace_ready as record_workspace_ready,
+    telemetry_file_path as telemetry_file_path,
+    telemetry_state_path as telemetry_state_path,
+)
 from coord_lib.models import (  # noqa: E402
     _MODEL_QUOTA_KEYS as _MODEL_QUOTA_KEYS,
     _QUOTA_UNIT_HOURS as _QUOTA_UNIT_HOURS,

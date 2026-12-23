@@ -60,6 +60,7 @@ from coord_lib.pr_queries import (
     _suite_workflows_from_actions_runs,
     deduplicate_check_contexts,
 )
+from coord_lib.telemetry import record_ci_checks_snapshot, record_transition_lock_released
 from coord_lib.transitions import (
     MENTION_RE,
     _append_board_entry,
@@ -553,6 +554,14 @@ def cmd_promote_ready(args: argparse.Namespace) -> int:
             reason="promote-ready: local gate, adversarial LGTM, CI, and review threads all clear",
         )
         payload["promoted"] = True
+        cli_attr("record_ci_checks_snapshot", record_ci_checks_snapshot)(
+            repo_root,
+            pr_num=pr_num,
+            issue_num=issue_num,
+            head_oid=str(row.get("head_oid") or ""),
+            trigger_event="TAKEOVER",
+            row=row,
+        )
         if args.request_reviewers:
             wanted = [
                 str(x).strip() for x in (cfg.get("default_reviewers") or []) if str(x).strip()
@@ -1543,21 +1552,28 @@ def cmd_transition(args: argparse.Namespace) -> int:
         for warning in order_warnings:
             print(f"Warning: {warning['message']}", file=sys.stderr)
         if (
-            forced
-            and str(record.get("event") or "").upper() == "TAKEOVER"
+            str(record.get("event") or "").upper() == "TAKEOVER"
             and _is_default_transitions_file(repo_root, args.transitions_file)
             and record.get("pr")
         ):
-            _record_takeover_risk_band(
-                args,
+            cli_attr("record_ci_checks_snapshot", record_ci_checks_snapshot)(
                 repo_root,
-                cfg,
-                remote,
-                gh_cli,
                 pr_num=record.get("pr"),
                 issue_num=record.get("issue"),
                 head_oid=str(record.get("head_oid") or ""),
+                trigger_event="TAKEOVER",
             )
+            if forced:
+                _record_takeover_risk_band(
+                    args,
+                    repo_root,
+                    cfg,
+                    remote,
+                    gh_cli,
+                    pr_num=record.get("pr"),
+                    issue_num=record.get("issue"),
+                    head_oid=str(record.get("head_oid") or ""),
+                )
 
     if args.post:
         board_path = _board_file_path(repo_root, args.board_file)
@@ -1574,6 +1590,16 @@ def cmd_transition(args: argparse.Namespace) -> int:
 
     if args.transitions_file is None and args.board_file is None:
         if record["event"] == "MERGED":
+            cli_attr("record_ci_checks_snapshot", record_ci_checks_snapshot)(
+                repo_root,
+                pr_num=record.get("pr"),
+                issue_num=record.get("issue"),
+                head_oid=str(record.get("head_oid") or ""),
+                trigger_event="MERGED",
+            )
+            cli_attr("record_transition_lock_released", record_transition_lock_released)(
+                repo_root, record
+            )
             update_gh_meta_cache(
                 repo_root,
                 tombstones={
@@ -1587,6 +1613,9 @@ def cmd_transition(args: argparse.Namespace) -> int:
             )
             cli_attr("_compact_expired_runtime_records")(repo_root, cfg)
         elif record["event"] == "REOPENED":
+            cli_attr("record_transition_lock_released", record_transition_lock_released)(
+                repo_root, record
+            )
             update_gh_meta_cache(
                 repo_root,
                 tombstones={

@@ -52,6 +52,7 @@ ALL_COORD_LIB_MODULES: dict[str, Path] = {
     "workflow_profiles": LIB_DIR / "workflow_profiles.py",
     "config": LIB_DIR / "config.py",
     "backlog": LIB_DIR / "backlog.py",
+    "telemetry": LIB_DIR / "telemetry.py",
     **NEW_MODULES,
 }
 
@@ -66,6 +67,7 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
     "pr_queries": {"__init__", "config"},
     "verdicts": {"__init__", "config"},
     "transitions": {"__init__", "config"},
+    "telemetry": {"__init__", "config", "transitions"},
     "pr_enrichment": {"__init__", "config", "backlog", "pr_queries", "verdicts"},
     "worktrees_gates": {
         "__init__",
@@ -74,6 +76,7 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
         "path_policy",
         "pr_queries",
         "pr_enrichment",
+        "telemetry",
         "transitions",
         "workflow_profiles",
     },
@@ -86,7 +89,14 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
         "worktrees_gates",
         "transitions",
     },
-    "ready_watch": {"__init__", "config", "pr_queries", "pr_enrichment", "transitions"},
+    "ready_watch": {
+        "__init__",
+        "config",
+        "pr_queries",
+        "pr_enrichment",
+        "telemetry",
+        "transitions",
+    },
 }
 
 PR_QUERIES_SYMBOLS: tuple[str, ...] = (

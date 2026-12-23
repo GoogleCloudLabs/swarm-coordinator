@@ -16,8 +16,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CommentSide, FileEntry, TicketMeta } from '../contracts/review_bundle';
 import {
-  loadColorblindPatterns, loadDiffLayout, saveColorblindPatterns, saveDiffLayout, useNarrowDiffViewport,
-  type DiffLayout,
+  loadCodeFontSize, loadColorblindPatterns, loadDiffLayout, saveCodeFontSize, saveColorblindPatterns, saveDiffLayout,
+  useNarrowDiffViewport, type CodeFontSize, type DiffLayout,
 } from './display_prefs';
 import { DEFAULT_FILE_FILTERS, filterFiles, orderedFilesForMode, type FileFilterState } from './file_filters';
 import type { ViewMode } from './file_grouping';
@@ -38,6 +38,7 @@ export function useReviewControls({
   files, tickets, viewMode, activeFile, highlightedLine, reviewedFiles, onJumpToFile, onToggleReviewed,
 }: UseReviewControlsArgs) {
   const [diffLayout, setDiffLayoutState] = useState<DiffLayout>(loadDiffLayout);
+  const [codeFontSize, setCodeFontSizeState] = useState<CodeFontSize>(loadCodeFontSize);
   const [colorblindPatterns, setColorblindState] = useState<boolean>(loadColorblindPatterns);
   const [filters, setFilters] = useState<FileFilterState>(DEFAULT_FILE_FILTERS);
   const [legendOpen, setLegendOpen] = useState(false);
@@ -52,6 +53,11 @@ export function useReviewControls({
   const setDiffLayout = (next: DiffLayout) => {
     setDiffLayoutState(next);
     saveDiffLayout(next);
+  };
+
+  const setCodeFontSize = (next: CodeFontSize) => {
+    setCodeFontSizeState(next);
+    saveCodeFontSize(next);
   };
 
   const setColorblindPatterns = (next: boolean) => {
@@ -110,6 +116,7 @@ export function useReviewControls({
 
   return {
     diffLayout, effectiveDiffLayout, isNarrowViewport, setDiffLayout,
+    codeFontSize, setCodeFontSize,
     colorblindPatterns, setColorblindPatterns,
     filters, setFilters, visibleFiles, hiddenCount,
     legendOpen, setLegendOpen, searchInputRef, jumpAndScroll,

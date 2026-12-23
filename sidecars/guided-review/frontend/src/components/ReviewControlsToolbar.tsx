@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Combined power-reviewer controls bar (PR search, Unified/Split toggle, colorblind patterns, shortcuts, noise filters).
+// AGENT_UNIT: Combined power-reviewer controls bar (PR search, diff display controls, colorblind patterns, shortcuts, noise filters).
 import { useState, type RefObject } from 'react';
 import type { FileEntry } from '../contracts/review_bundle';
-import type { DiffLayout } from '../lib/display_prefs';
+import type { CodeFontSize, DiffLayout } from '../lib/display_prefs';
 import { DEFAULT_FILE_FILTERS, hasActiveFilters, type FileFilterState } from '../lib/file_filters';
 import type { PrSearchMatch } from '../lib/pr_search';
+import { DiffDisplayControls } from './DiffDisplayControls';
 import { NoiseFilterBar } from './NoiseFilterBar';
 import { PrSearchBar } from './PrSearchBar';
 
@@ -29,6 +30,8 @@ export interface ReviewControlsToolbarProps {
   effectiveDiffLayout: DiffLayout;
   isNarrowViewport: boolean;
   onDiffLayoutChange: (layout: DiffLayout) => void;
+  codeFontSize: CodeFontSize;
+  onCodeFontSizeChange: (size: CodeFontSize) => void;
   colorblindPatterns: boolean;
   onColorblindPatternsChange: (enabled: boolean) => void;
   onOpenLegend: () => void;
@@ -40,6 +43,7 @@ export interface ReviewControlsToolbarProps {
 export function ReviewControlsToolbar({
   allFiles, searchInputRef, onSelectSearchMatch,
   diffLayout, effectiveDiffLayout, isNarrowViewport, onDiffLayoutChange,
+  codeFontSize, onCodeFontSizeChange,
   colorblindPatterns, onColorblindPatternsChange, onOpenLegend,
   filters, onFiltersChange, hiddenCount,
 }: ReviewControlsToolbarProps) {
@@ -52,32 +56,14 @@ export function ReviewControlsToolbar({
       <div className="review-controls-row">
         <PrSearchBar files={allFiles} inputRef={searchInputRef} onSelectMatch={onSelectSearchMatch} />
         <div className="review-display-controls">
-          <div className="diff-layout-toggle" role="group" aria-label="Diff layout" data-effective-layout={effectiveDiffLayout}>
-            <button
-              type="button"
-              className={`mode-tab${diffLayout === 'unified' ? ' is-active' : ''}`}
-              aria-pressed={diffLayout === 'unified'}
-              data-testid="diff-layout-unified"
-              onClick={() => onDiffLayoutChange('unified')}
-            >
-              Unified
-            </button>
-            <button
-              type="button"
-              className={`mode-tab${diffLayout === 'split' ? ' is-active' : ''}`}
-              aria-pressed={diffLayout === 'split'}
-              data-testid="diff-layout-split"
-              title={isNarrowViewport ? 'Split view falls back to unified on narrow screens' : 'Side-by-side split diff'}
-              onClick={() => onDiffLayoutChange('split')}
-            >
-              Split
-            </button>
-          </div>
-          {diffLayout === 'split' && isNarrowViewport ? (
-            <span className="muted narrow-fallback-note" data-testid="split-narrow-fallback">
-              Unified on narrow viewport
-            </span>
-          ) : null}
+          <DiffDisplayControls
+            diffLayout={diffLayout}
+            effectiveDiffLayout={effectiveDiffLayout}
+            isNarrowViewport={isNarrowViewport}
+            onDiffLayoutChange={onDiffLayoutChange}
+            codeFontSize={codeFontSize}
+            onCodeFontSizeChange={onCodeFontSizeChange}
+          />
           <button
             type="button"
             className={`btn filter-chip${colorblindPatterns ? ' is-active' : ''}`}

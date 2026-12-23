@@ -33,6 +33,8 @@
   --tree-active-bg: color-mix(in srgb, var(--primary) 12%, var(--card));
   --tree-hover-bg: color-mix(in srgb, var(--primary) 8%, var(--card));
   --diff-gutter-w: 72px;
+  --code-font-size: 12px;
+  --code-line-height: 20px;
   --cb-add-bg: #e0f2fe;
   --cb-add-border: #0369a1;
   --cb-add-stripe: rgba(3, 105, 161, 0.24);
@@ -191,10 +193,13 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .file-card-reasons { font-size: 0.8125rem; margin: 4px 0 0; padding-left: 32px; }
 .file-card-body { min-width: 0; }
 
-.diff-viewer { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; background: var(--card); max-width: 100%; }
+.diff-viewer { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; background: var(--card); max-width: 100%; container-type: inline-size; }
 .diff-viewer-unified .diff-hunks-body { min-width: 100%; width: max-content; }
 .diff-viewer-unified .diff-hunk { min-width: 100%; width: auto; }
-.diff-line { display: flex; align-items: flex-start; gap: 8px; white-space: pre; font-size: 13px; line-height: 24px; min-width: 100%; width: max-content; scroll-margin-top: calc(var(--header-h, 88px) + 12px); }
+.diff-viewer-unified .inline-composer, .diff-viewer-unified .diff-inline-comments { position: sticky; left: 72px; width: calc(100cqi - 80px); max-width: calc(100cqi - 80px); margin-left: 72px; margin-right: 8px; }
+.diff-viewer-split .inline-composer, .diff-viewer-split .diff-inline-comments { max-width: 100%; }
+.diff-line { display: flex; align-items: flex-start; gap: 8px; white-space: pre; font-size: var(--code-font-size, 12px); line-height: var(--code-line-height, 20px); min-width: 100%; width: max-content; scroll-margin-top: calc(var(--header-h, 88px) + 12px); }
+.diff-line .mono { font-size: inherit; line-height: inherit; }
 .diff-viewer-unified .diff-line { min-width: 100%; width: auto; }
 .diff-line-add { background: color-mix(in srgb, var(--tone-green) 14%, var(--card)); }
 .diff-line-del { background: color-mix(in srgb, var(--tone-red) 14%, var(--card)); }
@@ -246,6 +251,8 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .review-controls-row, .review-display-controls, .noise-filter-toggles, .noise-filter-query-row, .pr-search-input-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .review-controls-row { justify-content: space-between; }
 .diff-layout-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
+.code-font-size-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--card); }
+.code-font-size-toggle .mode-tab { min-width: 32px; padding: 4px 8px; }
 .filter-chip { font-size: 0.8125rem; }
 .filter-chip.is-active { background: color-mix(in srgb, var(--primary) 16%, var(--card)); border-color: var(--accent-text); color: var(--accent-text); font-weight: 600; }
 .narrow-fallback-note { font-size: 0.75rem; }
@@ -265,6 +272,7 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .hidden-files-pill { color: var(--tone-amber); border-color: var(--tone-amber); font-weight: 600; }
 
 .split-diff-hunk { display: flex; flex-direction: column; min-width: 0; }
+.split-row-wrap { min-width: 0; }
 .split-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent); }
 .split-cell { min-width: 0; width: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-right: 1px solid var(--border); }
 .split-cell .diff-code { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -272,7 +280,7 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .split-cell-empty {
   background-color: var(--split-hatch-bg);
   background-image: repeating-linear-gradient(-45deg, var(--split-hatch-stripe), var(--split-hatch-stripe) 4px, transparent 4px, transparent 10px);
-  min-height: 24px;
+  min-height: var(--code-line-height, 20px);
 }
 
 .file-tree-sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
@@ -374,6 +382,11 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
   box-shadow: inset 4px 0 0 var(--cb-del-border), inset 0 0 0 1px var(--accent-text);
 }
 
+[data-code-font-size='sm'] { --code-font-size: 11px; --code-line-height: 18px; }
+[data-code-font-size='md'] { --code-font-size: 12px; --code-line-height: 20px; }
+[data-code-font-size='lg'] { --code-font-size: 14px; --code-line-height: 24px; }
+[data-code-font-size='sm'] .diff-line-select { min-height: 18px; height: 18px; line-height: 18px; }
+
 @media (max-width: 1279px) {
   .review-workspace { flex-direction: column; align-items: stretch; }
   .panel-slot-drawer { order: -1; width: 100%; flex: none; position: static; }
@@ -392,6 +405,7 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
   .invariants-findings-summary { margin-left: 0; }
   .target-switcher, .field-inline { width: 100%; }
   .field-inline .input-compact { flex: 1 1 auto; width: 100%; }
+  .diff-viewer-unified .inline-composer, .diff-viewer-unified .diff-inline-comments { left: 8px; width: calc(100cqi - 16px); max-width: calc(100cqi - 16px); margin-left: 8px; margin-right: 8px; }
 }
 
 @media (pointer: coarse) {
@@ -401,6 +415,8 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
   .file-tree-dir-btn, .file-tree-file-btn, .file-tree-head-toggle, .context-gap-bar { min-height: 44px; }
   .file-tree-check { min-width: 44px; min-height: 44px; flex-basis: 44px; }
   .diff-line-btn-gap { flex-basis: 44px; }
+  [data-code-font-size='sm'] .diff-line-select { min-width: 44px; min-height: 44px; height: auto; flex-basis: 44px; }
+  .code-font-size-toggle .mode-tab { min-width: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

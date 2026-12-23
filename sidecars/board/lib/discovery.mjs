@@ -52,6 +52,13 @@ import {
 
 const QUOTA_ERR_RE =
   /RESOURCE_EXHAUSTED|UNAVAILABLE|No capacity available|quota|\b(?:429|503)\b|exhausted your capacity|rate.?limit|overloaded/i;
+const QUOTA_429_RE = /\b429\b/;
+const QUOTA_503_RE = /\b503\b/;
+const QUOTA_429_TEXT_RE = /RESOURCE_EXHAUSTED|exhausted your capacity|rate.?limit/i;
+const QUOTA_503_TEXT_RE = /UNAVAILABLE|No capacity available|overloaded/i;
+const MAX_QUOTA_STEPS = 50;
+const MAX_QUOTA_SEEN = 2048;
+const MAX_TOKEN_CACHE = 512;
 const TRANSCRIPT_TAIL_BYTES = 131072; // 128 KiB tail per worker transcript
 const API_RETRY_ATTEMPT_RE = /API error \(attempt (\d+)\)/i;
 const BG_TASK_RUNNING_RE =
@@ -1000,14 +1007,44 @@ function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLine, onT
   return committedOffset;
 }
 
-export function readTranscriptTokenUsage(p) {
-  if (!p) return null;
+function classifyQuotaError(text) {
+  if (!text || !QUOTA_ERR_RE.test(text)) return '';
+  if (QUOTA_429_RE.test(text)) return '429';
+  if (QUOTA_503_RE.test(text)) return '503';
+  return QUOTA_429_TEXT_RE.test(text) ? '429' : QUOTA_503_TEXT_RE.test(text) ? '503' : 'other';
+}
+
+function accumulateStepQuota(step, lineNum, target, committedSeen = null) {
+  if (!step || typeof step !== 'object' || step.type !== 'ERROR_MESSAGE') return;
+  const raw = step.error || step.content;
+  if (!raw) return;
+  const text = cleanTranscriptError(raw);
+  const cls = classifyQuotaError(text);
+  if (!cls) return;
+  const key = typeof step.step_index === 'number' && Number.isFinite(step.step_index) ? String(step.step_index) : `line:${lineNum}`;
+  if ((committedSeen && Object.hasOwn(committedSeen, key)) || Object.hasOwn(target.seenQuotaSteps, key)) return;
+  if (target.seenQuotaCount < MAX_QUOTA_SEEN) {
+    target.seenQuotaSteps[key] = cls;
+    target.seenQuotaCount += 1;
+  } else target.quotaTruncated = true;
+  target.quotaByClass[cls] += 1;
+  target.quotaSteps.push({
+    step: key,
+    class: cls,
+    ts: typeof step.created_at === 'string' ? step.created_at : '',
+    retryAttempt: Number(API_RETRY_ATTEMPT_RE.exec(text)?.[1] || 0),
+  });
+  if (target.quotaSteps.length > MAX_QUOTA_STEPS) target.quotaSteps.shift();
+}
+
+function readTranscriptUsageAndQuota(p) {
+  if (!p) return { tokenUsage: null, quotaErrors: null };
   let st;
   try {
     st = statSync(p);
   } catch {
     transcriptTokenCache.delete(p);
-    return null;
+    return { tokenUsage: null, quotaErrors: null };
   }
   const size = Number(st.size || 0);
   const mtimeMs = Number(st.mtimeMs || 0);
@@ -1015,100 +1052,109 @@ export function readTranscriptTokenUsage(p) {
   const dev = typeof st.dev === 'number' && Number.isFinite(st.dev) ? st.dev : 0;
   if (size <= 0) {
     transcriptTokenCache.delete(p);
-    return null;
+    return { tokenUsage: null, quotaErrors: null };
   }
 
   let entry = transcriptTokenCache.get(p);
   const inodeChanged = Boolean(entry && ino > 0 && (entry.ino !== ino || entry.dev !== dev));
   const shrunk = Boolean(entry && size < entry.offset);
   if (entry && !inodeChanged && !shrunk && entry.offset === size && entry.mtimeMs === mtimeMs) {
-    return entry.lastResult;
+    transcriptTokenCache.delete(p);
+    transcriptTokenCache.set(p, entry);
+    return { tokenUsage: entry.lastResult, quotaErrors: entry.lastQuotaResult };
   }
 
   let fd;
   try {
     fd = openSync(p, 'r');
-    let contentReplaced = false;
-    if (entry && !inodeChanged && !shrunk && entry.offset > 0 && entry.prefixLen > 0) {
-      if (readPrefixFingerprint(fd, entry.prefixLen) !== entry.prefixHash) contentReplaced = true;
-    }
-    if (!entry || inodeChanged || shrunk || contentReplaced) {
+    const replaced = Boolean(entry && !inodeChanged && !shrunk && entry.offset > 0 && entry.prefixLen > 0 && readPrefixFingerprint(fd, entry.prefixLen) !== entry.prefixHash);
+    if (!entry || inodeChanged || shrunk || replaced) {
       entry = {
-        ino,
-        dev,
-        prefixLen: 0,
-        prefixHash: '',
-        offset: 0,
-        mtimeMs: 0,
-        size: 0,
-        hasTokenFields: false,
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_read_tokens: 0,
-        lastResult: null,
+        ino, dev, prefixLen: 0, prefixHash: '', offset: 0, mtimeMs: 0, size: 0, lineCount: 0,
+        hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
+        seenQuotaSteps: {}, seenQuotaCount: 0, quotaTruncated: false,
+        quotaByClass: { '429': 0, '503': 0, other: 0 }, quotaSteps: [],
+        lastResult: null, lastQuotaResult: null,
       };
     }
 
     if (size > entry.offset) {
-      // Evaluate any trailing bytes after the last newline without advancing committed offset,
-      // so a partial line mid-write is retried cleanly and a final line without '\n' is never lost.
-      const tailTotals = { hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+      // Evaluate trailing bytes without advancing committed offset so partial lines retry cleanly.
+      const tailTok = { hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
+      const tailQ = { seenQuotaSteps: {}, seenQuotaCount: 0, quotaTruncated: false, quotaByClass: { '429': 0, '503': 0, other: 0 }, quotaSteps: [] };
       entry.offset = scanJsonLinesFromOffsetSync(
-        fd,
-        entry.offset,
-        size,
-        (lineBuf) => accumulateStepTokenFields(parseJsonObjectLineBuf(lineBuf), entry),
-        (tailBuf) => accumulateStepTokenFields(parseJsonObjectLineBuf(tailBuf), tailTotals)
+        fd, entry.offset, size,
+        (lineBuf) => {
+          const step = parseJsonObjectLineBuf(lineBuf);
+          accumulateStepTokenFields(step, entry);
+          accumulateStepQuota(step, entry.lineCount++, entry);
+        },
+        (tailBuf) => {
+          const step = parseJsonObjectLineBuf(tailBuf);
+          accumulateStepTokenFields(step, tailTok);
+          accumulateStepQuota(step, entry.lineCount, tailQ, entry.seenQuotaSteps);
+        }
       );
       if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
-        const nextPrefixLen = Math.min(256, entry.offset);
-        entry.prefixHash = readPrefixFingerprint(fd, nextPrefixLen);
-        entry.prefixLen = nextPrefixLen;
+        entry.prefixLen = Math.min(256, entry.offset);
+        entry.prefixHash = readPrefixFingerprint(fd, entry.prefixLen);
       }
-
-      if (!(entry.hasTokenFields || tailTotals.hasTokenFields)) {
-        entry.lastResult = null;
-      } else {
-        const input_tokens = entry.input_tokens + tailTotals.input_tokens;
-        const output_tokens = entry.output_tokens + tailTotals.output_tokens;
-        const cache_read_tokens = entry.cache_read_tokens + tailTotals.cache_read_tokens;
-        entry.lastResult = {
-          input_tokens,
-          output_tokens,
-          cache_read_tokens,
-          uncached_tokens: input_tokens + output_tokens,
-        };
+      if (!(entry.hasTokenFields || tailTok.hasTokenFields)) entry.lastResult = null;
+      else {
+        const input_tokens = entry.input_tokens + tailTok.input_tokens;
+        const output_tokens = entry.output_tokens + tailTok.output_tokens;
+        const cache_read_tokens = entry.cache_read_tokens + tailTok.cache_read_tokens;
+        entry.lastResult = { input_tokens, output_tokens, cache_read_tokens, uncached_tokens: input_tokens + output_tokens };
       }
+      const byClass = { '429': entry.quotaByClass['429'] + tailQ.quotaByClass['429'], '503': entry.quotaByClass['503'] + tailQ.quotaByClass['503'], other: entry.quotaByClass.other + tailQ.quotaByClass.other };
+      const seenSteps = { ...entry.seenQuotaSteps };
+      let seenCount = entry.seenQuotaCount;
+      let truncated = entry.quotaTruncated || tailQ.quotaTruncated;
+      for (const [k, v] of Object.entries(tailQ.seenQuotaSteps)) {
+        if (Object.hasOwn(seenSteps, k)) continue;
+        if (seenCount < MAX_QUOTA_SEEN) { seenSteps[k] = v; seenCount += 1; } else truncated = true;
+      }
+      entry.lastQuotaResult = { total: byClass['429'] + byClass['503'] + byClass.other, byClass, seenSteps, steps: [...entry.quotaSteps, ...tailQ.quotaSteps].slice(-MAX_QUOTA_STEPS), truncated };
     }
 
     entry.mtimeMs = mtimeMs;
     entry.size = size;
+    transcriptTokenCache.delete(p);
     transcriptTokenCache.set(p, entry);
-    return entry.lastResult;
+    while (transcriptTokenCache.size > MAX_TOKEN_CACHE) transcriptTokenCache.delete(transcriptTokenCache.keys().next().value);
+    return { tokenUsage: entry.lastResult, quotaErrors: entry.lastQuotaResult };
   } catch {
-    return entry?.lastResult ?? null;
+    return { tokenUsage: entry?.lastResult ?? null, quotaErrors: entry?.lastQuotaResult ?? null };
   } finally {
     if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore
-      }
+      try { closeSync(fd); } catch { /* ignore */ }
     }
   }
 }
+
+export const readTranscriptTokenUsage = (p) => readTranscriptUsageAndQuota(p).tokenUsage;
+export const readTranscriptQuotaErrors = (p) => readTranscriptUsageAndQuota(p).quotaErrors;
 
 export function summarizeTranscript(appData, conv, opts = {}) {
   if (!appData || !conv || !ID_RE.test(conv)) return null;
   const isKilled = Boolean(opts?.killed);
   const killedKey = `${appData}::${conv}`;
   const p = join(appData, 'brain', conv, '.system_generated', 'logs', 'transcript.jsonl');
+  const attachScan = (base, scan) => {
+    const next = { ...base };
+    if (scan.tokenUsage) next.tokenUsage = scan.tokenUsage;
+    if (scan.quotaErrors) next.quotaErrors = scan.quotaErrors;
+    return next;
+  };
   if (isKilled && killedTranscriptCache.has(killedKey)) {
     const cachedKilled = killedTranscriptCache.get(killedKey);
     if (!cachedKilled) return null;
-    const tokenUsage = readTranscriptTokenUsage(p);
-    if (tokenUsage && cachedKilled.tokenUsage !== tokenUsage) {
-      const updated = { ...cachedKilled, tokenUsage };
+    const scan = readTranscriptUsageAndQuota(p);
+    if (
+      (scan.tokenUsage && cachedKilled.tokenUsage !== scan.tokenUsage) ||
+      (scan.quotaErrors && cachedKilled.quotaErrors !== scan.quotaErrors)
+    ) {
+      const updated = attachScan(cachedKilled, scan);
       killedTranscriptCache.set(killedKey, updated);
       return updated;
     }
@@ -1119,11 +1165,11 @@ export function summarizeTranscript(appData, conv, opts = {}) {
     if (isKilled) killedTranscriptCache.set(killedKey, null);
     return null;
   }
-  const tokenUsage = readTranscriptTokenUsage(p);
+  const scan = readTranscriptUsageAndQuota(p);
   const key = `${s.mtime}:${s.size}`;
   const hit = transcriptCache.get(p);
   if (hit && hit.key === key) {
-    const data = tokenUsage ? { ...hit.data, tokenUsage } : hit.data;
+    const data = scan.tokenUsage || scan.quotaErrors ? attachScan(hit.data, scan) : hit.data;
     if (isKilled) killedTranscriptCache.set(killedKey, data);
     return data;
   }
@@ -1141,7 +1187,7 @@ export function summarizeTranscript(appData, conv, opts = {}) {
 
   const baseData = summarizeTranscriptSteps(steps, s.mtime);
   transcriptCache.set(p, { key, data: baseData });
-  const data = tokenUsage ? { ...baseData, tokenUsage } : baseData;
+  const data = scan.tokenUsage || scan.quotaErrors ? attachScan(baseData, scan) : baseData;
   if (isKilled) killedTranscriptCache.set(killedKey, data);
   return data;
 }

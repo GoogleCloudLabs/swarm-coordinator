@@ -2489,6 +2489,7 @@ export function inferTicketFromSignals({
       errorReason: w.errorReason || '',
       tail: w.tail || [],
       ...(w.tokenUsage ? { tokenUsage: w.tokenUsage } : {}),
+      ...(w.quotaErrors ? { quotaErrors: w.quotaErrors } : {}),
     })),
     worktree,
     events: events.slice(-18),

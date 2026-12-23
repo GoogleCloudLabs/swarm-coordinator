@@ -1250,6 +1250,36 @@ def _is_settled_gate5_review_pr(pr_row: dict[str, Any]) -> bool:
     } or action.startswith("WAITING_REREVIEW")
 
 
+def _classify_open_pr_file_locks(
+    open_prs: list[dict[str, Any]],
+) -> tuple[dict[str, list[int]], dict[str, list[int]], dict[str, dict[str, Any]]]:
+    """Partition open PR changed files into in-flight, active edit, and settled review locks."""
+    in_flight_files: dict[str, list[int]] = {}
+    pr_by_num: dict[int, dict[str, Any]] = {}
+    for pr in open_prs:
+        pr_num = int(pr["number"])
+        pr_by_num[pr_num] = pr
+        for fpath in pr.get("changed_files") or []:
+            if fpath:
+                in_flight_files.setdefault(str(fpath), []).append(pr_num)
+    active_edit_files: dict[str, list[int]] = {}
+    settled_review_files: dict[str, dict[str, Any]] = {}
+    is_settled = cli_attr("_is_settled_gate5_review_pr", _is_settled_gate5_review_pr)
+    for fpath in sorted(in_flight_files):
+        sorted_prs = sorted(set(in_flight_files[fpath]))
+        in_flight_files[fpath] = sorted_prs
+        single_pr = pr_by_num.get(sorted_prs[0]) if len(sorted_prs) == 1 else None
+        if single_pr is not None and is_settled(single_pr):
+            settled_review_files[fpath] = {
+                "pr": int(single_pr["number"]),
+                "head_branch": str(single_pr.get("head_branch") or ""),
+                "head_oid": str(single_pr.get("head_oid") or ""),
+            }
+        else:
+            active_edit_files[fpath] = sorted_prs
+    return in_flight_files, active_edit_files, settled_review_files
+
+
 def _read_bot_pr_transition_map(repo_root: Path) -> dict[int, dict[str, Any]]:
     """Read latest BOT_PR_* transitions indexed by PR/issue number."""
     by_key: dict[int, dict[str, Any]] = {}

@@ -824,20 +824,9 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             enriched_pr_by_num[pr_num] = enriched
             for num in enriched["related_issues"]:
                 pr_related_map.setdefault(num, []).append(pr_num)
-            for fpath in enriched["changed_files"]:
-                in_flight_files.setdefault(fpath, []).append(pr_num)
-        for fpath in sorted(in_flight_files):
-            sorted_prs = sorted(set(in_flight_files[fpath]))
-            in_flight_files[fpath] = sorted_prs
-            single_pr = enriched_pr_by_num.get(sorted_prs[0]) if len(sorted_prs) == 1 else None
-            if single_pr is not None and cli_attr("_is_settled_gate5_review_pr")(single_pr):
-                settled_review_files[fpath] = {
-                    "pr": int(single_pr["number"]),
-                    "head_branch": str(single_pr["head_branch"]),
-                    "head_oid": str(single_pr["head_oid"]),
-                }
-            else:
-                active_edit_files[fpath] = sorted_prs
+        in_flight_files, active_edit_files, settled_review_files = cli_attr(
+            "_classify_open_pr_file_locks"
+        )(list(enriched_pr_by_num.values()))
 
         issues: list[dict[str, Any]] = []
         issues_rest_warning: str | None = None

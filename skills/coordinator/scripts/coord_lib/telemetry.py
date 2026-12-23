@@ -37,15 +37,20 @@ from typing import Any
 
 from coord_lib import cli_attr
 from coord_lib.config import (
+    DEFAULT_PRS_SNAPSHOT_TTL_SECONDS,
     DEFAULT_RUNTIME_REL,
     SCRIPT_DIR,
     _configured_base_branch,
-    _resolve_max_parallel_gates,
+    _gh_meta_cache_paths,
+    _resolve_max_parallel_gates_with_source,
+    _resolve_recommended_wave_lanes_with_source,
     _runtime_context,
     _utc_now,
     _view_only,
     detect_host_capacity,
+    parse_iso_timestamp,
     read_gh_meta_cache,
+    resolve_backlog_source,
 )
 from coord_lib.transitions import (
     _atomic_write_text,
@@ -62,6 +67,7 @@ TELEMETRY_MAX_DEDUP_KEYS = 512
 TELEMETRY_DEFAULT_LOCK_TIMEOUT_S = 0.05
 TELEMETRY_LOCK_POLL_INTERVAL_S = 0.002
 _MIN_HEAD_PREFIX_LEN = 7
+_STANDING_DAEMON_ROLES: frozenset[str] = frozenset({"coordinator", "pr-mgr", "pr_mgr", "monitor"})
 
 EVIDENCE_CLASSES: tuple[str, ...] = ("observed", "inferred", "agent_reported")
 TELEMETRY_KINDS: tuple[str, ...] = (
@@ -590,6 +596,74 @@ def _summarize_model_quota(
     return (any_known, out) if out else (False, None)
 
 
+def _read_runtime_members_with_status(
+    repo_root: Path,
+) -> tuple[str, dict[str, dict[str, Any]] | None]:
+    """Read local runtime members.json while separating empty from missing/unreadable/corrupt."""
+    try:
+        m_path = cli_attr("_members_file_path")(repo_root)
+        if not m_path.exists():
+            return "missing", None
+        if not m_path.is_file():
+            return "unreadable", None
+        raw = m_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "corrupt", None
+    except OSError:
+        return "unreadable", None
+    except Exception:  # noqa: BLE001 - unexpected roster lookup error stays unknown
+        return "error", None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return "corrupt", None
+    if not isinstance(parsed, dict):
+        return "corrupt", None
+    members = parsed.get("members")
+    if not isinstance(members, dict) or any(not isinstance(v, dict) for v in members.values()):
+        return "corrupt", None
+    return "ok", members
+
+
+def _summarize_worker_roster(repo_root: Path) -> dict[str, Any]:
+    """Count non-killed task workers, separating standing daemons and unknown roster states."""
+    status, members = _read_runtime_members_with_status(repo_root)
+    if status != "ok" or members is None:
+        return {
+            "worker_roster_status": status,
+            "active_workers": None,
+            "working_workers": None,
+            "waiting_workers": None,
+            "active_daemons": None,
+        }
+    active_workers = 0
+    working_workers = 0
+    waiting_workers = 0
+    active_daemons = 0
+    for name, entry in members.items():
+        if bool(entry.get("killed")) or str(entry.get("state") or "").strip().lower() == "killed":
+            continue
+        norm_name = str(name or "").strip().lower()
+        norm_role = str(entry.get("role") or "").strip().lower()
+        if norm_name in _STANDING_DAEMON_ROLES or norm_role in _STANDING_DAEMON_ROLES:
+            active_daemons += 1
+            continue
+        active_workers += 1
+        wake = str(entry.get("wake_mode") or "").strip().lower()
+        state = str(entry.get("state") or "").strip().lower()
+        if wake == "working" or state == "working":
+            working_workers += 1
+        else:
+            waiting_workers += 1
+    return {
+        "worker_roster_status": "ok",
+        "active_workers": active_workers,
+        "working_workers": working_workers,
+        "waiting_workers": waiting_workers,
+        "active_daemons": active_daemons,
+    }
+
+
 def _build_capacity_payload(
     repo_root: Path,
     cfg: dict[str, Any],
@@ -598,38 +672,41 @@ def _build_capacity_payload(
     quota_source_label: str,
 ) -> dict[str, Any]:
     try:
-        host_cap = cli_attr("detect_host_capacity", detect_host_capacity)(cfg)
-    except TypeError:
-        host_cap = cli_attr("detect_host_capacity", detect_host_capacity)()
+        raw_cap = cli_attr("detect_host_capacity", detect_host_capacity)()
+        host_cap: dict[str, Any] | None = raw_cap if isinstance(raw_cap, dict) else None
     except Exception:  # noqa: BLE001 - missing host metadata stays None
         host_cap = None
-    try:
-        members = cli_attr("_read_runtime_members")(repo_root)
-        active_workers = (
-            sum(1 for m in members.values() if isinstance(m, dict) and not m.get("killed"))
-            if isinstance(members, dict)
-            else None
-        )
-    except Exception:  # noqa: BLE001 - missing member roster stays None
-        active_workers = None
-    try:
-        max_gates = cli_attr("_resolve_max_parallel_gates", _resolve_max_parallel_gates)(cfg)
-    except Exception:  # noqa: BLE001
-        max_gates = cfg.get("max_parallel_gates")
-    rec_lanes = (
-        host_cap.get("recommended_wave_lanes")
-        if isinstance(host_cap, dict)
-        else cfg.get("max_wave_lanes")
-    )
+    max_gates: int | None = None
+    mpg_source = "unavailable"
+    rec_lanes: int | None = None
+    lanes_source = "unavailable"
+    if host_cap is not None:
+        try:
+            max_gates, mpg_source = cli_attr(
+                "_resolve_max_parallel_gates_with_source",
+                _resolve_max_parallel_gates_with_source,
+            )(cfg, host_capacity=host_cap)
+            rec_lanes, lanes_source = cli_attr(
+                "_resolve_recommended_wave_lanes_with_source",
+                _resolve_recommended_wave_lanes_with_source,
+            )(cfg, max_gates, host_capacity=host_cap)
+        except Exception:  # noqa: BLE001 - keep capacity unknown rather than guessing
+            max_gates = None
+            mpg_source = "unavailable"
+            rec_lanes = None
+            lanes_source = "unavailable"
+    roster = _summarize_worker_roster(repo_root)
     quota_available, quota_by_model = _summarize_model_quota(models)
     return {
         "host_capacity": host_cap,
         "max_parallel_gates": max_gates,
+        "max_parallel_gates_source": mpg_source,
         "recommended_wave_lanes": rec_lanes,
+        "recommended_wave_lanes_source": lanes_source,
         "delivery_mode": str(cfg.get("delivery_mode") or "github_pr"),
         "workflow_profile": str(cfg.get("workflow_profile") or "traditional"),
         "cross_family_review": bool(cfg.get("cross_family_review", True)),
-        "active_workers": active_workers,
+        **roster,
         "quota_available": quota_available,
         "quota_source": quota_source_label,
         "quota_pct_by_model": quota_by_model,
@@ -681,6 +758,59 @@ def _sorted_int_list(raw: Any) -> list[int] | None:
         if num > 0:
             out.add(num)
     return sorted(out)
+
+
+def _read_gh_meta_cache_with_status(repo_root: Path) -> tuple[str, dict[str, Any] | None]:
+    """Read raw gh_meta_cache.json while separating empty from missing/unreadable/corrupt."""
+    try:
+        cache_path, _ = cli_attr("_gh_meta_cache_paths", _gh_meta_cache_paths)(
+            repo_root, ensure_dir=False
+        )
+        if not cache_path.exists():
+            return "cache_missing", None
+        if not cache_path.is_file():
+            return "cache_unreadable", None
+        raw = cache_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "cache_corrupt", None
+    except OSError:
+        return "cache_unreadable", None
+    except Exception:  # noqa: BLE001
+        return "cache_error", None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return "cache_corrupt", None
+    if not isinstance(parsed, dict):
+        return "cache_corrupt", None
+    return "ok", parsed
+
+
+def _open_pr_classification_gap(pr_row: Any) -> str | None:
+    """Return a reason string when a cached open PR row lacks lock-classification fields."""
+    if not isinstance(pr_row, dict):
+        return "invalid_open_pr_row"
+    raw_num = pr_row.get("number")
+    if isinstance(raw_num, bool) or not isinstance(raw_num, int) or raw_num <= 0:
+        return "invalid_open_pr_row"
+    if not isinstance(pr_row.get("changed_files"), list):
+        return "missing_changed_files"
+    if pr_row.get("changed_files_truncated"):
+        return "changed_files_truncated"
+    if not isinstance(pr_row.get("is_draft"), bool):
+        return "missing_pr_draft_state"
+    if pr_row["is_draft"]:
+        return None
+    if pr_row.get("checks_unknown") is True:
+        return "checks_unknown"
+    if not isinstance(pr_row.get("ci_settled_5m"), bool) or not isinstance(
+        pr_row.get("effective_adv_lgtm"), bool
+    ):
+        return "missing_pr_settlement_fields"
+    next_action = pr_row.get("next_action")
+    if not isinstance(next_action, str) or not next_action.strip():
+        return "missing_pr_settlement_fields"
+    return None
 
 
 def _build_dependency_payloads(
@@ -740,18 +870,21 @@ def _build_dependency_payloads(
                     )
         active_files = backlog_data.get("active_edit_files")
         settled_files = backlog_data.get("settled_review_files")
+        active_list = sorted(active_files.keys()) if isinstance(active_files, dict) else None
+        settled_list = sorted(settled_files.keys()) if isinstance(settled_files, dict) else None
+        res_ok = active_list is not None and settled_list is not None
         dep_snapshot = {
             "source": "backlog_json_arg",
             "cache_fetched_at": None,
             "issues": sorted(observed_issues, key=lambda r: r["issue"])[
                 :_MAX_DEPENDENCY_SNAPSHOT_ISSUES
             ],
-            "active_edit_files": sorted(active_files.keys())
-            if isinstance(active_files, dict)
-            else [],
-            "settled_review_files": sorted(settled_files.keys())
-            if isinstance(settled_files, dict)
-            else [],
+            "active_edit_files": active_list,
+            "settled_review_files": settled_list,
+            "reservation_status": "ok" if res_ok else "unknown",
+            "reservation_unknown_reason": (
+                None if res_ok else "missing_backlog_json_reservation_fields"
+            ),
         }
         dep_refs_payload = {
             "source": "backlog_json_arg",
@@ -761,10 +894,7 @@ def _build_dependency_payloads(
         }
         return dep_snapshot, "agent_reported", dep_refs_payload
 
-    try:
-        cache = read_gh_meta_cache(repo_root)
-    except Exception:  # noqa: BLE001
-        cache = {}
+    cache_status, cache = _read_gh_meta_cache_with_status(repo_root)
     cached_issues = cache.get("issues") if isinstance(cache, dict) else {}
     if isinstance(cached_issues, dict):
         items = []
@@ -805,25 +935,75 @@ def _build_dependency_payloads(
                     }
                 )
 
+    backlog_source = cli_attr("resolve_backlog_source", resolve_backlog_source)(repo_root, cfg)
     base_branch = _configured_base_branch(cfg)
     try:
         _, wt_files = cli_attr("collect_local_worktree_locks")(repo_root, base_branch=base_branch)
-        local_files = sorted(wt_files.keys()) if isinstance(wt_files, dict) else []
+        local_files: list[str] | None = (
+            sorted(wt_files.keys()) if isinstance(wt_files, dict) else None
+        )
     except Exception:  # noqa: BLE001
-        local_files = []
-    cached_pr_files: set[str] = set()
-    for pr_row in (cache.get("open_prs") or []) if isinstance(cache, dict) else []:
-        if isinstance(pr_row, dict) and isinstance(pr_row.get("changed_files"), list):
-            cached_pr_files.update(str(p) for p in pr_row["changed_files"] if p)
-    cache_ts = None
-    if isinstance(cache, dict):
-        cache_ts = cache.get("updated_at") or cache.get("open_prs_raw_fetched_at")
+        local_files = None
+
+    raw_cache_ts = cache.get("last_good_sync_utc") if isinstance(cache, dict) else None
+    cache_ts = _norm_ts(raw_cache_ts)
+    cache_sync_warning = cache.get("sync_warning") if isinstance(cache, dict) else None
+    cache_age_seconds: float | None = None
+    if cache_ts is not None:
+        fetched_dt = parse_iso_timestamp(cache_ts)
+        if fetched_dt is not None:
+            now_dt = cli_attr("_utc_now", _utc_now)()
+            raw_age = (now_dt - fetched_dt).total_seconds()
+            if raw_age >= -5.0:
+                cache_age_seconds = round(max(0.0, raw_age), 3)
+
+    active_list = None
+    settled_list = None
+    res_status = "unknown"
+    res_reason: str | None = None
+    ttl_seconds = DEFAULT_PRS_SNAPSHOT_TTL_SECONDS
+    if backlog_source in {"local", "command"}:
+        if local_files is not None:
+            active_list = local_files
+            settled_list = []
+            res_status = "ok"
+        else:
+            res_reason = "local_worktree_locks_unavailable"
+    elif cache_status != "ok" or not isinstance(cache, dict):
+        res_reason = cache_status
+    elif not isinstance(cache.get("open_prs"), list):
+        res_reason = "missing_open_prs"
+    elif cache_ts is None:
+        res_reason = "missing_cache_timestamp"
+    elif cache_age_seconds is None:
+        res_reason = "invalid_cache_timestamp"
+    elif cache_age_seconds > float(ttl_seconds):
+        res_reason = "cache_stale"
+    else:
+        open_prs = cache["open_prs"]
+        gap = next((g for g in (_open_pr_classification_gap(r) for r in open_prs) if g), None)
+        if gap is not None:
+            res_reason = gap
+        else:
+            _, pr_active, pr_settled = cli_attr("_classify_open_pr_file_locks")(open_prs)
+            active_list = sorted(pr_active.keys())
+            settled_list = sorted(pr_settled.keys())
+            res_status = "ok"
+
     dep_snapshot = {
-        "source": "gh_meta_cache",
+        "source": "gh_meta_cache" if backlog_source == "github" else f"{backlog_source}_backlog",
+        "backlog_source": backlog_source,
+        "cache_status": cache_status,
         "cache_fetched_at": cache_ts,
+        "cache_age_seconds": cache_age_seconds,
+        "cache_ttl_seconds": ttl_seconds,
+        "cache_sync_warning": cache_sync_warning,
         "issues": observed_issues,
-        "active_edit_files": sorted(set(local_files) | cached_pr_files),
-        "settled_review_files": [],
+        "active_edit_files": active_list,
+        "settled_review_files": settled_list,
+        "local_worktree_files": local_files,
+        "reservation_status": res_status,
+        "reservation_unknown_reason": res_reason,
     }
     dep_refs_payload = {"source": "gh_meta_cache", "issues": inferred_issues}
     return dep_snapshot, "observed", dep_refs_payload

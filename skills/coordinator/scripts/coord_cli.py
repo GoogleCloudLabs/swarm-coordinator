@@ -267,6 +267,7 @@ from coord_lib.pr_queries import (  # noqa: E402
     _check_context_kind_and_name as _check_context_kind_and_name,
     _check_run_suite_scope as _check_run_suite_scope,
     _check_run_workflow_name as _check_run_workflow_name,
+    _classify_open_pr_file_locks as _classify_open_pr_file_locks,
     _complete_rich_pr_node as _complete_rich_pr_node,
     _derive_rest_review_decision as _derive_rest_review_decision,
     _fetch_all_review_threads as _fetch_all_review_threads,

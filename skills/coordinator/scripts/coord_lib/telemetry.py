@@ -950,12 +950,15 @@ def _build_dependency_payloads(
     cache_sync_warning = cache.get("sync_warning") if isinstance(cache, dict) else None
     cache_age_seconds: float | None = None
     if cache_ts is not None:
-        fetched_dt = parse_iso_timestamp(cache_ts)
-        if fetched_dt is not None:
-            now_dt = cli_attr("_utc_now", _utc_now)()
-            raw_age = (now_dt - fetched_dt).total_seconds()
-            if raw_age >= -5.0:
-                cache_age_seconds = round(max(0.0, raw_age), 3)
+        try:
+            fetched_dt = parse_iso_timestamp(cache_ts)
+            if fetched_dt is not None:
+                now_dt = cli_attr("_utc_now", _utc_now)()
+                raw_age = (now_dt - fetched_dt).total_seconds()
+                if raw_age >= -5.0:
+                    cache_age_seconds = round(max(0.0, raw_age), 3)
+        except (TypeError, ValueError):
+            cache_age_seconds = None
 
     active_list = None
     settled_list = None

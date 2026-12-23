@@ -1352,6 +1352,19 @@ class TelemetryCliTests(unittest.TestCase):
         )
         self.assertEqual(snap()["reservation_unknown_reason"], "missing_cache_timestamp")
 
+        # Malformed or far-future last_good_sync_utc degrades to invalid_cache_timestamp.
+        future_ts = (fixed_now + timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for bad_ts in ("not-a-timestamp", future_ts):
+            cache_path.write_text(
+                json.dumps({"open_prs": [], "last_good_sync_utc": bad_ts}), encoding="utf-8"
+            )
+            d_bad_ts = snap()
+            self.assertEqual(d_bad_ts["reservation_status"], "unknown", bad_ts)
+            self.assertEqual(d_bad_ts["reservation_unknown_reason"], "invalid_cache_timestamp")
+            self.assertIsNone(d_bad_ts["cache_age_seconds"])
+            self.assertIsNone(d_bad_ts["active_edit_files"])
+            self.assertIsNone(d_bad_ts["settled_review_files"])
+
         # Stale cache (> DEFAULT_PRS_SNAPSHOT_TTL_SECONDS).
         cache_path.write_text(
             json.dumps({"open_prs": [], "last_good_sync_utc": stale_ts}), encoding="utf-8"

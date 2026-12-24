@@ -180,7 +180,10 @@ def _resolve_wiring(raw: Any) -> tuple[Any, str | None]:
     for item in raw:
         if not isinstance(item, str) or not item.strip():
             return raw, f"{error} (bad entry {item!r})."
-        clean.append(strip_dot_slash(item.strip()))
+        norm = strip_dot_slash(item.strip(), strip_leading_slash=True)
+        if not norm or norm == ".":
+            return raw, f"{error} (bad entry {item!r})."
+        clean.append(norm)
     return clean, None
 
 
@@ -888,11 +891,18 @@ def resolve_capsule_test_command(
 def detect_touched_capsules(touched_paths: list[str]) -> list[str]:
     """Return sorted capsule names touched under `units/<name>/` or `units/<domain>/<name>/`."""
     unit_parts = [
-        PurePosixPath(strip_dot_slash(p)).parts
+        PurePosixPath(norm).parts
         for p in touched_paths
-        if strip_dot_slash(p).startswith("units/")
+        if (norm := strip_dot_slash(p)).startswith("units/")
     ]
-    flat = {parts[1] for parts in unit_parts if len(parts) == 3 and parts[0] == "units"}
+    nested_parents = {parts[1] for parts in unit_parts if len(parts) >= 4 and parts[0] == "units"}
+    flat = {
+        parts[1]
+        for parts in unit_parts
+        if len(parts) == 3
+        and parts[0] == "units"
+        and (parts[2] != "__init__.py" or parts[1] not in nested_parents)
+    }
     capsules = set(flat)
     for parts in unit_parts:
         if len(parts) >= 4 and parts[0] == "units" and parts[1] not in flat:

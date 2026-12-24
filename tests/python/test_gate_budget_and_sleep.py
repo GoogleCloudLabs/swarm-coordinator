@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -29,6 +31,14 @@ from unittest import mock
 from _support import REPO_ROOT, commit_file, git, load_cli, make_repo, run_cli, write_config
 
 REFS_DIR = REPO_ROOT / "skills" / "coordinator" / "references"
+SCRIPTS_DIR = REPO_ROOT / "skills" / "coordinator" / "scripts"
+
+
+def _gate_settings_module():
+    if str(SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS_DIR))
+    return importlib.import_module("coord_lib.gate_settings")
+
 
 # Built from parts so this file never adds a wall-clock sleep call of its own.
 TIME_SLEEP = "time" + ".sleep("
@@ -149,6 +159,109 @@ class GateBudgetSettingsTests(_GateRepoCase):
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["gate_budget_mode"], "warn")
         self.assertIs(payload["budget_exceeded"], True)
+
+    def test_271_ac1_both_invalid_budget_fields_reported_in_error_and_warnings(self) -> None:
+        gs = _gate_settings_module()
+        cases = [
+            ({"gate_budget_mode": "invalid", "gate_budget_seconds": -5}, "invalid"),
+            ({"gate_budget_mode": 3, "gate_budget_seconds": "600"}, "warn"),
+        ]
+        for bad, expected_mode in cases:
+            with self.subTest(bad=bad):
+                resolved = gs.resolve_gate_budget(bad)
+                self.assertIsInstance(resolved, tuple)
+                self.assertEqual(len(resolved), 3)
+                secs, mode, error = resolved
+                self.assertIsNone(secs)
+                self.assertEqual(mode, expected_mode)
+                self.assertIsInstance(error, str)
+                assert error is not None
+                self.assertIn("gate_budget_mode", error)
+                self.assertIn("gate_budget_seconds", error)
+
+                direct_warnings = gs.gate_settings_warnings(bad)
+                self.assertTrue(
+                    any("gate_budget_mode" in w for w in direct_warnings), direct_warnings
+                )
+                self.assertTrue(
+                    any("gate_budget_seconds" in w for w in direct_warnings), direct_warnings
+                )
+
+                write_config(self.repo, gate_command=self.touch_gate, **bad)
+                code_i, out_i, err_i = run_cli(
+                    self.cli, ["--repo-dir", str(self.repo), "info", "--json"]
+                )
+                self.assertEqual(code_i, 0, err_i)
+                info_warnings = json.loads(out_i)["config_warnings"]
+                self.assertTrue(any("gate_budget_mode" in w for w in info_warnings), info_warnings)
+                self.assertTrue(
+                    any("gate_budget_seconds" in w for w in info_warnings), info_warnings
+                )
+
+                code_g, payload = self._gate()
+                self.assertEqual(code_g, 1, payload)
+                self.assertFalse(payload["passed"])
+                gate_err = payload["gate_budget_error"] or ""
+                self.assertIn("gate_budget_mode", gate_err)
+                self.assertIn("gate_budget_seconds", gate_err)
+                self.assertFalse(self.marker.exists(), "invalid budget must stop the run")
+                self.assertEqual(self._receipts(), [])
+
+    def test_271_ac2_single_invalid_budget_field_keeps_exact_message_and_valid_unchanged(
+        self,
+    ) -> None:
+        gs = _gate_settings_module()
+        single_cases = [
+            (
+                {"gate_budget_mode": "invalid"},
+                (None, "invalid", "gate_budget_mode 'invalid' is unknown; use one of warn, fail."),
+                "gate_budget_seconds",
+            ),
+            (
+                {"gate_budget_mode": 3},
+                (None, "warn", "gate_budget_mode must be one of warn, fail."),
+                "gate_budget_seconds",
+            ),
+            (
+                {"gate_budget_seconds": -5},
+                (None, "warn", "gate_budget_seconds must be null or a number >= 1 (got -5)."),
+                "gate_budget_mode",
+            ),
+        ]
+        for cfg, expected, absent_field in single_cases:
+            with self.subTest(cfg=cfg):
+                self.assertEqual(gs.resolve_gate_budget(cfg), expected)
+                self.assertNotIn(absent_field, expected[2])
+                write_config(self.repo, gate_command=self.touch_gate, **cfg)
+                code_i, out_i, err_i = run_cli(
+                    self.cli, ["--repo-dir", str(self.repo), "info", "--json"]
+                )
+                self.assertEqual(code_i, 0, err_i)
+                info_warnings = json.loads(out_i)["config_warnings"]
+                self.assertIn(expected[2], info_warnings)
+                code_g, payload = self._gate()
+                self.assertEqual(code_g, 1, payload)
+                self.assertEqual(payload["gate_budget_error"], expected[2])
+
+        valid_cases = [
+            ({"gate_budget_seconds": 60, "gate_budget_mode": "fail"}, (60, "fail", None)),
+            ({"gate_budget_seconds": 1.5, "gate_budget_mode": "  WARN  "}, (1.5, "warn", None)),
+            ({"gate_budget_seconds": None, "gate_budget_mode": "   "}, (None, "warn", None)),
+        ]
+        for cfg, expected in valid_cases:
+            with self.subTest(valid=cfg):
+                self.assertEqual(gs.resolve_gate_budget(cfg), expected)
+                write_config(self.repo, gate_command="true", **cfg)
+                code_i, out_i, err_i = run_cli(
+                    self.cli, ["--repo-dir", str(self.repo), "info", "--json"]
+                )
+                self.assertEqual(code_i, 0, err_i)
+                self.assertFalse(
+                    [w for w in json.loads(out_i)["config_warnings"] if "gate_budget" in w]
+                )
+                code_g, payload = self._gate()
+                self.assertEqual(code_g, 0, payload)
+                self.assertIsNone(payload["gate_budget_error"])
 
 
 class GateBudgetEnforcementTests(_GateRepoCase):

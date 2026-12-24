@@ -292,6 +292,32 @@ class InfoValidationTests(_RepoCase):
                 warnings = [w for w in info["config_warnings"] if key in w]
                 self.assertEqual(len(warnings), 1, info["config_warnings"])
 
+    def test_271_ac3_rejects_prefix_only_wiring_entries_and_keeps_valid_paths(self) -> None:
+        prefix_only_entries = ("./", "././", "/", "///", "/./", ".", "./.")
+        for bad_entry in prefix_only_entries:
+            for wiring in ([bad_entry], ["src/main.py", bad_entry]):
+                with self.subTest(wiring=wiring):
+                    write_config(self.repo, protected_wiring_files=wiring)
+                    info = self._info()
+                    warnings = [w for w in info["config_warnings"] if "protected_wiring_files" in w]
+                    self.assertEqual(len(warnings), 1, info["config_warnings"])
+
+        write_config(
+            self.repo,
+            protected_wiring_files=[
+                ".github/CODEOWNERS",
+                "./.github/ci.yml",
+                "./src/registry.py",
+                "src/wiring/**",
+            ],
+        )
+        info = self._info()
+        self.assertEqual(
+            info["protected_wiring_files"],
+            [".github/CODEOWNERS", ".github/ci.yml", "src/registry.py", "src/wiring/**"],
+        )
+        self.assertEqual(info["config_warnings"], [])
+
 
 # ---------------------------------------------------------------------------
 # AC4: verify-gate structural checks
@@ -346,6 +372,32 @@ class ProtectedWiringTests(_GateCase):
         code, payload = self._gate()
         self.assertEqual(code, 1, payload)
         self.assertEqual(_paths(payload, "protected_wiring_edit"), [".github/ci.yml"])
+
+    def test_271_ac3_valid_dotfile_and_dot_slash_wiring_entries_enforce_gate(self) -> None:
+        self._settings(
+            protected_wiring_files=[
+                ".github/CODEOWNERS",
+                "./.github/ci.yml",
+                "./src/registry.py",
+                "src/wiring/**",
+            ]
+        )
+        self._commit(
+            {
+                ".github/CODEOWNERS": "* @maintainers\n",
+                ".github/ci.yml": "on: push\n",
+                "github/CODEOWNERS": "* @decoy\n",
+                "src/registry.py": "REGISTRY = {}\n",
+                "src/wiring/routes.py": "ROUTES = [1]\n",
+                "src/old.py": "x = 2\n",
+            }
+        )
+        code, payload = self._gate()
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(
+            _paths(payload, "protected_wiring_edit"),
+            [".github/CODEOWNERS", ".github/ci.yml", "src/registry.py", "src/wiring/routes.py"],
+        )
 
     def test_ac4_allow_wiring_edit_lets_the_gate_pass(self) -> None:
         self._settings(protected_wiring_files=["src/main.py"])
@@ -551,6 +603,24 @@ class StructuralSettingsFailClosedTests(_GateCase):
                 ]
                 self.assertEqual(len(settings_findings), 1, payload["structural_findings"])
                 self.assertIn(key, settings_findings[0]["detail"])
+                self.assertFalse(self.marker.exists())
+
+    def test_271_ac3_prefix_only_wiring_entries_refuse_the_gate(self) -> None:
+        self._commit({"src/old.py": "x = 2\n"})
+        for bad_entry in ("./", "././", "/", "///", "/./", ".", "./."):
+            with self.subTest(bad_entry=bad_entry):
+                self._settings(
+                    gate_command=f"touch '{self.marker}'",
+                    protected_wiring_files=[bad_entry],
+                )
+                code, payload = self._gate(skip=False)
+                self.assertEqual(code, 1, payload)
+                self.assertFalse(payload["passed"])
+                settings_findings = [
+                    f for f in payload["structural_findings"] if f["kind"] == "invalid_setting"
+                ]
+                self.assertEqual(len(settings_findings), 1, payload["structural_findings"])
+                self.assertIn("protected_wiring_files", settings_findings[0]["detail"])
                 self.assertFalse(self.marker.exists())
 
 

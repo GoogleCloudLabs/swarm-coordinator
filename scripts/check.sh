@@ -19,7 +19,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
 # Local opt-in two-process Python test runner:
-#   COORD_PYTHON_WORKERS unset, "", or 1 -> serial `unittest discover` (default)
+#   COORD_PYTHON_WORKERS unset, "", or 1 -> serial Python test run (default)
 #   COORD_PYTHON_WORKERS=2               -> two-process whole-module split via scripts/run_python_tests.py
 PYTHON_WORKERS="${COORD_PYTHON_WORKERS-}"
 case "${PYTHON_WORKERS}" in

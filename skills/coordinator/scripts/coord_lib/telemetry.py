@@ -26,6 +26,7 @@ import contextlib
 import errno
 import fcntl
 import json
+import math
 import os
 import re
 import sys
@@ -101,6 +102,207 @@ TELEMETRY_REBASE_OUTCOMES: tuple[str, ...] = ("clean", "conflict", "aborted")
 _MAX_DEPENDENCY_SNAPSHOT_ISSUES = 200
 _BRANCH_ISSUE_RE = re.compile(r"(?:^|/)(?:feat|fix|chore|docs|refactor|test)/(\d+)(?:[-/]|$)")
 _LOCK_CONTENDED_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN})
+GATE_COMMAND_SOURCES: frozenset[str] = frozenset({"default", "scoped", "override", "unknown"})
+_UNKNOWN_MODEL_VALUES: frozenset[str] = frozenset(
+    {"", "inherit", "auto", "default", "unknown", "none", "null", "other"}
+)
+_MODEL_PLACEHOLDER_RE = re.compile(r"^model_placeholder_", re.IGNORECASE)
+_VENDOR_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Claude", re.compile(r"(?:^|[^a-z0-9])(?:claude|anthropic)(?:[^a-z0-9]|$)", re.IGNORECASE)),
+    ("Gemini", re.compile(r"(?:^|[^a-z0-9])gemini(?:[^a-z0-9]|$)", re.IGNORECASE)),
+    (
+        "OpenAI",
+        re.compile(
+            r"(?:^|[^a-z0-9])(?:openai|gpt)(?:[^a-z0-9]|$)|^(?:openai/)?o[134](?:[-_.]|$)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def _positive_int_or_none(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _parse_non_negative_seconds(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or val < 0.0:
+        return None
+    return round(val, 2)
+
+
+def classify_gate_command_source(
+    *,
+    cli_gate_command: str | None,
+    scoped_gate_pattern: str | None,
+    gate_cmd: str | None,
+    configured_gate_command: str | None,
+    skipped: bool = False,
+) -> str:
+    """Classify the verification command source without storing command text, args, or env."""
+    if skipped:
+        return "unknown"
+    raw_cli = str(cli_gate_command) if cli_gate_command is not None else ""
+    if raw_cli:
+        return "override" if raw_cli.strip() else "unknown"
+    if str(scoped_gate_pattern or "").strip() and str(gate_cmd or "").strip():
+        return "scoped"
+    if str(gate_cmd or "").strip() and str(configured_gate_command or "").strip():
+        return "default"
+    return "unknown"
+
+
+def build_gate_receipt_row(
+    *,
+    ts: str,
+    issue: int,
+    head_oid: str,
+    passed: bool,
+    duration_seconds: float,
+    gate_cmd_seconds: float,
+    path_gates_seconds: float,
+    queue_wait_seconds: float,
+    gate_command_source: str,
+    scoped_gate_pattern: str | None,
+    changed_files: list[str],
+    timed_out: bool,
+    timeout_seconds: int,
+    extra_fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build one append-only gate_receipts.jsonl record with source category and queue wait."""
+    norm_source = gate_command_source if gate_command_source in GATE_COMMAND_SOURCES else "unknown"
+    wait_val = _parse_non_negative_seconds(queue_wait_seconds)
+    row: dict[str, Any] = {
+        "ts": ts,
+        "issue": int(issue),
+        "head_oid": head_oid,
+        "passed": bool(passed),
+        "duration_seconds": duration_seconds,
+        "gate_cmd_seconds": gate_cmd_seconds,
+        "path_gates_seconds": path_gates_seconds,
+        "queue_wait_seconds": wait_val if wait_val is not None else 0.0,
+        "gate_command_source": norm_source,
+        "scoped_gate_pattern": scoped_gate_pattern,
+        "changed_files": changed_files,
+    }
+    if not passed and timed_out:
+        row["timed_out"] = True
+        row["failure"] = "timed out"
+        row["timeout_seconds"] = timeout_seconds
+    if extra_fields:
+        row.update(extra_fields)
+    return row
+
+
+def parse_gate_receipt_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a passing gate_receipts.jsonl row while keeping legacy rows readable."""
+    raw_files = row.get("changed_files")
+    changed_files = [str(f) for f in raw_files if f] if isinstance(raw_files, list) else []
+    raw_issue = row.get("issue")
+    issue_num = (
+        int(raw_issue)
+        if not isinstance(raw_issue, bool) and str(raw_issue or "").isdigit()
+        else None
+    )
+    raw_source = row.get("gate_command_source")
+    source = (
+        raw_source
+        if isinstance(raw_source, str) and raw_source in GATE_COMMAND_SOURCES
+        else "unknown"
+    )
+    return {
+        "passed": True,
+        "ts": str(row.get("ts") or ""),
+        "issue": issue_num,
+        "duration_seconds": round(float(row.get("duration_seconds") or 0.0), 2),
+        "gate_cmd_seconds": round(float(row.get("gate_cmd_seconds") or 0.0), 2),
+        "path_gates_seconds": round(float(row.get("path_gates_seconds") or 0.0), 2),
+        "queue_wait_seconds": _parse_non_negative_seconds(row.get("queue_wait_seconds")),
+        "gate_command_source": source,
+        "scoped_gate_pattern": row.get("scoped_gate_pattern"),
+        "changed_files": changed_files,
+    }
+
+
+def _normalize_vendor_family_label(raw: Any) -> str:
+    text = str(raw or "").strip()
+    lower = text.lower()
+    if lower in _UNKNOWN_MODEL_VALUES:
+        return "unknown"
+    canonical = {"claude": "Claude", "gemini": "Gemini", "openai": "OpenAI"}
+    return canonical.get(lower, text)
+
+
+def resolve_selected_model_family(
+    selected_model: str | None,
+    models: list[dict[str, Any]] | None = None,
+) -> str:
+    """Resolve the selected model's family from catalog matches or unambiguous vendor tokens.
+
+    Returns `"unknown"` when evidence is missing, generic, placeholder-only, or conflicting.
+    """
+    raw = str(selected_model or "").strip()
+    lower = raw.lower()
+    if lower in _UNKNOWN_MODEL_VALUES or _MODEL_PLACEHOLDER_RE.match(raw):
+        return "unknown"
+    if isinstance(models, list) and models:
+        matched_entries: list[dict[str, Any]] = []
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("catalog_id") or "").strip().lower()
+            lbl = str(item.get("label") or "").strip().lower()
+            if lower in {cid, lbl}:
+                matched_entries.append(item)
+        if matched_entries:
+            families = {
+                _normalize_vendor_family_label(item.get("vendor_family"))
+                for item in matched_entries
+            } - {"unknown"}
+            return next(iter(families)) if len(families) == 1 else "unknown"
+    matched_tokens = {family for family, pattern in _VENDOR_TOKEN_PATTERNS if pattern.search(raw)}
+    return next(iter(matched_tokens)) if len(matched_tokens) == 1 else "unknown"
+
+
+def resolve_effective_cross_family_review(
+    *,
+    configured_cross_family_review: bool,
+    no_cross_family: bool = False,
+    force_cross_family: bool = False,
+    dev_family: str | None = None,
+    selected_model_family: str | None = None,
+) -> tuple[bool | None, str | None]:
+    """Return `(effective_cross_family_review, cross_family_override)` for a reviewer launch.
+
+    When cross-family review is off (`configured=False` without `--force-cross-family`, or
+    `--no-cross-family`), effective is `False` even if the chosen model belongs to another
+    family. When cross-family review is requested (`True`), effective is
+    `selected_model_family != dev_family` when both families are known, and `None` otherwise.
+    """
+    override: str | None = None
+    if no_cross_family:
+        requested = False
+        override = "no_cross_family"
+    elif force_cross_family:
+        requested = True
+        override = "force_cross_family"
+    else:
+        requested = bool(configured_cross_family_review)
+    if not requested:
+        return False, override
+    norm_dev = _normalize_vendor_family_label(dev_family)
+    norm_sel = _normalize_vendor_family_label(selected_model_family)
+    if norm_dev == "unknown" or norm_sel == "unknown":
+        return None, override
+    return norm_sel != norm_dev, override
 
 
 def _telemetry_write_allowed(repo_root: Path) -> tuple[bool, str]:
@@ -719,29 +921,58 @@ def record_spawn_capacity_snapshot(
     *,
     models: list[dict[str, Any]] | None,
     issue_num: int | None,
+    pr_num: int | None = None,
     worker_name: str,
     role: str,
     selected_model: str,
     conversation_id: str,
+    selected_model_family: str | None = None,
+    configured_cross_family_review: bool | None = None,
+    effective_cross_family_review: bool | None = None,
+    cross_family_override: str | None = None,
+    model_override: bool | None = None,
+    quota_fallback: bool | None = None,
 ) -> dict[str, Any] | None:
     """Best-effort `CAPACITY_SNAPSHOT` (observed) reusing already-fetched reviewer models."""
-    source_label = "discover_available_models" if models else "unavailable"
-    payload = _build_capacity_payload(
-        repo_root, cfg, models=models, quota_source_label=source_label
-    )
-    payload["trigger"] = "spawn_reviewer"
-    payload["worker_name"] = str(worker_name or "")
-    payload["role"] = str(role or "")
-    payload["selected_model"] = str(selected_model or "")
-    idem = f"spawn_capacity:{conversation_id}" if conversation_id else None
-    return emit_telemetry_best_effort(
-        repo_root,
-        "CAPACITY_SNAPSHOT",
-        evidence_class="observed",
-        issue=int(issue_num) if issue_num and int(issue_num) > 0 else None,
-        idempotency_key=idem,
-        payload=payload,
-    )
+    try:
+        source_label = "discover_available_models" if models else "unavailable"
+        payload = _build_capacity_payload(
+            repo_root, cfg, models=models, quota_source_label=source_label
+        )
+        cfg_cf = (
+            bool(cfg.get("cross_family_review", True))
+            if configured_cross_family_review is None
+            else bool(configured_cross_family_review)
+        )
+        sel_family = (
+            _normalize_vendor_family_label(selected_model_family)
+            if selected_model_family is not None
+            else resolve_selected_model_family(selected_model, models)
+        )
+        payload["trigger"] = "spawn_reviewer"
+        payload["worker_name"] = str(worker_name or "")
+        payload["role"] = str(role or "")
+        payload["selected_model"] = str(selected_model or "")
+        payload["selected_model_family"] = sel_family
+        payload["cross_family_review"] = cfg_cf
+        payload["configured_cross_family_review"] = cfg_cf
+        payload["effective_cross_family_review"] = effective_cross_family_review
+        payload["cross_family_override"] = cross_family_override
+        payload["model_override"] = model_override
+        payload["quota_fallback"] = quota_fallback
+        idem = f"spawn_capacity:{conversation_id}" if conversation_id else None
+        return emit_telemetry_best_effort(
+            repo_root,
+            "CAPACITY_SNAPSHOT",
+            evidence_class="observed",
+            issue=_positive_int_or_none(issue_num),
+            pr=_positive_int_or_none(pr_num),
+            idempotency_key=idem,
+            payload=payload,
+        )
+    except Exception as exc:  # noqa: BLE001 - telemetry must never block reviewer launch
+        print(f"warning: telemetry write failed (CAPACITY_SNAPSHOT): {exc}", file=sys.stderr)
+        return None
 
 
 def _sorted_int_list(raw: Any) -> list[int] | None:

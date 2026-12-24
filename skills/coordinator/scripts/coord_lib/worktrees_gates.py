@@ -36,6 +36,7 @@ from typing import Any
 import coord_lib.workflow_profiles as _profiles
 from coord_lib import cli_attr
 from coord_lib import gate_settings as _speed
+from coord_lib import telemetry as _telemetry
 from coord_lib.config import (
     DEFAULT_PR_COMMIT_SETS_TTL_SECONDS,
     DEFAULT_RUNTIME_REL,
@@ -66,7 +67,6 @@ from coord_lib.path_policy import (
 )
 from coord_lib.pr_enrichment import _default_worktree
 from coord_lib.pr_queries import _rest_list_all_pages
-from coord_lib.telemetry import record_workspace_pruned, record_workspace_ready
 from coord_lib.transitions import _runtime_dir_path
 
 
@@ -1073,7 +1073,9 @@ def _cmd_worktrees_create(
         "reset": action == "reset",
         "existing": action == "existing",
     }
-    cli_attr("record_workspace_ready", record_workspace_ready)(repo_dir, payload, started_mono)
+    cli_attr("record_workspace_ready", _telemetry.record_workspace_ready)(
+        repo_dir, payload, started_mono
+    )
     if args.json:
         print(json.dumps(payload, indent=2))
     elif action == "resumed":
@@ -1365,7 +1367,9 @@ def cmd_worktrees(args: argparse.Namespace) -> int:
                     continue
                 removed += 1
                 freed_mb += float(r["size_mb"])
-                cli_attr("record_workspace_pruned", record_workspace_pruned)(repo_root, r)
+                cli_attr("record_workspace_pruned", _telemetry.record_workspace_pruned)(
+                    repo_root, r
+                )
         if failed_remove_paths:
             kept_rows = [
                 r
@@ -2022,6 +2026,13 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     fast_track_eligible: bool = policy["fast_track_eligible"]
     scoped_gate_pattern: str | None = policy["scoped_gate_pattern"]
     gate_cmd: str = policy["gate_command"]
+    gate_command_source = _telemetry.classify_gate_command_source(
+        cli_gate_command=args.gate_command,
+        scoped_gate_pattern=scoped_gate_pattern,
+        gate_cmd=gate_cmd,
+        configured_gate_command=str(cfg.get("gate_command") or ""),
+        skipped=bool(args.skip_command),
+    )
 
     secret_leak_findings = (
         []
@@ -2191,22 +2202,22 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         )
     ):
         receipt_path = cli_attr("_gate_receipts_file_path")(repo_root, ensure_dir=True)
-        receipt_row: dict[str, Any] = {
-            "ts": cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "issue": int(args.issue),
-            "head_oid": start_head_oid,
-            "passed": passed,
-            "duration_seconds": total_duration_s,
-            "gate_cmd_seconds": cmd_duration_s,
-            "path_gates_seconds": path_gates_seconds,
-            "scoped_gate_pattern": scoped_gate_pattern,
-            "changed_files": changed_files,
-        }
-        if not passed and timed_out:
-            receipt_row["timed_out"] = True
-            receipt_row["failure"] = "timed out"
-            receipt_row["timeout_seconds"] = gate_timeout_s
-        receipt_row.update(_speed.receipt_fields(speed, passed, cmd_exit_code))
+        receipt_row = _telemetry.build_gate_receipt_row(
+            ts=cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            issue=int(args.issue),
+            head_oid=start_head_oid,
+            passed=passed,
+            duration_seconds=total_duration_s,
+            gate_cmd_seconds=cmd_duration_s,
+            path_gates_seconds=path_gates_seconds,
+            queue_wait_seconds=queue_wait_s,
+            gate_command_source=gate_command_source,
+            scoped_gate_pattern=scoped_gate_pattern,
+            changed_files=changed_files,
+            timed_out=timed_out,
+            timeout_seconds=gate_timeout_s,
+            extra_fields=_speed.receipt_fields(speed, passed, cmd_exit_code),
+        )
         with receipt_path.open("a", encoding="utf-8") as rfh:
             fcntl.flock(rfh.fileno(), fcntl.LOCK_EX)
             try:
@@ -2239,6 +2250,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         "path_gate_results": path_gate_results,
         "scoped_gate_pattern": scoped_gate_pattern,
         "gate_command": None if args.skip_command else gate_cmd,
+        "gate_command_source": None if args.skip_command else gate_command_source,
         "settings_files": settings_files,
         "command_exit_code": cmd_exit_code,
         "timed_out": timed_out,
@@ -2452,20 +2464,7 @@ def _read_gate_receipt_map(repo_root: Path) -> dict[str, dict[str, Any]]:
             continue
         oid = str(row.get("head_oid") or "").strip()
         if row.get("passed") is True and oid:
-            raw_files = row.get("changed_files")
-            changed_files = [str(f) for f in raw_files if f] if isinstance(raw_files, list) else []
-            raw_issue = row.get("issue")
-            issue_num = int(raw_issue) if str(raw_issue or "").isdigit() else None
-            by_oid[oid] = {
-                "passed": True,
-                "ts": str(row.get("ts") or ""),
-                "issue": issue_num,
-                "duration_seconds": round(float(row.get("duration_seconds") or 0.0), 2),
-                "gate_cmd_seconds": round(float(row.get("gate_cmd_seconds") or 0.0), 2),
-                "path_gates_seconds": round(float(row.get("path_gates_seconds") or 0.0), 2),
-                "scoped_gate_pattern": row.get("scoped_gate_pattern"),
-                "changed_files": changed_files,
-            }
+            by_oid[oid] = _telemetry.parse_gate_receipt_row(row)
     return by_oid
 
 

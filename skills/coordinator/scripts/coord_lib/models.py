@@ -39,7 +39,11 @@ from coord_lib.config import (
     _runtime_context,
     _utc_now,
 )
-from coord_lib.telemetry import record_spawn_capacity_snapshot
+from coord_lib.telemetry import (
+    record_spawn_capacity_snapshot,
+    resolve_effective_cross_family_review,
+    resolve_selected_model_family,
+)
 from coord_lib.transitions import (
     _append_board_entry,
     _atomic_write_text,
@@ -1224,10 +1228,13 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
     all_errors = q_errors + tier_errors
     if all_errors:
         raise SystemExit("; ".join(all_errors))
-    cross_cfg = bool(cfg.get("cross_family_review", True))
-    if getattr(args, "no_cross_family", False):
+    configured_cross_family = bool(cfg.get("cross_family_review", True))
+    no_cross_family = bool(getattr(args, "no_cross_family", False))
+    force_cross_family = bool(getattr(args, "force_cross_family", False))
+    cross_cfg = configured_cross_family
+    if no_cross_family:
         cross_cfg = False
-    elif getattr(args, "force_cross_family", False):
+    elif force_cross_family:
         cross_cfg = True
     min_pct = int(cfg.get("min_cross_family_quota_pct", 15))
     dev_model = _resolve_dev_model_for_issue(repo_root, str(args.dev_model or ""), issue_num)
@@ -1244,7 +1251,17 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         quota_fallback_models=fb_models,
         quota_threshold_pct=q_threshold,
     )
-    selected_model = str(args.model or decision["recommended"]["catalog_id"]).strip()
+    explicit_model = str(args.model or "").strip()
+    model_override = bool(explicit_model)
+    selected_model = explicit_model or str(decision["recommended"]["catalog_id"]).strip()
+    selected_model_family = resolve_selected_model_family(selected_model, models)
+    effective_cross_family, cross_family_override = resolve_effective_cross_family_review(
+        configured_cross_family_review=configured_cross_family,
+        no_cross_family=no_cross_family,
+        force_cross_family=force_cross_family,
+        dev_family=str(decision.get("dev_family") or ""),
+        selected_model_family=selected_model_family,
+    )
 
     graph_info = _profiles.detect_semantic_graph(repo_root, cfg)
     graph_path = graph_info["semantic_graph_detected_path"]
@@ -1278,7 +1295,12 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         or (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()
     )
     cli_path = (SCRIPT_DIR / "coord_cli.py").resolve()
-    pr_flag = f" --pr {int(args.pr)}" if args.pr else ""
+    pr_num = (
+        int(args.pr)
+        if not isinstance(args.pr, bool) and isinstance(args.pr, int) and args.pr > 0
+        else None
+    )
+    pr_flag = f" --pr {pr_num}" if pr_num else ""
     if role == "test-rev":
         verdict_events = "TESTS_APPROVED or TESTS_CHANGES_NEEDED"
     else:
@@ -1369,12 +1391,15 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         state="working",
     )
     board_path = _board_file_path(repo_root, None)
+    board_reason = (
+        f"explicit --model override ({selected_model})" if model_override else decision["reason"]
+    )
     _append_board_entry(
         board_path,
         author="coordinator",
         message=(
             f"[#{issue_num}] Spawned @{worker_name} on `{selected_model}` "
-            f"({decision['recommended']['vendor_family']}) — {decision['reason']}"
+            f"({selected_model_family}) — {board_reason}"
         ),
         issue_num=issue_num,
         kind="brief",
@@ -1385,10 +1410,17 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         cfg,
         models=models,
         issue_num=issue_num,
+        pr_num=pr_num,
         worker_name=worker_name,
         role=role,
         selected_model=selected_model,
         conversation_id=conv_id,
+        selected_model_family=selected_model_family,
+        configured_cross_family_review=configured_cross_family,
+        effective_cross_family_review=effective_cross_family,
+        cross_family_override=cross_family_override,
+        model_override=model_override,
+        quota_fallback=bool(decision["quota_fallback"]),
     )
 
     out = {
@@ -1397,9 +1429,12 @@ def cmd_spawn_reviewer(args: argparse.Namespace) -> int:
         "issue": issue_num,
         "role": role,
         "selected_model": selected_model,
-        "vendor_family": decision["recommended"]["vendor_family"],
+        "vendor_family": selected_model_family,
+        "selected_model_family": selected_model_family,
         "conversation_id": conv_id,
         "cross_family_review": decision["cross_family_review"],
+        "configured_cross_family_review": configured_cross_family,
+        "effective_cross_family_review": effective_cross_family,
         "override_active": decision["override_active"],
         "quota_fallback": decision["quota_fallback"],
         "semantic_graph_path": graph_path,

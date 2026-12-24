@@ -2,7 +2,7 @@
 
 **Standalone Guided Pull Request Review Web App (Hosted GitHub OAuth + Local Mode) with Interactive "Ask Agent" Q&A.**
 
-Guided PR Review turns pull requests — both **traditional human PRs** and **agent-optimized wave PRs** — into a 4-step Focus Mode walkthrough with a one-sentence Executive Brief, risk tiers, Virtual File grouping, collapsed diff chapters, progress tracking, and an optional grounded Q&A sidebar.
+Guided PR Review turns pull requests — both **traditional human PRs** and **agent-optimized wave PRs** — into a 3-step Focus Mode walkthrough with a one-sentence Executive Brief, risk tiers, Virtual File grouping, collapsed diff chapters, progress tracking, and an optional grounded Q&A sidebar.
 
 ## One Codebase, Two Modes
 

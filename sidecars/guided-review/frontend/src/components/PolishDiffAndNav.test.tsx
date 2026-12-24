@@ -92,7 +92,7 @@ function makeWalkthroughProps(bundle = makeBundle()) {
     bundle,
     viewMode: 'risk' as const,
     onViewModeChange: vi.fn(),
-    openSteps: { guide: true, focus: true, findings: true, tests: true },
+    openSteps: { guide: true, focus: true, findings: true },
     onToggleStep: vi.fn(),
     expandedFiles: {},
     expandedBuckets: {},
@@ -330,13 +330,12 @@ describe('#256 AC2: Scroll-spy, subscribeOpenStep lifecycle, InvariantsStrip, As
       const guide = document.getElementById('step-guide')!;
       const focus = document.getElementById('step-focus')!;
       const findings = document.getElementById('step-findings')!;
-      const tests = document.getElementById('step-tests')!;
+      expect(document.getElementById('step-tests')).toBeNull();
 
       // Off-by-one case: Step 1 bottom sits at 98px while Step 2 top sits at header-h + 12 = 110px.
       vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(-124, 98));
       vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(110, 950));
       vi.spyOn(findings, 'getBoundingClientRect').mockReturnValue(rect(962, 1300));
-      vi.spyOn(tests, 'getBoundingClientRect').mockReturnValue(rect(1312, 1500));
 
       act(() => {
         window.dispatchEvent(new Event('scroll'));
@@ -344,17 +343,16 @@ describe('#256 AC2: Scroll-spy, subscribeOpenStep lifecycle, InvariantsStrip, As
       });
       expect(within(nav).getByRole('button', { name: /2 · Focus Code/i })).toHaveAttribute('aria-current', 'step');
 
-      // Click Step 3 when max scroll puts Findings at top=672 (below activation line) and Tests below it.
+      // Click Step 3 when max scroll puts Findings at top=672 (below activation line).
       setScroll(2100, 900, 3000);
       vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(-1900, -1680));
       vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(-1668, 660));
       vi.spyOn(findings, 'getBoundingClientRect').mockReturnValue(rect(672, 820));
-      vi.spyOn(tests, 'getBoundingClientRect').mockReturnValue(rect(832, 890));
 
       fireEvent.click(within(nav).getByRole('button', { name: /3 · Findings/i }));
       expect(within(nav).getByRole('button', { name: /3 · Findings/i })).toHaveAttribute('aria-current', 'step');
 
-      // Observer & scrollend callbacks during/right after the click must NOT overwrite Step 3 back to Step 2 or Step 4.
+      // Observer & scrollend callbacks during/right after the click must NOT overwrite Step 3 back to Step 2.
       act(() => {
         ioCallback?.([{ target: focus, isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
         window.dispatchEvent(new Event('scrollend'));
@@ -372,17 +370,16 @@ describe('#256 AC2: Scroll-spy, subscribeOpenStep lifecycle, InvariantsStrip, As
       });
       expect(within(nav).getByRole('button', { name: /1 · Focus Guide/i })).toHaveAttribute('aria-current', 'step');
 
-      // Manual scroll to max bottom highlights the last visible step (Step 4).
+      // Manual scroll to max bottom highlights the last visible step (Step 3).
       setScroll(2100, 900, 3000);
       vi.spyOn(guide, 'getBoundingClientRect').mockReturnValue(rect(-1900, -1680));
       vi.spyOn(focus, 'getBoundingClientRect').mockReturnValue(rect(-1668, 660));
       vi.spyOn(findings, 'getBoundingClientRect').mockReturnValue(rect(672, 820));
-      vi.spyOn(tests, 'getBoundingClientRect').mockReturnValue(rect(832, 890));
       act(() => {
         window.dispatchEvent(new Event('scroll'));
         const pending = rafQueue; rafQueue = []; pending.forEach((cb) => cb(0));
       });
-      expect(within(nav).getByRole('button', { name: /4 · Tests & Verification/i })).toHaveAttribute('aria-current', 'step');
+      expect(within(nav).getByRole('button', { name: /3 · Findings/i })).toHaveAttribute('aria-current', 'step');
     } finally {
       globalThis.IntersectionObserver = origIO;
       Element.prototype.scrollIntoView = origScroll;
@@ -412,12 +409,20 @@ describe('#256 AC2: Scroll-spy, subscribeOpenStep lifecycle, InvariantsStrip, As
     expect(narrow).toMatch(/\.invariants-findings-summary\s*\{[^}]*margin-left:\s*0/);
   });
 
-  it('renders Hide resolved and Expand test diffs at button width via align-self: flex-start', () => {
+  it('renders Show/Hide resolved at button width via align-self: flex-start, removes dead Step 4 CSS, and updates README to 3-step', () => {
     render(<WalkthroughShell {...makeWalkthroughProps()} />);
-    const expandTests = screen.getByRole('button', { name: /Expand test diffs/i });
-    expect(expandTests).toHaveClass('test-diffs-toggle');
-    expect(FOCUS_CSS).toMatch(/\.findings-resolved-toggle[^{]*\{[^}]*align-self:\s*flex-start/);
-    expect(FOCUS_CSS).toMatch(/\.test-diffs-toggle[^{]*\{[^}]*align-self:\s*flex-start/);
+    const resolvedToggle = screen.getByRole('button', { name: /Show 2 resolved/i });
+    expect(resolvedToggle).toHaveClass('findings-resolved-toggle');
+    expect(screen.queryByRole('button', { name: /Expand test diffs/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Hide test diffs/i })).not.toBeInTheDocument();
+
+    expect(FOCUS_CSS).toMatch(/\.findings-resolved-toggle\s*\{[^}]*align-self:\s*flex-start/);
+    expect(FOCUS_CSS).not.toMatch(/\.test-diffs-toggle\b/);
+    expect(FOCUS_CSS).not.toMatch(/\.test-diff-block\b/);
+
+    const readme = readFileSync('../README.md', 'utf8');
+    expect(readme).toContain('3-step Focus Mode walkthrough');
+    expect(readme).not.toMatch(/4-step\s+Focus Mode walkthrough/i);
   });
 
   it('truncates Ask Agent scope preserving filename, keeps heading nowrap, renders backdrop, and handles document Escape', () => {

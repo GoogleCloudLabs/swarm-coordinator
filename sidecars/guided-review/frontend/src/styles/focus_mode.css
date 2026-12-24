@@ -228,7 +228,7 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .invariants-title { font-size: 0.875rem; font-weight: 700; }
 .invariants-findings-summary { margin-left: auto; }
 .triaged-findings { display: flex; flex-direction: column; gap: 10px; }
-.findings-resolved-toggle, .test-diffs-toggle { align-self: flex-start; }
+.findings-resolved-toggle { align-self: flex-start; }
 .finding-bucket { display: flex; flex-direction: column; gap: 6px; }
 .finding-bucket-head { margin: 0; font-size: 0.875rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
 
@@ -240,7 +240,6 @@ input[type='checkbox'] { width: 24px; height: 24px; margin: 0; flex: 0 0 auto; a
 .moved-block-banner { width: 100%; min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; border: none; background: color-mix(in srgb, var(--primary) 8%, var(--card)); color: var(--accent-text); cursor: pointer; text-align: left; font: inherit; font-size: 0.8125rem; }
 .moved-block-banner:hover { background: color-mix(in srgb, var(--primary) 14%, var(--card)); }
 .diff-line-moved { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
-.test-diff-block { margin-top: 8px; min-width: 0; }
 .error-banner { border-color: var(--tone-red); color: var(--tone-red); }
 .error-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .error-notice-text { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }

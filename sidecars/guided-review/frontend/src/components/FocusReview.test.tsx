@@ -29,7 +29,7 @@ const sampleBundle: ReviewBundle = {
   base_ref: 'main',
   head_ref: 'preview/wave-1',
   title: 'Wave 1: Focus Mode Shell',
-  summary: 'Ports the calm 4-step Focus Mode walkthrough with strict risk tier separation.',
+  summary: 'Ports the calm 3-step Focus Mode walkthrough with strict risk tier separation.',
   focus_guide: [
     'Verify auth token isolation in internal/auth/session.go.',
     'Confirm test and style files stay collapsed by default.',
@@ -249,14 +249,14 @@ describe('FileChaptersView (AC6, AC7, AC8, AC9)', () => {
 });
 
 describe('WalkthroughShell (AC5)', () => {
-  it('renders 4-step outline, Focus Guide items, and clickable Findings file jump', () => {
+  it('renders 3-step outline without Step 4 even with legacy openSteps.tests, plus Focus Guide and Findings jump', () => {
     const onJumpToFile = vi.fn();
-    render(
+    const { container } = render(
       <WalkthroughShell
         bundle={sampleBundle}
         viewMode="risk"
         onViewModeChange={vi.fn()}
-        openSteps={{ guide: true, focus: true, findings: true, tests: false }}
+        openSteps={{ guide: true, focus: true, findings: true, tests: true }}
         onToggleStep={vi.fn()}
         expandedFiles={{}}
         expandedBuckets={{}}
@@ -272,62 +272,110 @@ describe('WalkthroughShell (AC5)', () => {
         onJumpToFile={onJumpToFile}
       />,
     );
-    expect(screen.getByRole('navigation', { name: /Review steps/i })).toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: /Review steps/i });
+    const expectedSteps = [
+      { key: 'guide', nav: /1 · Focus Guide/i, title: /Step 1 · Focus Guide/i },
+      { key: 'focus', nav: /2 · Focus Code/i, title: /Step 2 · Focus Code & Chapters/i },
+      { key: 'findings', nav: /3 · Findings/i, title: /Step 3 · Automated Findings/i },
+    ];
+    expect(within(nav).getAllByRole('button')).toHaveLength(expectedSteps.length);
+    expect(container.querySelectorAll('.step-card')).toHaveLength(expectedSteps.length);
+    for (const step of expectedSteps) {
+      expect(within(nav).getByRole('button', { name: step.nav })).toBeInTheDocument();
+      const card = document.getElementById(`step-${step.key}`);
+      expect(card).not.toBeNull();
+      expect(within(card!).getByText(step.title)).toBeInTheDocument();
+    }
+
+    expect(screen.queryByRole('button', { name: /4 · Tests & Verification/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/4 · Tests & Verification/i)).not.toBeInTheDocument();
+    expect(document.getElementById('step-tests')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Expand test diffs/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Hide test diffs/i })).not.toBeInTheDocument();
+
     expect(screen.getByText('Verify auth token isolation in internal/auth/session.go.')).toBeInTheDocument();
     expect(screen.getByText('Check cookie SameSite attribute')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Jump to internal\/auth\/session\.go/i }));
     expect(onJumpToFile).toHaveBeenCalledWith('internal/auth/session.go');
   });
 
-  it('toggles Step 4 Tests & Verification and expands test diffs on demand', () => {
-    const onToggleStep = vi.fn();
-    const { rerender } = render(
-      <WalkthroughShell
-        bundle={sampleBundle}
-        viewMode="risk"
-        onViewModeChange={vi.fn()}
-        openSteps={{ guide: true, focus: true, findings: false, tests: false }}
-        onToggleStep={onToggleStep}
-        expandedFiles={{}}
-        expandedBuckets={{}}
-        reviewedFiles={{ 'internal/auth/session.go': true }}
-        activeFile={null}
-        selectedLine={null}
-        highlightedLine={null}
-        stagedComments={[]}
-        onToggleBucket={vi.fn()}
-        onToggleExpand={vi.fn()}
-        onToggleReviewed={vi.fn()}
-        onSelectLine={vi.fn()}
-        onJumpToFile={vi.fn()}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: /4 · Tests & Verification/i }));
-    expect(onToggleStep).toHaveBeenCalledWith('tests', true);
+  it('keeps test files reachable via Step 2 Tests bucket, Virtual File/By Ticket views, and file-tree/search jumps', () => {
+    const onToggleBucket = vi.fn();
+    const onToggleExpand = vi.fn();
+    const onToggleReviewed = vi.fn();
+    const onJumpToFile = vi.fn();
+    const baseShellProps = {
+      bundle: sampleBundle,
+      viewMode: 'risk' as const,
+      onViewModeChange: vi.fn(),
+      openSteps: { guide: true, focus: true, findings: false },
+      onToggleStep: vi.fn(),
+      expandedFiles: {},
+      expandedBuckets: {},
+      reviewedFiles: { 'internal/auth/session.go': true },
+      activeFile: null,
+      selectedLine: null,
+      highlightedLine: null,
+      stagedComments: [],
+      onToggleBucket,
+      onToggleExpand,
+      onToggleReviewed,
+      onSelectLine: vi.fn(),
+      onJumpToFile,
+    };
+
+    const { rerender } = render(<WalkthroughShell {...baseShellProps} />);
+
+    const testsSection = screen.getByTestId('tier-section-tests');
+    const showBtn = within(testsSection).getByRole('button', { name: /Show 1 file \(Tests\)/i });
+    expect(showBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(within(testsSection).queryByText('internal/auth/session_test.go')).not.toBeInTheDocument();
+    fireEvent.click(showBtn);
+    expect(onToggleBucket).toHaveBeenCalledWith('tests');
+
+    rerender(<WalkthroughShell {...baseShellProps} expandedBuckets={{ tests: true }} />);
+    const hideBtn = within(screen.getByTestId('tier-section-tests')).getByRole('button', { name: /Hide 1 file \(Tests\)/i });
+    expect(hideBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(hideBtn);
+    expect(onToggleBucket).toHaveBeenCalledTimes(2);
+    expect(onToggleBucket).toHaveBeenLastCalledWith('tests');
+
+    const openTestsSection = screen.getByTestId('tier-section-tests');
+    expect(within(openTestsSection).getByText('internal/auth/session_test.go')).toBeInTheDocument();
+    expect(within(openTestsSection).queryByText(/TestSession/)).not.toBeInTheDocument();
+    fireEvent.click(within(openTestsSection).getByRole('button', { name: /internal\/auth\/session_test\.go/i }));
+    expect(onToggleExpand).toHaveBeenCalledWith('internal/auth/session_test.go');
+    fireEvent.click(within(openTestsSection).getByLabelText(/Mark internal\/auth\/session_test\.go reviewed/i));
+    expect(onToggleReviewed).toHaveBeenCalledWith('internal/auth/session_test.go', true);
 
     rerender(
       <WalkthroughShell
-        bundle={sampleBundle}
-        viewMode="risk"
-        onViewModeChange={vi.fn()}
-        openSteps={{ guide: true, focus: true, findings: false, tests: true }}
-        onToggleStep={onToggleStep}
-        expandedFiles={{}}
-        expandedBuckets={{}}
-        reviewedFiles={{ 'internal/auth/session.go': true }}
-        activeFile={null}
-        selectedLine={null}
-        highlightedLine={null}
-        stagedComments={[]}
-        onToggleBucket={vi.fn()}
-        onToggleExpand={vi.fn()}
-        onToggleReviewed={vi.fn()}
-        onSelectLine={vi.fn()}
-        onJumpToFile={vi.fn()}
+        {...baseShellProps}
+        expandedBuckets={{ tests: true }}
+        expandedFiles={{ 'internal/auth/session_test.go': true }}
       />,
     );
-    expect(screen.getByRole('button', { name: /Expand test diffs/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Expand test diffs/i }));
-    expect(screen.getByText(/TestSession/)).toBeInTheDocument();
+    expect(within(screen.getByTestId('tier-section-tests')).getByText(/TestSession/)).toBeInTheDocument();
+
+    for (const viewCase of [
+      { mode: 'virtual' as const, testId: 'virtual-unit-auth-session' },
+      { mode: 'ticket' as const, testId: 'ticket-group-7' },
+    ]) {
+      rerender(<WalkthroughShell {...baseShellProps} viewMode={viewCase.mode} />);
+      expect(within(screen.getByTestId(viewCase.testId)).getByText('internal/auth/session_test.go')).toBeInTheDocument();
+    }
+
+    rerender(<WalkthroughShell {...baseShellProps} viewMode="risk" />);
+    const treeLeaf = screen.getByTestId('tree-file-internal/auth/session_test.go');
+    fireEvent.click(within(treeLeaf).getByRole('button', { name: /^session_test\.go/i }));
+    expect(onJumpToFile).toHaveBeenCalledWith('internal/auth/session_test.go', undefined, undefined);
+
+    const searchInput = screen.getByLabelText(/Search PR files and diffs/i);
+    fireEvent.change(searchInput, { target: { value: 'TestSession' } });
+    fireEvent.click(screen.getByRole('option', { name: /internal\/auth\/session_test\.go:1/i }));
+    expect(onJumpToFile).toHaveBeenCalledWith('internal/auth/session_test.go', 1, 'RIGHT');
+
+    expect(screen.queryByRole('button', { name: /Expand test diffs/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Hide test diffs/i })).not.toBeInTheDocument();
   });
 });

@@ -12,19 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: 4-step Focus Mode walkthrough shell with left file-tree nav, keyboard nav, search, split diff, and filters.
+// AGENT_UNIT: 3-step Focus Mode walkthrough shell with left file-tree nav, keyboard nav, search, split diff, and filters.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { SelectedLine, StagedComment } from '../contracts/panel_contract';
 import type { CommentSide, ReviewBundle } from '../contracts/review_bundle';
 import { formatGuideItem } from '../lib/display_labels';
 import { DEFAULT_FILE_FILTERS } from '../lib/file_filters';
-import { effectiveTier, type ViewMode } from '../lib/file_grouping';
+import type { ViewMode } from '../lib/file_grouping';
 import type { PrSearchMatch } from '../lib/pr_search';
 import { prefersReducedMotion } from '../lib/scroll_to_target';
 import { subscribeOpenStep } from '../lib/step_nav_bus';
 import { useReviewControls } from '../lib/use_review_controls';
 import { useStepScrollSpy } from '../lib/use_step_scroll_spy';
-import { DiffViewer } from './DiffViewer';
 import { FileChaptersView } from './FileChaptersView';
 import { FileTreeSidebar } from './FileTreeSidebar';
 import { ReviewControlsToolbar } from './ReviewControlsToolbar';
@@ -55,14 +54,12 @@ const STEPS = [
   { key: 'guide', nav: '1 · Focus Guide', title: 'Step 1 · Focus Guide' },
   { key: 'focus', nav: '2 · Focus Code', title: 'Step 2 · Focus Code & Chapters' },
   { key: 'findings', nav: '3 · Findings', title: 'Step 3 · Automated Findings' },
-  { key: 'tests', nav: '4 · Tests & Verification', title: 'Step 4 · Tests & Verification' },
 ] as const;
 const STEP_KEYS = STEPS.map((s) => s.key);
 
 export function WalkthroughShell(props: WalkthroughShellProps) {
   const { bundle, openSteps, onToggleStep, onJumpToFile, reviewedFiles } = props;
   const [guideChecks, setGuideChecks] = useState<Record<number, boolean>>({});
-  const [showTestDiffs, setShowTestDiffs] = useState(false);
   const [currentStep, setCurrentStep] = useState<string>('guide');
   const nav = useReviewControls({
     files: bundle.files, tickets: bundle.tickets, viewMode: props.viewMode, activeFile: props.activeFile,
@@ -73,14 +70,11 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
     if (!nav.visibleFiles.some((f) => f.path === path)) nav.setFilters(DEFAULT_FILE_FILTERS);
     nav.jumpAndScroll(path, line, side);
   };
-  const testFiles = bundle.files.filter((f) => effectiveTier(f) === 'tests');
   const findings = bundle.findings ?? [];
   const guideItems = bundle.focus_guide ?? [];
-  const reviewedCount = bundle.files.filter((f) => Boolean(reviewedFiles[f.path])).length;
   const hints: Record<string, string> = {
     guide: 'Start here.', focus: 'High-risk files first.',
     findings: `${findings.filter((f) => !f.resolved).length} open of ${findings.length}`,
-    tests: `${reviewedCount} / ${bundle.files.length} reviewed · ${testFiles.length} ${testFiles.length === 1 ? 'test file' : 'test files'}`,
   };
   const lockClickScroll = useStepScrollSpy(STEP_KEYS, setCurrentStep);
   const goToStep = (key: string) => {
@@ -112,17 +106,6 @@ export function WalkthroughShell(props: WalkthroughShellProps) {
       </>
     ),
     findings: <TriagedFindings findings={findings} onJumpToFile={onJumpToFile} />,
-    tests: testFiles.length > 0 ? (
-      <>
-        <button type="button" className="btn btn-secondary test-diffs-toggle" onClick={() => setShowTestDiffs((p) => !p)}>{showTestDiffs ? 'Hide test diffs' : 'Expand test diffs'}</button>
-        {showTestDiffs ? testFiles.map((file) => (
-          <div key={file.path} className="test-diff-block">
-            <div className="mono">{file.path}</div>
-            <DiffViewer path={file.path} patch={file.patch} diffLayout={nav.effectiveDiffLayout} contextSource={contextSource} selectedLine={props.selectedLine} stagedComments={props.stagedComments} onSelectLine={props.onSelectLine} />
-          </div>
-        )) : null}
-      </>
-    ) : <p className="muted">No test files changed in this review.</p>,
   };
 
   return (

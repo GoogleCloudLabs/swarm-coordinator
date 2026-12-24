@@ -700,7 +700,7 @@ The slope limit of 1.3 is 0.21 above the highest healthy slope and 0.17 below th
 **What the three stages cover.**
 
 - Hygiene: license headers, the license file and leaks, over every tracked file and every file Git does not ignore.
-- Python: `ruff format --check`, `ruff check`, then the `unittest` cases in `tests/python/`. They cover every command of the tool, and the safety checks around approval and merging in particular.
+- Python: `ruff format --check`, `ruff check`, then the `unittest` cases in `tests/python/`. They cover every command of the tool, and the safety checks around approval and merging in particular. Locally, set `COORD_PYTHON_WORKERS=2 ./scripts/check.sh` to opt in to `scripts/run_python_tests.py`, which splits whole modules across two isolated processes (each with its own temporary directory, capped by `COORD_GATE_MAX_WORKERS` and available CPUs) and reconciles executed test IDs against discovery; leaving `COORD_PYTHON_WORKERS` unset, empty, or `1` runs the default serial `unittest discover` command, and any other value exits with code `2`.
 - Node: a syntax check of the board's `.mjs` and `.js` script files, then the `node:test` cases in `tests/node/` and `tests/test_board_sidecar.mjs`. They run three times, with the time zone set to UTC, Los Angeles and Tokyo. They cover the board's state, its page, the Scorecard, and that the board and the tool agree.
 
 Each Node test file loads `tests/node/_isolate.mjs` first. It gives the test a scratch home folder and a stand-in `gh` that always fails, so that no test reads your real data or reaches the network. The Python tests use a stand-in `gh` in the same way.

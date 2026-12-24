@@ -36,7 +36,25 @@ export PYTHONDONTWRITEBYTECODE=1
 # List every file in the checkout now, files that git ignores included. The same listing
 # is taken again after the suites: a test must write to a temporary folder only.
 GUARD_SNAPSHOT="$(mktemp)"
-trap 'rm -f "${GUARD_SNAPSHOT}"' EXIT
+RUNNER_PID=""
+cleanup() {
+  if [[ -n "${RUNNER_PID}" ]]; then
+    local pid="${RUNNER_PID}"
+    RUNNER_PID=""
+    kill -TERM "${pid}" 2>/dev/null || true
+    wait "${pid}" 2>/dev/null || true
+  fi
+  rm -f "${GUARD_SNAPSHOT}"
+}
+on_signal() {
+  local code="$1"
+  trap - INT TERM
+  cleanup
+  exit "${code}"
+}
+trap cleanup EXIT
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 python3 scripts/checkout_guard.py snapshot --root "${REPO_ROOT}" --out "${GUARD_SNAPSHOT}"
 
 python3 scripts/oss_hygiene.py --root "${REPO_ROOT}"
@@ -45,7 +63,14 @@ if command -v ruff >/dev/null 2>&1; then
   ruff check --no-cache skills/ scripts/ tests/
 fi
 if [[ "${PYTHON_WORKERS}" == "2" ]]; then
-  python3 scripts/run_python_tests.py --start-dir tests/python --pattern 'test_*.py' --workers 2
+  python3 scripts/run_python_tests.py --start-dir tests/python --pattern 'test_*.py' --workers 2 &
+  RUNNER_PID=$!
+  runner_rc=0
+  wait "${RUNNER_PID}" || runner_rc=$?
+  RUNNER_PID=""
+  if [[ "${runner_rc}" -ne 0 ]]; then
+    exit "${runner_rc}"
+  fi
 else
   python3 -m unittest discover -s tests/python -p 'test_*.py' -v
 fi

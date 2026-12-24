@@ -29,6 +29,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -42,9 +43,9 @@ TDD_MD = REPO_ROOT / "docs" / "TDD.md"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 
 
-def _write_text(path: Path, text: str, executable: bool = False) -> Path:
+def _write(path: Path, text: str, executable: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
     if executable:
         path.chmod(0o755)
     return path
@@ -52,36 +53,54 @@ def _write_text(path: Path, text: str, executable: bool = False) -> Path:
 
 def _clean_env(extra: dict[str, str | None] | None = None) -> dict[str, str]:
     env = dict(os.environ)
-    env.pop("COORD_PYTHON_WORKERS", None)
-    env.pop("COORD_GATE_MAX_WORKERS", None)
-    env.pop("PYTHONDONTWRITEBYTECODE", None)
-    if extra:
-        for key, value in extra.items():
-            if value is None:
-                env.pop(key, None)
-            else:
-                env[key] = value
+    for key in ("COORD_PYTHON_WORKERS", "COORD_GATE_MAX_WORKERS", "PYTHONDONTWRITEBYTECODE"):
+        env.pop(key, None)
+    for key, val in (extra or {}).items():
+        env.pop(key, None) if val is None else env.__setitem__(key, val)
     return env
 
 
 def _install_ruff_shim(bin_dir: Path) -> str:
-    """Create a tiny ruff shim recording invocations to CHECK_LOG_PATH and return PATH."""
-    _write_text(
+    _write(
         bin_dir / "ruff",
-        (
-            "#!/bin/sh\n"
-            'if [ -n "${CHECK_LOG_PATH:-}" ]; then\n'
-            '  printf \'stage:ruff:%s\\n\' "$*" >> "${CHECK_LOG_PATH}"\n'
-            "fi\n"
-            "exit 0\n"
-        ),
+        """
+        #!/bin/sh
+        if [ -n "${CHECK_LOG_PATH:-}" ]; then
+          printf 'stage:ruff:%s\\n' "$*" >> "${CHECK_LOG_PATH}"
+        fi
+        exit 0
+        """,
         executable=True,
     )
     return f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
-def _build_synthetic_repo(repo_dir: Path) -> None:
-    """Create a tiny self-contained repo copy for exercising the real scripts/check.sh."""
+def _env_record_body(env_var: str, mod: str, prefix: str = "") -> str:
+    return (
+        f'        if p := os.environ.get("{env_var}", ""):\n'
+        f'            row = {{"mod": "{mod}", "id": self.id(), "pid": os.getpid(),\n'
+        '                   "tmpdir": os.environ.get("TMPDIR", ""),\n'
+        '                   "temp": os.environ.get("TEMP", ""),\n'
+        '                   "tmp": os.environ.get("TMP", ""),\n'
+        '                   "bc": os.environ.get("PYTHONDONTWRITEBYTECODE", "")}\n'
+        '            with Path(p).open("a", encoding="utf-8") as fh:\n'
+        f'                fh.write("{prefix}" + json.dumps(row, sort_keys=True) + "\\n")\n'
+    )
+
+
+def _wait_module() -> str:
+    return """
+    import os, socket, threading, unittest
+    class WaitTests(unittest.TestCase):
+        def test_wait(self):
+            port = int(os.environ["READY_PORT"])
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                s.sendall(f"{os.getpid()}\\t{os.getppid()}\\t{os.environ['TMPDIR']}\\n".encode())
+            threading.Event().wait(30)
+    """
+
+
+def _build_synthetic_repo(repo_dir: Path, *, py_modules: dict[str, str] | None = None) -> None:
     (repo_dir / "scripts").mkdir(parents=True, exist_ok=True)
     shutil.copy2(CHECK_SH, repo_dir / "scripts" / "check.sh")
     (repo_dir / "scripts" / "check.sh").chmod(0o755)
@@ -90,52 +109,33 @@ def _build_synthetic_repo(repo_dir: Path) -> None:
         shutil.copy2(RUNNER, repo_dir / "scripts" / "run_python_tests.py")
     shutil.copy2(PYPROJECT, repo_dir / "pyproject.toml")
 
-    _write_text(
+    _write(
         repo_dir / "scripts" / "oss_hygiene.py",
-        (
-            "from __future__ import annotations\n"
-            "\n"
-            "import os\n"
-            "from pathlib import Path\n"
-            "\n"
-            'log_path = os.environ.get("CHECK_LOG_PATH", "")\n'
-            "if log_path:\n"
-            '    with Path(log_path).open("a", encoding="utf-8") as fh:\n'
-            '        fh.write("stage:oss_hygiene\\n")\n'
-        ),
+        """
+        from __future__ import annotations
+        import os
+        from pathlib import Path
+        if p := os.environ.get("CHECK_LOG_PATH", ""):
+            with Path(p).open("a", encoding="utf-8") as fh:
+                fh.write("stage:oss_hygiene\\n")
+        """,
     )
-    _write_text(repo_dir / "skills" / "placeholder.py", 'VALUE = "ok"\n')
+    _write(repo_dir / "skills" / "placeholder.py", 'VALUE = "ok"\n')
 
-    for mod_name, cls_name in (("test_alpha", "AlphaTests"), ("test_beta", "BetaTests")):
-        _write_text(
-            repo_dir / "tests" / "python" / f"{mod_name}.py",
-            (
+    if py_modules is None:
+        py_modules = {
+            f"{mod}.py": (
                 "from __future__ import annotations\n"
-                "\n"
-                "import json\n"
-                "import os\n"
-                "import unittest\n"
-                "from pathlib import Path\n"
-                "\n"
-                "\n"
-                f"class {cls_name}(unittest.TestCase):\n"
+                "import json, os, unittest\nfrom pathlib import Path\n"
+                f"class {cls}(unittest.TestCase):\n"
                 "    def test_records_worker_env(self) -> None:\n"
-                '        log_path = os.environ.get("CHECK_LOG_PATH", "")\n'
-                "        if log_path:\n"
-                "            entry = {\n"
-                '                "kind": "python",\n'
-                '                "id": self.id(),\n'
-                '                "pid": os.getpid(),\n'
-                '                "tmpdir": os.environ.get("TMPDIR", ""),\n'
-                '                "temp": os.environ.get("TEMP", ""),\n'
-                '                "tmp": os.environ.get("TMP", ""),\n'
-                '                "bytecode": os.environ.get("PYTHONDONTWRITEBYTECODE", ""),\n'
-                "            }\n"
-                '            with Path(log_path).open("a", encoding="utf-8") as fh:\n'
-                '                fh.write("py:" + json.dumps(entry, sort_keys=True) + "\\n")\n'
-                "        self.assertTrue(True)\n"
-            ),
-        )
+                + _env_record_body("CHECK_LOG_PATH", mod, prefix="py:")
+                + "        self.assertTrue(True)\n"
+            )
+            for mod, cls in (("test_alpha", "AlphaTests"), ("test_beta", "BetaTests"))
+        }
+    for fname, content in py_modules.items():
+        _write(repo_dir / "tests" / "python" / fname, content)
 
     for rel in (
         "sidecars/board/main.mjs",
@@ -144,26 +144,23 @@ def _build_synthetic_repo(repo_dir: Path) -> None:
         "sidecars/board/ui/sample.js",
         "sidecars/board/app.js",
     ):
-        _write_text(
+        _write(
             repo_dir / rel,
             "export const ok = true;\n" if rel.endswith(".mjs") else "const ok = true;\n",
         )
 
-    node_test = (
-        'import test from "node:test";\n'
-        'import assert from "node:assert/strict";\n'
-        'import fs from "node:fs";\n'
-        "\n"
-        'test("records tz", () => {\n'
-        "  const logPath = process.env.CHECK_LOG_PATH;\n"
-        "  if (logPath) {\n"
-        '    fs.appendFileSync(logPath, `node:${process.env.TZ || ""}\\n`, "utf8");\n'
-        "  }\n"
-        "  assert.equal(1 + 1, 2);\n"
-        "});\n"
-    )
-    _write_text(repo_dir / "tests" / "node" / "sample.test.mjs", node_test)
-    _write_text(repo_dir / "tests" / "test_board_sidecar.mjs", node_test)
+    node_test = """
+    import test from "node:test";
+    import assert from "node:assert/strict";
+    import fs from "node:fs";
+    test("records tz", () => {
+      const p = process.env.CHECK_LOG_PATH;
+      if (p) fs.appendFileSync(p, `node:${process.env.TZ || ""}\\n`, "utf8");
+      assert.equal(1 + 1, 2);
+    });
+    """
+    _write(repo_dir / "tests" / "node" / "sample.test.mjs", node_test)
+    _write(repo_dir / "tests" / "test_board_sidecar.mjs", node_test)
 
 
 class RunPythonTestsSuite(unittest.TestCase):
@@ -171,11 +168,7 @@ class RunPythonTestsSuite(unittest.TestCase):
         self.assertTrue(RUNNER.is_file(), f"Missing runner script: {RUNNER}")
 
     def _run_runner(
-        self,
-        args: list[str],
-        *,
-        env_extra: dict[str, str | None] | None = None,
-        timeout: float = 30.0,
+        self, args: list[str], *, env_extra: dict[str, str | None] | None = None
     ) -> subprocess.CompletedProcess[str]:
         self._require_runner()
         return subprocess.run(
@@ -183,9 +176,76 @@ class RunPythonTestsSuite(unittest.TestCase):
             capture_output=True,
             text=True,
             env=_clean_env(env_extra),
-            timeout=timeout,
+            timeout=30.0,
             check=False,
         )
+
+    def _run_check_sh(
+        self, repo: Path, env_extra: dict[str, str | None]
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh")],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            env=_clean_env(env_extra),
+            timeout=30.0,
+            check=False,
+        )
+
+    def _interrupt_two_workers(
+        self, cmd: list[str], *, cwd: Path | None, env: dict[str, str], mode: str
+    ) -> tuple[int, str, list[tuple[int, int, str]]]:
+        workers: list[tuple[int, int, str]] = []
+        proc: subprocess.Popen[str] | None = None
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+                srv.bind(("127.0.0.1", 0))
+                srv.listen(4)
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(cwd) if cwd else None,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    env={**env, "READY_PORT": str(srv.getsockname()[1])},
+                )
+                deadline = time.monotonic() + 10.0
+                while len(workers) < 2 and time.monotonic() < deadline:
+                    ready, _, _ = select.select([srv], [], [], 0.1)
+                    if not ready:
+                        if proc.poll() is not None:
+                            break
+                        continue
+                    conn, _ = srv.accept()
+                    with conn, conn.makefile("r", encoding="utf-8") as reader:
+                        parts = reader.readline().strip().split("\t")
+                    if len(parts) == 3:
+                        workers.append((int(parts[0]), int(parts[1]), parts[2]))
+                self.assertEqual(len(workers), 2, f"got {workers}; rc={proc.poll()}")
+                if mode == "SIGTERM":
+                    proc.send_signal(signal.SIGTERM)
+                elif mode == "SIGINT":
+                    proc.send_signal(signal.SIGINT)
+                out, err = proc.communicate(timeout=10.0)
+
+            for worker_pid, _, tmpdir in workers:
+                with self.assertRaises(ProcessLookupError, msg=f"pid {worker_pid} alive ({mode})"):
+                    os.kill(worker_pid, 0)
+                self.assertFalse(Path(tmpdir).exists(), f"TMPDIR {tmpdir} leaked ({mode})")
+            return int(proc.returncode), out + err, workers
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=5.0)
+            for worker_pid, runner_pid, tmpdir in workers:
+                for pid in (worker_pid, runner_pid):
+                    if pid != os.getpid():
+                        try:
+                            os.kill(pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                shutil.rmtree(tmpdir, ignore_errors=True)
 
     def test_ac1_check_sh_rejects_invalid_python_workers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,33 +253,21 @@ class RunPythonTestsSuite(unittest.TestCase):
             repo = base / "repo"
             _build_synthetic_repo(repo)
             ruff_path = _install_ruff_shim(base / "bin")
-            for idx, bad_value in enumerate(
-                ("0", "-1", "3", "abc", "2.0", " ", " 2 ", "1 ", "true")
-            ):
-                with self.subTest(value=bad_value):
-                    log_path = base / f"invalid-{idx}.log"
-                    proc = subprocess.run(
-                        ["bash", str(repo / "scripts" / "check.sh")],
-                        cwd=str(repo),
-                        capture_output=True,
-                        text=True,
-                        env=_clean_env(
-                            {
-                                "COORD_PYTHON_WORKERS": bad_value,
-                                "CHECK_LOG_PATH": str(log_path),
-                                "PATH": ruff_path,
-                            }
-                        ),
-                        timeout=30.0,
-                        check=False,
+            for idx, bad in enumerate(("0", "-1", "3", "abc", "2.0", " ", " 2 ", "1 ", "true")):
+                with self.subTest(value=bad):
+                    log_p = base / f"invalid-{idx}.log"
+                    proc = self._run_check_sh(
+                        repo,
+                        {
+                            "COORD_PYTHON_WORKERS": bad,
+                            "CHECK_LOG_PATH": str(log_p),
+                            "PATH": ruff_path,
+                        },
                     )
                     self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
                     self.assertIn("COORD_PYTHON_WORKERS", proc.stderr)
-                    self.assertIn(bad_value, proc.stderr)
-                    self.assertFalse(
-                        log_path.exists(),
-                        "check.sh must reject invalid COORD_PYTHON_WORKERS before running stages",
-                    )
+                    self.assertIn(bad, proc.stderr)
+                    self.assertFalse(log_p.exists())
 
     def test_ac1_ac4_check_sh_runs_identical_stages_in_serial_and_two_process_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -228,60 +276,33 @@ class RunPythonTestsSuite(unittest.TestCase):
             _build_synthetic_repo(repo)
             ruff_path = _install_ruff_shim(base / "bin")
             resolved_repo = repo.resolve()
-            seen_test_ids: dict[str, list[str]] = {}
-            for label, env_val in (
-                ("unset", None),
-                ("empty", ""),
-                ("one", "1"),
-                ("two", "2"),
-            ):
+            seen_ids: dict[str, list[str]] = {}
+            tzs = sorted(["UTC", "America/Los_Angeles", "Asia/Tokyo"] * 2)
+            for label, val in (("unset", None), ("empty", ""), ("one", "1"), ("two", "2")):
                 with self.subTest(mode=label):
-                    log_path = base / f"check-{label}.log"
-                    proc = subprocess.run(
-                        ["bash", str(repo / "scripts" / "check.sh")],
-                        cwd=str(repo),
-                        capture_output=True,
-                        text=True,
-                        env=_clean_env(
-                            {
-                                "COORD_PYTHON_WORKERS": env_val,
-                                "CHECK_LOG_PATH": str(log_path),
-                                "PATH": ruff_path,
-                            }
-                        ),
-                        timeout=30.0,
-                        check=False,
+                    log_p = base / f"check-{label}.log"
+                    proc = self._run_check_sh(
+                        repo,
+                        {
+                            "COORD_PYTHON_WORKERS": val,
+                            "CHECK_LOG_PATH": str(log_p),
+                            "PATH": ruff_path,
+                        },
                     )
                     combined = proc.stdout + proc.stderr
                     self.assertEqual(proc.returncode, 0, combined)
                     self.assertIn("checkout_guard: OK", combined)
-                    lines = log_path.read_text(encoding="utf-8").splitlines()
-                    self.assertIn("stage:oss_hygiene", lines)
-                    self.assertIn(
+                    lines = log_p.read_text(encoding="utf-8").splitlines()
+                    for st in (
+                        "stage:oss_hygiene",
                         "stage:ruff:format --no-cache --check skills/ scripts/ tests/",
-                        lines,
-                    )
-                    self.assertIn(
                         "stage:ruff:check --no-cache skills/ scripts/ tests/",
-                        lines,
-                    )
-                    node_tzs = sorted(
-                        line.split(":", 1)[1] for line in lines if line.startswith("node:")
-                    )
+                    ):
+                        self.assertIn(st, lines)
                     self.assertEqual(
-                        node_tzs,
-                        sorted(
-                            [
-                                "UTC",
-                                "UTC",
-                                "America/Los_Angeles",
-                                "America/Los_Angeles",
-                                "Asia/Tokyo",
-                                "Asia/Tokyo",
-                            ]
-                        ),
+                        sorted(ln.split(":", 1)[1] for ln in lines if ln.startswith("node:")), tzs
                     )
-                    py_rows = [json.loads(line[3:]) for line in lines if line.startswith("py:")]
+                    py_rows = [json.loads(ln[3:]) for ln in lines if ln.startswith("py:")]
                     ids = sorted(row["id"] for row in py_rows)
                     self.assertEqual(
                         ids,
@@ -290,211 +311,160 @@ class RunPythonTestsSuite(unittest.TestCase):
                             "test_beta.BetaTests.test_records_worker_env",
                         ],
                     )
-                    seen_test_ids[label] = ids
+                    seen_ids[label] = ids
+                    self.assertTrue(all(row["bc"] == "1" for row in py_rows))
                     pids = {row["pid"] for row in py_rows}
-                    self.assertTrue(all(row["bytecode"] == "1" for row in py_rows))
                     if label == "two":
-                        self.assertEqual(len(pids), 2, py_rows)
-                        tmpdirs = {row["tmpdir"] for row in py_rows}
-                        self.assertEqual(len(tmpdirs), 2, py_rows)
-                        for row in py_rows:
-                            self.assertTrue(row["tmpdir"])
-                            self.assertEqual(row["tmpdir"], row["temp"])
-                            self.assertEqual(row["tmpdir"], row["tmp"])
+                        self.assertEqual((len(pids), len({r["tmpdir"] for r in py_rows})), (2, 2))
+                        for r in py_rows:
+                            self.assertTrue(r["tmpdir"])
+                            self.assertEqual((r["tmpdir"], r["tmpdir"]), (r["temp"], r["tmp"]))
                             self.assertFalse(
-                                Path(row["tmpdir"]).resolve().is_relative_to(resolved_repo)
+                                Path(r["tmpdir"]).resolve().is_relative_to(resolved_repo)
                             )
-                            self.assertFalse(
-                                Path(row["tmpdir"]).exists(),
-                                f"worker TMPDIR was not cleaned up: {row['tmpdir']}",
-                            )
+                            self.assertFalse(Path(r["tmpdir"]).exists())
                     else:
                         self.assertEqual(len(pids), 1, py_rows)
-            self.assertEqual(seen_test_ids["unset"], seen_test_ids["two"])
-            self.assertEqual(seen_test_ids["empty"], seen_test_ids["two"])
-            self.assertEqual(seen_test_ids["one"], seen_test_ids["two"])
+            for label in ("unset", "empty", "one"):
+                self.assertEqual(seen_ids[label], seen_ids["two"])
+
+    def test_ac1_ac3_check_sh_propagates_failure_and_forwards_sigterm(self) -> None:
+        self._require_runner()
+        with self.subTest(case="failure_propagation"), tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo, log_p = base / "repo", base / "fail.log"
+            ruff_path = _install_ruff_shim(base / "bin")
+            _build_synthetic_repo(
+                repo,
+                py_modules={
+                    "test_fail.py": (
+                        "import unittest\nclass F(unittest.TestCase):\n"
+                        "    def test_bad(self): self.assertEqual(1, 2)\n"
+                    ),
+                    "test_ok.py": (
+                        "import unittest\nclass O(unittest.TestCase):\n"
+                        "    def test_ok(self): self.assertTrue(True)\n"
+                    ),
+                },
+            )
+            proc = self._run_check_sh(
+                repo, {"COORD_PYTHON_WORKERS": "2", "CHECK_LOG_PATH": str(log_p), "PATH": ruff_path}
+            )
+            combined = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 1, combined)
+            self.assertIn("test_fail.F.test_bad", combined)
+            self.assertFalse(
+                any(ln.startswith("node:") for ln in log_p.read_text(encoding="utf-8").splitlines())
+            )
+
+        with self.subTest(case="sigterm_forwarding"), tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            ruff_path = _install_ruff_shim(base / "bin")
+            _build_synthetic_repo(
+                repo,
+                py_modules={"test_wait_a.py": _wait_module(), "test_wait_b.py": _wait_module()},
+            )
+            rc, combined, workers = self._interrupt_two_workers(
+                ["bash", str(repo / "scripts" / "check.sh")],
+                cwd=repo,
+                env=_clean_env({"COORD_PYTHON_WORKERS": "2", "PATH": ruff_path}),
+                mode="SIGTERM",
+            )
+            self.assertIn(rc, (128 + signal.SIGTERM, -signal.SIGTERM), combined)
+            for _, runner_pid, _ in workers:
+                with self.assertRaises(ProcessLookupError, msg=f"runner {runner_pid} still alive"):
+                    os.kill(runner_pid, 0)
 
     def test_ac1_docs_and_runner_header_present(self) -> None:
         self._require_runner()
-        runner_head = "\n".join(RUNNER.read_text(encoding="utf-8").splitlines()[:20])
-        self.assertIn("Copyright 2026 Google LLC", runner_head)
-        self.assertIn("Licensed under the Apache License, Version 2.0", runner_head)
-        check_text = CHECK_SH.read_text(encoding="utf-8")
-        tdd_text = TDD_MD.read_text(encoding="utf-8")
-        self.assertIn("COORD_PYTHON_WORKERS", check_text)
-        self.assertIn("COORD_PYTHON_WORKERS", tdd_text)
+        head = "\n".join(RUNNER.read_text(encoding="utf-8").splitlines()[:20])
+        self.assertIn("Copyright 2026 Google LLC", head)
+        self.assertIn("Licensed under the Apache License, Version 2.0", head)
+        self.assertIn("COORD_PYTHON_WORKERS", CHECK_SH.read_text(encoding="utf-8"))
+        self.assertIn("COORD_PYTHON_WORKERS", TDD_MD.read_text(encoding="utf-8"))
 
     def test_ac1_ac3_runner_rejects_invalid_args_and_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            suite_dir = base / "suite"
-            suite_dir.mkdir()
-            not_a_dir = _write_text(base / "plain.txt", "x\n")
-            missing_dir = base / "does-not-exist"
-
+            suite = base / "suite"
+            suite.mkdir()
+            plain = _write(base / "plain.txt", "x\n")
             cases: list[tuple[str, list[str], dict[str, str | None] | None]] = [
-                ("workers=0", ["--start-dir", str(suite_dir), "--workers", "0"], None),
-                ("workers=-1", ["--start-dir", str(suite_dir), "--workers", "-1"], None),
-                ("workers=3", ["--start-dir", str(suite_dir), "--workers", "3"], None),
-                ("workers=abc", ["--start-dir", str(suite_dir), "--workers", "abc"], None),
-                ("workers=2.0", ["--start-dir", str(suite_dir), "--workers", "2.0"], None),
-                (
-                    "budget=0",
-                    ["--start-dir", str(suite_dir), "--workers", "2"],
-                    {"COORD_GATE_MAX_WORKERS": "0"},
+                *(
+                    (f"w={v}", ["--start-dir", str(suite), "--workers", v], None)
+                    for v in ("0", "-1", "3", "abc", "2.0")
                 ),
-                (
-                    "budget=-2",
-                    ["--start-dir", str(suite_dir), "--workers", "2"],
-                    {"COORD_GATE_MAX_WORKERS": "-2"},
+                *(
+                    (
+                        f"b={v}",
+                        ["--start-dir", str(suite), "--workers", "2"],
+                        {"COORD_GATE_MAX_WORKERS": v},
+                    )
+                    for v in ("0", "-2", "bad", " ")
                 ),
-                (
-                    "budget=bad",
-                    ["--start-dir", str(suite_dir), "--workers", "2"],
-                    {"COORD_GATE_MAX_WORKERS": "bad"},
-                ),
-                (
-                    "budget=space",
-                    ["--start-dir", str(suite_dir), "--workers", "2"],
-                    {"COORD_GATE_MAX_WORKERS": " "},
-                ),
-                ("missing_dir", ["--start-dir", str(missing_dir), "--workers", "2"], None),
-                ("file_as_dir", ["--start-dir", str(not_a_dir), "--workers", "2"], None),
-                (
-                    "timeout=0",
-                    ["--start-dir", str(suite_dir), "--workers", "2", "--timeout", "0"],
-                    None,
-                ),
-                (
-                    "timeout=-1",
-                    ["--start-dir", str(suite_dir), "--workers", "2", "--timeout", "-1"],
-                    None,
-                ),
-                (
-                    "timeout=bad",
-                    ["--start-dir", str(suite_dir), "--workers", "2", "--timeout", "bad"],
-                    None,
+                ("missing_dir", ["--start-dir", str(base / "missing"), "--workers", "2"], None),
+                ("file_as_dir", ["--start-dir", str(plain), "--workers", "2"], None),
+                *(
+                    (f"t={v}", ["--start-dir", str(suite), "--workers", "2", "--timeout", v], None)
+                    for v in ("0", "-1", "bad")
                 ),
             ]
             for name, args, env_extra in cases:
                 with self.subTest(case=name):
                     proc = self._run_runner(args, env_extra=env_extra)
                     self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-                    self.assertTrue(proc.stderr.strip(), f"expected error on stderr for {name}")
+                    self.assertTrue(proc.stderr.strip(), f"expected stderr error for {name}")
 
     def test_ac2_ac4_two_process_parity_outcomes_and_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            suite_dir = base / "suite"
-            record_file = base / "worker-records.jsonl"
-            out1 = base / "ids-1.json"
-            out2 = base / "ids-2.json"
+            suite, rec = base / "suite", base / "worker-records.jsonl"
+            out1, out2 = base / "ids-1.json", base / "ids-2.json"
 
-            _write_text(
-                suite_dir / "test_m1.py",
-                (
-                    "import json, os, unittest\n"
-                    "from pathlib import Path\n"
-                    "class M1Tests(unittest.TestCase):\n"
-                    "    def test_pass_a(self):\n"
-                    '        p = os.environ.get("RECORD_FILE")\n'
-                    "        if p:\n"
-                    '            with Path(p).open("a", encoding="utf-8") as fh:\n'
-                    "                fh.write(\n"
-                    "                    json.dumps(\n"
-                    "                        {\n"
-                    '                            "mod": "test_m1",\n'
-                    '                            "pid": os.getpid(),\n'
-                    '                            "tmpdir": os.environ["TMPDIR"],\n'
-                    '                            "temp": os.environ["TEMP"],\n'
-                    '                            "tmp": os.environ["TMP"],\n'
-                    '                            "bc": os.environ.get(\n'
-                    '                                "PYTHONDONTWRITEBYTECODE", ""\n'
-                    "                            ),\n"
-                    "                        }\n"
-                    '                    ) + "\\n"\n'
-                    "                )\n"
-                    "        self.assertEqual(2 + 2, 4)\n"
-                    '    @unittest.skip("method skip reason")\n'
-                    "    def test_skip_method(self):\n"
-                    "        self.fail('should skip')\n"
-                    "    @unittest.expectedFailure\n"
-                    "    def test_xfail(self):\n"
-                    "        self.assertEqual(1, 2)\n"
-                ),
+            _write(
+                suite / "test_m1.py",
+                "import json, os, unittest\nfrom pathlib import Path\n"
+                "class M1Tests(unittest.TestCase):\n"
+                "    def test_pass_a(self):\n"
+                + _env_record_body("RECORD_FILE", "test_m1")
+                + "        self.assertEqual(4, 4)\n"
+                '    @unittest.skip("method skip reason")\n'
+                '    def test_skip_method(self): self.fail("skip")\n'
+                "    @unittest.expectedFailure\n    def test_xfail(self): self.assertEqual(1, 2)\n",
             )
-            _write_text(
-                suite_dir / "test_m2.py",
-                (
-                    "import json, os, unittest\n"
-                    "from pathlib import Path\n"
-                    "class M2Tests(unittest.TestCase):\n"
-                    "    def test_pass_b(self):\n"
-                    '        p = os.environ.get("RECORD_FILE")\n'
-                    "        if p:\n"
-                    '            with Path(p).open("a", encoding="utf-8") as fh:\n'
-                    "                fh.write(\n"
-                    "                    json.dumps(\n"
-                    "                        {\n"
-                    '                            "mod": "test_m2",\n'
-                    '                            "pid": os.getpid(),\n'
-                    '                            "tmpdir": os.environ["TMPDIR"],\n'
-                    '                            "temp": os.environ["TEMP"],\n'
-                    '                            "tmp": os.environ["TMP"],\n'
-                    '                            "bc": os.environ.get(\n'
-                    '                                "PYTHONDONTWRITEBYTECODE", ""\n'
-                    "                            ),\n"
-                    "                        }\n"
-                    '                    ) + "\\n"\n'
-                    "                )\n"
-                    "        for i in range(2):\n"
-                    "            with self.subTest(i=i):\n"
-                    "                self.assertEqual(i, i)\n"
-                    "    def test_pass_c(self):\n"
-                    '        p = os.environ.get("RECORD_FILE")\n'
-                    "        if p:\n"
-                    '            with Path(p).open("a", encoding="utf-8") as fh:\n'
-                    "                fh.write(\n"
-                    "                    json.dumps(\n"
-                    "                        {\n"
-                    '                            "mod": "test_m2",\n'
-                    '                            "pid": os.getpid(),\n'
-                    '                            "tmpdir": os.environ["TMPDIR"],\n'
-                    '                            "temp": os.environ["TEMP"],\n'
-                    '                            "tmp": os.environ["TMP"],\n'
-                    '                            "bc": os.environ.get(\n'
-                    '                                "PYTHONDONTWRITEBYTECODE", ""\n'
-                    "                            ),\n"
-                    "                        }\n"
-                    '                    ) + "\\n"\n'
-                    "                )\n"
-                    "        self.assertTrue(True)\n"
-                    '@unittest.skip("class skip reason")\n'
-                    "class M2SkippedClass(unittest.TestCase):\n"
-                    "    def test_in_skipped_class(self):\n"
-                    "        self.fail('should skip')\n"
-                ),
+            _write(
+                suite / "test_m2.py",
+                "import json, os, unittest\nfrom pathlib import Path\n"
+                "class M2Tests(unittest.TestCase):\n"
+                "    def test_pass_b(self):\n"
+                + _env_record_body("RECORD_FILE", "test_m2")
+                + "        for i in range(2):\n"
+                "            with self.subTest(i=i): self.assertEqual(i, i)\n"
+                "    def test_pass_c(self):\n"
+                + _env_record_body("RECORD_FILE", "test_m2")
+                + "        self.assertTrue(True)\n"
+                '@unittest.skip("class skip reason")\nclass M2SkippedClass(unittest.TestCase):\n'
+                '    def test_in_skipped_class(self): self.fail("skip")\n',
             )
-            _write_text(
-                suite_dir / "test_m3_skip.py",
+            _write(
+                suite / "test_m3_skip.py",
                 'import unittest\nraise unittest.SkipTest("module skip reason")\n',
             )
 
             p1 = self._run_runner(
-                ["--start-dir", str(suite_dir), "--workers", "1", "--test-ids-out", str(out1)]
+                ["--start-dir", str(suite), "--workers", "1", "--test-ids-out", str(out1)]
             )
             self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
-
             p2 = self._run_runner(
-                ["--start-dir", str(suite_dir), "--workers", "2", "--test-ids-out", str(out2)],
-                env_extra={"RECORD_FILE": str(record_file)},
+                ["--start-dir", str(suite), "--workers", "2", "--test-ids-out", str(out2)],
+                env_extra={"RECORD_FILE": str(rec)},
             )
             combined2 = p2.stdout + p2.stderr
             self.assertEqual(p2.returncode, 0, combined2)
 
-            d1 = json.loads(out1.read_text(encoding="utf-8"))
-            d2 = json.loads(out2.read_text(encoding="utf-8"))
-            expected_case_ids = {
+            d1, d2 = json.loads(out1.read_text("utf-8")), json.loads(out2.read_text("utf-8"))
+            expected_ids = {
                 "test_m1.M1Tests.test_pass_a",
                 "test_m1.M1Tests.test_skip_method",
                 "test_m1.M1Tests.test_xfail",
@@ -502,25 +472,25 @@ class RunPythonTestsSuite(unittest.TestCase):
                 "test_m2.M2Tests.test_pass_c",
                 "test_m2.M2SkippedClass.test_in_skipped_class",
             }
-            self.assertTrue(d1["ok"])
-            self.assertTrue(d2["ok"])
-            self.assertEqual(d1["effective_workers"], 1)
-            self.assertEqual(d2["effective_workers"], 2)
+            self.assertTrue(d1["ok"] and d2["ok"])
+            self.assertEqual((d1["effective_workers"], d2["effective_workers"]), (1, 2))
             self.assertEqual(d1["discovered_ids"], d1["executed_ids"])
-            self.assertEqual(d1["discovered_ids"], d2["discovered_ids"])
-            self.assertEqual(d1["executed_ids"], d2["executed_ids"])
-            discovered_set = set(d2["discovered_ids"])
-            self.assertTrue(expected_case_ids.issubset(discovered_set), discovered_set)
+            for field in (
+                "discovered_ids",
+                "executed_ids",
+                "outcomes",
+                "skipped",
+                "expected_failures",
+            ):
+                self.assertEqual(d1[field], d2[field], field)
+            self.assertTrue(expected_ids.issubset(set(d2["discovered_ids"])))
             self.assertLessEqual(
-                discovered_set - expected_case_ids,
+                set(d2["discovered_ids"]) - expected_ids,
                 {"unittest.loader.ModuleSkipped.test_m3_skip"},
             )
-            self.assertEqual(d1["outcomes"], d2["outcomes"])
-            self.assertEqual(d1["skipped"], d2["skipped"])
-            self.assertEqual(d1["expected_failures"], d2["expected_failures"])
-            self.assertEqual(d2["missing_ids"], [])
-            self.assertEqual(d2["duplicate_ids"], [])
-            self.assertEqual(d2["unexpected_ids"], [])
+            self.assertEqual(
+                (d2["missing_ids"], d2["duplicate_ids"], d2["unexpected_ids"]), ([], [], [])
+            )
             self.assertEqual(d2["outcomes"]["test_m1.M1Tests.test_xfail"], "expected_failure")
             self.assertEqual(d2["outcomes"]["test_m1.M1Tests.test_skip_method"], "skipped")
             self.assertEqual(
@@ -529,111 +499,135 @@ class RunPythonTestsSuite(unittest.TestCase):
             for reason in ("method skip reason", "class skip reason", "module skip reason"):
                 self.assertIn(reason, combined2)
 
-            rows = [
-                json.loads(line) for line in record_file.read_text(encoding="utf-8").splitlines()
-            ]
-            self.assertEqual(len(rows), 3, rows)
-            self.assertEqual(sum(1 for row in rows if row["mod"] == "test_m2"), 2, rows)
-            resolved_suite = suite_dir.resolve()
+            rows = [json.loads(ln) for ln in rec.read_text("utf-8").splitlines()]
+            self.assertEqual((len(rows), sum(r["mod"] == "test_m2" for r in rows)), (3, 2))
+            resolved_suite = suite.resolve()
             pids_by_mod: dict[str, set[int]] = {}
             tmpdirs: set[str] = set()
-            for row in rows:
-                pids_by_mod.setdefault(row["mod"], set()).add(row["pid"])
-                self.assertEqual(row["tmpdir"], row["temp"])
-                self.assertEqual(row["tmpdir"], row["tmp"])
-                self.assertEqual(row["bc"], "1")
-                self.assertFalse(Path(row["tmpdir"]).resolve().is_relative_to(resolved_suite))
-                self.assertFalse(Path(row["tmpdir"]).exists())
-                tmpdirs.add(row["tmpdir"])
-            self.assertEqual(len(pids_by_mod["test_m1"]), 1)
-            self.assertEqual(len(pids_by_mod["test_m2"]), 1)
+            for r in rows:
+                pids_by_mod.setdefault(r["mod"], set()).add(r["pid"])
+                self.assertEqual((r["tmpdir"], r["tmpdir"], r["bc"]), (r["temp"], r["tmp"], "1"))
+                self.assertFalse(Path(r["tmpdir"]).resolve().is_relative_to(resolved_suite))
+                self.assertFalse(Path(r["tmpdir"]).exists())
+                tmpdirs.add(r["tmpdir"])
+            self.assertEqual(
+                (len(pids_by_mod["test_m1"]), len(pids_by_mod["test_m2"]), len(tmpdirs)), (1, 1, 2)
+            )
             self.assertNotEqual(pids_by_mod["test_m1"], pids_by_mod["test_m2"])
-            self.assertEqual(len(tmpdirs), 2)
-            self.assertEqual(list(suite_dir.rglob("__pycache__")), [])
+            self.assertEqual(list(suite.rglob("__pycache__")), [])
+
+    def test_ac2_setup_class_and_module_skiptest_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            suite, out1, out2 = base / "suite", base / "ids-1.json", base / "ids-2.json"
+            _write(
+                suite / "test_cls_skip.py",
+                """
+                import unittest
+                class SkipCls(unittest.TestCase):
+                    @classmethod
+                    def setUpClass(cls):
+                        raise unittest.SkipTest("setup-class skip reason")
+                    def test_a(self):
+                        self.fail("should skip")
+                    def test_b(self):
+                        self.fail("should skip")
+                class KeepCls(unittest.TestCase):
+                    def test_ok(self):
+                        self.assertTrue(True)
+                """,
+            )
+            _write(
+                suite / "test_mod_skip.py",
+                """
+                import unittest
+                def setUpModule():
+                    raise unittest.SkipTest("setup-module skip reason")
+                class ModCls(unittest.TestCase):
+                    def test_m(self):
+                        self.fail("should skip")
+                """,
+            )
+            p1 = self._run_runner(
+                ["--start-dir", str(suite), "--workers", "1", "--test-ids-out", str(out1)]
+            )
+            p2 = self._run_runner(
+                ["--start-dir", str(suite), "--workers", "2", "--test-ids-out", str(out2)]
+            )
+            combined2 = p2.stdout + p2.stderr
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            self.assertEqual(p2.returncode, 0, combined2)
+            d1, d2 = json.loads(out1.read_text("utf-8")), json.loads(out2.read_text("utf-8"))
+            self.assertTrue(d1["ok"] and d2["ok"])
+            self.assertEqual(d2["missing_ids"], [])
+            for field in ("discovered_ids", "executed_ids", "outcomes", "skipped"):
+                self.assertEqual(d1[field], d2[field], field)
+            for tid in (
+                "test_cls_skip.SkipCls.test_a",
+                "test_cls_skip.SkipCls.test_b",
+                "test_mod_skip.ModCls.test_m",
+            ):
+                self.assertEqual(d2["outcomes"][tid], "skipped")
+            self.assertEqual(d2["outcomes"]["test_cls_skip.KeepCls.test_ok"], "ok")
+            self.assertIn("setup-class skip reason", combined2)
+            self.assertIn("setup-module skip reason", combined2)
 
     def test_ac2_detects_missing_duplicate_and_unexpected_tests(self) -> None:
-        for mode in ("missing", "duplicate", "unexpected"):
+        dyn = """
+        import os, unittest
+        from pathlib import Path
+        class DynTests(unittest.TestCase):
+            def test_a(self): self.assertTrue(True)
+            def test_b(self): self.assertTrue(True)
+            def test_c(self): self.assertTrue(True)
+        def load_tests(loader, tests, pattern):
+            cf = Path(os.environ["COUNTER_FILE"])
+            n = int(cf.read_text()) if cf.exists() else 0
+            cf.write_text(str(n + 1))
+            modes = {
+                "missing": ["test_a"],
+                "unexpected": ["test_a", "test_b", "test_c"],
+                "duplicate": ["test_a", "test_a", "test_b"],
+            }
+            names = ["test_a", "test_b"] if n == 0 else modes[os.environ["MUTATION_MODE"]]
+            return unittest.TestSuite([DynTests(name) for name in names])
+        """
+        for mode, field, target_id, kw in (
+            ("missing", "missing_ids", "test_dynamic.DynTests.test_b", "missing"),
+            ("duplicate", "duplicate_ids", "test_dynamic.DynTests.test_a", "duplicate"),
+            ("unexpected", "unexpected_ids", "test_dynamic.DynTests.test_c", "unexpected"),
+        ):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
-                suite_dir = base / "suite"
-                counter_file = base / "counter.txt"
-                out_file = base / "out.json"
-                _write_text(
-                    suite_dir / "test_dynamic.py",
-                    (
-                        "import os, unittest\n"
-                        "from pathlib import Path\n"
-                        "class DynTests(unittest.TestCase):\n"
-                        "    def test_a(self): self.assertTrue(True)\n"
-                        "    def test_b(self): self.assertTrue(True)\n"
-                        "    def test_c(self): self.assertTrue(True)\n"
-                        "def load_tests(loader, tests, pattern):\n"
-                        '    cf = Path(os.environ["COUNTER_FILE"])\n'
-                        "    count = int(cf.read_text()) if cf.exists() else 0\n"
-                        "    cf.write_text(str(count + 1))\n"
-                        "    if count == 0:\n"
-                        "        return unittest.TestSuite(\n"
-                        '            [DynTests("test_a"), DynTests("test_b")]\n'
-                        "        )\n"
-                        '    if os.environ["MUTATION_MODE"] == "missing":\n'
-                        '        return unittest.TestSuite([DynTests("test_a")])\n'
-                        '    if os.environ["MUTATION_MODE"] == "unexpected":\n'
-                        "        return unittest.TestSuite(\n"
-                        '            [DynTests("test_a"), DynTests("test_b"), DynTests("test_c")]\n'
-                        "        )\n"
-                        "    return unittest.TestSuite(\n"
-                        '        [DynTests("test_a"), DynTests("test_a"), DynTests("test_b")]\n'
-                        "    )\n"
-                    ),
-                )
-                _write_text(
-                    suite_dir / "test_other.py",
-                    (
-                        "import unittest\n"
-                        "class OtherTests(unittest.TestCase):\n"
-                        "    def test_ok(self):\n"
-                        "        pass\n"
-                    ),
+                suite, cf, out = base / "suite", base / "counter.txt", base / "out.json"
+                _write(suite / "test_dynamic.py", dyn)
+                _write(
+                    suite / "test_other.py",
+                    "import unittest\nclass O(unittest.TestCase):\n    def test_ok(self): pass\n",
                 )
                 proc = self._run_runner(
-                    [
-                        "--start-dir",
-                        str(suite_dir),
-                        "--workers",
-                        "2",
-                        "--test-ids-out",
-                        str(out_file),
-                    ],
-                    env_extra={"COUNTER_FILE": str(counter_file), "MUTATION_MODE": mode},
+                    ["--start-dir", str(suite), "--workers", "2", "--test-ids-out", str(out)],
+                    env_extra={"COUNTER_FILE": str(cf), "MUTATION_MODE": mode},
                 )
                 combined = proc.stdout + proc.stderr
                 self.assertEqual(proc.returncode, 1, combined)
-                self.assertEqual(counter_file.read_text(encoding="utf-8").strip(), "2")
-                data = json.loads(out_file.read_text(encoding="utf-8"))
+                self.assertEqual(cf.read_text("utf-8").strip(), "2")
+                data = json.loads(out.read_text("utf-8"))
                 self.assertFalse(data["ok"])
-                if mode == "missing":
-                    self.assertIn("test_dynamic.DynTests.test_b", data["missing_ids"])
-                    self.assertIn("test_dynamic.DynTests.test_b", combined)
-                    self.assertIn("missing", combined.lower())
-                elif mode == "duplicate":
-                    self.assertIn("test_dynamic.DynTests.test_a", data["duplicate_ids"])
-                    self.assertIn("test_dynamic.DynTests.test_a", combined)
-                    self.assertIn("duplicate", combined.lower())
-                else:
-                    self.assertIn("test_dynamic.DynTests.test_c", data["unexpected_ids"])
-                    self.assertIn("test_dynamic.DynTests.test_c", combined)
-                    self.assertIn("unexpected", combined.lower())
+                self.assertIn(target_id, data[field])
+                self.assertIn(target_id, combined)
+                self.assertIn(kw, combined.lower())
 
     def test_ac2_reports_import_errors_failures_errors_subtests_and_hooks(self) -> None:
-        ok_sibling = (
-            "import os, unittest\n"
-            "from pathlib import Path\n"
-            "class OkTests(unittest.TestCase):\n"
-            "    def test_ok(self):\n"
-            '        out = os.environ.get("TMPDIRS_FILE")\n'
-            "        if out:\n"
-            '            with Path(out).open("a", encoding="utf-8") as fh:\n'
-            '                fh.write(os.environ["TMPDIR"] + "\\n")\n'
+        rec_td = (
+            'if p := os.environ.get("TMPDIRS_FILE"):\n'
+            '    with Path(p).open("a", encoding="utf-8") as fh:\n'
+            '        fh.write(os.environ["TMPDIR"] + "\\n")\n'
+        )
+        ok_sib = (
+            "import os, unittest\nfrom pathlib import Path\n"
+            "class Ok(unittest.TestCase):\n    def test_ok(self):\n"
+            f"{textwrap.indent(rec_td, '        ')}"
         )
         cases: list[tuple[str, dict[str, str], list[str]]] = [
             (
@@ -650,18 +644,14 @@ class RunPythonTestsSuite(unittest.TestCase):
                 "failure_and_error",
                 {
                     "test_fail.py": (
-                        "import os, unittest\n"
-                        "from pathlib import Path\n"
+                        "import os, unittest\nfrom pathlib import Path\n"
                         "class FailTests(unittest.TestCase):\n"
                         "    def test_assert(self):\n"
-                        '        out = os.environ.get("TMPDIRS_FILE")\n'
-                        "        if out:\n"
-                        '            with Path(out).open("a", encoding="utf-8") as fh:\n'
-                        '                fh.write(os.environ["TMPDIR"] + "\\n")\n'
+                        f"{textwrap.indent(rec_td, '        ')}"
                         "        self.assertEqual(1, 2)\n"
                         '    def test_exc(self): raise RuntimeError("boom-280")\n'
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 [
                     "test_fail.FailTests.test_assert",
@@ -674,69 +664,63 @@ class RunPythonTestsSuite(unittest.TestCase):
                 "subtest_failure_and_error",
                 {
                     "test_sub.py": (
-                        "import unittest\n"
-                        "class SubTests(unittest.TestCase):\n"
+                        "import unittest\nclass SubTests(unittest.TestCase):\n"
                         "    def test_sub(self):\n"
-                        "        with self.subTest(k=1):\n"
-                        "            self.assertEqual('a', 'b')\n"
-                        "        with self.subTest(k=2):\n"
-                        '            raise RuntimeError("sub-boom-280")\n'
+                        '        with self.subTest(k=1): self.assertEqual("a", "b")\n'
+                        '        with self.subTest(k=2): raise RuntimeError("sub-boom-280")\n'
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 ["test_sub.SubTests.test_sub", "'a' != 'b'", "sub-boom-280"],
             ),
             (
                 "setup_class_error",
                 {
-                    "test_setup_cls.py": (
-                        "import unittest\n"
-                        "class BadSetup(unittest.TestCase):\n"
+                    "test_sc.py": (
+                        "import unittest\nclass S(unittest.TestCase):\n"
                         "    @classmethod\n"
                         '    def setUpClass(cls): raise RuntimeError("setup-class-boom")\n'
-                        "    def test_never_runs(self): pass\n"
+                        "    def test_x(self): pass\n"
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 ["setUpClass", "setup-class-boom"],
             ),
             (
                 "teardown_class_error",
                 {
-                    "test_teardown_cls.py": (
-                        "import unittest\n"
-                        "class BadTeardown(unittest.TestCase):\n"
+                    "test_tc.py": (
+                        "import unittest\nclass T(unittest.TestCase):\n"
                         "    @classmethod\n"
                         '    def tearDownClass(cls): raise RuntimeError("teardown-class-boom")\n'
-                        "    def test_passes(self): self.assertTrue(True)\n"
+                        "    def test_x(self): self.assertTrue(True)\n"
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 ["tearDownClass", "teardown-class-boom"],
             ),
             (
                 "setup_module_error",
                 {
-                    "test_setup_mod.py": (
+                    "test_sm.py": (
                         "import unittest\n"
                         'def setUpModule(): raise RuntimeError("setup-module-boom")\n'
-                        "class ModTests(unittest.TestCase):\n"
-                        "    def test_never_runs(self): pass\n"
+                        "class M(unittest.TestCase):\n    def test_x(self): pass\n"
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 ["setUpModule", "setup-module-boom"],
             ),
             (
                 "teardown_module_error",
                 {
-                    "test_teardown_mod.py": (
+                    "test_tm.py": (
                         "import unittest\n"
                         'def tearDownModule(): raise RuntimeError("teardown-module-boom")\n'
-                        "class ModTests(unittest.TestCase):\n"
-                        "    def test_passes(self): self.assertTrue(True)\n"
+                        "class M(unittest.TestCase):\n"
+                        "    def test_x(self): self.assertTrue(True)\n"
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 ["tearDownModule", "teardown-module-boom"],
             ),
@@ -744,350 +728,155 @@ class RunPythonTestsSuite(unittest.TestCase):
                 "unexpected_success",
                 {
                     "test_xpass.py": (
-                        "import unittest\n"
-                        "class XPassTests(unittest.TestCase):\n"
+                        "import unittest\nclass XPassTests(unittest.TestCase):\n"
                         "    @unittest.expectedFailure\n"
                         "    def test_unexpected(self): self.assertEqual(1, 1)\n"
                     ),
-                    "test_ok.py": ok_sibling,
+                    "test_ok.py": ok_sib,
                 },
                 ["test_xpass.XPassTests.test_unexpected", "unexpected"],
             ),
         ]
-        for name, files, expected_snippets in cases:
+        for name, files, snippets in cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
-                suite_dir = base / "suite"
-                out_file = base / "out.json"
-                tmpdirs_file = base / "tmpdirs.txt"
+                suite, out, tdf = base / "suite", base / "out.json", base / "tmpdirs.txt"
                 for fname, content in files.items():
-                    _write_text(suite_dir / fname, content)
-                env_extra = (
-                    {"TMPDIRS_FILE": str(tmpdirs_file)} if name == "failure_and_error" else None
-                )
+                    _write(suite / fname, content)
                 proc = self._run_runner(
-                    [
-                        "--start-dir",
-                        str(suite_dir),
-                        "--workers",
-                        "2",
-                        "--test-ids-out",
-                        str(out_file),
-                    ],
-                    env_extra=env_extra,
+                    ["--start-dir", str(suite), "--workers", "2", "--test-ids-out", str(out)],
+                    env_extra={"TMPDIRS_FILE": str(tdf)} if name == "failure_and_error" else None,
                 )
                 combined = proc.stdout + proc.stderr
                 self.assertEqual(proc.returncode, 1, combined)
-                for snippet in expected_snippets:
-                    self.assertIn(snippet, combined, f"missing {snippet!r} in output for {name}")
+                for snippet in snippets:
+                    self.assertIn(snippet, combined, f"missing {snippet!r} for {name}")
                 if name not in ("import_error", "syntax_error"):
-                    data = json.loads(out_file.read_text(encoding="utf-8"))
+                    data = json.loads(out.read_text("utf-8"))
                     self.assertFalse(data["ok"])
                     if name in ("teardown_class_error", "teardown_module_error"):
                         self.assertEqual(data["missing_ids"], [])
                     if name == "failure_and_error":
-                        recorded = [
-                            line.strip()
-                            for line in tmpdirs_file.read_text(encoding="utf-8").splitlines()
-                            if line.strip()
-                        ]
-                        self.assertGreaterEqual(len(set(recorded)), 2, recorded)
-                        for td in recorded:
-                            self.assertFalse(Path(td).exists(), f"worker temp dir leaked: {td}")
+                        tds = [s.strip() for s in tdf.read_text("utf-8").splitlines() if s.strip()]
+                        self.assertGreaterEqual(len(set(tds)), 2, tds)
+                        for td in tds:
+                            self.assertFalse(Path(td).exists(), f"leaked temp dir: {td}")
                     if name == "unexpected_success":
-                        self.assertEqual(
-                            data["outcomes"]["test_xpass.XPassTests.test_unexpected"],
-                            "unexpected_success",
-                        )
-                        self.assertEqual(
-                            data["unexpected_successes"],
-                            ["test_xpass.XPassTests.test_unexpected"],
-                        )
+                        tid = "test_xpass.XPassTests.test_unexpected"
+                        self.assertEqual(data["outcomes"][tid], "unexpected_success")
+                        self.assertEqual(data["unexpected_successes"], [tid])
 
     def test_ac2_ac3_abnormal_worker_exit_fails_and_cleans_up(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            suite_dir = base / "suite"
-            tmpdirs_file = base / "tmpdirs.txt"
-            _write_text(
-                suite_dir / "test_crash.py",
-                (
-                    "import os, unittest\n"
-                    "from pathlib import Path\n"
-                    "class CrashTests(unittest.TestCase):\n"
-                    "    def test_boom(self):\n"
-                    '        out = Path(os.environ["TMPDIRS_FILE"])\n'
-                    '        with out.open("a", encoding="utf-8") as fh:\n'
-                    '            fh.write(os.environ["TMPDIR"] + "\\n")\n'
-                    "        os._exit(17)\n"
-                ),
+            suite, tdf = base / "suite", base / "tmpdirs.txt"
+            rec = (
+                '        with Path(os.environ["TMPDIRS_FILE"]).open("a", encoding="utf-8") as fh:\n'
+                '            fh.write(os.environ["TMPDIR"] + "\\n")\n'
             )
-            _write_text(
-                suite_dir / "test_ok.py",
-                (
-                    "import os, unittest\n"
-                    "from pathlib import Path\n"
-                    "class OkTests(unittest.TestCase):\n"
-                    "    def test_ok(self):\n"
-                    '        out = Path(os.environ["TMPDIRS_FILE"])\n'
-                    '        with out.open("a", encoding="utf-8") as fh:\n'
-                    '            fh.write(os.environ["TMPDIR"] + "\\n")\n'
-                ),
+            _write(
+                suite / "test_crash.py",
+                "import os, unittest\nfrom pathlib import Path\n"
+                "class C(unittest.TestCase):\n"
+                f"    def test_boom(self):\n{rec}        os._exit(17)\n",
+            )
+            _write(
+                suite / "test_ok.py",
+                "import os, unittest\nfrom pathlib import Path\n"
+                f"class O(unittest.TestCase):\n    def test_ok(self):\n{rec}",
             )
             proc = self._run_runner(
-                ["--start-dir", str(suite_dir), "--workers", "2"],
-                env_extra={"TMPDIRS_FILE": str(tmpdirs_file)},
+                ["--start-dir", str(suite), "--workers", "2"], env_extra={"TMPDIRS_FILE": str(tdf)}
             )
-            combined = proc.stdout + proc.stderr
-            self.assertEqual(proc.returncode, 1, combined)
-            self.assertIn("17", combined)
-            recorded = [
-                line.strip()
-                for line in tmpdirs_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
-            self.assertGreaterEqual(len(recorded), 1)
-            for td in recorded:
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("17", proc.stdout + proc.stderr)
+            tds = [s.strip() for s in tdf.read_text("utf-8").splitlines() if s.strip()]
+            self.assertGreaterEqual(len(tds), 1)
+            for td in tds:
                 self.assertFalse(Path(td).exists(), f"worker temp dir left behind: {td}")
 
     def test_ac3_respects_worker_budget_cap(self) -> None:
         self._require_runner()
-        mod_template = (
-            "import os, unittest\n"
-            "from pathlib import Path\n"
-            "class {cls}(unittest.TestCase):\n"
-            "    def {method}(self):\n"
-            '        out = Path(os.environ["PIDS_FILE"])\n'
-            '        with out.open("a", encoding="utf-8") as fh:\n'
-            '            fh.write(f"{{os.getpid()}}\\n")\n'
+        cases = (
+            ("budget_1", ("test_one", "test_two"), {"COORD_GATE_MAX_WORKERS": "1"}, 1, 1, False),
+            ("single_module", ("test_only",), {}, 1, 1, False),
+            (
+                "budget_4_no_clamp",
+                ("test_one", "test_two"),
+                {"COORD_GATE_MAX_WORKERS": "4"},
+                2,
+                2,
+                False,
+            ),
+            ("cpu_count_1", ("test_one", "test_two"), {}, 1, 1, True),
         )
-
-        with self.subTest(case="budget_1"), tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            suite_dir = base / "suite"
-            pids_file = base / "pids.txt"
-            out_file = base / "out.json"
-            for name in ("test_one", "test_two"):
-                _write_text(
-                    suite_dir / f"{name}.py",
-                    mod_template.format(cls="BudgetTests", method="test_pid"),
-                )
-            proc = self._run_runner(
-                ["--start-dir", str(suite_dir), "--workers", "2", "--test-ids-out", str(out_file)],
-                env_extra={"COORD_GATE_MAX_WORKERS": "1", "PIDS_FILE": str(pids_file)},
-            )
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["effective_workers"], 1)
-            self.assertEqual(data["discovered_ids"], data["executed_ids"])
-            pids = {
-                line.strip()
-                for line in pids_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
-            self.assertEqual(len(pids), 1, pids)
-
-        with self.subTest(case="single_module"), tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            suite_dir = base / "suite"
-            pids_file = base / "pids.txt"
-            out_file = base / "out.json"
-            _write_text(
-                suite_dir / "test_only.py",
-                mod_template.format(cls="OnlyTests", method="test_one"),
-            )
-            proc = self._run_runner(
-                ["--start-dir", str(suite_dir), "--workers", "2", "--test-ids-out", str(out_file)],
-                env_extra={"PIDS_FILE": str(pids_file)},
-            )
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["effective_workers"], 1)
-            self.assertEqual(data["discovered_ids"], ["test_only.OnlyTests.test_one"])
-            self.assertEqual(data["executed_ids"], ["test_only.OnlyTests.test_one"])
-            pids = {
-                line.strip()
-                for line in pids_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
-            self.assertEqual(len(pids), 1, pids)
-
-        with self.subTest(case="budget_4_no_clamp"), tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            suite_dir = base / "suite"
-            pids_file = base / "pids.txt"
-            out_file = base / "out.json"
-            for name in ("test_one", "test_two"):
-                _write_text(
-                    suite_dir / f"{name}.py",
-                    mod_template.format(cls="BudgetTests", method="test_pid"),
-                )
-            proc = self._run_runner(
-                ["--start-dir", str(suite_dir), "--workers", "2", "--test-ids-out", str(out_file)],
-                env_extra={"COORD_GATE_MAX_WORKERS": "4", "PIDS_FILE": str(pids_file)},
-            )
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["effective_workers"], 2)
-            self.assertEqual(data["discovered_ids"], data["executed_ids"])
-            pids = {
-                line.strip()
-                for line in pids_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
-            self.assertEqual(len(pids), 2, pids)
-
-        with self.subTest(case="cpu_count_1"), tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            suite_dir = base / "suite"
-            pids_file = base / "pids.txt"
-            out_file = base / "out.json"
-            for name in ("test_one", "test_two"):
-                _write_text(
-                    suite_dir / f"{name}.py",
-                    mod_template.format(cls="CpuTests", method="test_pid"),
-                )
-            wrapper = (
-                "import os, runpy, sys\n"
-                "os.cpu_count = lambda: 1\n"
-                "if hasattr(os, 'sched_getaffinity'):\n"
-                "    os.sched_getaffinity = lambda pid=0: {0}\n"
-                "sys.argv = sys.argv[1:]\n"
-                "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-            )
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    wrapper,
-                    str(RUNNER),
-                    "--start-dir",
-                    str(suite_dir),
-                    "--workers",
-                    "2",
-                    "--test-ids-out",
-                    str(out_file),
-                ],
-                capture_output=True,
-                text=True,
-                env=_clean_env({"PIDS_FILE": str(pids_file)}),
-                timeout=30.0,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            data = json.loads(out_file.read_text(encoding="utf-8"))
-            self.assertEqual(data["effective_workers"], 1)
-            self.assertEqual(data["discovered_ids"], data["executed_ids"])
-            pids = {
-                line.strip()
-                for line in pids_file.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            }
-            self.assertEqual(len(pids), 1, pids)
+        for name, mods, env_extra, exp_w, exp_pids, clamp_cpu in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                suite, pids_f, out = base / "suite", base / "pids.txt", base / "out.json"
+                for mod in mods:
+                    cls, meth = (
+                        ("OnlyTests", "test_one")
+                        if mod == "test_only"
+                        else ("BudgetTests", "test_pid")
+                    )
+                    _write(
+                        suite / f"{mod}.py",
+                        "import os, unittest\nfrom pathlib import Path\n"
+                        f"class {cls}(unittest.TestCase):\n    def {meth}(self):\n"
+                        '        p = Path(os.environ["PIDS_FILE"])\n'
+                        '        with p.open("a", encoding="utf-8") as fh:\n'
+                        '            fh.write(f"{os.getpid()}\\n")\n',
+                    )
+                args = ["--start-dir", str(suite), "--workers", "2", "--test-ids-out", str(out)]
+                run_env = {**env_extra, "PIDS_FILE": str(pids_f)}
+                if clamp_cpu:
+                    wrapper = (
+                        "import os, runpy, sys\nos.cpu_count = lambda: 1\n"
+                        "if hasattr(os, 'sched_getaffinity'):\n"
+                        "    os.sched_getaffinity = lambda pid=0: {0}\n"
+                        "sys.argv = sys.argv[1:]\n"
+                        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+                    )
+                    proc = subprocess.run(
+                        [sys.executable, "-c", wrapper, str(RUNNER), *args],
+                        capture_output=True,
+                        text=True,
+                        env=_clean_env(run_env),
+                        timeout=30.0,
+                        check=False,
+                    )
+                else:
+                    proc = self._run_runner(args, env_extra=run_env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                data = json.loads(out.read_text("utf-8"))
+                self.assertEqual(data["effective_workers"], exp_w)
+                self.assertEqual(data["discovered_ids"], data["executed_ids"])
+                if name == "single_module":
+                    self.assertEqual(data["discovered_ids"], ["test_only.OnlyTests.test_one"])
+                pids = {s.strip() for s in pids_f.read_text("utf-8").splitlines() if s.strip()}
+                self.assertEqual(len(pids), exp_pids, pids)
 
     def test_ac3_signal_and_timeout_cleanup_kills_workers_and_removes_tempdirs(self) -> None:
         self._require_runner()
         for mode in ("SIGTERM", "SIGINT", "timeout"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                base = Path(tmp)
-                suite_dir = base / "suite"
+                suite = Path(tmp) / "suite"
                 for name in ("test_wait_a", "test_wait_b"):
-                    _write_text(
-                        suite_dir / f"{name}.py",
-                        (
-                            "import os, socket, threading, unittest\n"
-                            "class WaitTests(unittest.TestCase):\n"
-                            "    def test_wait(self):\n"
-                            '        port = int(os.environ["READY_PORT"])\n'
-                            '        addr = ("127.0.0.1", port)\n'
-                            "        with socket.create_connection(addr, timeout=5) as sock:\n"
-                            "            msg = f\"{os.getpid()}\\t{os.environ['TMPDIR']}\\n\"\n"
-                            "            sock.sendall(msg.encode())\n"
-                            "        threading.Event().wait(30)\n"
-                        ),
-                    )
-                workers: list[tuple[int, str]] = []
-                proc: subprocess.Popen[str] | None = None
-                try:
-                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
-                        srv.bind(("127.0.0.1", 0))
-                        srv.listen(4)
-                        port = srv.getsockname()[1]
-                        cmd = [
-                            sys.executable,
-                            str(RUNNER),
-                            "--start-dir",
-                            str(suite_dir),
-                            "--workers",
-                            "2",
-                        ]
-                        if mode == "timeout":
-                            cmd.extend(["--timeout", "2.0"])
-                        proc = subprocess.Popen(
-                            cmd,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            text=True,
-                            env=_clean_env({"READY_PORT": str(port)}),
-                        )
-                        deadline = time.monotonic() + 10.0
-                        while len(workers) < 2 and time.monotonic() < deadline:
-                            ready, _, _ = select.select([srv], [], [], 0.1)
-                            if not ready:
-                                if proc.poll() is not None:
-                                    break
-                                continue
-                            conn, _ = srv.accept()
-                            with conn:
-                                with conn.makefile("r", encoding="utf-8") as reader:
-                                    payload = reader.readline().strip()
-                            if "\t" in payload:
-                                pid_s, tmpdir = payload.split("\t", 1)
-                                workers.append((int(pid_s), tmpdir))
-                        self.assertEqual(
-                            len(workers),
-                            2,
-                            f"expected 2 workers for {mode}; got {workers}; rc={proc.poll()}",
-                        )
-                        if mode == "SIGTERM":
-                            proc.send_signal(signal.SIGTERM)
-                        elif mode == "SIGINT":
-                            proc.send_signal(signal.SIGINT)
-                        out, err = proc.communicate(timeout=10.0)
-
-                    combined = out + err
-                    if mode == "SIGTERM":
-                        self.assertIn(
-                            proc.returncode, (128 + signal.SIGTERM, -signal.SIGTERM), combined
-                        )
-                    elif mode == "SIGINT":
-                        self.assertIn(
-                            proc.returncode, (128 + signal.SIGINT, -signal.SIGINT), combined
-                        )
-                    else:
-                        self.assertEqual(proc.returncode, 1, combined)
-                        self.assertIn("timed out", combined.lower())
-
-                    for pid, tmpdir in workers:
-                        with self.assertRaises(
-                            ProcessLookupError,
-                            msg=f"worker pid {pid} still alive after {mode}",
-                        ):
-                            os.kill(pid, 0)
-                        self.assertFalse(
-                            Path(tmpdir).exists(),
-                            f"worker TMPDIR {tmpdir} not removed after {mode}",
-                        )
-                finally:
-                    if proc is not None and proc.poll() is None:
-                        proc.kill()
-                        proc.communicate(timeout=5.0)
-                    for pid, tmpdir in workers:
-                        try:
-                            os.kill(pid, signal.SIGKILL)
-                        except (ProcessLookupError, PermissionError):
-                            pass
-                        shutil.rmtree(tmpdir, ignore_errors=True)
+                    _write(suite / f"{name}.py", _wait_module())
+                cmd = [sys.executable, str(RUNNER), "--start-dir", str(suite), "--workers", "2"]
+                if mode == "timeout":
+                    cmd.extend(["--timeout", "2.0"])
+                rc, combined, _ = self._interrupt_two_workers(
+                    cmd, cwd=None, env=_clean_env(), mode=mode
+                )
+                if mode == "SIGTERM":
+                    self.assertIn(rc, (128 + signal.SIGTERM, -signal.SIGTERM), combined)
+                elif mode == "SIGINT":
+                    self.assertIn(rc, (128 + signal.SIGINT, -signal.SIGINT), combined)
+                else:
+                    self.assertEqual(rc, 1, combined)
+                    self.assertIn("timed out", combined.lower())
 
 
 if __name__ == "__main__":

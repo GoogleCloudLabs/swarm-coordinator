@@ -98,3 +98,197 @@ func TestAC2_EmbeddedSummaryStaysVerbatim(t *testing.T) {
 		t.Fatalf("Summary = %q, want %q", bundle.Summary, want)
 	}
 }
+
+type briefSummaryCase struct {
+	name  string
+	title string
+	body  string
+	want  string
+}
+
+func runBriefSummaryCases(t *testing.T, cases []briefSummaryCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := ghPullRequest{
+				Number: 269,
+				Title:  tc.title,
+				Body:   tc.body,
+				Base:   ghRef{Ref: "main"},
+				Head:   ghRef{Ref: "feat/retry"},
+			}
+			bundle := buildGitHubBundle("acme/demo", pr, nil, nil)
+			if bundle.Summary != tc.want {
+				t.Fatalf("Summary = %q, want %q", bundle.Summary, tc.want)
+			}
+		})
+	}
+}
+
+// #269 AC1: standalone Summary:/TL;DR: labels skip blank lines to the next paragraph while inline labels still work.
+func TestIssue269_AC1_SummaryLabelParagraph(t *testing.T) {
+	runBriefSummaryCases(t, []briefSummaryCase{
+		{
+			name:  "standalone Summary: skips blank line to next paragraph",
+			title: "feat: fallback title",
+			body:  "Summary:\n\nAdd retry handling.",
+			want:  "Add retry handling.",
+		},
+		{
+			name:  "standalone Summary: with trailing spaces and multiple blank lines",
+			title: "feat: fallback title",
+			body:  "Summary:   \n\n\nAdd retry handling. Second sentence ignored.",
+			want:  "Add retry handling.",
+		},
+		{
+			name:  "standalone TL;DR: skips blank line to next paragraph",
+			title: "feat: fallback title",
+			body:  "TL;DR:\n\nAdd retry handling.",
+			want:  "Add retry handling.",
+		},
+		{
+			name:  "standalone lowercase tl;dr: skips blank line to next paragraph",
+			title: "feat: fallback title",
+			body:  "tl;dr:\n\nRetry transient failures.",
+			want:  "Retry transient failures.",
+		},
+		{
+			name:  "bold standalone Summary: skips blank line to next paragraph",
+			title: "feat: fallback title",
+			body:  "**Summary:**\n\nAdd retry handling.",
+			want:  "Add retry handling.",
+		},
+		{
+			name:  "inline Summary: on the same line still works",
+			title: "feat: fallback title",
+			body:  "Summary: Add retry handling. More details.",
+			want:  "Add retry handling.",
+		},
+		{
+			name:  "inline TL;DR: on the same line still works",
+			title: "feat: fallback title",
+			body:  "TL;DR: Add retry handling. More details.",
+			want:  "Add retry handling.",
+		},
+	})
+}
+
+// #269 AC2: keep issue-number prose and skip 1-6 hash ATX headings followed by whitespace or EOL.
+func TestIssue269_AC2_HashHeadingsAndIssueNumbers(t *testing.T) {
+	runBriefSummaryCases(t, []briefSummaryCase{
+		{
+			name:  "sentence starting with issue number is kept",
+			title: "feat: fallback title",
+			body:  "#12 fixes the retry loop.",
+			want:  "#12 fixes the retry loop.",
+		},
+		{
+			name:  "issue number paragraph after standalone Summary: is kept",
+			title: "feat: fallback title",
+			body:  "Summary:\n\n#12 fixes the retry loop.",
+			want:  "#12 fixes the retry loop.",
+		},
+		{
+			name:  "seven hashes is not a Markdown heading and is kept",
+			title: "feat: fallback title",
+			body:  "####### Not a heading.",
+			want:  "####### Not a heading.",
+		},
+		{
+			name:  "one to six hash headings with whitespace are skipped",
+			title: "feat: fallback title",
+			body:  "# Level 1\n## Level 2\n###### Level 6\n\nKeep this prose.",
+			want:  "Keep this prose.",
+		},
+		{
+			name:  "bare one to six hash lines at end of line are skipped",
+			title: "feat: fallback title",
+			body:  "#\n###\n######\n\nKeep this prose.",
+			want:  "Keep this prose.",
+		},
+		{
+			name:  "six-hash heading followed by tab is skipped",
+			title: "feat: fallback title",
+			body:  "######\tTabbed heading\n\nKeep this prose.",
+			want:  "Keep this prose.",
+		},
+	})
+}
+
+// #269 AC3: replace trailing colon with a period while leaving ., ?, and ! intact.
+func TestIssue269_AC3_TrailingColonAndPunctuation(t *testing.T) {
+	runBriefSummaryCases(t, []briefSummaryCase{
+		{
+			name:  "trailing colon turns into a single period",
+			title: "feat: fallback title",
+			body:  "Updates retry handling:",
+			want:  "Updates retry handling.",
+		},
+		{
+			name:  "trailing colon before blank line and bullet list turns into a period",
+			title: "feat: fallback title",
+			body:  "Updates retry handling:\n\n- Retry on timeout\n- Cap attempts",
+			want:  "Updates retry handling.",
+		},
+		{
+			name:  "trailing colon with spaces turns into a single period",
+			title: "feat: fallback title",
+			body:  "Updates retry handling :   ",
+			want:  "Updates retry handling.",
+		},
+		{
+			name:  "mid-sentence colon is kept intact",
+			title: "feat: fallback title",
+			body:  "Updates retry handling: adds backoff.",
+			want:  "Updates retry handling: adds backoff.",
+		},
+		{
+			name:  "sentence ending in period is left alone",
+			title: "feat: fallback title",
+			body:  "Updates retry handling.",
+			want:  "Updates retry handling.",
+		},
+		{
+			name:  "sentence ending in question mark is left alone",
+			title: "feat: fallback title",
+			body:  "Why update retry handling?",
+			want:  "Why update retry handling?",
+		},
+		{
+			name:  "sentence ending in exclamation point is left alone",
+			title: "feat: fallback title",
+			body:  "Updates retry handling!",
+			want:  "Updates retry handling!",
+		},
+	})
+}
+
+// #269 AC4: fall back to cleaned PR title when no prose sentence remains.
+func TestIssue269_AC4_TitleFallbackAfterLabelsAndHeadings(t *testing.T) {
+	runBriefSummaryCases(t, []briefSummaryCase{
+		{
+			name:  "colon-only body falls back to cleaned title",
+			title: "fix(retry): keep summary fallback (#269)",
+			body:  ":",
+			want:  "Keep summary fallback.",
+		},
+		{
+			name:  "standalone Summary: followed by colon-only line falls back to cleaned title",
+			title: "fix(retry): keep summary fallback (#269)",
+			body:  "Summary:\n\n:",
+			want:  "Keep summary fallback.",
+		},
+		{
+			name:  "standalone Summary: with no following paragraph falls back to cleaned title",
+			title: "fix(retry): keep summary fallback (#269)",
+			body:  "Summary:\n\nCloses #269",
+			want:  "Keep summary fallback.",
+		},
+		{
+			name:  "standalone TL;DR: with only headings falls back to cleaned title",
+			title: "fix(retry): keep summary fallback (#269)",
+			body:  "TL;DR:\n\n## Details\n###\n",
+			want:  "Keep summary fallback.",
+		},
+	})
+}

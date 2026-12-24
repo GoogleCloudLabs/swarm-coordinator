@@ -1650,5 +1650,338 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
         self.assertEqual(pr42_rows[0]["band"], "Unknown")
 
 
+class BundledPrReviewRoundCountTests(unittest.TestCase):
+    """Regression tests for Issue #277: bundled PR review round counting."""
+
+    HEAD_A = "0000000000000000000000000000000000000001"
+    HEAD_B = "0000000000000000000000000000000000000002"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.cli = load_cli()
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = make_repo(Path(tmp.name) / "repo")
+        write_config(self.repo, settle_seconds=0, default_reviewers=[])
+        git(self.repo, "checkout", "-q", "-b", "feat/310-311-bundled")
+        self.rt = self.repo / ".agents" / "coordinator" / "runtime"
+        self.head, self.files, self.comments = _setup_low_risk_repo(
+            self.repo, issue=310, source_lines=20
+        )
+        members = {
+            "dev-310-311": {"role": "dev", "model": "claude-sonnet-4-6"},
+            "adv-rev-310-311": {"role": "adv-rev", "model": "gemini-2.5-pro"},
+        }
+        (self.rt / "members.json").write_text(
+            json.dumps({"title": "Local Board", "members": members}), encoding="utf-8"
+        )
+
+    def _tx(
+        self,
+        issue: Any,
+        ev: str = "ADV_REVIEW_CLEAN",
+        *,
+        pr: Any = 412,
+        head: Any = HEAD_A,
+        agent: Any = "adv-rev-310-311",
+        r: Any = None,
+    ) -> dict[str, Any]:
+        row: dict[str, Any] = {"issue": issue, "pr": pr, "event": ev}
+        for key, val in (("head_oid", head), ("agent", agent), ("round", r)):
+            if val is not None:
+                row[key] = val
+        return row
+
+    def _check(
+        self,
+        rows: list[dict[str, Any]],
+        band: str,
+        *,
+        med: list[str] | None = None,
+        high: list[str] | None = None,
+        pr_num: int = 412,
+        issue_num: int | None = 310,
+        comments: list[dict[str, Any]] | None = None,
+        reason_in: str = "",
+        reason_not_in: str = "",
+    ) -> None:
+        numbered = [{"seq": i, **x} for i, x in enumerate(rows, 1)]
+        _write_jsonl(self.rt / "transitions.jsonl", numbered)
+        res = self.cli.evaluate_risk_band(
+            self.repo,
+            repo_slug="acme-org/widget-api",
+            pr_num=pr_num,
+            issue_num=issue_num,
+            head_oid=self.head,
+            source_lines=20,
+            sensitive_paths_matched=[],
+            changed_files=["src/feature.py"],
+            changes_after_approval={"status": "unchanged", "approved_oid": self.head[:7]},
+            comments=[] if comments is None else comments,
+            pr_area_labels=["area:cli"],
+            pr_title="fix: bundled issues (#310, #311)",
+        )
+        self.assertEqual(
+            (res["band"], res["medium_triggers"], res["high_triggers"]),
+            (band, med or [], high or []),
+            res,
+        )
+        joined = " ".join(res["reasons"])
+        if reason_in:
+            self.assertIn(reason_in, joined)
+        if reason_not_in:
+            self.assertNotIn(reason_not_in, joined)
+
+    def test_277_ac1_bundled_unnumbered_sibling_transitions_count_once(self) -> None:
+        tx, cn = self._tx, "ADV_CHANGES_NEEDED"
+        for label, rows in (
+            ("two_clean", [tx(310), tx(311)]),
+            ("three_clean", [tx(310), tx(311), tx(312)]),
+            ("two_changes", [tx(310, cn), tx(311, cn)]),
+        ):
+            with self.subTest(case=label):
+                self._check(
+                    rows,
+                    "Low",
+                    reason_in="1 review round(s)",
+                    reason_not_in="2 adversarial review rounds.",
+                )
+
+    def test_277_ac2_real_rereviews_counted_separately(self) -> None:
+        tx, cn, ha, hb = self._tx, "ADV_CHANGES_NEEDED", self.HEAD_A, self.HEAD_B
+        cases = (
+            ("changes_then_clean", [tx(310, cn), tx(311, cn), tx(310), tx(311)]),
+            (
+                "later_head",
+                [tx(310, head=ha), tx(311, head=ha), tx(310, head=hb), tx(311, head=hb)],
+            ),
+            (
+                "diff_reviewer",
+                [
+                    tx(310, agent="a1"),
+                    tx(311, agent="a1"),
+                    tx(310, agent="a2"),
+                    tx(311, agent="a2"),
+                ],
+            ),
+        )
+        for label, rows in cases:
+            with self.subTest(case=label):
+                self._check(
+                    rows,
+                    "Medium",
+                    med=["adv_rounds_eq_2"],
+                    reason_in="2 adversarial review rounds.",
+                )
+
+    def test_277_ac3_same_issue_unnumbered_repeats_not_collapsed(self) -> None:
+        tx = self._tx
+        for label, rows in (
+            ("two_on_310", [tx(310), tx(310)]),
+            ("two_on_310_one_on_311", [tx(310), tx(311), tx(310)]),
+            ("two_on_each", [tx(310), tx(311), tx(310), tx(311)]),
+        ):
+            with self.subTest(case=label):
+                self._check(rows, "Medium", med=["adv_rounds_eq_2"])
+
+    def test_277_ac4_explicit_numbered_rounds_and_mixed_evidence(self) -> None:
+        tx, cn, hb = self._tx, "ADV_CHANGES_NEEDED", self.HEAD_B
+        c1 = CHANGES_TMPL.format(k=1, sha=self.HEAD_A[:7], origin="CODE_BUG", issue_line="Fix.")
+        c2 = LGTM_TMPL.format(k=2, sha=self.head[:7])
+        owner = {"authorAssociation": "OWNER", "author": {"login": "adv"}}
+        two_cm = [{"id": 1, **owner, "body": c1}, {"id": 2, **owner, "body": c2}]
+        m2, h3, one = ["adv_rounds_eq_2"], ["adv_rounds_gte_3"], "1 review round(s)"
+        bundle = [tx(310, cn, r=1), tx(311, cn, r=1), tx(310, head=hb), tx(311, head=hb)]
+        cases: list[tuple[str, list[dict[str, Any]], str, list[str], list[str], list[Any], str]] = [
+            # Real flow: round=1 ADV_CHANGES_NEEDED + unnumbered ADV_REVIEW_CLEAN -> 2 (no cm).
+            ("mixed_single", [tx(310, cn, r=1), tx(310, head=hb)], "Medium", m2, [], [], ""),
+            ("mixed_bundle", bundle, "Medium", m2, [], [], ""),
+            # Sparse floor: max(2, 1 + 1) = 2 (Medium), not 2 + 1 = 3 (High).
+            (
+                "sparse_r2_plus_unnum",
+                [tx(310, cn, r=2), tx(310, head=hb)],
+                "Medium",
+                m2,
+                [],
+                [],
+                "",
+            ),
+            # Same-key round=1 + unnumbered sibling stays 1; incomplete unnumbered adds no round.
+            ("same_key_mixed_sibling", [tx(310, r=1), tx(311)], "Low", [], [], [], one),
+            ("explicit_plus_incomplete", [tx(310, r=1), tx(311, head="")], "Low", [], [], [], one),
+            # bool / non-positive round treated as unnumbered (never explicit 1 or dropped).
+            ("bool_zero_siblings", [tx(310, r=True), tx(311, r=0)], "Low", [], [], [], one),
+            ("bool_true_zero_same_iss", [tx(310, r=True), tx(310, r=0)], "Medium", m2, [], [], ""),
+            (
+                "bool_false_neg_same_iss",
+                [tx(310, r=False), tx(310, r=-1)],
+                "Medium",
+                m2,
+                [],
+                [],
+                "",
+            ),
+            # Explicit duplicates and sparse numbering preserved; comments still win via max.
+            ("dup_explicit_r1", [tx(310, r=1), tx(311, r=1)], "Low", [], [], [], one),
+            ("sparse_r2", [tx(310, r=2)], "Medium", m2, [], [], ""),
+            ("sparse_r1_r3", [tx(310, r=1), tx(310, r=3)], "High", [], h3, [], ""),
+            ("comments_win_max", [tx(310, r=1)], "Medium", m2, [], two_cm, ""),
+        ]
+        for label, rows, band, med, high, cm, r_in in cases:
+            with self.subTest(case=label):
+                self._check(rows, band, med=med, high=high, comments=cm, reason_in=r_in)
+
+    def test_277_ac5_reopened_resets_prior_unnumbered_numbered_and_bounces(self) -> None:
+        tx, cn, hb = self._tx, "ADV_CHANGES_NEEDED", self.HEAD_B
+        reopened = {"issue": 310, "pr": 412, "event": "REOPENED"}
+        with self.subTest(case="clears_unnumbered_uncoalesced_and_bounces"):
+            rows = [
+                tx(310, cn, r=1),
+                tx(310, head=hb),
+                tx(310, head=""),
+                {
+                    "issue": 310,
+                    "pr": 412,
+                    "event": "BOUNCE",
+                    "origin": "CODE_BUG",
+                    "reason": "Fix.",
+                },
+                reopened,
+                tx(310, head=hb),
+                tx(311, head=hb),
+            ]
+            self._check(
+                rows,
+                "Low",
+                reason_in="1 review round(s)",
+                reason_not_in="2 adversarial review rounds.",
+            )
+        with self.subTest(case="clears_max_explicit_and_explicit_keys"):
+            rows = [tx(310, head=hb, r=3), reopened, tx(310, cn, r=1), tx(310, head=hb)]
+            self._check(rows, "Medium", med=["adv_rounds_eq_2"])
+
+    def test_277_ac6_unrelated_prs_and_pr_none_single_issue_history(self) -> None:
+        tx, hb = self._tx, self.HEAD_B
+        with self.subTest(case="unrelated_pr_ignored"):
+            other_bounce = {"issue": 399, "pr": 499, "event": "BOUNCE", "origin": "CODE_BUG"}
+            rows = [
+                tx(310),
+                tx(311),
+                tx(399, "ADV_CHANGES_NEEDED", pr=499, r=1),
+                other_bounce,
+                tx(310, pr=499, head=hb),
+            ]
+            self._check(rows, "Low", reason_in="1 review round(s)")
+        with self.subTest(case="pr_none_never_collapsed"):
+            self._check(
+                [tx(310, pr=None), tx(310, pr=None), tx(311, pr=None)],
+                "Medium",
+                med=["adv_rounds_eq_2"],
+            )
+        with self.subTest(case="pr_none_not_coalesced_with_pr_412"):
+            self._check([tx(310, pr=None), tx(311, pr=412)], "Medium", med=["adv_rounds_eq_2"])
+
+    def test_277_ac7_incomplete_evidence_never_coalesces(self) -> None:
+        tx = self._tx
+        cases = [
+            ("blank_head", [tx(310, head=""), tx(311, head="   ")]),
+            ("omitted_head", [tx(310, head=None), tx(311, head="   ")]),
+            ("non_str_head", [tx(310, head=1234567), tx(311, head=1234567)]),
+            ("blank_agent", [tx(310, agent=""), tx(311, agent="  ")]),
+            ("omitted_agent", [tx(310, agent=None), tx(311, agent="  ")]),
+            ("non_str_agent", [tx(310, agent=["a"]), tx(311, agent=["a"])]),
+            ("valid_pair_plus_incomplete", [tx(310), tx(311), tx(312, head="")]),
+            *((f"invalid_issue_{v!r}", [tx(v), tx(311)]) for v in (True, False, 0, -1, None)),
+        ]
+        for label, rows in cases:
+            with self.subTest(case=label):
+                self._check(rows, "Medium", med=["adv_rounds_eq_2"])
+        with self.subTest(case="bool_pr_never_matches_pr_1"):
+            self._check(
+                [tx(998, pr=True), tx(999, pr=True)],
+                "Low",
+                pr_num=1,
+                issue_num=310,
+                reason_in="0 review round(s)",
+            )
+
+    def test_277_ac8_head_oid_and_agent_normalization_exact_no_prefix(self) -> None:
+        tx = self._tx
+        with self.subTest(case="whitespace_and_case_coalesce"):
+            h_up = "  00000000000000000000000000000000000000AB  "
+            h_lo = "00000000000000000000000000000000000000ab"
+            self._check(
+                [tx(310, head=h_up, agent="  Adv-Rev-310-311 "), tx(311, head=h_lo)],
+                "Low",
+                reason_in="1 review round(s)",
+                reason_not_in="2 adversarial review rounds.",
+            )
+        with self.subTest(case="short_vs_full_sha_not_coalesced"):
+            rows = [
+                tx(310, head="0000001"),
+                tx(311, head="0000001000000000000000000000000000000001"),
+            ]
+            self._check(rows, "Medium", med=["adv_rounds_eq_2"])
+
+    def test_277_ac9_reading_guide_cli_non_posting_bundled_pr_replay(self) -> None:
+        tx_path = self.rt / "transitions.jsonl"
+        _write_jsonl(
+            tx_path,
+            [
+                {"seq": 1, **self._tx(310, head=self.head)},
+                {"seq": 2, **self._tx(311, head=self.head)},
+            ],
+        )
+        tx_bytes_before = tx_path.read_bytes()
+        pr_meta = {
+            "number": 412,
+            "title": "fix: bundled issues (#310, #311)",
+            "body": "Closes #310\nCloses #311\n",
+            "draft": True,
+            "head": {"sha": self.head, "ref": "feat/310-311-bundled"},
+            "base": {"ref": "main"},
+        }
+
+        def fake_rest(_gh_cli: str, endpoint: str, *, host: str = "github.com") -> Any:
+            if endpoint.endswith("/pulls/412"):
+                return pr_meta
+            if "/pulls/412/files" in endpoint:
+                return self.files if "page=1" in endpoint else []
+            if "/issues/412/comments" in endpoint:
+                return self.comments if "page=1" in endpoint else []
+            if endpoint.endswith(("/issues/310", "/issues/311")):
+                return {
+                    "number": 310 if endpoint.endswith("/310") else 311,
+                    "body": "Sibling",
+                    "labels": [{"name": "area:cli"}],
+                }
+            return {"login": "leaddev"} if endpoint == "user" else []
+
+        base = ["--repo-dir", str(self.repo), "reading-guide", "--pr", "412"]
+        for extra in (["--issue", "310", "--json"], ["--json"]):
+            with self.subTest(extra=extra):
+                with (
+                    mock.patch.object(self.cli, "gh_rest_json", side_effect=fake_rest),
+                    mock.patch.object(
+                        self.cli, "run_gh_cli", side_effect=AssertionError("no post")
+                    ),
+                ):
+                    code, out, err = run_cli(self.cli, [*base, *extra])
+                self.assertEqual(code, 0, err)
+                payload = json.loads(out)
+                rb, md = payload["risk_band"], payload["markdown"]
+                self.assertEqual(
+                    (rb["band"], rb["medium_triggers"], rb["high_triggers"]), ("Low", [], []), rb
+                )
+                self.assertNotIn("2 adversarial review rounds.", " ".join(rb["reasons"]))
+                self.assertIn("1 review round(s)", " ".join(rb["reasons"]))
+                self.assertIn("**Risk band: Low**", md[: md.index("\n### ")])
+                self.assertNotIn("2 adversarial review rounds.", md)
+                self.assertFalse((self.rt / "risk_bands.jsonl").exists())
+                self.assertEqual(tx_path.read_bytes(), tx_bytes_before)
+
+
 if __name__ == "__main__":
     unittest.main()

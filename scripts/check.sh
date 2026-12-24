@@ -18,6 +18,18 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO_ROOT}"
 
+# Local opt-in two-process Python test runner:
+#   COORD_PYTHON_WORKERS unset, "", or 1 -> serial `unittest discover` (default)
+#   COORD_PYTHON_WORKERS=2               -> two-process whole-module split via scripts/run_python_tests.py
+PYTHON_WORKERS="${COORD_PYTHON_WORKERS-}"
+case "${PYTHON_WORKERS}" in
+  "" | 1 | 2) ;;
+  *)
+    echo "check.sh: invalid COORD_PYTHON_WORKERS='${PYTHON_WORKERS}' (expected unset, empty, 1, or 2)" >&2
+    exit 2
+    ;;
+esac
+
 # Keep the checkout clean: no bytecode folders are left behind by the test run.
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -32,7 +44,11 @@ if command -v ruff >/dev/null 2>&1; then
   ruff format --no-cache --check skills/ scripts/ tests/
   ruff check --no-cache skills/ scripts/ tests/
 fi
-python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+if [[ "${PYTHON_WORKERS}" == "2" ]]; then
+  python3 scripts/run_python_tests.py --start-dir tests/python --pattern 'test_*.py' --workers 2
+else
+  python3 -m unittest discover -s tests/python -p 'test_*.py' -v
+fi
 # The board build has a fixed time limit that is checked on a developer's machine only: a
 # shared CI machine is too uneven for it. CI still checks how the build time grows.
 if [[ -z "${CI:-}" ]]; then

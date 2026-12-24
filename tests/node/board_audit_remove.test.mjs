@@ -2199,9 +2199,7 @@ test('Ticket #146 AC6 & AC7: board lock ordering (runtime.lock -> operator_state
   const opLockPath = path.join(rt, 'operator_state.json.lock');
   const rtLockPath = path.join(rt, 'runtime.lock');
 
-  let locksObservedDuringRename = null;
-  const checkLocksNonBlocking = (paths) => {
-    const py = `
+  const LOCK_CHECK_PY = `
 import errno, fcntl, json, sys
 out = {}
 for p in sys.argv[1:]:
@@ -2214,9 +2212,57 @@ for p in sys.argv[1:]:
             out[p] = e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK)
 print(json.dumps(out))
 `;
-    const res = spawnSync('python3', ['-c', py, ...paths], { encoding: 'utf-8' });
+  let locksObservedDuringRename = null;
+  const checkLocksNonBlocking = (paths) => {
+    const res = spawnSync('python3', ['-B', '-c', LOCK_CHECK_PY, ...paths], {
+      encoding: 'utf-8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
     assert.equal(res.status, 0, res.stderr);
     return JSON.parse(res.stdout);
+  };
+  const SELF_PROC_EXPR =
+    "{ pid: process.pid, uid: typeof process.getuid === 'function' ? process.getuid() : 0, " +
+    "args: ['node', '--test'], cmdline: 'node --test', cwd: process.cwd(), " +
+    "env: { HOME: process.env.HOME || '', ANTIGRAVITY_EXECUTABLE_DATA_DIR: process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || '' } }";
+  const UNCERTAIN_CWD_PROC_EXPR =
+    "{ pid: 4194305, uid: typeof process.getuid === 'function' ? process.getuid() : 0, " +
+    "args: [], cmdline: '', cwd: '', cwdError: 'EACCES', env: null }";
+  const buildCliSeamOpts = ({ extraProcsExpr = '', extraOptsExpr = '', probeMarkerPath = '' } = {}) =>
+    `{ processProbe: () => { ${probeMarkerPath ? `fs.writeFileSync(${JSON.stringify(probeMarkerPath)}, '1'); ` : ''}return { ok: true, processes: [${SELF_PROC_EXPR}${extraProcsExpr ? `, ${extraProcsExpr}` : ''}] }; }${extraOptsExpr ? `, ${extraOptsExpr}` : ''} }`;
+  const runCoordAuditCli = (cliArgs, seamJsOpts) => {
+    const py = `
+import importlib.util, json, pathlib, subprocess, sys
+from unittest import mock
+cli_path, seam_js, argv = pathlib.Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
+orig_run = subprocess.run
+intercepted = [0]
+def _wrapped(cmd, *args, **kwargs):
+    if isinstance(cmd, list) and len(cmd) >= 3 and str(cmd[1]).endswith("main.mjs") and "--audit-project-data" in cmd:
+        intercepted[0] += 1
+        js = (
+            "import { spawnSync } from 'node:child_process'; import fs from 'node:fs';"
+            f"import {{ runAuditCli }} from {json.dumps(pathlib.Path(cmd[1]).as_uri())};"
+            f"process.exit(await runAuditCli({json.dumps(cmd[2:])}, {seam_js}));"
+        )
+        return orig_run([cmd[0], "--input-type=module", "-e", js], *args, **kwargs)
+    if isinstance(cmd, list) and any("main.mjs" in str(a) or "--audit-project-data" in str(a) for a in cmd):
+        raise AssertionError(f"unexpected unpatched audit command: {cmd!r}")
+    return orig_run(cmd, *args, **kwargs)
+spec = importlib.util.spec_from_file_location("coord_cli_under_test", cli_path)
+mod = importlib.util.module_from_spec(spec)
+sys.modules["coord_cli_under_test"] = mod
+spec.loader.exec_module(mod)
+with mock.patch.object(subprocess, "run", side_effect=_wrapped):
+    rc = mod.main(argv)
+if intercepted[0] != 1:
+    raise AssertionError(f"expected 1 intercepted audit call, got {intercepted[0]}")
+raise SystemExit(rc)
+`;
+    return spawnSync('python3', ['-B', '-c', py, COORD_CLI, seamJsOpts, JSON.stringify(cliArgs)], {
+      encoding: 'utf-8',
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+    });
   };
 
   const lockSrv = await startTestBoardServer({
@@ -2318,26 +2364,68 @@ with p.open("a+", encoding="utf-8") as fh:
   assert.deepEqual(locksObservedDuringRename, { [rtLockPath]: true, [opLockPath]: true });
   assert.deepEqual(checkLocksNonBlocking([rtLockPath, opLockPath]), { [rtLockPath]: false, [opLockPath]: false });
 
-  // AC6 Part 2: CLI audit-project-data --remove when operator_state.json.lock exists does NOT deadlock (Python holds it, Node skips it).
+  // AC6 Part 2 (#279): CLI audit-project-data --remove isolated via runAuditCli processProbe seam.
+  // Case 1 (AC1): synthetic unreadable cwd (EACCES) with empty cmdline refuses removal, leaves data intact, and releases locks.
+  const uncertainProj = makeProject('cli-uncertain-cwd', 'acme-org/cli-uncertain-cwd');
+  const uncertainRt = path.join(uncertainProj, '.agents', 'coordinator', 'runtime');
+  const uncertainOpLock = path.join(uncertainRt, 'operator_state.json.lock');
+  fs.writeFileSync(
+    path.join(uncertainRt, 'operator_state.json'),
+    JSON.stringify({ pausedIssues: {}, dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true }, promotedPitfalls: {}, scorecardActions: {} }, null, 2)
+  );
+  fs.writeFileSync(uncertainOpLock, '');
+  const uncertainAudit = board.auditProjectData(uncertainProj);
+  const uncertainSnap = snapshotTree(uncertainProj);
+  const cliUncertainRm = runCoordAuditCli(
+    ['--repo-dir', uncertainProj, 'audit-project-data', '--remove', '--report-fingerprint', uncertainAudit.reportFingerprint, '--json'],
+    buildCliSeamOpts({ extraProcsExpr: UNCERTAIN_CWD_PROC_EXPR })
+  );
+  assert.equal(cliUncertainRm.status, 2, cliUncertainRm.stderr || cliUncertainRm.stdout);
+  const cliUncertainJson = JSON.parse(cliUncertainRm.stdout);
+  assert.equal(cliUncertainJson.ok, false);
+  assert.equal(cliUncertainJson.removed, false);
+  assert.deepEqual(cliUncertainJson.copies, []);
+  assert.match(cliUncertainJson.errors?.[0]?.message || '', /Cannot inspect process 4194305 working folder \(EACCES\); refusing removal\./);
+  assert.deepEqual(snapshotTree(uncertainProj), uncertainSnap);
+  const uncertainRtLock = path.join(uncertainRt, 'runtime.lock');
+  assert.equal(fs.existsSync(uncertainRtLock), false);
+  assert.deepEqual(checkLocksNonBlocking([uncertainRtLock, uncertainOpLock]), { [uncertainRtLock]: false, [uncertainOpLock]: false });
+
+  // Case 2 (AC2): clean synthetic process list + operator_state.json.lock does NOT deadlock; both locks held during rename and released after exit.
   const cliProj = makeProject('cli-no-deadlock', 'acme-org/cli-no-deadlock');
   const cliRt = path.join(cliProj, '.agents', 'coordinator', 'runtime');
+  const cliRtLock = path.join(cliRt, 'runtime.lock');
+  const cliOpLock = path.join(cliRt, 'operator_state.json.lock');
   fs.writeFileSync(
     path.join(cliRt, 'operator_state.json'),
     JSON.stringify({ pausedIssues: {}, dismissedEscalations: { [`${SWARM_GONE}:board:9`]: true }, promotedPitfalls: {}, scorecardActions: {} }, null, 2)
   );
-  fs.writeFileSync(path.join(cliRt, 'operator_state.json.lock'), '');
+  fs.writeFileSync(cliOpLock, '');
   const cliAudit = board.auditProjectData(cliProj);
-  const cliRm = spawnSync(
-    'python3',
-    [COORD_CLI, '--repo-dir', cliProj, 'audit-project-data', '--remove', '--report-fingerprint', cliAudit.reportFingerprint, '--json'],
-    { encoding: 'utf-8', env: process.env }
+  const cliLockProbeOut = path.join(work, `cli-locks-${Math.random().toString(16).slice(2, 8)}.json`);
+  t.after(() => fs.rmSync(cliLockProbeOut, { force: true }));
+  const cliRm = runCoordAuditCli(
+    ['--repo-dir', cliProj, 'audit-project-data', '--remove', '--report-fingerprint', cliAudit.reportFingerprint, '--json'],
+    buildCliSeamOpts({
+      extraOptsExpr:
+        `ioHooks: { beforeRename() { const r = spawnSync('python3', ['-B', '-c', ${JSON.stringify(LOCK_CHECK_PY)}, ${JSON.stringify(cliRtLock)}, ${JSON.stringify(cliOpLock)}], { encoding: 'utf-8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }); if (r.status !== 0) throw new Error(r.stderr); fs.writeFileSync(${JSON.stringify(cliLockProbeOut)}, r.stdout); } }`,
+    })
   );
   assert.equal(cliRm.status, 0, cliRm.stderr || cliRm.stdout);
-  assert.equal(JSON.parse(cliRm.stdout).removed, true);
+  const cliRmJson = JSON.parse(cliRm.stdout);
+  assert.equal(cliRmJson.ok, true);
+  assert.equal(cliRmJson.removed, true);
+  assert.equal(cliRmJson.copies?.length, 1);
+  assert.equal(fs.existsSync(cliRmJson.copies[0].copy), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cliRt, 'operator_state.json'), 'utf-8')).dismissedEscalations, {});
+  assert.deepEqual(JSON.parse(fs.readFileSync(cliLockProbeOut, 'utf-8')), { [cliRtLock]: true, [cliOpLock]: true });
+  assert.deepEqual(checkLocksNonBlocking([cliRtLock, cliOpLock]), { [cliRtLock]: false, [cliOpLock]: false });
 
-  // AC7: Default removeProjectData and CLI --remove still block when a non-overlapping live swarm exists.
+  // AC7 (Case 3): Default removeProjectData and CLI --remove still block when a non-overlapping live swarm exists.
   const liveCliProj = makeProject('cli-live-block', 'acme-org/cli-live-block');
   const liveCliRt = path.join(liveCliProj, '.agents', 'coordinator', 'runtime');
+  const liveCliRtLock = path.join(liveCliRt, 'runtime.lock');
+  const liveCliOpLock = path.join(liveCliRt, 'operator_state.json.lock');
   fs.writeFileSync(
     path.join(liveCliRt, 'board_ledger.jsonl'),
     [
@@ -2345,6 +2433,7 @@ with p.open("a+", encoding="utf-8") as fh:
       JSON.stringify({ key: 'acme-org/orders-api#101', repoSlug: 'acme-org/orders-api', issue: 101, title: 'Foreign #101' }),
     ].join('\n') + '\n'
   );
+  fs.writeFileSync(liveCliOpLock, '');
   const liveCliSwarmId = '88882222-2222-4222-8222-222222222222';
   const liveCliSwarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', liveCliSwarmId);
   makeSwarm(liveCliSwarmId, liveCliProj, {
@@ -2364,13 +2453,21 @@ with p.open("a+", encoding="utf-8") as fh:
   assert.equal(defaultCallRes.ok, false);
   assert.match(defaultCallRes.errors?.[0]?.message || '', /live swarm/i);
 
-  const cliLiveRm = spawnSync(
-    'python3',
-    [COORD_CLI, '--repo-dir', liveCliProj, 'audit-project-data', '--remove', '--report-fingerprint', liveCliAudit.reportFingerprint, '--json'],
-    { encoding: 'utf-8', env: process.env }
+  const liveCliSnap = snapshotTree(liveCliProj);
+  const liveProbeMarker = path.join(work, `live-probe-${Math.random().toString(16).slice(2, 8)}.flag`);
+  t.after(() => fs.rmSync(liveProbeMarker, { force: true }));
+  const cliLiveRm = runCoordAuditCli(
+    ['--repo-dir', liveCliProj, 'audit-project-data', '--remove', '--report-fingerprint', liveCliAudit.reportFingerprint, '--json'],
+    buildCliSeamOpts({ probeMarkerPath: liveProbeMarker })
   );
-  assert.equal(cliLiveRm.status, 2);
+  assert.equal(cliLiveRm.status, 2, cliLiveRm.stderr || cliLiveRm.stdout);
+  assert.equal(fs.existsSync(liveProbeMarker), true);
   const cliLiveJson = JSON.parse(cliLiveRm.stdout);
   assert.equal(cliLiveJson.ok, false);
+  assert.equal(cliLiveJson.removed, false);
+  assert.deepEqual(cliLiveJson.copies, []);
   assert.match(cliLiveJson.errors?.[0]?.message || '', /live swarm/i);
+  assert.deepEqual(snapshotTree(liveCliProj), liveCliSnap);
+  assert.equal(fs.existsSync(liveCliRtLock), false);
+  assert.deepEqual(checkLocksNonBlocking([liveCliRtLock, liveCliOpLock]), { [liveCliRtLock]: false, [liveCliOpLock]: false });
 });

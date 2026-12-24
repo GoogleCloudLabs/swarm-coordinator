@@ -53,8 +53,6 @@ on_signal() {
   exit "${code}"
 }
 trap cleanup EXIT
-trap 'on_signal 130' INT
-trap 'on_signal 143' TERM
 python3 scripts/checkout_guard.py snapshot --root "${REPO_ROOT}" --out "${GUARD_SNAPSHOT}"
 
 python3 scripts/oss_hygiene.py --root "${REPO_ROOT}"
@@ -63,11 +61,14 @@ if command -v ruff >/dev/null 2>&1; then
   ruff check --no-cache skills/ scripts/ tests/
 fi
 if [[ "${PYTHON_WORKERS}" == "2" ]]; then
+  trap 'on_signal 130' INT
+  trap 'on_signal 143' TERM
   python3 scripts/run_python_tests.py --start-dir tests/python --pattern 'test_*.py' --workers 2 &
   RUNNER_PID=$!
   runner_rc=0
   wait "${RUNNER_PID}" || runner_rc=$?
   RUNNER_PID=""
+  trap - INT TERM
   if [[ "${runner_rc}" -ne 0 ]]; then
     exit "${runner_rc}"
   fi

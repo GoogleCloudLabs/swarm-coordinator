@@ -376,6 +376,104 @@ class RunPythonTestsSuite(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError, msg=f"runner {runner_pid} still alive"):
                     os.kill(runner_pid, 0)
 
+        for case, workers_env, override_node in (
+            ("serial_sigterm_exits_promptly", None, False),
+            ("post_runner_node_sigterm_exits_promptly", "2", True),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                repo = base / "repo"
+                ruff_path = _install_ruff_shim(base / "bin")
+                if override_node:
+                    _build_synthetic_repo(repo)
+                    _write(
+                        repo / "tests" / "node" / "sample.test.mjs",
+                        """
+                        import test from "node:test";
+                        import net from "node:net";
+                        test("wait for term", () => new Promise((resolve) => {
+                          setTimeout(resolve, 30000);
+                          const port = Number(process.env.READY_PORT);
+                          const s = net.createConnection(port, "127.0.0.1");
+                          s.on("error", () => {});
+                          s.on("connect", () => {
+                            s.write(`${process.pid}\\n`);
+                            s.end();
+                          });
+                        }));
+                        """,
+                    )
+                else:
+                    _build_synthetic_repo(
+                        repo,
+                        py_modules={
+                            "test_wait.py": """
+                            import os, socket, threading, unittest
+                            class SerialWait(unittest.TestCase):
+                                def test_wait(self):
+                                    addr = ("127.0.0.1", int(os.environ["READY_PORT"]))
+                                    with socket.create_connection(addr, timeout=5) as s:
+                                        s.sendall(f"{os.getpid()}\\n".encode())
+                                    threading.Event().wait(30)
+                            """
+                        },
+                    )
+                child_pid: int | None = None
+                proc: subprocess.Popen[bytes] | None = None
+                log_p = base / f"{case}.log"
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+                        srv.bind(("127.0.0.1", 0))
+                        srv.listen(4)
+                        env = _clean_env(
+                            {
+                                "COORD_PYTHON_WORKERS": workers_env,
+                                "PATH": ruff_path,
+                                "READY_PORT": str(srv.getsockname()[1]),
+                            }
+                        )
+                        with log_p.open("wb") as log_fh:
+                            proc = subprocess.Popen(
+                                ["bash", str(repo / "scripts" / "check.sh")],
+                                cwd=str(repo),
+                                stdout=log_fh,
+                                stderr=subprocess.STDOUT,
+                                env=env,
+                                start_new_session=(os.name == "posix"),
+                            )
+                        deadline = time.monotonic() + 10.0
+                        while child_pid is None and time.monotonic() < deadline:
+                            ready, _, _ = select.select([srv], [], [], 0.1)
+                            if not ready:
+                                if proc.poll() is not None:
+                                    break
+                                continue
+                            conn, _ = srv.accept()
+                            with conn, conn.makefile("r", encoding="utf-8") as reader:
+                                line = reader.readline().strip()
+                            if line.isdigit():
+                                child_pid = int(line)
+                        self.assertIsNotNone(child_pid, f"child did not start; rc={proc.poll()}")
+                        proc.send_signal(signal.SIGTERM)
+                        rc = proc.wait(timeout=3.0)
+                    out = log_p.read_text(encoding="utf-8", errors="replace")
+                    self.assertEqual(rc, -signal.SIGTERM, out)
+                finally:
+                    if proc is not None:
+                        if os.name == "posix":
+                            try:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            except (ProcessLookupError, PermissionError, OSError):
+                                pass
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.wait(timeout=5.0)
+                    if child_pid is not None and child_pid != os.getpid():
+                        try:
+                            os.kill(child_pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+
     def test_ac1_docs_and_runner_header_present(self) -> None:
         self._require_runner()
         head = "\n".join(RUNNER.read_text(encoding="utf-8").splitlines()[:20])

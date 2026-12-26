@@ -1391,14 +1391,55 @@ export const IGNORED_GENERAL_NON_HOST_SEG_RE =
   /\/(?:memory|\.local\/bin|\.cache|node_modules)\b|^\/google\/bin\//;
 export const IGNORED_SYSTEM_BIN_RE = /^\/(?:usr\/(?:local\/)?s?bin|s?bin|opt\/homebrew\/s?bin)\//;
 
+const QUOTED_OR_TOKEN = `(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|\`([^\`\\r\\n]+)\`|['"\`(\\[]?([^\\s"'\`):,;<>\\]]+))`;
+const ABS_PATH_PREFIX =
+  '(?:~\\/|\\/(?:usr|home|Users|var|opt|tmp|private|workspace|workspaces|mnt|Volumes)\\/)';
+
 export const STATED_WORK_PRIORITY_PATTERNS = [
-  /WORKSPACE_PATH\*{0,2}:\*{0,2}\s*['"`(\[]?([^\s"'`):,;<>\]]+)/g,
-  /--repo(?:-dir)?[=\s]+['"`(\[]?([^\s"'`):,;<>\]]+)/g,
-  /((?:~\/|\/)[^\s"'`):,;<>\]]+?\/\.coord-worktrees\/[^\s/"'`):,;<>\]]+)/g,
+  new RegExp(`WORKSPACE_PATH\\*{0,2}:\\*{0,2}\\s*${QUOTED_OR_TOKEN}`, 'g'),
+  new RegExp(`--repo(?:-dir)?[=\\s]+${QUOTED_OR_TOKEN}`, 'g'),
+  /(?:^|[\s"'`(\[=])((?:~\/|\/)[^\s"'`):,;<>\]]+?\/\.coord-worktrees\/[^\s/"'`):,;<>\]]+)/g,
 ];
 
-export const GENERAL_ABS_PATH_RE =
-  /(?:~\/|\/(?:usr|home|Users|var|opt|tmp|private|workspace|workspaces|mnt|Volumes)\/)[^\s"'`):,;<>\]]+/g;
+export const GENERAL_ABS_PATH_RE = new RegExp(
+  `(?:"(${ABS_PATH_PREFIX}[^"\\r\\n]+)"|'(${ABS_PATH_PREFIX}[^'\\r\\n]+)'|\`(${ABS_PATH_PREFIX}[^\`\\r\\n]+)\`|(?:^|[\\s(\\[=])(${ABS_PATH_PREFIX}[^\\s"'\`):,;<>\\]]+))`,
+  'g'
+);
+
+export function matchCapturedPath(m) {
+  if (!m) return '';
+  return m[1] || m[2] || m[3] || m[4] || '';
+}
+
+export function extractToolCallPath(tc) {
+  const args = tc?.args && typeof tc.args === 'object' ? tc.args : null;
+  if (!args) return '';
+  const raw = args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.Cwd ?? '';
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      s = String(JSON.parse(s));
+    } catch {
+      s = s.slice(1, -1);
+    }
+  }
+  return s.startsWith('/') ? s : '';
+}
+
+export function accumulateStepHintedPaths(step, targetArr, maxPaths = 256) {
+  if (!step || step.type !== 'PLANNER_RESPONSE' || !Array.isArray(targetArr) || targetArr.length >= maxPaths) {
+    return;
+  }
+  const tcs = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+  for (const tc of tcs) {
+    const p = extractToolCallPath(tc);
+    if (p && !targetArr.includes(p)) {
+      targetArr.push(p);
+      if (targetArr.length >= maxPaths) break;
+    }
+  }
+}
 
 export function realizeExistingPrefix(p) {
   let cur = resolve(String(p || ''));
@@ -1496,12 +1537,12 @@ export function extractStatedWorkPathsFromBoardMsgs(boardMsgs = []) {
     for (const re of STATED_WORK_PRIORITY_PATTERNS) {
       re.lastIndex = 0;
       let m;
-      while ((m = re.exec(txt)) !== null) push(m[1]);
+      while ((m = re.exec(txt)) !== null) push(matchCapturedPath(m));
     }
     GENERAL_ABS_PATH_RE.lastIndex = 0;
     let m;
     while ((m = GENERAL_ABS_PATH_RE.exec(txt)) !== null) {
-      const cand = cleanCandidateFsPath(m[0]);
+      const cand = cleanCandidateFsPath(matchCapturedPath(m));
       if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || IGNORED_SYSTEM_BIN_RE.test(cand)) {
         continue;
       }
@@ -1615,4 +1656,194 @@ export function evaluateStatedWorkPathsForProject(
   return externalCount > 0
     ? { hasStatedWorkPath: true, matchesProject: false, workingElsewhere: true }
     : { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+}
+
+const STREAM_JSONL_CHUNK_BYTES = 256 * 1024;
+
+export function accumulateStepTokenFields(step, target) {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return;
+  let saw = false;
+  for (const field of ['input_tokens', 'output_tokens', 'cache_read_tokens']) {
+    const val = step[field];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      target[field] += val;
+      saw = true;
+    }
+  }
+  if (saw) target.hasTokenFields = true;
+}
+
+export function readPrefixFingerprint(fd, byteLen) {
+  const len = Math.min(256, Math.max(0, Number(byteLen) || 0));
+  if (len <= 0) return '';
+  const buf = Buffer.allocUnsafe(len);
+  const n = readSync(fd, buf, 0, len, 0);
+  return createHash('sha256').update(buf.subarray(0, n)).digest('hex');
+}
+
+export function parseJsonObjectLineBuf(lineBuf) {
+  if (!lineBuf || lineBuf.length === 0) return null;
+  const text = lineBuf.toString('utf-8').trim();
+  if (!text) return null;
+  try {
+    const obj = JSON.parse(text);
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+export function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLine, onTailLine) {
+  const buf = Buffer.allocUnsafe(STREAM_JSONL_CHUNK_BYTES);
+  let pos = startOffset;
+  let carry = [];
+  let carryBytes = 0;
+  let tooLong = false;
+  let committedOffset = startOffset;
+
+  while (pos < size) {
+    const toRead = Math.min(buf.length, size - pos);
+    const n = readSync(fd, buf, 0, toRead, pos);
+    if (n <= 0) break;
+    let lineStart = 0;
+    for (;;) {
+      const nl = buf.indexOf(10, lineStart);
+      if (nl < 0 || nl >= n) break;
+      const piece = buf.subarray(lineStart, nl);
+      let lineBuf = piece;
+      if (carry.length > 0) {
+        carry.push(piece);
+        lineBuf = tooLong ? null : Buffer.concat(carry);
+      }
+      const bad = tooLong || (lineBuf !== null && lineBuf.length > MAX_JSON_LINE_BYTES);
+      carry = [];
+      carryBytes = 0;
+      tooLong = false;
+      if (!bad) onCommittedLine(lineBuf);
+      committedOffset = pos + nl + 1;
+      lineStart = nl + 1;
+    }
+    if (lineStart < n) {
+      carryBytes += n - lineStart;
+      if (carryBytes > MAX_JSON_LINE_BYTES) {
+        tooLong = true;
+        carry = [];
+      } else {
+        carry.push(Buffer.from(buf.subarray(lineStart, n)));
+      }
+    }
+    pos += n;
+  }
+
+  if (carry.length > 0 && !tooLong && typeof onTailLine === 'function') {
+    const tailBuf = Buffer.concat(carry);
+    if (tailBuf.length <= MAX_JSON_LINE_BYTES) onTailLine(tailBuf);
+  }
+  return committedOffset;
+}
+
+const BG_TASK_RUNNING_RE =
+  /^(?:(?:Created At|Completed At):[^\n]*\n)*Tool is running as a background task(?:\s+with\s+task\s+id:\s*([A-Za-z0-9._/-]+))?/i;
+const CLI_BOARD_POST_RE = /\bcoord_cli\.py\b[^\n]*\bboard\b[^\n]*--post\b/i;
+const BG_DONE_VERB_RE = /\b(?:finished|completed|exited|done|failed)\b/i;
+const BG_GENERIC_DONE_RE =
+  /Task id\s+"[^"]+"\s+finished|Background\s+(?:task|command)\b[^\n]*\b(?:finished|completed|exited|done|failed)\b/i;
+
+export function unquote(v) {
+  if (typeof v !== 'string') return v == null ? '' : String(v);
+  const s = v.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return String(JSON.parse(s));
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  return s;
+}
+
+export function cleanTranscriptError(raw) {
+  return String(raw || '')
+    .replace(/^(?:Created At:[^\n]*\n|Completed At:[^\n]*\n)+/gi, '')
+    .replace(/^Encountered error in (?:step|tool) execution:\s*/i, '')
+    .trim();
+}
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function hasPendingBgTaskBeforeSwarmWait(safeSteps) {
+  const pendingTasks = [];
+  let toolQueue = [];
+
+  for (let i = 0; i < safeSteps.length; i++) {
+    const st = safeSteps[i];
+    if (!st || typeof st !== 'object') continue;
+    if (st.type === 'PLANNER_RESPONSE') {
+      if (toolQueue.some((t) => t.isBoardPost)) pendingTasks.length = 0;
+      toolQueue = [];
+      const tcs = Array.isArray(st.tool_calls) ? st.tool_calls : [];
+      for (const tc of tcs) {
+        const name = String(tc?.name || '');
+        const args = tc?.args && typeof tc.args === 'object' ? tc.args : {};
+        const isDaemon =
+          name === 'run_command' && (args.IsDaemon === true || args.IsDaemon === 'true');
+        const isNonDaemonRunCmd = name === 'run_command' && !isDaemon;
+        const isBoardPost =
+          name === 'post_message' ||
+          (isNonDaemonRunCmd && CLI_BOARD_POST_RE.test(unquote(args.CommandLine || '')));
+        const isKillTask =
+          name === 'manage_task' && unquote(args.Action || '').toLowerCase() === 'kill';
+        const killTaskId = isKillTask ? unquote(args.TaskId || '') : '';
+        toolQueue.push({ isNonDaemonRunCmd, isBoardPost, isKillTask, killTaskId });
+      }
+      continue;
+    }
+
+    if (st.type === 'SYSTEM_MESSAGE') {
+      const msgText = String(st.content || st.text || '');
+      for (let j = pendingTasks.length - 1; j >= 0; j--) {
+        const pt = pendingTasks[j];
+        let done = false;
+        if (pt.taskId) {
+          const idRe = new RegExp(
+            `(?<![A-Za-z0-9._/-])${escapeRegExp(pt.taskId)}(?![A-Za-z0-9._/-])`
+          );
+          done = idRe.test(msgText) && BG_DONE_VERB_RE.test(msgText);
+        } else {
+          done = BG_GENERIC_DONE_RE.test(msgText);
+        }
+        if (done) pendingTasks.splice(j, 1);
+      }
+      continue;
+    }
+
+    if (st.type === 'USER_INPUT' || st.type === 'EPHEMERAL_MESSAGE' || st.type === 'ERROR_MESSAGE') {
+      continue;
+    }
+
+    const meta = toolQueue.shift() || null;
+    if (!meta) continue;
+    if (meta.isBoardPost && st.status !== 'ERROR') {
+      pendingTasks.length = 0;
+      continue;
+    }
+    if (meta.isKillTask && st.status !== 'ERROR') {
+      for (let j = pendingTasks.length - 1; j >= 0; j--) {
+        if (!meta.killTaskId || pendingTasks[j].taskId === meta.killTaskId) {
+          pendingTasks.splice(j, 1);
+        }
+      }
+      continue;
+    }
+    if (meta.isNonDaemonRunCmd && st.status === 'RUNNING') {
+      const text = String(st.content || st.text || '');
+      const bgMatch = BG_TASK_RUNNING_RE.exec(text);
+      pendingTasks.push({ taskId: bgMatch?.[1] || '', stepIdx: i });
+    }
+  }
+
+  if (toolQueue.some((t) => t.isBoardPost)) pendingTasks.length = 0;
+  return pendingTasks.length > 0;
 }

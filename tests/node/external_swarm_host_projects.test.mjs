@@ -504,3 +504,276 @@ test('#286 AC6: no new settings or opt-out switch added for external swarms', ()
     );
   }
 });
+
+test('#286 Round 1 B1: relative paths with /tmp/, web URLs with /workspace/, and quoted host folders with spaces stay attached', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-b1-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const hostRepo = makeGitProject(path.join(tmp, 'host-b1'), 'acme-org/host-b1', { withCommit: true });
+  const spacedHost = makeInitOnlyProject(path.join(tmp, 'host app'));
+
+  const relId = makeId('28b1');
+  const urlId = makeId('28b2');
+  const spacedId = makeId('28b3');
+  writeSwarm(appData, relId, {
+    workers: { 'dev-701': { conversation_id: makeId('28b4'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: '[#701] @dev-701 Look at tests/tmp/example.js' }],
+  });
+  writeSwarm(appData, urlId, {
+    workers: { 'dev-701': { conversation_id: makeId('28b5'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: '[#701] @dev-701 See https://example.com/workspace/docs' }],
+  });
+  writeSwarm(appData, spacedId, {
+    workers: { 'dev-701': { conversation_id: makeId('28b6'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 WORKSPACE_PATH: "${spacedHost}"` }],
+  });
+
+  const lookup = await primedLookup({
+    [relId]: hostAnswer(hostRepo, 'acme-org/host-b1', relId),
+    [urlId]: hostAnswer(hostRepo, 'acme-org/host-b1', urlId),
+    [spacedId]: hostAnswer(spacedHost, '', spacedId),
+  });
+  const raw = listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null });
+  const placed = withHostProjects(raw, lookup, [], { appDataDirs: [appData] });
+
+  for (const [id, expectedRoot, label] of [
+    [relId, hostRepo, 'relative tests/tmp/example.js'],
+    [urlId, hostRepo, 'web URL /workspace/docs'],
+    [spacedId, spacedHost, 'quoted spaced host folder'],
+  ]) {
+    const sw = placed.find((s) => s.id === id);
+    assert.equal(sw?.repoRoot, expectedRoot, `${label} must stay attached to host project`);
+    assert.ok(!sw?.workingElsewhere, `${label} must not be marked workingElsewhere`);
+    const snap = buildFullState(
+      { currentConvId: id, explicitRepoDir: expectedRoot },
+      null,
+      { appDataDirs: [appData], convLookup: lookup, noRefresh: true }
+    );
+    assert.equal(snap.swarm?.id, id, `${label} must remain selected`);
+    assert.ok(snap.tickets.some((tk) => tk.issue === 701), `${label} must keep card #701`);
+  }
+});
+
+test('#286 Round 1 B2: placement scans beyond 24 transcript steps and beyond 16 member entries in both directions', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-b2-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const hostRepo = makeGitProject(path.join(tmp, 'host-b2'), 'acme-org/host-b2', { withCommit: true });
+  const extDir = path.join(tmp, 'ext-b2');
+  fs.mkdirSync(extDir, { recursive: true });
+  const ledgerPath = path.join(hostRepo, '.agents', 'coordinator', 'runtime', 'board_ledger.jsonl');
+
+  const writeSteps = (convId, steps) => {
+    const logDir = path.join(appData, 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(logDir, 'transcript.jsonl'),
+      `${steps.map((s, i) => JSON.stringify({ step_index: i, created_at: '2026-12-01T10:00:05Z', ...s })).join('\n')}\n`
+    );
+  };
+  const pathlessTail = (count) =>
+    Array.from({ length: count }, (_, idx) => ({
+      type: 'PLANNER_RESPONSE',
+      content: `Thinking step ${idx}`,
+      tool_calls: [{ name: 'read_board', args: {} }],
+    }));
+
+  // Direction 1a: 1 external write_file followed by 25 pathless steps.
+  const longTrSwarm = makeId('28c1');
+  const longTrDev = makeId('28c2');
+  writeSwarm(appData, longTrSwarm, {
+    workers: { 'dev-701': { conversation_id: longTrDev, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [],
+  });
+  writeSteps(longTrDev, [
+    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'write_file', args: { Path: path.join(extDir, 'old.py') } }] },
+    ...pathlessTail(25),
+  ]);
+
+  // Direction 1b: Live worker placed after coordinator + 15 killed workers (17th entry).
+  const manyWorkersSwarm = makeId('28c3');
+  const lateWorkerConv = makeId('28c4');
+  const members17 = {};
+  for (let i = 1; i <= 15; i++) {
+    members17[`dev-${i}`] = { conversation_id: makeId('28c5'), role: 'dev', killed: true };
+  }
+  members17['dev-701'] = { conversation_id: lateWorkerConv, role: 'dev', killed: false, wake_mode: 'working' };
+  writeSwarm(appData, manyWorkersSwarm, { workers: members17, msgs: [] });
+  writeTranscript(appData, lateWorkerConv, [
+    { name: 'write_file', args: { Path: path.join(extDir, 'late-worker.py') } },
+  ]);
+
+  // Direction 2: External brief + late 17th worker with host path followed by 25 pathless steps -> attaches to host!
+  const hostLateSwarm = makeId('28c6');
+  const hostLateDev = makeId('28c7');
+  const membersHost17 = {};
+  for (let i = 1; i <= 15; i++) {
+    membersHost17[`dev-${i}`] = { conversation_id: makeId('28c8'), role: 'dev', killed: true };
+  }
+  membersHost17['dev-702'] = { conversation_id: hostLateDev, role: 'dev', killed: false, wake_mode: 'working' };
+  const initHost = makeInitOnlyProject(path.join(tmp, 'init-b2'));
+  writeSwarm(appData, hostLateSwarm, {
+    workers: membersHost17,
+    msgs: [{ kind: 'brief', text: `[#702] @dev-702 temp WORKSPACE_PATH: ${extDir}` }],
+  });
+  writeSteps(hostLateDev, [
+    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: path.join(initHost, 'src', 'app.js') } }] },
+    ...pathlessTail(25),
+  ]);
+
+  const lookup = await primedLookup({
+    [longTrSwarm]: hostAnswer(hostRepo, 'acme-org/host-b2', longTrSwarm),
+    [manyWorkersSwarm]: hostAnswer(hostRepo, 'acme-org/host-b2', manyWorkersSwarm),
+    [hostLateSwarm]: hostAnswer(initHost, '', hostLateSwarm),
+  });
+  const placed = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    lookup,
+    [],
+    { appDataDirs: [appData] }
+  );
+
+  for (const [id, label] of [
+    [longTrSwarm, 'external write_file >24 steps ago'],
+    [manyWorkersSwarm, 'external 17th member after 15 killed workers'],
+  ]) {
+    const sw = placed.find((s) => s.id === id);
+    assert.equal(sw?.repoRoot, '', `${label} must not attach to hostRepo`);
+    assert.equal(sw?.workingElsewhere, true, `${label} must mark workingElsewhere`);
+    const snap = buildFullState(
+      { currentConvId: id, explicitRepoDir: hostRepo },
+      null,
+      { appDataDirs: [appData], convLookup: lookup, noRefresh: true }
+    );
+    assert.deepEqual(snap.tickets, [], `${label} must produce zero cards`);
+  }
+  assert.equal(fs.existsSync(ledgerPath), false, 'neither external swarm may write board_ledger.jsonl');
+
+  const swHostLate = placed.find((s) => s.id === hostLateSwarm);
+  assert.equal(swHostLate?.repoRoot, initHost, 'late 17th worker with host path >24 steps ago must attach to host');
+  assert.ok(!swHostLate?.workingElsewhere);
+});
+
+test('#286 Round 1 B3: warm default 5s listSwarmsCache revalidates host fallback before writing cards or ledger rows', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-b3-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const defaultAppData = path.join(TEST_HOME, '.gemini', 'host-app');
+  const swarmId = makeId('28d1');
+  const workerId = makeId('28d2');
+  const swarmBrainDir = path.join(defaultAppData, 'brain', swarmId);
+  const workerBrainDir = path.join(defaultAppData, 'brain', workerId);
+  t.after(() => {
+    fs.rmSync(swarmBrainDir, { recursive: true, force: true });
+    fs.rmSync(workerBrainDir, { recursive: true, force: true });
+    invalidateStateSnapshotCache();
+  });
+
+  const hostRepo = makeGitProject(path.join(tmp, 'host-b3'), 'acme-org/host-b3', { withCommit: true });
+  const extDir = path.join(tmp, 'ext-b3');
+  fs.mkdirSync(extDir, { recursive: true });
+  const ledgerPath = path.join(hostRepo, '.agents', 'coordinator', 'runtime', 'board_ledger.jsonl');
+
+  writeSwarm(defaultAppData, swarmId, {
+    title: 'Warm Cache External Swarm',
+    workers: { 'dev-701': { conversation_id: workerId, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [],
+  });
+  const lookup = await primedLookup({
+    [swarmId]: hostAnswer(hostRepo, 'acme-org/host-b3', swarmId),
+  });
+
+  // Prime the default 5-second listSwarmsCache and nativeBrainScanCache with 0 paths (no custom opts).
+  invalidateStateSnapshotCache();
+  const warmPlaced = withHostProjects(listSwarms(swarmId, hostRepo), lookup).find((s) => s.id === swarmId);
+  assert.equal(warmPlaced?.repoRoot, hostRepo, 'precondition: warm default listing attaches at startup');
+
+  // Now write an external path to the worker transcript WITHOUT manually invalidating any cache.
+  writeTranscript(defaultAppData, workerId, [
+    { name: 'write_file', args: { Path: path.join(extDir, 'late-warm.py') } },
+  ]);
+
+  // Call buildFullState with NO custom appDataDirs (hits the warm 5s listSwarmsCache!).
+  const snap = buildFullState(
+    { currentConvId: swarmId, explicitRepoDir: hostRepo },
+    null,
+    { convLookup: lookup, noRefresh: true }
+  );
+  assert.equal(snap.activeRepoRoot, '', 'host fallback must revalidate and detach on warm cache');
+  assert.deepEqual(snap.tickets, [], 'warm cache must not emit Stage 1 card #701');
+  assert.equal(fs.existsSync(ledgerPath), false, 'warm cache must not write board_ledger.jsonl');
+});
+
+test('#286 Round 1 B4: host placement clears inferred flag so subsequent external detach + lookup loss does not reattach', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-b4-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const projA = makeGitProject(path.join(tmp, 'proj-a'), 'acme-org/proj-a', { withCommit: true });
+  const projB = makeGitProject(path.join(tmp, 'proj-b'), 'acme-org/proj-b', { withCommit: true });
+  const extDir = path.join(tmp, 'ext-b4');
+  fs.mkdirSync(extDir, { recursive: true });
+  const ledgerB = path.join(projB, '.agents', 'coordinator', 'runtime', 'board_ledger.jsonl');
+
+  const swarmId = makeId('28e1');
+  const workerId = makeId('28e2');
+  writeSwarm(appData, swarmId, {
+    workers: { 'dev-701': { conversation_id: workerId, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [],
+  });
+
+  // 1. Infer projA from worker transcript.
+  writeTranscript(appData, workerId, [{ name: 'read_file', args: { Path: path.join(projA, 'README.md') } }]);
+  const lookupB = await primedLookup({ [swarmId]: hostAnswer(projB, 'acme-org/proj-b', swarmId) });
+  const step1 = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    lookupB,
+    [],
+    { appDataDirs: [appData] }
+  ).find((s) => s.id === swarmId);
+  assert.equal(step1?.repoRoot, projA);
+
+  // 2. Replace transcript with an empty step and host-place the swarm in projB.
+  writeTranscript(appData, workerId, []);
+  const step2 = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    lookupB,
+    [],
+    { appDataDirs: [appData] }
+  ).find((s) => s.id === swarmId);
+  assert.equal(step2?.repoRoot, projB);
+
+  // 3. Rewrite transcript with only an external path -> host lookup marks workingElsewhere.
+  writeTranscript(appData, workerId, [{ name: 'write_file', args: { Path: path.join(extDir, 'out.py') } }]);
+  const step3 = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    lookupB,
+    [],
+    { appDataDirs: [appData] }
+  ).find((s) => s.id === swarmId);
+  assert.equal(step3?.repoRoot, '');
+  assert.equal(step3?.workingElsewhere, true);
+
+  // 4. Lookup becomes unavailable -> must NOT reattach to projB or write ticket #701 there.
+  const emptyLookup = await primedLookup({});
+  const step4 = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    emptyLookup,
+    [],
+    { appDataDirs: [appData] }
+  ).find((s) => s.id === swarmId);
+  assert.equal(step4?.repoRoot, '', 'lookup loss after root change + external detach must not reattach to projB');
+
+  const snap4 = buildFullState(
+    { requestedSwarmId: swarmId },
+    null,
+    { appDataDirs: [appData], convLookup: emptyLookup, noRefresh: true }
+  );
+  assert.equal(snap4.activeRepoRoot, '');
+  assert.equal(fs.existsSync(ledgerB), false, 'must not write synthetic #701 row into projB ledger');
+});

@@ -2783,4 +2783,132 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
     assert.match(rmBody.error || '', /unknown project folder/i);
     assert.deepEqual(snapshotTree(projA), snapBefore);
   });
+
+  // Round 1 B1 & B2 cleanup regressions: relative /tmp/ text, web URL /workspace/, quoted spaced host folder,
+  // and late 17th worker with host path >24 steps ago must all block removal (409) and preserve overlapping #701.
+  await t.test('Round 1 B1 & B2: relative /tmp/, URL /workspace/, quoted spaced host folder, and late 17th worker protect overlapping #701 from removal', async (st) => {
+    const checkOverlapProtected = async (targetProj, slug, swarmId, members, msgs, workerSteps = null) => {
+      const rt = path.join(targetProj, '.agents', 'coordinator', 'runtime');
+      const ledger = path.join(rt, 'board_ledger.jsonl');
+      fs.writeFileSync(
+        ledger,
+        [
+          JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+          JSON.stringify({ key: `${slug}#701`, repoSlug: slug, issue: 701, title: 'Active #701' }),
+        ].join('\n') + '\n'
+      );
+      const swarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmId);
+      makeSwarm(swarmId, '', { title: 'Protected Overlap Wave', members, msgs });
+      const extraDirs = [swarmDir];
+      if (workerSteps) {
+        const logDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', workerSteps.convId, '.system_generated', 'logs');
+        fs.mkdirSync(logDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(logDir, 'transcript.jsonl'),
+          `${workerSteps.steps.map((s, i) => JSON.stringify({ step_index: i, created_at: '2026-12-01T10:00:05Z', ...s })).join('\n')}\n`
+        );
+        extraDirs.push(path.join(TEST_HOME, '.gemini', 'host-app', 'brain', workerSteps.convId));
+      }
+      const cleanupDirs = () => {
+        for (const d of extraDirs) fs.rmSync(d, { recursive: true, force: true });
+        board.invalidateStateSnapshotCache();
+      };
+      try {
+        board.invalidateStateSnapshotCache();
+        const convLookup = await primedLookup({ [swarmId]: hostAnswer(targetProj, slug, swarmId) });
+        const srv = await startTestBoardServer({
+          boundRepoRoot: targetProj,
+          stateOpts: { convLookup, noRefresh: true },
+          auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+        });
+        try {
+          const snapBefore = snapshotTree(targetProj);
+          const getRes = await fetch(
+            `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${targetProj}`)}`
+          );
+          assert.equal(getRes.status, 200);
+          const getBody = await getRes.json();
+          assert.equal(getBody.liveSwarmActive, true, `overlap #701 must block audit for ${swarmId}`);
+          assert.match(getBody.liveSwarmError, /#701/);
+
+          const rmRes = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+            body: JSON.stringify({
+              workspaceUri: `file://${targetProj}`,
+              reportFingerprint: getBody.reportFingerprint,
+            }),
+          });
+          assert.equal(rmRes.status, 409, `overlap #701 must return 409 for ${swarmId}`);
+          assert.deepEqual(snapshotTree(targetProj), snapBefore);
+        } finally {
+          await srv.close();
+        }
+      } finally {
+        cleanupDirs();
+      }
+    };
+
+    // B1a: relative tests/tmp/example.js
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95951111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95951111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95951112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#701] @dev-701 Look at tests/tmp/example.js' }]
+    );
+
+    // B1b: web URL https://example.com/workspace/docs
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95952111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95952111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95952112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#701] @dev-701 See https://example.com/workspace/docs' }]
+    );
+
+    // B1c: quoted host folder containing a space ("host app")
+    const spacedProj = makeProject('host app', 'acme-org/host-app');
+    await checkOverlapProtected(
+      spacedProj,
+      'acme-org/host-app',
+      '95953111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95953111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95953112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 WORKSPACE_PATH: "${spacedProj}"` }]
+    );
+
+    // B2: external brief + late 17th worker (after 15 killed workers) whose host path is >24 steps ago.
+    const lateMembers = {
+      coordinator: { conversation_id: '95954111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+    };
+    for (let i = 1; i <= 15; i++) {
+      const hex = String(i).padStart(4, '0');
+      lateMembers[`dev-${i}`] = { conversation_id: `95954200-${hex}-4111-8111-111111111111`, role: 'dev', killed: true };
+    }
+    const lateConv = '95954999-1111-4111-8111-111111111111';
+    lateMembers['dev-701'] = { conversation_id: lateConv, role: 'dev', killed: false };
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95954111-1111-4111-8111-111111111111',
+      lateMembers,
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 temp WORKSPACE_PATH: ${extDir}` }],
+      {
+        convId: lateConv,
+        steps: [
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: path.join(projA, 'src', 'index.mjs') } }] },
+          ...Array.from({ length: 25 }, () => ({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_board', args: {} }] })),
+        ],
+      }
+    );
+  });
 });

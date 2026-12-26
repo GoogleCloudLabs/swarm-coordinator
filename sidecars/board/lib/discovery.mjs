@@ -34,15 +34,26 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  GENERAL_ABS_PATH_RE,
   HOME,
+  HOST_DATA_NAME_RE,
   ID_RE,
+  IGNORED_GENERAL_NON_HOST_SEG_RE,
   MAX_JSON_LINE_BYTES,
   PLUGIN_ROOT,
+  STATED_WORK_PRIORITY_PATTERNS,
+  cleanCandidateFsPath,
   clearDataWarning,
+  evaluateStatedWorkPathsForProject,
+  extractStatedWorkPathsFromBoardMsgs,
+  extractStatedWorkPathsFromTranscript,
   findAppDataDirs,
   formatBytes,
+  isAppDataPath,
+  isUnderAppWorktrees,
   noteDataWarning,
   parseBoardTimeMs,
+  realizeExistingPrefix,
   registerStateInvalidator,
   registerSwarmLister,
   runtimeStateDir,
@@ -71,89 +82,8 @@ const BG_GENERIC_DONE_RE =
 // ---------------------------------------------------------------------------
 // Git Repository & Config Auto-Discovery (Zero Hardcoded Repo Constants)
 // ---------------------------------------------------------------------------
-function realizeExistingPrefix(p) {
-  let cur = resolve(String(p || ''));
-  const tail = [];
-  while (!existsSync(cur) && cur !== dirname(cur)) {
-    tail.unshift(basename(cur));
-    cur = dirname(cur);
-  }
-  const realBase = safeRealpath(cur);
-  return tail.length > 0 ? join(realBase, ...tail) : realBase;
-}
-
-function cleanCandidateFsPath(rawPath) {
-  let s = String(rawPath || '').trim();
-  if (!s) return '';
-  s = s.replace(/^['"`(\[]+/, '').replace(/['"`)\],;:>]+$/, '');
-  while (s.endsWith('.') && !s.endsWith('..') && !s.endsWith('/.git')) {
-    s = s.slice(0, -1);
-  }
-  if (s === '~') return HOME;
-  if (s.startsWith('~/')) return join(HOME, s.slice(2));
-  return s;
-}
-
 const gitRootCache = new Map();
 const GIT_ROOT_CACHE_TTL_MS = 5000;
-
-function allAppDataRoots(extraAppDataDirs = null) {
-  const homeNorm = resolve(HOME);
-  const homeReal = safeRealpath(homeNorm);
-  const isHomeOrAncestor = (dir) => {
-    const r = resolve(String(dir || ''));
-    const real = safeRealpath(r);
-    return (
-      !r ||
-      r === dirname(r) ||
-      r === homeNorm ||
-      real === homeReal ||
-      homeNorm.startsWith(`${r}${sep}`) ||
-      homeReal.startsWith(`${real}${sep}`)
-    );
-  };
-  const out = [];
-  const add = (dir) => {
-    if (!dir || isHomeOrAncestor(dir)) return;
-    for (const candidate of [resolve(String(dir)), safeRealpath(resolve(String(dir)))]) {
-      if (candidate && !isHomeOrAncestor(candidate) && !out.includes(candidate)) out.push(candidate);
-    }
-  };
-  for (const d of findAppDataDirs()) add(d);
-  if (process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR) {
-    add(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
-  }
-  if (Array.isArray(extraAppDataDirs)) {
-    for (const d of extraAppDataDirs) add(d);
-  }
-  return out;
-}
-
-function isPathInsideAny(targetPath, dirs) {
-  if (!targetPath || !Array.isArray(dirs) || dirs.length === 0) return false;
-  const resolved = resolve(String(targetPath));
-  const real = realizeExistingPrefix(resolved);
-  for (const base of dirs) {
-    if (
-      resolved === base ||
-      resolved.startsWith(`${base}${sep}`) ||
-      real === base ||
-      real.startsWith(`${base}${sep}`)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isAppDataPath(targetPath, extraAppDataDirs = null) {
-  return isPathInsideAny(targetPath, allAppDataRoots(extraAppDataDirs));
-}
-
-function isUnderAppWorktrees(targetPath, extraAppDataDirs = null) {
-  const dirs = allAppDataRoots(extraAppDataDirs).map((d) => join(d, 'worktrees'));
-  return isPathInsideAny(targetPath, dirs);
-}
 
 export function resolveMainGitRoot(startPath, opts = {}) {
   const cleaned = cleanCandidateFsPath(startPath);
@@ -730,7 +660,7 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
       if (tcs.length > 0) {
         for (const tc of tcs) {
           const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
-          const candidatePath = unquote(args.Path || args.AbsolutePath || args.Cwd || '');
+          const candidatePath = unquote(args.Path || args.AbsolutePath || args.TargetFile || args.Cwd || '');
           if (candidatePath.startsWith('/')) {
             if (!hintedPath) hintedPath = candidatePath;
             if (!hintedPaths.includes(candidatePath)) hintedPaths.push(candidatePath);
@@ -1468,12 +1398,6 @@ export function classifySwarmLiveness({
   };
 }
 
-const IGNORED_PATH_SEG_RE =
-  /\/(?:\.gemini|\.antigravity|memory|\.local\/bin|\.cache|node_modules)\b|^\/google\/bin\//;
-const IGNORED_GENERAL_NON_HOST_SEG_RE =
-  /\/(?:memory|\.local\/bin|\.cache|node_modules)\b|^\/google\/bin\//;
-const HOST_DATA_NAME_RE = /\/(?:\.gemini|\.antigravity)\b/;
-
 // ---------------------------------------------------------------------------
 // What the host knows about a conversation
 // ---------------------------------------------------------------------------
@@ -1733,16 +1657,20 @@ export function setConversationLookup(lookup) {
 // runs its commands there, so text that names it proves nothing. The plugin can still be
 // the project when the page or the host says so.
 let pluginFolders = null;
+function getPluginFolders() {
+  if (!pluginFolders) {
+    pluginFolders = new Set([PLUGIN_ROOT, safeRealpath(PLUGIN_ROOT), resolveMainGitRoot(PLUGIN_ROOT) || PLUGIN_ROOT]);
+  }
+  return pluginFolders;
+}
+
 function projectRootFromText(rawPath, opts = {}) {
   const cleaned = cleanCandidateFsPath(rawPath);
   if (!cleaned) return '';
   if (opts?.mustExist && (!isAbsolute(cleaned) || !existsSync(resolve(cleaned)))) return '';
   const root = resolveMainGitRoot(cleaned, opts);
   if (!root) return '';
-  if (!pluginFolders) {
-    pluginFolders = new Set([PLUGIN_ROOT, safeRealpath(PLUGIN_ROOT), resolveMainGitRoot(PLUGIN_ROOT) || PLUGIN_ROOT]);
-  }
-  if (pluginFolders.has(root)) return '';
+  if (getPluginFolders().has(root)) return '';
   const inHostAppDataRoot = HOST_DATA_NAME_RE.test(root) || isAppDataPath(root, opts?.appDataDirs);
   const cleanedResolved = realizeExistingPrefix(cleaned);
   const cleanedInHostAppData =
@@ -1774,17 +1702,12 @@ function projectRootFromTranscript(tr, opts = {}) {
 }
 
 function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
-  const priorityPatterns = [
-    /WORKSPACE_PATH\*{0,2}:\*{0,2}\s*['"`(\[]?([^\s"'`):,;<>\]]+)/g,
-    /--repo(?:-dir)?[=\s]+['"`(\[]?([^\s"'`):,;<>\]]+)/g,
-    /((?:~\/|\/)[^\s"'`):,;<>\]]+?\/\.coord-worktrees\/[^\s/"'`):,;<>\]]+)/g,
-  ];
   const statedWorkFolderPaths = new Set();
   // A message that states the work folder outright is believed first. A stated work
   // folder that no longer exists names no project and is never walked up in the general pass.
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
     const txt = String(boardMsgs[i]?.text || '');
-    for (const re of priorityPatterns) {
+    for (const re of STATED_WORK_PRIORITY_PATTERNS) {
       re.lastIndex = 0;
       let m;
       while ((m = re.exec(txt)) !== null) {
@@ -1796,13 +1719,11 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
     }
   }
 
-  const generalPathRe =
-    /(?:~\/|\/(?:usr|home|Users|var|opt|tmp|private|workspace|workspaces|mnt|Volumes)\/)[^\s"'`):,;<>\]]+/g;
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
     const txt = String(boardMsgs[i]?.text || '');
-    generalPathRe.lastIndex = 0;
+    GENERAL_ABS_PATH_RE.lastIndex = 0;
     let m;
-    while ((m = generalPathRe.exec(txt)) !== null) {
+    while ((m = GENERAL_ABS_PATH_RE.exec(txt)) !== null) {
       const cand = cleanCandidateFsPath(m[0]);
       if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || statedWorkFolderPaths.has(cand)) {
         continue;
@@ -1816,6 +1737,50 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
   // skill file there. It is not taken as the project.
   return '';
 }
+
+function collectNativeSwarmStatedWorkPaths({ id = '', appData = null, memberMap = {}, boardMsgs = [] } = {}) {
+  const seen = new Set();
+  const out = [];
+  const add = (p) => {
+    if (p && !seen.has(p)) {
+      seen.add(p);
+      out.push(p);
+    }
+  };
+  for (const p of extractStatedWorkPathsFromBoardMsgs(boardMsgs)) add(p);
+  if (appData && id && ID_RE.test(id)) {
+    for (const p of extractStatedWorkPathsFromTranscript(summarizeTranscript(appData, id))) add(p);
+  }
+  const memberEntries = Object.values(memberMap || {});
+  for (let i = 0; i < Math.min(memberEntries.length, 16); i++) {
+    const conv = memberEntries[i]?.conversation_id || '';
+    if (!appData || !conv || conv === id || !ID_RE.test(conv)) continue;
+    const tr = summarizeTranscript(appData, conv, { killed: Boolean(memberEntries[i]?.killed) });
+    for (const p of extractStatedWorkPathsFromTranscript(tr)) add(p);
+  }
+  return out;
+}
+
+function evaluateSwarmStatedPaths(swarm, projectRoot, { appDataDirs = null, extraPaths = null } = {}) {
+  if (!swarm || !projectRoot) return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+  const stated = [
+    ...(Array.isArray(swarm.statedWorkPaths) ? swarm.statedWorkPaths : []),
+    ...(Array.isArray(extraPaths) ? extraPaths : []),
+  ];
+  if (stated.length === 0) return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+  const pathOpts = appDataDirs ? { appDataDirs } : swarm.appData ? { appDataDirs: [swarm.appData] } : {};
+  return evaluateStatedWorkPathsForProject(stated, projectRoot, {
+    appDataDirs: pathOpts.appDataDirs || null,
+    pluginDirs: [...getPluginFolders()],
+    resolveGitRoot: (cand) => resolveMainGitRoot(cand, pathOpts),
+  });
+}
+
+export const isSwarmWorkingOutsideProject = (swarm, projectRoot, opts) =>
+  evaluateSwarmStatedPaths(swarm, projectRoot, opts).workingElsewhere;
+
+export const swarmStatesPathInProject = (swarm, projectRoot, opts) =>
+  evaluateSwarmStatedPaths(swarm, projectRoot, opts).matchesProject;
 
 function inferNativeSwarmRepoRoot({ id = '', appData = null, memberMap = {}, boardMsgs = [], appDataDirs = null } = {}) {
   const opts = appDataDirs ? { appDataDirs } : appData ? { appDataDirs: [appData] } : {};
@@ -1858,10 +1823,18 @@ function inferNativeSwarmRepoRoot({ id = '', appData = null, memberMap = {}, boa
 
 const swarmSummaryCache = new Map();
 function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap, appDataDirs = null }) {
-  // The coordinator's transcript is part of the key: a folder can first show up there, with
-  // the member list and the board unchanged.
+  // The coordinator's and workers' transcripts are part of the key: a working folder can
+  // first show up in a transcript with members.json and board.jsonl unchanged.
   const ts = id && appData ? statOf(join(appData, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl')) : { mtime: 0, size: -1 };
-  const cacheKey = `${ms.mtime}:${ms.size}:${bs.mtime}:${bs.size}:${ts.mtime}:${ts.size}`;
+  const memberEntries = Object.values(memberMap || {});
+  const workerTrStamps = [];
+  for (let i = 0; i < Math.min(memberEntries.length, 16); i++) {
+    const conv = memberEntries[i]?.conversation_id || '';
+    if (!appData || !conv || conv === id || !ID_RE.test(conv)) continue;
+    const ws = statOf(join(appData, 'brain', conv, '.system_generated', 'logs', 'transcript.jsonl'));
+    workerTrStamps.push(`${conv}:${ws.mtime}:${ws.size}`);
+  }
+  const cacheKey = `${ms.mtime}:${ms.size}:${bs.mtime}:${bs.size}:${ts.mtime}:${ts.size}:${workerTrStamps.join(',')}`;
   const cached = swarmSummaryCache.get(sdir);
   if (
     cached &&
@@ -1873,6 +1846,9 @@ function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap
 
   const boardMsgs = parseBoardJsonlFile(bPath);
   const repoRoot = inferNativeSwarmRepoRoot({ id, appData, memberMap, boardMsgs, appDataDirs });
+  const statedWorkPaths = repoRoot
+    ? []
+    : collectNativeSwarmStatedWorkPaths({ id, appData, memberMap, boardMsgs });
   const repoSlug = repoRoot ? readLocalRepoMetadataSync(repoRoot).repoSlug : '';
   const liveness = classifySwarmLiveness({
     memberMap,
@@ -1884,6 +1860,7 @@ function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap
   const data = {
     repoRoot,
     repoSlug,
+    statedWorkPaths,
     ...liveness,
   };
   swarmSummaryCache.set(sdir, { key: cacheKey, data });
@@ -1925,6 +1902,7 @@ export const learnedSwarmRepoRoots = new Map();
 // Last valid project folder resolved for each native swarm in this board process, kept in
 // memory only so a swarm keeps its project if its newest/only stated work folder is deleted.
 export const rememberedSwarmRepoRoots = new Map();
+const inferredSwarmRepoRoots = new Set();
 
 // Fills in the project of a swarm whose messages and transcripts name none, from what the
 // host knows about its coordinator's conversation (the swarm's id) or, failing that, a
@@ -1943,12 +1921,23 @@ export function withHostProjects(swarms, lookup, alsoIds = [], { appDataDirs = n
       // A project named in messages or transcripts beats any previously learned folder.
       learnedSwarmRepoRoots.delete(s.id);
       rememberedSwarmRepoRoots.set(s.id, s.repoRoot);
+      inferredSwarmRepoRoots.add(s.id);
       return s;
     }
     const wanted = alsoIds.includes(s.id) || (s.isLive !== false && !s.isArchived);
     if (lookup && wanted) {
       const info = lookup.get(s.id);
       if (info?.known) {
+        if (isSwarmWorkingOutsideProject(s, info.folderRoot, pathOpts)) {
+          learnedSwarmRepoRoots.delete(s.id);
+          if (!inferredSwarmRepoRoots.has(s.id)) rememberedSwarmRepoRoots.delete(s.id);
+          return {
+            ...s,
+            repoRoot: '',
+            repoSlug: '',
+            workingElsewhere: true,
+          };
+        }
         learnedSwarmRepoRoots.delete(s.id);
         rememberedSwarmRepoRoots.set(s.id, info.folderRoot);
         return {
@@ -1961,6 +1950,10 @@ export function withHostProjects(swarms, lookup, alsoIds = [], { appDataDirs = n
     const learned = learnedSwarmRepoRoots.get(s.id) || '';
     const validLearned = learned ? projectRootOfFolder(learned, pathOpts) : '';
     if (validLearned) {
+      if (isSwarmWorkingOutsideProject(s, validLearned, pathOpts)) {
+        learnedSwarmRepoRoots.delete(s.id);
+        return { ...s, repoRoot: '', repoSlug: '', workingElsewhere: true };
+      }
       return {
         ...s,
         repoRoot: validLearned,
@@ -1972,6 +1965,10 @@ export function withHostProjects(swarms, lookup, alsoIds = [], { appDataDirs = n
     const remembered = rememberedSwarmRepoRoots.get(s.id) || '';
     const validRemembered = remembered ? projectRootOfFolder(remembered, pathOpts) : '';
     if (validRemembered) {
+      if (!inferredSwarmRepoRoots.has(s.id) && isSwarmWorkingOutsideProject(s, validRemembered, pathOpts)) {
+        rememberedSwarmRepoRoots.delete(s.id);
+        return { ...s, repoRoot: '', repoSlug: '', workingElsewhere: true };
+      }
       return {
         ...s,
         repoRoot: validRemembered,
@@ -1979,7 +1976,10 @@ export function withHostProjects(swarms, lookup, alsoIds = [], { appDataDirs = n
         _rememberedRepoRoot: true,
       };
     }
-    if (remembered) rememberedSwarmRepoRoots.delete(s.id);
+    if (remembered) {
+      rememberedSwarmRepoRoots.delete(s.id);
+      inferredSwarmRepoRoots.delete(s.id);
+    }
     return s;
   });
   return dropShadowedLocalBoards(placed);
@@ -2087,6 +2087,7 @@ export function listSwarms(currentConvId = '', explicitRepoDir = '', opts = {}) 
           isLocalBoard: false,
           repoRoot: summary.repoRoot || '',
           repoSlug: summary.repoSlug || '',
+          statedWorkPaths: summary.statedWorkPaths || [],
           isLive: summary.isLive,
           isArchived: summary.isArchived,
           liveWorkerCount: summary.liveWorkerCount,
@@ -2327,6 +2328,7 @@ export function selectSwarm(
         convMatchedSwarm = rootSwarm;
       }
     }
+    if (convMatchedSwarm?.workingElsewhere) convMatchedSwarm = null;
     // A live swarm the conversation belongs to is the answer, whatever its folder. A
     // conversation of an ended swarm gets its project's live swarm below instead.
     if (isLive(convMatchedSwarm)) return convMatchedSwarm;
@@ -2375,7 +2377,7 @@ export function selectSwarm(
   if (currentConvId && lookupActive && !convInfo?.outsideProject) return convMatchedSwarm || null;
 
   // No project at all: the one live swarm on the machine, and no choice among several.
-  const live = swarms.filter((s) => isLive(s));
+  const live = swarms.filter((s) => isLive(s) && !s.workingElsewhere);
   if (live.length === 1) return live[0];
   return convMatchedSwarm || null;
 }

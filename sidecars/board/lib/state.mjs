@@ -25,6 +25,8 @@ import {
   dataWarnings,
   defaultPluginUpdateChecker,
   demoOperatorState,
+  extractStatedWorkPathsFromBoardMsgs,
+  extractStatedWorkPathsFromTranscript,
   getDataWarnings,
   getPluginVersion,
   loadOperatorState,
@@ -45,6 +47,7 @@ import {
   getActiveConversationLookup,
   inferRepoRootFromSwarm,
   invalidateDiscoveryCaches,
+  isSwarmWorkingOutsideProject,
   learnedSwarmRepoRoots,
   listSwarms,
   listSwarmsCache,
@@ -744,27 +747,41 @@ function buildFullStateWithoutVersion(
     delete activeSwarm._rememberedRepoRoot;
   }
   if (!fixture && !repoRoot && !isLocalBoard && !multiProject && !noProjectReason && convProjectRoot) {
-    const isCoordinatorChat = Boolean(currentConvId && currentConvId === swarmId);
-    const isListedWorker = Boolean(
-      currentConvId &&
-        Object.values(rawMembers || {}).some((m) => m?.conversation_id === currentConvId)
-    );
-    const folderSlug = readLocalRepoMetadataSync(convProjectRoot).repoSlug;
-    const hostConfirmsProject = Boolean(
-      isListedWorker &&
-        placedInfo?.known &&
-        placedInfo.folderRoot === convProjectRoot &&
-        placedInfo.slug &&
-        placedInfo.slug === folderSlug
-    );
-    if (isCoordinatorChat || hostConfirmsProject) {
-      repoRoot = convProjectRoot;
-      learnedSwarmRepoRoots.set(swarmId, repoRoot);
-      activeSwarm.repoRoot = repoRoot;
-      activeSwarm.repoSlug = folderSlug || '';
-      activeSwarm._learnedRepoRoot = true;
-      invalidateStateSnapshotCache();
-      listSwarmsCache.clear();
+    const extraStatedPaths = [
+      ...extractStatedWorkPathsFromBoardMsgs(boardMsgs),
+      ...Object.values(enrichedMembers).flatMap((m) => extractStatedWorkPathsFromTranscript(m?.tr)),
+    ];
+    const outsideConvProject =
+      Boolean(activeSwarm.workingElsewhere) ||
+      isSwarmWorkingOutsideProject(activeSwarm, convProjectRoot, {
+        ...swarmPathOpts,
+        extraPaths: extraStatedPaths,
+      });
+    if (outsideConvProject) {
+      activeSwarm.workingElsewhere = true;
+    } else {
+      const isCoordinatorChat = Boolean(currentConvId && currentConvId === swarmId);
+      const isListedWorker = Boolean(
+        currentConvId &&
+          Object.values(rawMembers || {}).some((m) => m?.conversation_id === currentConvId)
+      );
+      const folderSlug = readLocalRepoMetadataSync(convProjectRoot).repoSlug;
+      const hostConfirmsProject = Boolean(
+        isListedWorker &&
+          placedInfo?.known &&
+          placedInfo.folderRoot === convProjectRoot &&
+          placedInfo.slug &&
+          placedInfo.slug === folderSlug
+      );
+      if (isCoordinatorChat || hostConfirmsProject) {
+        repoRoot = convProjectRoot;
+        learnedSwarmRepoRoots.set(swarmId, repoRoot);
+        activeSwarm.repoRoot = repoRoot;
+        activeSwarm.repoSlug = folderSlug || '';
+        activeSwarm._learnedRepoRoot = true;
+        invalidateStateSnapshotCache();
+        listSwarmsCache.clear();
+      }
     }
   }
   const projectUnknown = !fixture && !repoRoot;
@@ -1582,6 +1599,9 @@ function buildFullStateWithoutVersion(
   const roundHistoryByIssue = new Map();
   const activityIndex = buildActivityIndex(backlogData);
   const tickets = [];
+  if (!fixture && activeSwarm.workingElsewhere && !repoRoot) {
+    issueSet.clear();
+  }
   for (const issue of [...issueSet].sort((a, b) => a - b)) {
     const workstream = workstreamById.get(issue) || null;
     const isPrBackedTicket = prBackedTicketNums.has(issue);

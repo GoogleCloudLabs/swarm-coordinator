@@ -1381,3 +1381,238 @@ export function prioritizePrIssues(candidates, pr = {}) {
   if (preferred.length === 0) return list;
   return [...preferred, ...list.filter((n) => !prefSeen.has(n))];
 }
+
+// ---------------------------------------------------------------------------
+// Path Canonicalization & Stated Working Folder Classification (#286 / #287)
+// ---------------------------------------------------------------------------
+
+export const HOST_DATA_NAME_RE = /\/(?:\.gemini|\.antigravity)\b/;
+export const IGNORED_GENERAL_NON_HOST_SEG_RE =
+  /\/(?:memory|\.local\/bin|\.cache|node_modules)\b|^\/google\/bin\//;
+export const IGNORED_SYSTEM_BIN_RE = /^\/(?:usr\/(?:local\/)?s?bin|s?bin|opt\/homebrew\/s?bin)\//;
+
+export const STATED_WORK_PRIORITY_PATTERNS = [
+  /WORKSPACE_PATH\*{0,2}:\*{0,2}\s*['"`(\[]?([^\s"'`):,;<>\]]+)/g,
+  /--repo(?:-dir)?[=\s]+['"`(\[]?([^\s"'`):,;<>\]]+)/g,
+  /((?:~\/|\/)[^\s"'`):,;<>\]]+?\/\.coord-worktrees\/[^\s/"'`):,;<>\]]+)/g,
+];
+
+export const GENERAL_ABS_PATH_RE =
+  /(?:~\/|\/(?:usr|home|Users|var|opt|tmp|private|workspace|workspaces|mnt|Volumes)\/)[^\s"'`):,;<>\]]+/g;
+
+export function realizeExistingPrefix(p) {
+  let cur = resolve(String(p || ''));
+  const tail = [];
+  while (!existsSync(cur) && cur !== dirname(cur)) {
+    tail.unshift(basename(cur));
+    cur = dirname(cur);
+  }
+  const realBase = safeRealpath(cur);
+  return tail.length > 0 ? join(realBase, ...tail) : realBase;
+}
+
+export function cleanCandidateFsPath(rawPath) {
+  let s = String(rawPath || '').trim();
+  if (!s) return '';
+  s = s.replace(/^['"`(\[]+/, '').replace(/['"`)\],;:>]+$/, '');
+  while (s.endsWith('.') && !s.endsWith('..') && !s.endsWith('/.git')) {
+    s = s.slice(0, -1);
+  }
+  if (s === '~') return HOME;
+  if (s.startsWith('~/')) return join(HOME, s.slice(2));
+  return s;
+}
+
+export function allAppDataRoots(extraAppDataDirs = null) {
+  const homeNorm = resolve(HOME);
+  const homeReal = safeRealpath(homeNorm);
+  const isHomeOrAncestor = (dir) => {
+    const r = resolve(String(dir || ''));
+    const real = safeRealpath(r);
+    return (
+      !r ||
+      r === dirname(r) ||
+      r === homeNorm ||
+      real === homeReal ||
+      homeNorm.startsWith(`${r}${sep}`) ||
+      homeReal.startsWith(`${real}${sep}`)
+    );
+  };
+  const out = [];
+  const add = (dir) => {
+    if (!dir || isHomeOrAncestor(dir)) return;
+    for (const candidate of [resolve(String(dir)), safeRealpath(resolve(String(dir)))]) {
+      if (candidate && !isHomeOrAncestor(candidate) && !out.includes(candidate)) out.push(candidate);
+    }
+  };
+  for (const d of findAppDataDirs()) add(d);
+  if (process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR) {
+    add(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
+  }
+  if (Array.isArray(extraAppDataDirs)) {
+    for (const d of extraAppDataDirs) add(d);
+  }
+  return out;
+}
+
+export function isPathInsideAny(targetPath, dirs) {
+  if (!targetPath || !Array.isArray(dirs) || dirs.length === 0) return false;
+  const resolved = resolve(String(targetPath));
+  const real = realizeExistingPrefix(resolved);
+  for (const base of dirs) {
+    if (
+      resolved === base ||
+      resolved.startsWith(`${base}${sep}`) ||
+      real === base ||
+      real.startsWith(`${base}${sep}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isAppDataPath(targetPath, extraAppDataDirs = null) {
+  return isPathInsideAny(targetPath, allAppDataRoots(extraAppDataDirs));
+}
+
+export function isUnderAppWorktrees(targetPath, extraAppDataDirs = null) {
+  const dirs = allAppDataRoots(extraAppDataDirs).map((d) => join(d, 'worktrees'));
+  return isPathInsideAny(targetPath, dirs);
+}
+
+export function extractStatedWorkPathsFromBoardMsgs(boardMsgs = []) {
+  const seen = new Set();
+  const out = [];
+  const push = (raw) => {
+    const cand = cleanCandidateFsPath(raw);
+    if (!cand || !isAbsolute(cand) || seen.has(cand)) return;
+    seen.add(cand);
+    out.push(cand);
+  };
+  for (let i = boardMsgs.length - 1; i >= 0; i--) {
+    const txt = String(boardMsgs[i]?.text || '');
+    if (!txt) continue;
+    for (const re of STATED_WORK_PRIORITY_PATTERNS) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(txt)) !== null) push(m[1]);
+    }
+    GENERAL_ABS_PATH_RE.lastIndex = 0;
+    let m;
+    while ((m = GENERAL_ABS_PATH_RE.exec(txt)) !== null) {
+      const cand = cleanCandidateFsPath(m[0]);
+      if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || IGNORED_SYSTEM_BIN_RE.test(cand)) {
+        continue;
+      }
+      push(cand);
+    }
+  }
+  return out;
+}
+
+export function extractStatedWorkPathsFromTranscript(tr) {
+  const candidates =
+    Array.isArray(tr?.hintedPaths) && tr.hintedPaths.length > 0
+      ? tr.hintedPaths
+      : tr?.hintedPath
+      ? [tr.hintedPath]
+      : [];
+  const out = [];
+  for (const raw of candidates) {
+    const cand = cleanCandidateFsPath(raw);
+    if (
+      !cand ||
+      !isAbsolute(cand) ||
+      IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) ||
+      IGNORED_SYSTEM_BIN_RE.test(cand)
+    ) {
+      continue;
+    }
+    if (!out.includes(cand)) out.push(cand);
+  }
+  return out;
+}
+
+export function listProjectWorktreeRoots(projectRoot) {
+  if (!projectRoot) return [];
+  const resolvedRoot = resolve(String(projectRoot));
+  const realRoot = safeRealpath(resolvedRoot);
+  const dirs = [];
+  const add = (dir) => {
+    if (!dir) return;
+    for (const cand of [resolve(dir), realizeExistingPrefix(dir)]) {
+      if (cand && !dirs.includes(cand)) dirs.push(cand);
+    }
+  };
+  add(resolvedRoot);
+  add(realRoot);
+  const wtMetaDir = join(realRoot, '.git', 'worktrees');
+  if (existsSync(wtMetaDir)) {
+    try {
+      for (const name of readdirSync(wtMetaDir)) {
+        const gitdirFile = join(wtMetaDir, name, 'gitdir');
+        if (!existsSync(gitdirFile)) continue;
+        try {
+          const raw = readFileSync(gitdirFile, 'utf-8').trim();
+          if (!raw) continue;
+          const gitFile = isAbsolute(raw) ? raw : resolve(join(wtMetaDir, name), raw);
+          add(dirname(gitFile));
+        } catch {
+          // ignore unreadable worktree metadata
+        }
+      }
+    } catch {
+      // ignore unreadable .git/worktrees
+    }
+  }
+  return dirs;
+}
+
+export function evaluateStatedWorkPathsForProject(
+  statedPaths = [],
+  projectRoot = '',
+  { appDataDirs = null, pluginDirs = null, resolveGitRoot = null } = {}
+) {
+  if (!projectRoot || !Array.isArray(statedPaths) || statedPaths.length === 0) {
+    return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+  }
+  const projectRoots = listProjectWorktreeRoots(projectRoot);
+  const hostResolved = resolve(String(projectRoot));
+  const hostReal = safeRealpath(hostResolved);
+  const pluginList = Array.isArray(pluginDirs) ? pluginDirs : [];
+  let externalCount = 0;
+
+  for (const raw of statedPaths) {
+    const cand = cleanCandidateFsPath(raw);
+    if (!cand || !isAbsolute(cand)) continue;
+    if (isPathInsideAny(cand, projectRoots)) {
+      return { hasStatedWorkPath: true, matchesProject: true, workingElsewhere: false };
+    }
+    if (typeof resolveGitRoot === 'function') {
+      const gitRoot = resolveGitRoot(cand);
+      if (gitRoot && (gitRoot === hostReal || gitRoot === hostResolved)) {
+        return { hasStatedWorkPath: true, matchesProject: true, workingElsewhere: false };
+      }
+    }
+    const candReal = realizeExistingPrefix(cand);
+    if (
+      HOST_DATA_NAME_RE.test(cand) ||
+      HOST_DATA_NAME_RE.test(candReal) ||
+      isAppDataPath(cand, appDataDirs)
+    ) {
+      continue;
+    }
+    if (pluginList.length > 0 && isPathInsideAny(cand, pluginList)) {
+      continue;
+    }
+    if (IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || IGNORED_SYSTEM_BIN_RE.test(cand)) {
+      continue;
+    }
+    externalCount += 1;
+  }
+
+  return externalCount > 0
+    ? { hasStatedWorkPath: true, matchesProject: false, workingElsewhere: true }
+    : { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+}

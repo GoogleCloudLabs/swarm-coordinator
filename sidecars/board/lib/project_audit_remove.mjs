@@ -54,6 +54,7 @@ import {
   readLocalRepoMetadataSync,
   resolveMainGitRoot,
   swarmMatchesRepo,
+  swarmStatesPathInProject,
 } from './discovery.mjs';
 import {
   areAuditInputsValid,
@@ -866,6 +867,9 @@ export function checkProjectRuntimeLiveness(
     }
     if (!s.isLive) continue;
     if (!s.repoRoot) {
+      if (s.workingElsewhere && !swarmStatesPathInProject(s, realRoot)) {
+        continue;
+      }
       return {
         ok: false,
         kind: 'live_swarm',

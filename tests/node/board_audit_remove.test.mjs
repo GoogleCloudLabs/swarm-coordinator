@@ -2910,5 +2910,79 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
         ],
       }
     );
+
+    // Round 2 B1a: URL query string ?next=/workspace/docs must not drop overlap protection.
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95955111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95955111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95955112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#701] @dev-701 See https://example.org/?next=/workspace/docs' }]
+    );
+
+    // Round 2 B1b: local file:// URI of host project alongside external temp= must protect overlapping #701.
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95956111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95956111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95956112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 Working at file://${projA} temp=${extDir}` }]
+    );
+
+    // Round 2 B2: 260 distinct external reads + host write + 140x1050-char pathless steps beyond 128 KiB tail must return 409.
+    const r2b2Conv = '95957112-1111-4111-8111-111111111111';
+    const r2b2Pad = 'p'.repeat(1050);
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95957111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95957111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: r2b2Conv, role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 temp WORKSPACE_PATH: ${extDir}` }],
+      {
+        convId: r2b2Conv,
+        steps: [
+          ...Array.from({ length: 260 }, (_, i) => ({
+            type: 'PLANNER_RESPONSE',
+            tool_calls: [{ name: 'read_file', args: { Path: path.join(extDir, `ext-${i}.txt`) } }],
+          })),
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'write_file', args: { Path: path.join(projA, 'src', 'keep.mjs') } }] },
+          ...Array.from({ length: 140 }, () => ({
+            type: 'PLANNER_RESPONSE',
+            content: r2b2Pad,
+            tool_calls: [{ name: 'read_board', args: {} }],
+          })),
+        ],
+      }
+    );
+
+    // Round 2 B5: old read in projB + 25 pathless steps + recent write in projA must place swarm in projA and return 409.
+    const r2b5Conv = '95958112-1111-4111-8111-111111111111';
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95958111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95958111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: r2b5Conv, role: 'dev', killed: false },
+      },
+      [],
+      {
+        convId: r2b5Conv,
+        steps: [
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: path.join(projB, 'README.md') } }] },
+          ...Array.from({ length: 25 }, () => ({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_board', args: {} }] })),
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'write_file', args: { Path: path.join(projA, 'src', 'recent.mjs') } }] },
+        ],
+      }
+    );
   });
 });

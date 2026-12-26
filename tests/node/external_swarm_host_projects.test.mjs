@@ -250,7 +250,7 @@ test('#286 AC2 & AC3: zero stated working folders or only ignored paths (PLUGIN_
     msgs: [
       {
         kind: 'brief',
-        text: `[#16] @dev-16 Read ${path.join(REPO_ROOT, 'skills', 'coordinator', 'SKILL.md')}, ${appScratch}, ${cachePath}, ${nodeModPath}, ${localBinPath}, /google/bin/releases/tool/bin, and run /usr/bin/python3 --repo acme-org/host-wave --repo-dir .`,
+        text: `[#16] @dev-16 Read ${path.join(REPO_ROOT, 'skills', 'coordinator', 'SKILL.md')}, ${appScratch}, ${cachePath}, ${nodeModPath}, ${localBinPath}, /google/bin/tool, and run /usr/bin/python3 --repo acme-org/host-wave --repo-dir .`,
       },
     ],
   });
@@ -776,4 +776,260 @@ test('#286 Round 1 B4: host placement clears inferred flag so subsequent externa
   );
   assert.equal(snap4.activeRepoRoot, '');
   assert.equal(fs.existsSync(ledgerB), false, 'must not write synthetic #701 row into projB ledger');
+});
+
+test('#286 Round 2 B1: URL query params (?next=/workspace/docs) are ignored and file:// host URIs still attach', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-r2b1-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const hostRepo = makeGitProject(path.join(tmp, 'host-r2b1'), 'acme-org/host-r2b1', { withCommit: true });
+  const extDir = path.join(tmp, 'ext-r2b1');
+  fs.mkdirSync(extDir, { recursive: true });
+
+  const queryUrlId = makeId('28f1');
+  const fileUriId = makeId('28f2');
+  writeSwarm(appData, queryUrlId, {
+    workers: { 'dev-701': { conversation_id: makeId('28f3'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: '[#701] @dev-701 See https://example.org/?next=/workspace/docs' }],
+  });
+  writeSwarm(appData, fileUriId, {
+    workers: { 'dev-701': { conversation_id: makeId('28f4'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 Working at file://${hostRepo} temp=${extDir}` }],
+  });
+
+  const lookup = await primedLookup({
+    [queryUrlId]: hostAnswer(hostRepo, 'acme-org/host-r2b1', queryUrlId),
+    [fileUriId]: hostAnswer(hostRepo, 'acme-org/host-r2b1', fileUriId),
+  });
+  const placed = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    lookup,
+    [],
+    { appDataDirs: [appData] }
+  );
+
+  for (const [id, label] of [
+    [queryUrlId, 'URL with query param ?next=/workspace/docs'],
+    [fileUriId, 'local file:// host URI alongside external temp'],
+  ]) {
+    const sw = placed.find((s) => s.id === id);
+    assert.equal(sw?.repoRoot, hostRepo, `${label} must attach to hostRepo`);
+    assert.ok(!sw?.workingElsewhere, `${label} must not be marked workingElsewhere`);
+  }
+});
+
+test('#286 Round 2 B2: >256 distinct external transcript reads before host write beyond 128 KiB tail still match host, and truncated evidence never marks workingElsewhere', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-r2b2-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const initHost = makeInitOnlyProject(path.join(tmp, 'init-r2b2'));
+  const extDir = path.join(tmp, 'ext-r2b2');
+  fs.mkdirSync(extDir, { recursive: true });
+
+  const swarmId = makeId('28f5');
+  const devId = makeId('28f6');
+  writeSwarm(appData, swarmId, {
+    workers: { 'dev-701': { conversation_id: devId, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 temp WORKSPACE_PATH: ${extDir}` }],
+  });
+  const logDir = path.join(appData, 'brain', devId, '.system_generated', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const steps = [];
+  for (let i = 0; i < 270; i++) {
+    steps.push({
+      step_index: i,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-01T10:00:05Z',
+      tool_calls: [{ name: 'read_file', args: { Path: path.join(extDir, `f-${i}.txt`) } }],
+    });
+  }
+  steps.push({
+    step_index: 270,
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-01T10:00:06Z',
+    tool_calls: [{ name: 'write_file', args: { Path: path.join(initHost, 'src', 'app.js') } }],
+  });
+  const pad = 'x'.repeat(1050);
+  for (let i = 0; i < 140; i++) {
+    steps.push({
+      step_index: 271 + i,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-01T10:00:07Z',
+      content: pad,
+      tool_calls: [{ name: 'read_board', args: {} }],
+    });
+  }
+  fs.writeFileSync(path.join(logDir, 'transcript.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`);
+
+  const lookup = await primedLookup({ [swarmId]: hostAnswer(initHost, '', swarmId) });
+  const placed = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    lookup,
+    [],
+    { appDataDirs: [appData] }
+  ).find((s) => s.id === swarmId);
+  assert.equal(placed?.repoRoot, initHost, 'host write after 270 distinct external reads beyond 128 KiB tail must still attach');
+  assert.ok(!placed?.workingElsewhere);
+
+  // Oversized skipped transcript line marks evidence incomplete so partial scan never sets workingElsewhere.
+  const truncId = makeId('28f7');
+  const truncDev = makeId('28f8');
+  writeSwarm(appData, truncId, {
+    workers: { 'dev-701': { conversation_id: truncDev, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 temp WORKSPACE_PATH: ${extDir}` }],
+  });
+  const truncLogDir = path.join(appData, 'brain', truncDev, '.system_generated', 'logs');
+  fs.mkdirSync(truncLogDir, { recursive: true });
+  const hugeLine = JSON.stringify({
+    step_index: 0,
+    type: 'PLANNER_RESPONSE',
+    content: 'a'.repeat(5 * 1024 * 1024),
+    tool_calls: [{ name: 'write_file', args: { Path: path.join(initHost, 'src', 'hidden.js') } }],
+  });
+  fs.writeFileSync(path.join(truncLogDir, 'transcript.jsonl'), `${hugeLine}\n`);
+  const truncLookup = await primedLookup({ [truncId]: hostAnswer(initHost, '', truncId) });
+  const placedTrunc = withHostProjects(
+    listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }),
+    truncLookup,
+    [],
+    { appDataDirs: [appData] }
+  ).find((s) => s.id === truncId);
+  assert.equal(placedTrunc?.repoRoot, initHost, 'incomplete transcript scan must fail safe and never mark workingElsewhere');
+  assert.ok(!placedTrunc?.workingElsewhere);
+});
+
+test('#286 Round 2 B3: warm cache revalidation re-reads fresh members.json when a newly added worker holds the external path', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-r2b3-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const defaultAppData = path.join(TEST_HOME, '.gemini', 'host-app');
+  const swarmId = makeId('28f9');
+  const initialWorkerId = makeId('28fa');
+  const addedWorkerId = makeId('28fb');
+  t.after(() => {
+    for (const id of [swarmId, initialWorkerId, addedWorkerId]) {
+      fs.rmSync(path.join(defaultAppData, 'brain', id), { recursive: true, force: true });
+    }
+    invalidateStateSnapshotCache();
+  });
+
+  const hostRepo = makeGitProject(path.join(tmp, 'host-r2b3'), 'acme-org/host-r2b3', { withCommit: true });
+  const extDir = path.join(tmp, 'ext-r2b3');
+  fs.mkdirSync(extDir, { recursive: true });
+  const ledgerPath = path.join(hostRepo, '.agents', 'coordinator', 'runtime', 'board_ledger.jsonl');
+
+  // Step 1: Prime warm 5s default caches with one pathless worker.
+  writeSwarm(defaultAppData, swarmId, {
+    title: 'Warm Roster External Swarm',
+    workers: { 'helper-1': { conversation_id: initialWorkerId, role: 'helper', killed: false, wake_mode: 'waiting' } },
+    msgs: [],
+  });
+  const lookup = await primedLookup({ [swarmId]: hostAnswer(hostRepo, 'acme-org/host-r2b3', swarmId) });
+  invalidateStateSnapshotCache();
+  const warmPlaced = withHostProjects(listSwarms(swarmId, hostRepo), lookup).find((s) => s.id === swarmId);
+  assert.equal(warmPlaced?.repoRoot, hostRepo, 'precondition: warm listing attaches at startup');
+
+  // Step 2: Add dev-701 to members.json, post ticket-only brief (no path), write external path only in dev-701 transcript.
+  writeSwarm(defaultAppData, swarmId, {
+    title: 'Warm Roster External Swarm',
+    workers: {
+      'helper-1': { conversation_id: initialWorkerId, role: 'helper', killed: false, wake_mode: 'waiting' },
+      'dev-701': { conversation_id: addedWorkerId, role: 'dev', killed: false, wake_mode: 'working' },
+    },
+    msgs: [{ kind: 'brief', text: '[#701] @dev-701 Run scratch job' }],
+  });
+  writeTranscript(defaultAppData, addedWorkerId, [
+    { name: 'write_file', args: { Path: path.join(extDir, 'job.py') } },
+  ]);
+
+  // Step 3: Warm buildFullState WITHOUT manual invalidation must detect newly added worker and detach.
+  const snap = buildFullState(
+    { currentConvId: swarmId, explicitRepoDir: hostRepo },
+    null,
+    { convLookup: lookup, noRefresh: true }
+  );
+  assert.equal(snap.activeRepoRoot, '', 'warm build must re-read members.json and detach');
+  assert.deepEqual(snap.tickets, [], 'warm build must not emit Stage 1 card #701');
+  assert.equal(fs.existsSync(ledgerPath), false, 'warm build must not write board_ledger.jsonl');
+});
+
+test('#286 Round 2 B4: COORDINATOR_TARGET_REPO does not override a host-placed startup wave', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-r2b4-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const projA = makeGitProject(path.join(tmp, 'proj-a-b4'), 'acme-org/proj-a-b4', { withCommit: true });
+  const projB = makeGitProject(path.join(tmp, 'proj-b-b4'), 'acme-org/proj-b-b4', { withCommit: true });
+  const ledgerB = path.join(projB, '.agents', 'coordinator', 'runtime', 'board_ledger.jsonl');
+
+  const swarmId = makeId('28fc');
+  writeSwarm(appData, swarmId, {
+    title: 'Pathless Wave in A',
+    workers: { 'dev-701': { conversation_id: makeId('28fd'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: '[#701] @dev-701 Start Gate A' }],
+  });
+  const lookup = await primedLookup({ [swarmId]: hostAnswer(projA, 'acme-org/proj-a-b4', swarmId) });
+
+  const prevEnv = process.env.COORDINATOR_TARGET_REPO;
+  process.env.COORDINATOR_TARGET_REPO = projB;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.COORDINATOR_TARGET_REPO;
+    else process.env.COORDINATOR_TARGET_REPO = prevEnv;
+  });
+
+  const snap = buildFullState(
+    { currentConvId: swarmId, explicitRepoDir: projA },
+    null,
+    { appDataDirs: [appData], convLookup: lookup, noRefresh: true }
+  );
+  assert.equal(snap.activeRepoRoot, projA, 'host-placed startup wave must stay in projA despite COORDINATOR_TARGET_REPO=projB');
+  assert.equal(fs.existsSync(ledgerB), false, 'must not write ticket #701 into COORDINATOR_TARGET_REPO projB');
+});
+
+test('#286 Round 2 B5: recent checkout in transcript tail outranks older checkout history for inference', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-r2b5-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const projA = makeGitProject(path.join(tmp, 'proj-a-b5'), 'acme-org/proj-a-b5', { withCommit: true });
+  const projB = makeGitProject(path.join(tmp, 'proj-b-b5'), 'acme-org/proj-b-b5', { withCommit: true });
+
+  const swarmId = makeId('28fe');
+  const devId = makeId('28ff');
+  writeSwarm(appData, swarmId, {
+    workers: { 'dev-701': { conversation_id: devId, role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [],
+  });
+  const logDir = path.join(appData, 'brain', devId, '.system_generated', 'logs');
+  fs.mkdirSync(logDir, { recursive: true });
+  const steps = [
+    {
+      step_index: 0,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-01T10:00:01Z',
+      tool_calls: [{ name: 'read_file', args: { Path: path.join(projA, 'README.md') } }],
+    },
+    ...Array.from({ length: 25 }, (_, i) => ({
+      step_index: i + 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-01T10:00:02Z',
+      tool_calls: [{ name: 'read_board', args: {} }],
+    })),
+    {
+      step_index: 26,
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-12-01T10:00:03Z',
+      tool_calls: [{ name: 'write_file', args: { Path: path.join(projB, 'src', 'app.js') } }],
+    },
+  ];
+  fs.writeFileSync(path.join(logDir, 'transcript.jsonl'), `${steps.map((s) => JSON.stringify(s)).join('\n')}\n`);
+
+  const raw = listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }).find((s) => s.id === swarmId);
+  assert.equal(raw?.repoRoot, projB, 'recent write in projB must outrank old read in projA beyond 24 steps');
 });

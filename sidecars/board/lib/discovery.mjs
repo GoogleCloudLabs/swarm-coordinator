@@ -33,20 +33,27 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  GENERAL_ABS_PATH_RE,
+  API_RETRY_ATTEMPT_RE,
+  BOARD_TOOL_LABELS,
   HOME,
   HOST_DATA_NAME_RE,
   ID_RE,
   IGNORED_GENERAL_NON_HOST_SEG_RE,
   MAX_JSON_LINE_BYTES,
+  MAX_QUOTA_SEEN,
+  MAX_QUOTA_STEPS,
   PLUGIN_ROOT,
+  QUOTA_ERR_RE,
   STATED_WORK_PRIORITY_PATTERNS,
   accumulateStepHintedPaths,
+  accumulateStepQuota,
   accumulateStepTokenFields,
   cleanCandidateFsPath,
   cleanTranscriptError,
   clearDataWarning,
+  describeToolCall,
   evaluateStatedWorkPathsForProject,
+  extractGeneralPathsFromText,
   extractStatedWorkPathsFromBoardMsgs,
   extractStatedWorkPathsFromTranscript,
   extractToolCallPath,
@@ -57,6 +64,7 @@ import {
   isUnderAppWorktrees,
   matchCapturedPath,
   noteDataWarning,
+  oneLine,
   parseBoardTimeMs,
   parseJsonObjectLineBuf,
   readPrefixFingerprint,
@@ -67,20 +75,13 @@ import {
   safeRealpath,
   scanJsonLinesFromOffsetSync,
   statOf,
-  unquote,
+  thinkingHeading,
 } from './runtime.mjs';
 
-const QUOTA_ERR_RE =
-  /RESOURCE_EXHAUSTED|UNAVAILABLE|No capacity available|quota|\b(?:429|503)\b|exhausted your capacity|rate.?limit|overloaded/i;
-const QUOTA_429_RE = /\b429\b/;
-const QUOTA_503_RE = /\b503\b/;
-const QUOTA_429_TEXT_RE = /RESOURCE_EXHAUSTED|exhausted your capacity|rate.?limit/i;
-const QUOTA_503_TEXT_RE = /UNAVAILABLE|No capacity available|overloaded/i;
-const MAX_QUOTA_STEPS = 50;
-const MAX_QUOTA_SEEN = 2048;
+export { oneLine };
+
 const MAX_TOKEN_CACHE = 512;
 const TRANSCRIPT_TAIL_BYTES = 131072; // 128 KiB tail per worker transcript
-const API_RETRY_ATTEMPT_RE = /API error \(attempt (\d+)\)/i;
 
 // ---------------------------------------------------------------------------
 // Git Repository & Config Auto-Discovery (Zero Hardcoded Repo Constants)
@@ -475,61 +476,6 @@ function readTailText(p, maxBytes = TRANSCRIPT_TAIL_BYTES) {
   }
 }
 
-export function oneLine(s, maxLen = 110) {
-  const raw = String(s || '');
-  if (
-    !raw.includes('`') &&
-    !raw.includes('**') &&
-    !raw.includes('\n') &&
-    !raw.includes('\r') &&
-    !raw.includes('\t') &&
-    !raw.includes('  ')
-  ) {
-    const trimmed = raw.trim();
-    return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1).trimEnd()}…` : trimmed;
-  }
-  const out = raw
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return out.length > maxLen ? `${out.slice(0, maxLen - 1).trimEnd()}…` : out;
-}
-
-const BOARD_TOOL_LABELS = {
-  swarm_wait: 'Waiting on swarm board',
-  read_board: 'Reading swarm board',
-  post_message: 'Posting to swarm board',
-};
-
-function describeToolCall(tc) {
-  const name = tc?.name || '';
-  if (!name) return '';
-  if (BOARD_TOOL_LABELS[name]) return BOARD_TOOL_LABELS[name];
-  const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
-  const summary = unquote(args.toolSummary) || unquote(args.toolAction);
-  if (summary) return oneLine(summary, 96);
-  const p = unquote(args.Path || args.AbsolutePath || args.TargetFile);
-  if (p) {
-    const verb = { read_file: 'Read', write_file: 'Write', edit_file: 'Edit' }[name];
-    if (verb) return `${verb} ${basename(p)}`;
-  }
-  if (name === 'run_command' && args.CommandLine) {
-    return oneLine(`$ ${unquote(args.CommandLine)}`, 96);
-  }
-  if (name === 'swarm' && args.action) {
-    return oneLine(`swarm ${unquote(args.action)} ${unquote(args.name || '')}`, 80);
-  }
-  return name;
-}
-
-function thinkingHeading(thinking) {
-  if (typeof thinking !== 'string' || !thinking) return '';
-  const hs = [...thinking.matchAll(/(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g)];
-  if (hs.length) return oneLine(hs[hs.length - 1][1], 96);
-  return oneLine(thinking, 96);
-}
-
 export function summarizeTranscriptSteps(steps = [], mtime = 0) {
   const safeSteps = Array.isArray(steps) ? steps : [];
   let totalSteps = safeSteps.length;
@@ -554,6 +500,7 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
   let retryAttempt = 0;
   let hintedPath = '';
   const hintedPaths = [];
+  const allHintedPaths = [];
   const recentTail = [];
 
   const tailStart = Math.max(0, safeSteps.length - 24);
@@ -567,8 +514,11 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
         for (const tc of tcs) {
           const candidatePath = extractToolCallPath(tc);
           if (candidatePath) {
-            if (!hintedPath) hintedPath = candidatePath;
-            if (!hintedPaths.includes(candidatePath)) hintedPaths.push(candidatePath);
+            if (!allHintedPaths.includes(candidatePath)) allHintedPaths.push(candidatePath);
+            if (inTail) {
+              if (!hintedPath) hintedPath = candidatePath;
+              if (!hintedPaths.includes(candidatePath)) hintedPaths.push(candidatePath);
+            }
           }
           if (inTail) {
             const label = describeToolCall(tc);
@@ -753,6 +703,7 @@ export function summarizeTranscriptSteps(steps = [], mtime = 0) {
     retryAttempt,
     hintedPath,
     hintedPaths,
+    allHintedPaths,
     tail: recentTail.slice(-8),
   };
 }
@@ -761,44 +712,14 @@ const transcriptCache = new Map();
 const killedTranscriptCache = new Map();
 const transcriptTokenCache = new Map();
 
-function classifyQuotaError(text) {
-  if (!text || !QUOTA_ERR_RE.test(text)) return '';
-  if (QUOTA_429_RE.test(text)) return '429';
-  if (QUOTA_503_RE.test(text)) return '503';
-  return QUOTA_429_TEXT_RE.test(text) ? '429' : QUOTA_503_TEXT_RE.test(text) ? '503' : 'other';
-}
-
-function accumulateStepQuota(step, lineNum, target, committedSeen = null) {
-  if (!step || typeof step !== 'object' || step.type !== 'ERROR_MESSAGE') return;
-  const raw = step.error || step.content;
-  if (!raw) return;
-  const text = cleanTranscriptError(raw);
-  const cls = classifyQuotaError(text);
-  if (!cls) return;
-  const key = typeof step.step_index === 'number' && Number.isFinite(step.step_index) ? String(step.step_index) : `line:${lineNum}`;
-  if ((committedSeen && Object.hasOwn(committedSeen, key)) || Object.hasOwn(target.seenQuotaSteps, key)) return;
-  if (target.seenQuotaCount < MAX_QUOTA_SEEN) {
-    target.seenQuotaSteps[key] = cls;
-    target.seenQuotaCount += 1;
-  } else target.quotaTruncated = true;
-  target.quotaByClass[cls] += 1;
-  target.quotaSteps.push({
-    step: key,
-    class: cls,
-    ts: typeof step.created_at === 'string' ? step.created_at : '',
-    retryAttempt: Number(API_RETRY_ATTEMPT_RE.exec(text)?.[1] || 0),
-  });
-  if (target.quotaSteps.length > MAX_QUOTA_STEPS) target.quotaSteps.shift();
-}
-
 function readTranscriptUsageAndQuota(p) {
-  if (!p) return { tokenUsage: null, quotaErrors: null, hintedPaths: [] };
+  if (!p) return { tokenUsage: null, quotaErrors: null, allHintedPaths: [], hintedPathsTruncated: false };
   let st;
   try {
     st = statSync(p);
   } catch {
     transcriptTokenCache.delete(p);
-    return { tokenUsage: null, quotaErrors: null, hintedPaths: [] };
+    return { tokenUsage: null, quotaErrors: null, allHintedPaths: [], hintedPathsTruncated: false };
   }
   const size = Number(st.size || 0);
   const mtimeMs = Number(st.mtimeMs || 0);
@@ -806,7 +727,7 @@ function readTranscriptUsageAndQuota(p) {
   const dev = typeof st.dev === 'number' && Number.isFinite(st.dev) ? st.dev : 0;
   if (size <= 0) {
     transcriptTokenCache.delete(p);
-    return { tokenUsage: null, quotaErrors: null, hintedPaths: [] };
+    return { tokenUsage: null, quotaErrors: null, allHintedPaths: [], hintedPathsTruncated: false };
   }
 
   let entry = transcriptTokenCache.get(p);
@@ -815,7 +736,12 @@ function readTranscriptUsageAndQuota(p) {
   if (entry && !inodeChanged && !shrunk && entry.offset === size && entry.mtimeMs === mtimeMs) {
     transcriptTokenCache.delete(p);
     transcriptTokenCache.set(p, entry);
-    return { tokenUsage: entry.lastResult, quotaErrors: entry.lastQuotaResult, hintedPaths: entry.lastHintedPaths || [] };
+    return {
+      tokenUsage: entry.lastResult,
+      quotaErrors: entry.lastQuotaResult,
+      allHintedPaths: entry.lastAllHintedPaths || [],
+      hintedPathsTruncated: Boolean(entry.lastHintedPathsTruncated),
+    };
   }
 
   let fd;
@@ -828,7 +754,8 @@ function readTranscriptUsageAndQuota(p) {
         hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
         seenQuotaSteps: {}, seenQuotaCount: 0, quotaTruncated: false,
         quotaByClass: { '429': 0, '503': 0, other: 0 }, quotaSteps: [],
-        hintedPaths: [], lastHintedPaths: [],
+        hintedPathSet: new Set(), hintedPathsTruncated: false,
+        lastAllHintedPaths: [], lastHintedPathsTruncated: false,
         lastResult: null, lastQuotaResult: null,
       };
     }
@@ -837,25 +764,30 @@ function readTranscriptUsageAndQuota(p) {
       // Evaluate trailing bytes without advancing committed offset so partial lines retry cleanly.
       const tailTok = { hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
       const tailQ = { seenQuotaSteps: {}, seenQuotaCount: 0, quotaTruncated: false, quotaByClass: { '429': 0, '503': 0, other: 0 }, quotaSteps: [] };
-      const tailPaths = [];
+      const tailPathSet = new Set();
+      let tailTruncated = false;
       entry.offset = scanJsonLinesFromOffsetSync(
         fd, entry.offset, size,
         (lineBuf) => {
           const step = parseJsonObjectLineBuf(lineBuf);
           accumulateStepTokenFields(step, entry);
           accumulateStepQuota(step, entry.lineCount++, entry);
-          accumulateStepHintedPaths(step, entry.hintedPaths);
+          if (accumulateStepHintedPaths(step, entry.hintedPathSet)) entry.hintedPathsTruncated = true;
         },
         (tailBuf) => {
           const step = parseJsonObjectLineBuf(tailBuf);
           accumulateStepTokenFields(step, tailTok);
           accumulateStepQuota(step, entry.lineCount, tailQ, entry.seenQuotaSteps);
-          accumulateStepHintedPaths(step, tailPaths);
+          if (accumulateStepHintedPaths(step, tailPathSet)) tailTruncated = true;
+        },
+        () => {
+          entry.hintedPathsTruncated = true;
         }
       );
-      entry.lastHintedPaths = tailPaths.length > 0
-        ? [...new Set([...entry.hintedPaths, ...tailPaths])]
-        : entry.hintedPaths.slice();
+      entry.lastAllHintedPaths = tailPathSet.size > 0
+        ? [...new Set([...entry.hintedPathSet, ...tailPathSet])]
+        : [...entry.hintedPathSet];
+      entry.lastHintedPathsTruncated = Boolean(entry.hintedPathsTruncated || tailTruncated);
       if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
         entry.prefixLen = Math.min(256, entry.offset);
         entry.prefixHash = readPrefixFingerprint(fd, entry.prefixLen);
@@ -883,9 +815,19 @@ function readTranscriptUsageAndQuota(p) {
     transcriptTokenCache.delete(p);
     transcriptTokenCache.set(p, entry);
     while (transcriptTokenCache.size > MAX_TOKEN_CACHE) transcriptTokenCache.delete(transcriptTokenCache.keys().next().value);
-    return { tokenUsage: entry.lastResult, quotaErrors: entry.lastQuotaResult, hintedPaths: entry.lastHintedPaths || [] };
+    return {
+      tokenUsage: entry.lastResult,
+      quotaErrors: entry.lastQuotaResult,
+      allHintedPaths: entry.lastAllHintedPaths || [],
+      hintedPathsTruncated: Boolean(entry.lastHintedPathsTruncated),
+    };
   } catch {
-    return { tokenUsage: entry?.lastResult ?? null, quotaErrors: entry?.lastQuotaResult ?? null, hintedPaths: entry?.lastHintedPaths || [] };
+    return {
+      tokenUsage: entry?.lastResult ?? null,
+      quotaErrors: entry?.lastQuotaResult ?? null,
+      allHintedPaths: entry?.lastAllHintedPaths || [],
+      hintedPathsTruncated: true,
+    };
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch { /* ignore */ }
@@ -905,11 +847,11 @@ export function summarizeTranscript(appData, conv, opts = {}) {
     const next = { ...base };
     if (scan.tokenUsage) next.tokenUsage = scan.tokenUsage;
     if (scan.quotaErrors) next.quotaErrors = scan.quotaErrors;
-    if (Array.isArray(scan.hintedPaths) && scan.hintedPaths.length > 0) {
-      const merged = [...new Set([...scan.hintedPaths, ...(Array.isArray(base.hintedPaths) ? base.hintedPaths : [])])];
-      next.hintedPaths = merged;
-      if (!next.hintedPath && merged.length > 0) next.hintedPath = merged[0];
+    if (Array.isArray(scan.allHintedPaths) && scan.allHintedPaths.length > 0) {
+      const baseAll = Array.isArray(base.allHintedPaths) ? base.allHintedPaths : base.hintedPaths || [];
+      next.allHintedPaths = [...new Set([...scan.allHintedPaths, ...baseAll])];
     }
+    if (scan.hintedPathsTruncated) next.hintedPathsTruncated = true;
     return next;
   };
   if (isKilled && killedTranscriptCache.has(killedKey)) {
@@ -934,8 +876,9 @@ export function summarizeTranscript(appData, conv, opts = {}) {
   const scan = readTranscriptUsageAndQuota(p);
   const key = `${s.mtime}:${s.size}`;
   const hit = transcriptCache.get(p);
+  const hasScanExtras = Boolean(scan.tokenUsage || scan.quotaErrors || scan.allHintedPaths?.length || scan.hintedPathsTruncated);
   if (hit && hit.key === key) {
-    const data = scan.tokenUsage || scan.quotaErrors || scan.hintedPaths?.length ? attachScan(hit.data, scan) : hit.data;
+    const data = hasScanExtras ? attachScan(hit.data, scan) : hit.data;
     if (isKilled) killedTranscriptCache.set(killedKey, data);
     return data;
   }
@@ -953,7 +896,7 @@ export function summarizeTranscript(appData, conv, opts = {}) {
 
   const baseData = summarizeTranscriptSteps(steps, s.mtime);
   transcriptCache.set(p, { key, data: baseData });
-  const data = scan.tokenUsage || scan.quotaErrors || scan.hintedPaths?.length ? attachScan(baseData, scan) : baseData;
+  const data = hasScanExtras ? attachScan(baseData, scan) : baseData;
   if (isKilled) killedTranscriptCache.set(killedKey, data);
   return data;
 }
@@ -1557,11 +1500,8 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
 
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
     const txt = String(boardMsgs[i]?.text || '');
-    GENERAL_ABS_PATH_RE.lastIndex = 0;
-    let m;
-    while ((m = GENERAL_ABS_PATH_RE.exec(txt)) !== null) {
-      const cand = cleanCandidateFsPath(matchCapturedPath(m));
-      if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || statedWorkFolderPaths.has(cand)) {
+    for (const cand of extractGeneralPathsFromText(txt)) {
+      if (IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || statedWorkFolderPaths.has(cand)) {
         continue;
       }
       const root = projectRootFromText(cand, opts);
@@ -1589,27 +1529,35 @@ function swarmTranscriptMembers(memberMap = {}, coordId = '') {
 
 function collectNativeSwarmStatedWorkPaths({ id = '', appData = null, memberMap = {}, boardMsgs = [] } = {}) {
   const seen = new Set();
-  const out = [];
+  const paths = [];
+  let incomplete = false;
   const add = (p) => {
     if (p && !seen.has(p)) {
       seen.add(p);
-      out.push(p);
+      paths.push(p);
     }
   };
   for (const p of extractStatedWorkPathsFromBoardMsgs(boardMsgs)) add(p);
   if (appData && id && ID_RE.test(id)) {
-    for (const p of extractStatedWorkPathsFromTranscript(summarizeTranscript(appData, id))) add(p);
+    const coordTr = summarizeTranscript(appData, id);
+    if (coordTr?.hintedPathsTruncated) incomplete = true;
+    for (const p of extractStatedWorkPathsFromTranscript(coordTr)) add(p);
   }
   if (appData) {
     for (const { conv, killed } of swarmTranscriptMembers(memberMap, id)) {
       const tr = summarizeTranscript(appData, conv, { killed });
+      if (tr?.hintedPathsTruncated) incomplete = true;
       for (const p of extractStatedWorkPathsFromTranscript(tr)) add(p);
     }
   }
-  return out;
+  return { paths, incomplete };
 }
 
-function evaluateSwarmStatedPaths(swarm, projectRoot, { appDataDirs = null, extraPaths = null } = {}) {
+function evaluateSwarmStatedPaths(
+  swarm,
+  projectRoot,
+  { appDataDirs = null, extraPaths = null, incomplete = false } = {}
+) {
   if (!swarm || !projectRoot) return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
   const stated = [
     ...(Array.isArray(swarm.statedWorkPaths) ? swarm.statedWorkPaths : []),
@@ -1617,11 +1565,15 @@ function evaluateSwarmStatedPaths(swarm, projectRoot, { appDataDirs = null, extr
   ];
   if (stated.length === 0) return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
   const pathOpts = appDataDirs ? { appDataDirs } : swarm.appData ? { appDataDirs: [swarm.appData] } : {};
-  return evaluateStatedWorkPathsForProject(stated, projectRoot, {
+  const verdict = evaluateStatedWorkPathsForProject(stated, projectRoot, {
     appDataDirs: pathOpts.appDataDirs || null,
     pluginDirs: [...getPluginFolders()],
     resolveGitRoot: (cand) => resolveMainGitRoot(cand, pathOpts),
   });
+  if (verdict.workingElsewhere && (incomplete || Boolean(swarm.statedWorkPathsIncomplete))) {
+    return { ...verdict, workingElsewhere: false };
+  }
+  return verdict;
 }
 
 export const isSwarmWorkingOutsideProject = (swarm, projectRoot, opts) =>
@@ -1691,8 +1643,8 @@ function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap
 
   const boardMsgs = parseBoardJsonlFile(bPath);
   const repoRoot = inferNativeSwarmRepoRoot({ id, appData, memberMap, boardMsgs, appDataDirs });
-  const statedWorkPaths = repoRoot
-    ? []
+  const collected = repoRoot
+    ? { paths: [], incomplete: false }
     : collectNativeSwarmStatedWorkPaths({ id, appData, memberMap, boardMsgs });
   const repoSlug = repoRoot ? readLocalRepoMetadataSync(repoRoot).repoSlug : '';
   const liveness = classifySwarmLiveness({
@@ -1705,7 +1657,8 @@ function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap
   const data = {
     repoRoot,
     repoSlug,
-    statedWorkPaths,
+    statedWorkPaths: collected.paths,
+    statedWorkPathsIncomplete: collected.incomplete,
     ...liveness,
   };
   swarmSummaryCache.set(sdir, { key: cacheKey, data });
@@ -1731,7 +1684,7 @@ export function inferRepoRootFromSwarm(swarm, boardMsgs, enrichedMembers = {}, o
     if (root) return root;
   }
 
-  if (process.env.COORDINATOR_TARGET_REPO) {
+  if (!opts?.skipEnvRepo && process.env.COORDINATOR_TARGET_REPO) {
     const envRoot = projectRootOfFolder(resolve(process.env.COORDINATOR_TARGET_REPO), pathOpts);
     if (envRoot) return envRoot;
   }
@@ -1780,23 +1733,81 @@ export function resolveActiveSwarmRepoRoot({
   const usedHostFallback = Boolean(
     activeSwarm._hostPlacedRepoRoot || activeSwarm._learnedRepoRoot || activeSwarm._rememberedRepoRoot
   );
-  const freshStatedPaths = () => [
-    ...extractStatedWorkPathsFromBoardMsgs(boardMsgs),
-    ...Object.values(enrichedMembers).flatMap((m) => extractStatedWorkPathsFromTranscript(m?.tr)),
-    ...(!enrichedMembers.coordinator && appData && ID_RE.test(swarmId)
-      ? extractStatedWorkPathsFromTranscript(summarizeTranscript(appData, swarmId))
-      : []),
-  ];
+  const loadFreshRoster = () => {
+    if (!isLocalBoard && activeSwarm.swarmDir) {
+      const raw = readCached(join(activeSwarm.swarmDir, 'members.json')).text;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed?.members && typeof parsed.members === 'object') return parsed.members;
+        } catch {
+          // fall back to rawMembers
+        }
+      }
+    }
+    return rawMembers;
+  };
+  let freshEvidenceCache = null;
+  const getFreshEvidence = () => {
+    if (freshEvidenceCache) return freshEvidenceCache;
+    const freshMembers = loadFreshRoster();
+    const enrichedByConv = new Map();
+    for (const m of Object.values(enrichedMembers)) {
+      if (m?.conversationId && m?.tr) enrichedByConv.set(m.conversationId, m.tr);
+    }
+    const freshEnriched = {};
+    const paths = [...extractStatedWorkPathsFromBoardMsgs(boardMsgs)];
+    let incomplete = Boolean(activeSwarm.statedWorkPathsIncomplete);
+    const seenConvs = new Set();
+    const addTr = (key, tr) => {
+      if (!tr) return;
+      freshEnriched[key] = { tr };
+      if (tr.hintedPathsTruncated) incomplete = true;
+      paths.push(...extractStatedWorkPathsFromTranscript(tr));
+    };
+    for (const [name, m] of Object.entries(freshMembers || {})) {
+      const conv = m?.conversation_id || '';
+      if (conv && seenConvs.has(conv)) continue;
+      if (conv) seenConvs.add(conv);
+      const tr =
+        (conv && enrichedByConv.get(conv)) ||
+        (appData && conv && ID_RE.test(conv)
+          ? summarizeTranscript(appData, conv, { killed: Boolean(m?.killed) })
+          : null);
+      addTr(name, tr);
+    }
+    for (const [name, m] of Object.entries(enrichedMembers)) {
+      if (m?.conversationId && seenConvs.has(m.conversationId)) continue;
+      if (m?.tr) addTr(name, m.tr);
+    }
+    if (appData && ID_RE.test(swarmId) && !seenConvs.has(swarmId)) {
+      addTr('coordinator', summarizeTranscript(appData, swarmId));
+    }
+    freshEvidenceCache = { freshEnriched, paths, incomplete };
+    return freshEvidenceCache;
+  };
   const freshInferred =
     !isLocalBoard && usedHostFallback
-      ? inferRepoRootFromSwarm({ ...activeSwarm, repoRoot: '' }, boardMsgs, enrichedMembers, swarmPathOpts)
+      ? inferRepoRootFromSwarm(
+          { ...activeSwarm, repoRoot: '' },
+          boardMsgs,
+          getFreshEvidence().freshEnriched,
+          { ...swarmPathOpts, skipEnvRepo: true }
+        )
       : '';
   let repoRoot = usedHostFallback
     ? freshInferred || activeSwarm.repoRoot || ''
     : inferRepoRootFromSwarm(activeSwarm, boardMsgs, enrichedMembers, swarmPathOpts);
   let revalidatedElsewhere = false;
   if (!isLocalBoard && usedHostFallback && !freshInferred && repoRoot && !activeSwarm._inferredRemembered) {
-    if (isSwarmWorkingOutsideProject(activeSwarm, repoRoot, { ...swarmPathOpts, extraPaths: freshStatedPaths() })) {
+    const ev = getFreshEvidence();
+    if (
+      isSwarmWorkingOutsideProject(activeSwarm, repoRoot, {
+        ...swarmPathOpts,
+        extraPaths: ev.paths,
+        incomplete: ev.incomplete,
+      })
+    ) {
       repoRoot = '';
       activeSwarm.repoRoot = '';
       activeSwarm.repoSlug = '';
@@ -1823,11 +1834,13 @@ export function resolveActiveSwarmRepoRoot({
     delete activeSwarm._rememberedRepoRoot;
   }
   if (!repoRoot && !isLocalBoard && !multiProject && !noProjectReason && convProjectRoot) {
+    const ev = getFreshEvidence();
     const outsideConvProject =
       Boolean(activeSwarm.workingElsewhere) ||
       isSwarmWorkingOutsideProject(activeSwarm, convProjectRoot, {
         ...swarmPathOpts,
-        extraPaths: freshStatedPaths(),
+        extraPaths: ev.paths,
+        incomplete: ev.incomplete,
       });
     if (outsideConvProject) {
       activeSwarm.workingElsewhere = true;
@@ -2040,6 +2053,7 @@ export function listSwarms(currentConvId = '', explicitRepoDir = '', opts = {}) 
           repoRoot: summary.repoRoot || '',
           repoSlug: summary.repoSlug || '',
           statedWorkPaths: summary.statedWorkPaths || [],
+          statedWorkPathsIncomplete: Boolean(summary.statedWorkPathsIncomplete),
           isLive: summary.isLive,
           isArchived: summary.isArchived,
           liveWorkerCount: summary.liveWorkerCount,

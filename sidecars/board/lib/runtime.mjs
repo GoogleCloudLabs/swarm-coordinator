@@ -1394,6 +1394,9 @@ export const IGNORED_SYSTEM_BIN_RE = /^\/(?:usr\/(?:local\/)?s?bin|s?bin|opt\/ho
 const QUOTED_OR_TOKEN = `(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|\`([^\`\\r\\n]+)\`|['"\`(\\[]?([^\\s"'\`):,;<>\\]]+))`;
 const ABS_PATH_PREFIX =
   '(?:~\\/|\\/(?:usr|home|Users|var|opt|tmp|private|workspace|workspaces|mnt|Volumes)\\/)';
+const NON_FILE_URL_RE = /\b(?!file:)[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>)\]]+/gi;
+const FILE_URI_RE =
+  /(?:"(file:\/\/[^"\r\n]+)"|'(file:\/\/[^'\r\n]+)'|`(file:\/\/[^`\r\n]+)`|\b(file:\/\/[^\s"'`),;<>\]]+))/gi;
 
 export const STATED_WORK_PRIORITY_PATTERNS = [
   new RegExp(`WORKSPACE_PATH\\*{0,2}:\\*{0,2}\\s*${QUOTED_OR_TOKEN}`, 'g'),
@@ -1409,6 +1412,35 @@ export const GENERAL_ABS_PATH_RE = new RegExp(
 export function matchCapturedPath(m) {
   if (!m) return '';
   return m[1] || m[2] || m[3] || m[4] || '';
+}
+
+export function extractGeneralPathsFromText(rawText) {
+  const txt = String(rawText || '');
+  if (!txt) return [];
+  const out = [];
+  // Strip whole non-file URL tokens (including query strings like ?next=/workspace/docs) first.
+  const withoutWebUrls = txt.replace(NON_FILE_URL_RE, ' ');
+  // Preserve local file:// URIs before general token scanning.
+  FILE_URI_RE.lastIndex = 0;
+  const withoutFileUris = withoutWebUrls.replace(FILE_URI_RE, (...args) => {
+    const uri = args[1] || args[2] || args[3] || args[4] || '';
+    if (uri) {
+      try {
+        const fsPath = fileURLToPath(uri);
+        if (fsPath && isAbsolute(fsPath)) out.push(fsPath);
+      } catch {
+        // ignore malformed file:// URI
+      }
+    }
+    return ' ';
+  });
+  GENERAL_ABS_PATH_RE.lastIndex = 0;
+  let m;
+  while ((m = GENERAL_ABS_PATH_RE.exec(withoutFileUris)) !== null) {
+    const cand = cleanCandidateFsPath(matchCapturedPath(m));
+    if (cand && isAbsolute(cand)) out.push(cand);
+  }
+  return out;
 }
 
 export function extractToolCallPath(tc) {
@@ -1427,18 +1459,22 @@ export function extractToolCallPath(tc) {
   return s.startsWith('/') ? s : '';
 }
 
-export function accumulateStepHintedPaths(step, targetArr, maxPaths = 256) {
-  if (!step || step.type !== 'PLANNER_RESPONSE' || !Array.isArray(targetArr) || targetArr.length >= maxPaths) {
-    return;
-  }
+export const MAX_TRANSCRIPT_HINTED_PATHS = 4096;
+
+export function accumulateStepHintedPaths(step, targetSet, maxPaths = MAX_TRANSCRIPT_HINTED_PATHS) {
+  if (!step || step.type !== 'PLANNER_RESPONSE' || !(targetSet instanceof Set)) return false;
   const tcs = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+  let truncated = false;
   for (const tc of tcs) {
     const p = extractToolCallPath(tc);
-    if (p && !targetArr.includes(p)) {
-      targetArr.push(p);
-      if (targetArr.length >= maxPaths) break;
+    if (!p || targetSet.has(p)) continue;
+    if (targetSet.size < maxPaths) {
+      targetSet.add(p);
+    } else {
+      truncated = true;
     }
   }
+  return truncated;
 }
 
 export function realizeExistingPrefix(p) {
@@ -1461,6 +1497,13 @@ export function cleanCandidateFsPath(rawPath) {
   }
   if (s === '~') return HOME;
   if (s.startsWith('~/')) return join(HOME, s.slice(2));
+  if (/^file:\/\//i.test(s)) {
+    try {
+      return fileURLToPath(s);
+    } catch {
+      return '';
+    }
+  }
   return s;
 }
 
@@ -1539,11 +1582,8 @@ export function extractStatedWorkPathsFromBoardMsgs(boardMsgs = []) {
       let m;
       while ((m = re.exec(txt)) !== null) push(matchCapturedPath(m));
     }
-    GENERAL_ABS_PATH_RE.lastIndex = 0;
-    let m;
-    while ((m = GENERAL_ABS_PATH_RE.exec(txt)) !== null) {
-      const cand = cleanCandidateFsPath(matchCapturedPath(m));
-      if (!cand || IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || IGNORED_SYSTEM_BIN_RE.test(cand)) {
+    for (const cand of extractGeneralPathsFromText(txt)) {
+      if (IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || IGNORED_SYSTEM_BIN_RE.test(cand)) {
         continue;
       }
       push(cand);
@@ -1554,7 +1594,9 @@ export function extractStatedWorkPathsFromBoardMsgs(boardMsgs = []) {
 
 export function extractStatedWorkPathsFromTranscript(tr) {
   const candidates =
-    Array.isArray(tr?.hintedPaths) && tr.hintedPaths.length > 0
+    Array.isArray(tr?.allHintedPaths) && tr.allHintedPaths.length > 0
+      ? tr.allHintedPaths
+      : Array.isArray(tr?.hintedPaths) && tr.hintedPaths.length > 0
       ? tr.hintedPaths
       : tr?.hintedPath
       ? [tr.hintedPath]
@@ -1693,7 +1735,14 @@ export function parseJsonObjectLineBuf(lineBuf) {
   }
 }
 
-export function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLine, onTailLine) {
+export function scanJsonLinesFromOffsetSync(
+  fd,
+  startOffset,
+  size,
+  onCommittedLine,
+  onTailLine,
+  onSkippedLine = null
+) {
   const buf = Buffer.allocUnsafe(STREAM_JSONL_CHUNK_BYTES);
   let pos = startOffset;
   let carry = [];
@@ -1719,7 +1768,8 @@ export function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLi
       carry = [];
       carryBytes = 0;
       tooLong = false;
-      if (!bad) onCommittedLine(lineBuf);
+      if (bad) onSkippedLine?.();
+      else onCommittedLine(lineBuf);
       committedOffset = pos + nl + 1;
       lineStart = nl + 1;
     }
@@ -1735,9 +1785,12 @@ export function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLi
     pos += n;
   }
 
-  if (carry.length > 0 && !tooLong && typeof onTailLine === 'function') {
+  if (tooLong) {
+    onSkippedLine?.();
+  } else if (carry.length > 0 && typeof onTailLine === 'function') {
     const tailBuf = Buffer.concat(carry);
     if (tailBuf.length <= MAX_JSON_LINE_BYTES) onTailLine(tailBuf);
+    else onSkippedLine?.();
   }
   return committedOffset;
 }
@@ -1846,4 +1899,99 @@ export function hasPendingBgTaskBeforeSwarmWait(safeSteps) {
 
   if (toolQueue.some((t) => t.isBoardPost)) pendingTasks.length = 0;
   return pendingTasks.length > 0;
+}
+
+export const QUOTA_ERR_RE =
+  /RESOURCE_EXHAUSTED|UNAVAILABLE|No capacity available|quota|\b(?:429|503)\b|exhausted your capacity|rate.?limit|overloaded/i;
+const QUOTA_429_RE = /\b429\b/;
+const QUOTA_503_RE = /\b503\b/;
+const QUOTA_429_TEXT_RE = /RESOURCE_EXHAUSTED|exhausted your capacity|rate.?limit/i;
+const QUOTA_503_TEXT_RE = /UNAVAILABLE|No capacity available|overloaded/i;
+export const MAX_QUOTA_STEPS = 50;
+export const MAX_QUOTA_SEEN = 2048;
+export const API_RETRY_ATTEMPT_RE = /API error \(attempt (\d+)\)/i;
+
+export function oneLine(s, maxLen = 110) {
+  const raw = String(s || '');
+  if (
+    !raw.includes('`') &&
+    !raw.includes('**') &&
+    !raw.includes('\n') &&
+    !raw.includes('\r') &&
+    !raw.includes('\t') &&
+    !raw.includes('  ')
+  ) {
+    const trimmed = raw.trim();
+    return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1).trimEnd()}…` : trimmed;
+  }
+  const out = raw
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return out.length > maxLen ? `${out.slice(0, maxLen - 1).trimEnd()}…` : out;
+}
+
+export const BOARD_TOOL_LABELS = {
+  swarm_wait: 'Waiting on swarm board',
+  read_board: 'Reading swarm board',
+  post_message: 'Posting to swarm board',
+};
+
+export function describeToolCall(tc) {
+  const name = tc?.name || '';
+  if (!name) return '';
+  if (BOARD_TOOL_LABELS[name]) return BOARD_TOOL_LABELS[name];
+  const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
+  const summary = unquote(args.toolSummary) || unquote(args.toolAction);
+  if (summary) return oneLine(summary, 96);
+  const p = unquote(args.Path || args.AbsolutePath || args.TargetFile);
+  if (p) {
+    const verb = { read_file: 'Read', write_file: 'Write', edit_file: 'Edit' }[name];
+    if (verb) return `${verb} ${basename(p)}`;
+  }
+  if (name === 'run_command' && args.CommandLine) {
+    return oneLine(`$ ${unquote(args.CommandLine)}`, 96);
+  }
+  if (name === 'swarm' && args.action) {
+    return oneLine(`swarm ${unquote(args.action)} ${unquote(args.name || '')}`, 80);
+  }
+  return name;
+}
+
+export function thinkingHeading(thinking) {
+  if (typeof thinking !== 'string' || !thinking) return '';
+  const hs = [...thinking.matchAll(/(?:^|\n)\s*\*\*([^*\n]{3,96})\*\*\s*(?=\n|$)/g)];
+  if (hs.length) return oneLine(hs[hs.length - 1][1], 96);
+  return oneLine(thinking, 96);
+}
+
+function classifyQuotaError(text) {
+  if (!text || !QUOTA_ERR_RE.test(text)) return '';
+  if (QUOTA_429_RE.test(text)) return '429';
+  if (QUOTA_503_RE.test(text)) return '503';
+  return QUOTA_429_TEXT_RE.test(text) ? '429' : QUOTA_503_TEXT_RE.test(text) ? '503' : 'other';
+}
+
+export function accumulateStepQuota(step, lineNum, target, committedSeen = null) {
+  if (!step || typeof step !== 'object' || step.type !== 'ERROR_MESSAGE') return;
+  const raw = step.error || step.content;
+  if (!raw) return;
+  const text = cleanTranscriptError(raw);
+  const cls = classifyQuotaError(text);
+  if (!cls) return;
+  const key = typeof step.step_index === 'number' && Number.isFinite(step.step_index) ? String(step.step_index) : `line:${lineNum}`;
+  if ((committedSeen && Object.hasOwn(committedSeen, key)) || Object.hasOwn(target.seenQuotaSteps, key)) return;
+  if (target.seenQuotaCount < MAX_QUOTA_SEEN) {
+    target.seenQuotaSteps[key] = cls;
+    target.seenQuotaCount += 1;
+  } else target.quotaTruncated = true;
+  target.quotaByClass[cls] += 1;
+  target.quotaSteps.push({
+    step: key,
+    class: cls,
+    ts: typeof step.created_at === 'string' ? step.created_at : '',
+    retryAttempt: Number(API_RETRY_ATTEMPT_RE.exec(text)?.[1] || 0),
+  });
+  if (target.quotaSteps.length > MAX_QUOTA_STEPS) target.quotaSteps.shift();
 }

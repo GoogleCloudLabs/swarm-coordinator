@@ -39,6 +39,8 @@ from coord_lib.config import (
     _utc_now,
     gql,
     matches_any_pattern,
+    normalized_human_review_labels,
+    resolve_backlog_source,
 )
 from coord_lib.pr_enrichment import (
     _enrich_open_pr_node,
@@ -593,6 +595,10 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     bot_pr_transitions = _read_bot_pr_transition_map(repo_root)
     trusted_logins = configured_trusted_logins(cfg)
     viewer_cache: dict[tuple[str, str], str] = {}
+    human_review_labels = normalized_human_review_labels(cfg)
+    delivery_mode = str(cfg.get("delivery_mode") or "github_pr").strip().lower()
+    review_surface = str(cfg.get("review_surface") or "github").strip().lower()
+    backlog_source = resolve_backlog_source(repo_root, cfg)
 
     enriched_all = [
         _enrich_open_pr_node(
@@ -620,6 +626,10 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
             ci_required=_ci_required(cfg),
             trusted_logins=trusted_logins,
             viewer_cache=viewer_cache,
+            human_review_labels=human_review_labels,
+            delivery_mode=delivery_mode,
+            review_surface=review_surface,
+            backlog_source=backlog_source,
         )
         for p in (
             open_prs

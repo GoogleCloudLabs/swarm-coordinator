@@ -51,6 +51,7 @@ from coord_lib.config import (
     gh_rest_json,
     gql,
     matches_any_pattern,
+    normalized_human_review_labels,
     normalized_label_names,
     normalized_ready_labels,
     not_ready_note,
@@ -795,6 +796,14 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         verified_gate_shas = set(gate_receipt_map.keys())
         bot_pr_transitions = cli_attr("_read_bot_pr_transition_map")(repo_root)
         existing_ci_ids: set[str] = set()
+        human_review_labels = normalized_human_review_labels(cfg)
+        delivery_mode = str(cfg.get("delivery_mode") or "github_pr").strip().lower()
+        review_surface = str(cfg.get("review_surface") or "github").strip().lower()
+        wave_review_rows: list[dict[str, Any]] | None = None
+        if delivery_mode == "wave_preview" and review_surface == "coordinator_ui":
+            from coord_lib.wave_review_ledger import read_wave_review_rows
+
+            wave_review_rows = read_wave_review_rows(repo_root)
 
         for pr in open_prs:
             enriched = cli_attr("_enrich_open_pr_node")(
@@ -818,7 +827,14 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                 existing_ci_ids=existing_ci_ids,
                 allow_ci_ingest=False,
                 bot_pr_transitions=bot_pr_transitions,
+                owner_login=owner_login,
                 ci_required=_ci_required(cfg),
+                trusted_logins=trusted_logins,
+                human_review_labels=human_review_labels,
+                delivery_mode=delivery_mode,
+                review_surface=review_surface,
+                backlog_source=backlog_source,
+                wave_review_rows=wave_review_rows,
             )
             pr_num = int(enriched["number"])
             enriched_pr_by_num[pr_num] = enriched

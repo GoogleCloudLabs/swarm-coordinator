@@ -63,6 +63,9 @@
     "ready-for-human",
     "human-only"
   ],
+  "human_review_labels": [
+    "needs-human-review"
+  ],
   "epic_labels": [
     "epic",
     "nit-collector"

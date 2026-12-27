@@ -34,6 +34,7 @@ export const ORIGIN_BUCKETS = ['SPEC', 'PLAN', 'WEAK_TESTS', 'CODE_BUG', 'INFRA'
 
 export const HUMAN_WAIT_ACTIONS = new Set([
   'WAITING_HUMAN_REVIEW',
+  'AWAITING_WAVE_REVIEW',
   'DRY_RUN_HOLD',
   'DRY_RUN_NO_REVIEWER_PING',
   'READY_FOR_MANUAL_MERGE',
@@ -2398,6 +2399,9 @@ export function inferTicketFromSignals({
           unresolvedHumanThreadItems: humanThreads.slice(0, 8),
           unresolvedBotThreadItems: botThreads.slice(0, 8),
           botBodyInlineReviews: botBodyReviews.slice(0, 6),
+          humanReviewHold: Boolean(pr.human_review_hold),
+          humanReviewHoldReason: pr.human_review_hold_reason || null,
+          human_review_hold_reason: pr.human_review_hold_reason || null,
           nextAction: prNextAction,
         }
       : effectiveLinkedPrNum
@@ -2444,6 +2448,9 @@ export function inferTicketFromSignals({
           unresolvedHumanThreadItems: [],
           unresolvedBotThreadItems: [],
           botBodyInlineReviews: [],
+          humanReviewHold: false,
+          humanReviewHoldReason: null,
+          human_review_hold_reason: null,
           nextAction: '',
         }
       : null,

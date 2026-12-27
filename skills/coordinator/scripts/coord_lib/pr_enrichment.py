@@ -29,9 +29,12 @@ from coord_lib import cli_attr
 from coord_lib.backlog import (
     inspect_main_relation,
     is_pure_main_merge_since_adv_lgtm,
+    load_command_tickets,
+    load_local_markdown_tickets,
 )
 from coord_lib.config import (
     _SYNC_BOARD_OPEN_PRS_QUERY,
+    DEFAULT_CONFIG,
     DEFAULT_RUNTIME_REL,
     GraphQLRateLimitError,
     RemoteRepoInfo,
@@ -55,14 +58,17 @@ from coord_lib.config import (
     gh_rest_json,
     gql,
     matches_any_pattern,
+    normalized_human_review_labels,
     parse_iso_timestamp,
     read_gh_meta_cache,
+    resolve_backlog_source,
     run_gh_cli,
     select_primary_pr_issue,
     update_gh_meta_cache,
 )
 from coord_lib.pr_queries import (
     FETCH_GAP_CHECKS,
+    FETCH_GAP_LABELS,
     FETCH_GAP_REVIEW_THREADS,
     _check_context_kind_and_name,
     _fetch_open_prs_with_fallback,
@@ -70,6 +76,8 @@ from coord_lib.pr_queries import (
     _fill_review_threads,
     _normalize_github_timestamp,
     _read_bot_pr_transition_map,
+    _rest_label_nodes,
+    _rest_list_all_pages,
     _safe_parse_iso_timestamp,
     deduplicate_check_contexts,
 )
@@ -83,6 +91,44 @@ from coord_lib.verdicts import (
     resolve_viewer_login,
     summarize_adversarial_reviews,
 )
+
+
+def _extract_label_conn(conn: Any) -> tuple[list[str], bool]:
+    """Extract label names from a GraphQL connection; False when missing, malformed, or paged."""
+    if not isinstance(conn, dict):
+        return [], False
+    if (conn.get("pageInfo") or {}).get("hasNextPage"):
+        return [], False
+    nodes = conn.get("nodes")
+    if not isinstance(nodes, list):
+        return [], False
+    names: list[str] = []
+    for item in nodes:
+        if not isinstance(item, dict):
+            return [], False
+        name = str(item.get("name") or "").strip()
+        if name:
+            names.append(name)
+    return names, True
+
+
+def _format_human_review_hold_reason(matches: list[dict[str, Any]]) -> str | None:
+    if not matches:
+        return None
+    parts = [
+        f"'{m['label']}' on {'PR' if m['source'] == 'pr' else 'issue'} #{m['number']}"
+        for m in matches
+    ]
+    prefix = "label" if len(parts) == 1 else "labels"
+    return f"{prefix} {', '.join(parts)}"
+
+
+def _commit_oid_matches(a: str, b: str) -> bool:
+    a_l = str(a or "").strip().lower()
+    b_l = str(b or "").strip().lower()
+    if len(a_l) < 7 or len(b_l) < 7:
+        return False
+    return a_l.startswith(b_l) or b_l.startswith(a_l)
 
 
 def _select_pr_next_action(
@@ -120,6 +166,11 @@ def _select_pr_next_action(
     dry_run: bool = False,
     auto_merge: bool = False,
     waiting_rerequested_reviewers: list[str] | tuple[str, ...] = (),
+    approved_head_by: list[str] | tuple[str, ...] = (),
+    has_changes_requested: bool = False,
+    human_review_hold: bool = False,
+    human_review_hold_via_wave: bool = False,
+    wave_review_approved_on_head: bool = False,
 ) -> str:
     """Pure decision ladder selecting the next coordinator action for an open PR."""
     if adv_loop_cap_exceeded:
@@ -163,9 +214,20 @@ def _select_pr_next_action(
     if reviewers_needing_rerequest:
         rereq_str = ",".join(reviewers_needing_rerequest)
         return f"CHANGES_REQUESTED_NEEDS_REREQUEST ({rereq_str})"
+    if waiting_rerequested_reviewers:
+        wait_str = ",".join(waiting_rerequested_reviewers)
+        return f"WAITING_REREVIEW ({wait_str})"
+    if has_changes_requested:
+        return "WAITING_HUMAN_REVIEW"
+    if human_review_hold:
+        return "AWAITING_WAVE_REVIEW" if human_review_hold_via_wave else "WAITING_HUMAN_REVIEW"
+    head_approved_clear = bool(approved_head_by) and review_decision == ""
+    wave_approved_clear = bool(wave_review_approved_on_head) and review_decision == ""
     if (
         (
             review_decision == "APPROVED"
+            or head_approved_clear
+            or wave_approved_clear
             or (
                 not configured_reviewers
                 and not requested_reviewers
@@ -190,9 +252,6 @@ def _select_pr_next_action(
         return "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"
     if configured_reviewers and not requested_reviewers and review_decision != "APPROVED":
         return "DRY_RUN_NO_REVIEWER_PING" if dry_run else "NEEDS_REVIEWER_REQUEST"
-    if waiting_rerequested_reviewers:
-        wait_str = ",".join(waiting_rerequested_reviewers)
-        return f"WAITING_REREVIEW ({wait_str})"
     return "WAITING_HUMAN_REVIEW"
 
 
@@ -224,6 +283,13 @@ def _enrich_open_pr_node(
     ci_required: bool = True,
     trusted_logins: set[str] | frozenset[str] | None = None,
     viewer_cache: dict[tuple[str, str], str] | None = None,
+    human_review_labels: list[str] | set[str] | tuple[str, ...] | None = None,
+    delivery_mode: str = "github_pr",
+    review_surface: str = "github",
+    backlog_source: str = "github",
+    wave_review_rows: list[dict[str, Any]] | None = None,
+    issue_labels_by_num: dict[int, list[str]] | None = None,
+    issue_labels_load_failed: bool = False,
 ) -> dict[str, Any]:
     head_oid = str(pr.get("headRefOid") or "")
     author_obj = pr.get("author") or {}
@@ -515,7 +581,7 @@ def _enrich_open_pr_node(
         r_author_type = str(r_author_obj.get("__typename") or r_author_obj.get("type") or "")
         if (
             not r_author
-            or r_author == author_login
+            or r_author.strip().lower() == author_login.strip().lower()
             or _is_bot_login(
                 r_author, bot_logins, author_type=r_author_type, require_allowlist=False
             )
@@ -539,11 +605,15 @@ def _enrich_open_pr_node(
                 human_escape_set.add(r_author)
 
     approved_by: list[str] = []
+    approved_head_by: list[str] = []
     changes_requested_by: list[dict[str, Any]] = []
     for login, rev in sorted(latest_human_review.items()):
         r_state = (rev.get("state") or "").upper()
         if r_state == "APPROVED":
             approved_by.append(login)
+            rev_oid = (rev.get("commit") or {}).get("oid") or ""
+            if _commit_oid_matches(rev_oid, head_oid):
+                approved_head_by.append(login)
         elif r_state == "CHANGES_REQUESTED":
             rev_dt = parse_iso_timestamp(rev.get("submittedAt"))
             rev_oid = (rev.get("commit") or {}).get("oid") or ""
@@ -791,6 +861,135 @@ def _enrich_open_pr_node(
                         if reason_txt:
                             bot_assessment_summary = reason_txt
 
+    # Labels and human-review hold evaluation (PR + closing issues, failing closed on gaps).
+    pr_num_int = int(pr.get("number") or 0)
+    hold_label_set = {
+        str(x).strip().lower()
+        for x in (
+            human_review_labels
+            if human_review_labels is not None
+            else DEFAULT_CONFIG["human_review_labels"]
+        )
+        if str(x).strip()
+    }
+    labels_known_schema = ("labels" in pr) or (pr.get("fetchSource") == "rest")
+    pr_labels: list[str] = []
+    labels_gap = FETCH_GAP_LABELS in data_gaps
+    if "labels" in pr:
+        pr_labels, pr_lbl_ok = _extract_label_conn(pr.get("labels"))
+        if not pr_lbl_ok:
+            labels_gap = True
+
+    closing_issue_labels: dict[int, list[str]] = {}
+    if "closingIssuesReferences" in pr:
+        cir = pr.get("closingIssuesReferences")
+        if (
+            not isinstance(cir, dict)
+            or not isinstance(cir.get("nodes"), list)
+            or (cir.get("pageInfo") or {}).get("hasNextPage")
+        ):
+            labels_gap = True
+        else:
+            for iss_node in cir.get("nodes") or []:
+                if not isinstance(iss_node, dict):
+                    labels_gap = True
+                    continue
+                iss_n = int(iss_node.get("number") or 0)
+                if "labels" in iss_node:
+                    iss_lbls, iss_ok = _extract_label_conn(iss_node.get("labels"))
+                    if not iss_ok:
+                        labels_gap = True
+                    elif iss_n > 0:
+                        closing_issue_labels[iss_n] = iss_lbls
+                elif labels_known_schema and iss_n > 0:
+                    labels_gap = True
+
+    body_closing_issues, _ = extract_pr_issue_refs(
+        pr.get("title") or "",
+        pr.get("body") or "",
+        head_branch,
+        nit_nums,
+        closing_issues_references=None,
+    )
+    label_check_issues = (closing_issues | body_closing_issues) - {pr_num_int}
+    for iss_n in sorted(label_check_issues):
+        if iss_n in closing_issue_labels:
+            continue
+        if backlog_source in {"local", "command"}:
+            if issue_labels_load_failed:
+                labels_gap = True
+            elif issue_labels_by_num is not None:
+                closing_issue_labels[iss_n] = list(issue_labels_by_num.get(iss_n) or [])
+        elif labels_known_schema and pr.get("fetchSource") != "rest":
+            iss_items, iss_ok = _rest_list_all_pages(
+                gh_cli,
+                remote,
+                f"repos/{remote.owner}/{remote.name}/issues/{iss_n}/labels",
+            )
+            if iss_ok:
+                closing_issue_labels[iss_n] = [
+                    n["name"] for n in _rest_label_nodes(iss_items) if n.get("name")
+                ]
+            else:
+                labels_gap = True
+
+    if labels_gap and FETCH_GAP_LABELS not in data_gaps:
+        data_gaps = sorted({*data_gaps, FETCH_GAP_LABELS})
+
+    human_review_hold_matches: list[dict[str, Any]] = []
+    seen_hold_keys: set[tuple[str, int, str]] = set()
+    if hold_label_set:
+        for lbl in pr_labels:
+            if lbl.lower() in hold_label_set:
+                hkey = ("pr", pr_num_int, lbl.lower())
+                if hkey not in seen_hold_keys:
+                    seen_hold_keys.add(hkey)
+                    human_review_hold_matches.append(
+                        {"label": lbl, "source": "pr", "number": pr_num_int}
+                    )
+        for iss_n in sorted(closing_issue_labels):
+            for lbl in closing_issue_labels[iss_n]:
+                if lbl.lower() in hold_label_set:
+                    hkey = ("issue", iss_n, lbl.lower())
+                    if hkey not in seen_hold_keys:
+                        seen_hold_keys.add(hkey)
+                        human_review_hold_matches.append(
+                            {"label": lbl, "source": "issue", "number": iss_n}
+                        )
+
+    from coord_lib.wave_review_ledger import (
+        compute_wave_review_status,
+        read_wave_review_rows,
+        wave_from_ref,
+    )
+
+    wave_num = wave_from_ref(head_branch)
+    is_wave_ui_batch = (
+        str(delivery_mode or "").strip().lower() == "wave_preview"
+        and str(review_surface or "").strip().lower() == "coordinator_ui"
+        and wave_num is not None
+    )
+    wave_review_state: str | None = None
+    if is_wave_ui_batch and wave_num is not None:
+        wr_rows = (
+            wave_review_rows if wave_review_rows is not None else read_wave_review_rows(repo_root)
+        )
+        wr_status = compute_wave_review_status(
+            wr_rows,
+            wave_num,
+            head_ref=head_branch,
+            current_head_sha=head_oid or None,
+        )
+        wave_review_state = str(wr_status.get("state") or "AWAITING_WAVE_REVIEW")
+
+    wave_review_approved_on_head = wave_review_state == "APPROVED"
+    hold_cleared_by_approval = bool(approved_head_by) or wave_review_approved_on_head
+    human_review_hold = bool(human_review_hold_matches) and not hold_cleared_by_approval
+    active_hold_matches = human_review_hold_matches if human_review_hold else []
+    human_review_hold_reason = _format_human_review_hold_reason(active_hold_matches)
+    human_review_hold_via_wave = bool(human_review_hold and is_wave_ui_batch)
+    has_changes_requested = bool(changes_requested_by) or (review_decision == "CHANGES_REQUESTED")
+
     next_action = _select_pr_next_action(
         adv_loop_cap_exceeded=adv_loop_cap_exceeded,
         adv_consecutive_failures=adv_consecutive_failures,
@@ -825,6 +1024,11 @@ def _enrich_open_pr_node(
         dry_run=dry_run,
         auto_merge=auto_merge,
         waiting_rerequested_reviewers=waiting_rerequested_reviewers,
+        approved_head_by=approved_head_by,
+        has_changes_requested=has_changes_requested,
+        human_review_hold=human_review_hold,
+        human_review_hold_via_wave=human_review_hold_via_wave,
+        wave_review_approved_on_head=wave_review_approved_on_head,
     )
 
     return {
@@ -866,7 +1070,15 @@ def _enrich_open_pr_node(
         "mergeable": mergeable or None,
         "requested_reviewers": requested_reviewers,
         "approved_by": approved_by,
+        "approved_head_by": approved_head_by,
         "changes_requested_by": changes_requested_by,
+        "labels": pr_labels,
+        "closing_issue_labels": {str(k): v for k, v in sorted(closing_issue_labels.items())},
+        "human_review_hold": human_review_hold,
+        "human_review_hold_matches": active_hold_matches,
+        "human_review_hold_reason": human_review_hold_reason,
+        "human_review_hold_via_wave": human_review_hold_via_wave,
+        "wave_review_state": wave_review_state,
         "reviewers_needing_rerequest": reviewers_needing_rerequest,
         "waiting_rerequested_reviewers": waiting_rerequested_reviewers,
         "had_prior_adv_review": had_prior_adv_review,
@@ -1048,6 +1260,33 @@ def _compute_pr_rows(
     ready_at_map = _read_takeover_times(repo_root)
     trusted_logins = configured_trusted_logins(cfg)
     viewer_cache: dict[tuple[str, str], str] = {}
+    human_review_labels = normalized_human_review_labels(cfg)
+    delivery_mode = str(cfg.get("delivery_mode") or "github_pr").strip().lower()
+    review_surface = str(cfg.get("review_surface") or "github").strip().lower()
+    backlog_source = resolve_backlog_source(repo_root, cfg)
+    wave_review_rows: list[dict[str, Any]] | None = None
+    if delivery_mode == "wave_preview" and review_surface == "coordinator_ui":
+        from coord_lib.wave_review_ledger import read_wave_review_rows
+
+        wave_review_rows = read_wave_review_rows(repo_root)
+    issue_labels_by_num: dict[int, list[str]] | None = None
+    issue_labels_load_failed = False
+    if backlog_source in {"local", "command"} and prs:
+        try:
+            raw_tickets = (
+                cli_attr("load_local_markdown_tickets", load_local_markdown_tickets)(repo_root, cfg)
+                if backlog_source == "local"
+                else cli_attr("load_command_tickets", load_command_tickets)(repo_root, cfg)
+            )
+            issue_labels_by_num = {
+                int(t["number"]): [
+                    str(x).strip() for x in (t.get("labels") or []) if str(x).strip()
+                ]
+                for t in raw_tickets
+                if isinstance(t, dict) and isinstance(t.get("number"), int)
+            }
+        except Exception:
+            issue_labels_load_failed = True
     results: list[dict[str, Any]] = [
         _enrich_open_pr_node(
             pr,
@@ -1076,6 +1315,13 @@ def _compute_pr_rows(
             ci_required=_ci_required(cfg),
             trusted_logins=trusted_logins,
             viewer_cache=viewer_cache,
+            human_review_labels=human_review_labels,
+            delivery_mode=delivery_mode,
+            review_surface=review_surface,
+            backlog_source=backlog_source,
+            wave_review_rows=wave_review_rows,
+            issue_labels_by_num=issue_labels_by_num,
+            issue_labels_load_failed=issue_labels_load_failed,
         )
         for pr in prs
     ]
@@ -1181,6 +1427,8 @@ def cmd_prs(args: argparse.Namespace) -> int:
             )
         if r["human_escape"]:
             print(f"    HUMAN ESCAPE AFTER ADV LGTM: {r['human_escape_reviewers']}")
+        if r.get("human_review_hold_reason"):
+            print(f"    HUMAN REVIEW HOLD: {r['human_review_hold_reason']}")
         if r["failing_checks"]:
             print(f"    FAILING: {r['failing_checks']}")
         if r["pending_checks"]:

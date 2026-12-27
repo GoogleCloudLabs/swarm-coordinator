@@ -38,6 +38,7 @@ from coord_lib.config import (
     _probe_graphql_budget_if_needed,
     _record_graphql_cooldown,
     _remote_cache_key,
+    extract_pr_issue_refs,
     gh_rest_json,
     gql,
     parse_iso_timestamp,
@@ -283,6 +284,7 @@ FETCH_GAP_CHECKS = "checks"
 FETCH_GAP_COMMENTS = "comments"
 FETCH_GAP_REVIEWS = "reviews"
 FETCH_GAP_DETAILS = "details"
+FETCH_GAP_LABELS = "labels"
 
 
 def _note_fetch_gap(node: dict[str, Any], gap: str) -> None:
@@ -353,6 +355,16 @@ def _rest_review_to_node(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _rest_label_nodes(items: list[Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in items:
+        raw_name = item.get("name") if isinstance(item, dict) else item
+        name = str(raw_name or "").strip()
+        if name:
+            out.append({"name": name})
+    return out
+
+
 def _mark_truncated_connections(node: dict[str, Any]) -> dict[str, Any]:
     """Record which lists of a rich-query node were cut off by the page size."""
     threads = node.get("reviewThreads") or {}
@@ -362,6 +374,36 @@ def _mark_truncated_connections(node: dict[str, Any]) -> dict[str, Any]:
         rollup = (commit_node.get("commit") or {}).get("statusCheckRollup") or {}
         if ((rollup.get("contexts") or {}).get("pageInfo") or {}).get("hasNextPage"):
             _note_fetch_gap(node, FETCH_GAP_CHECKS)
+    if "labels" in node:
+        lbl_conn = node.get("labels")
+        if (
+            not isinstance(lbl_conn, dict)
+            or not isinstance(lbl_conn.get("nodes"), list)
+            or (lbl_conn.get("pageInfo") or {}).get("hasNextPage")
+        ):
+            _note_fetch_gap(node, FETCH_GAP_LABELS)
+    if "closingIssuesReferences" in node:
+        cir = node.get("closingIssuesReferences")
+        if (
+            not isinstance(cir, dict)
+            or not isinstance(cir.get("nodes"), list)
+            or (cir.get("pageInfo") or {}).get("hasNextPage")
+        ):
+            _note_fetch_gap(node, FETCH_GAP_LABELS)
+        else:
+            for iss in cir.get("nodes") or []:
+                if not isinstance(iss, dict):
+                    _note_fetch_gap(node, FETCH_GAP_LABELS)
+                    break
+                if "labels" in iss:
+                    iss_lbl = iss.get("labels")
+                    if (
+                        not isinstance(iss_lbl, dict)
+                        or not isinstance(iss_lbl.get("nodes"), list)
+                        or (iss_lbl.get("pageInfo") or {}).get("hasNextPage")
+                    ):
+                        _note_fetch_gap(node, FETCH_GAP_LABELS)
+                        break
     return node
 
 
@@ -799,6 +841,55 @@ def _complete_rich_pr_node(
             node[key] = {"totalCount": len(items), "nodes": [convert(x) for x in items]}
         else:
             _note_fetch_gap(node, gap)
+
+    if "labels" in node:
+        lbl_conn = node.get("labels")
+        if not isinstance(lbl_conn, dict) or not isinstance(lbl_conn.get("nodes"), list):
+            _note_fetch_gap(node, FETCH_GAP_LABELS)
+        elif (lbl_conn.get("pageInfo") or {}).get("hasNextPage"):
+            lbl_items, lbl_ok = _rest_list_all_pages(
+                gh_cli, remote, f"{base_ep}/issues/{num}/labels"
+            )
+            if lbl_ok:
+                node["labels"] = {
+                    "pageInfo": {"hasNextPage": False},
+                    "nodes": _rest_label_nodes(lbl_items),
+                }
+            else:
+                _note_fetch_gap(node, FETCH_GAP_LABELS)
+
+    if "closingIssuesReferences" in node:
+        cir = node.get("closingIssuesReferences")
+        if not isinstance(cir, dict) or not isinstance(cir.get("nodes"), list):
+            _note_fetch_gap(node, FETCH_GAP_LABELS)
+        else:
+            if (cir.get("pageInfo") or {}).get("hasNextPage"):
+                _note_fetch_gap(node, FETCH_GAP_LABELS)
+            for iss_node in cir.get("nodes") or []:
+                if not isinstance(iss_node, dict):
+                    _note_fetch_gap(node, FETCH_GAP_LABELS)
+                    continue
+                if "labels" not in iss_node:
+                    continue
+                iss_lbl = iss_node.get("labels")
+                if not isinstance(iss_lbl, dict) or not isinstance(iss_lbl.get("nodes"), list):
+                    _note_fetch_gap(node, FETCH_GAP_LABELS)
+                    continue
+                if (iss_lbl.get("pageInfo") or {}).get("hasNextPage"):
+                    iss_num = int(iss_node.get("number") or 0)
+                    if iss_num > 0:
+                        iss_items, iss_ok = _rest_list_all_pages(
+                            gh_cli, remote, f"{base_ep}/issues/{iss_num}/labels"
+                        )
+                        if iss_ok:
+                            iss_node["labels"] = {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": _rest_label_nodes(iss_items),
+                            }
+                        else:
+                            _note_fetch_gap(node, FETCH_GAP_LABELS)
+                    else:
+                        _note_fetch_gap(node, FETCH_GAP_LABELS)
     return node
 
 
@@ -911,10 +1002,68 @@ def _build_single_open_pr_node_via_rest(
         if isinstance(u, dict) and u.get("login")
     ]
 
+    pr_label_nodes: list[dict[str, str]] = []
+    if FETCH_GAP_DETAILS in gaps:
+        gaps.append(FETCH_GAP_LABELS)
+    elif "labels" in detail:
+        raw_pr_labels = detail.get("labels")
+        if isinstance(raw_pr_labels, list):
+            if len(raw_pr_labels) >= _REST_PAGE_SIZE:
+                lbl_items, lbl_ok = _rest_list_all_pages(
+                    gh_cli, remote, f"{base_ep}/issues/{num}/labels"
+                )
+                if lbl_ok:
+                    pr_label_nodes = _rest_label_nodes(lbl_items)
+                else:
+                    gaps.append(FETCH_GAP_LABELS)
+            else:
+                pr_label_nodes = _rest_label_nodes(raw_pr_labels)
+        else:
+            gaps.append(FETCH_GAP_LABELS)
+    elif isinstance(pr_summary.get("labels"), list):
+        raw_sum_labels = pr_summary.get("labels") or []
+        if len(raw_sum_labels) >= _REST_PAGE_SIZE:
+            lbl_items, lbl_ok = _rest_list_all_pages(
+                gh_cli, remote, f"{base_ep}/issues/{num}/labels"
+            )
+            if lbl_ok:
+                pr_label_nodes = _rest_label_nodes(lbl_items)
+            else:
+                gaps.append(FETCH_GAP_LABELS)
+        else:
+            pr_label_nodes = _rest_label_nodes(raw_sum_labels)
+    else:
+        lbl_items, lbl_ok = _rest_list_all_pages(gh_cli, remote, f"{base_ep}/issues/{num}/labels")
+        if lbl_ok:
+            pr_label_nodes = _rest_label_nodes(lbl_items)
+        else:
+            gaps.append(FETCH_GAP_LABELS)
+
+    title_str = str(detail.get("title") or pr_summary.get("title") or "")
+    body_str = str(detail.get("body") or pr_summary.get("body") or "")
+    closing_nums, _ = extract_pr_issue_refs(title_str, body_str, head_ref)
+    closing_ref_nodes: list[dict[str, Any]] = []
+    for iss_num in sorted(closing_nums - {num}):
+        iss_items, iss_ok = _rest_list_all_pages(
+            gh_cli, remote, f"{base_ep}/issues/{iss_num}/labels"
+        )
+        if iss_ok:
+            closing_ref_nodes.append(
+                {
+                    "number": iss_num,
+                    "labels": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": _rest_label_nodes(iss_items),
+                    },
+                }
+            )
+        else:
+            gaps.append(FETCH_GAP_LABELS)
+
     return {
         "number": num,
-        "title": str(detail.get("title") or pr_summary.get("title") or ""),
-        "body": str(detail.get("body") or pr_summary.get("body") or ""),
+        "title": title_str,
+        "body": body_str,
         "url": str(
             detail.get("html_url")
             or pr_summary.get("html_url")
@@ -935,6 +1084,11 @@ def _build_single_open_pr_node_via_rest(
                 ((detail.get("user") or pr_summary.get("user")) or {}).get("type") or ""
             ),
             "login": str(((detail.get("user") or pr_summary.get("user")) or {}).get("login") or ""),
+        },
+        "labels": {"pageInfo": {"hasNextPage": False}, "nodes": pr_label_nodes},
+        "closingIssuesReferences": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": closing_ref_nodes,
         },
         "assignees": {"nodes": assignees},
         "reviewRequests": {"nodes": req_revs},
@@ -1146,7 +1300,14 @@ query($o:String!, $r:String!, $after:String) {
         headRefName
         headRefOid
         author { __typename login }
-        closingIssuesReferences(first: 20) { nodes { number } }
+        labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
+        closingIssuesReferences(first: 20) {
+          pageInfo { hasNextPage }
+          nodes {
+            number
+            labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
+          }
+        }
         assignees(first: 10) { nodes { login } }
         reviewRequests(first: 15) {
           nodes { requestedReviewer { ... on User { login } } }
@@ -1243,6 +1404,7 @@ def _is_settled_gate5_review_pr(pr_row: dict[str, Any]) -> bool:
     action = str(pr_row.get("next_action") or "")
     return action in {
         "WAITING_HUMAN_REVIEW",
+        "AWAITING_WAVE_REVIEW",
         "READY_FOR_MANUAL_MERGE",
         "DRY_RUN_HOLD",
         "DRY_RUN_NO_REVIEWER_PING",

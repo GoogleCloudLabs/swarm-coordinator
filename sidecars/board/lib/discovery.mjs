@@ -74,6 +74,7 @@ import {
   safeRealpath,
   scanJsonLinesFromOffsetSync,
   statOf,
+  stripNonFileUrls,
   thinkingHeading,
 } from './runtime.mjs';
 
@@ -1450,7 +1451,8 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
   // A message that states the work folder outright is believed first. A stated work
   // folder that no longer exists names no project and is never walked up in the general pass.
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
-    const txt = String(boardMsgs[i]?.text || '');
+    const txt = stripNonFileUrls(boardMsgs[i]?.text || '');
+    if (!txt) continue;
     for (const re of STATED_WORK_PRIORITY_PATTERNS) {
       re.lastIndex = 0;
       let m;
@@ -1464,7 +1466,8 @@ function scanBoardMsgsForRepoRoot(boardMsgs = [], opts = {}) {
   }
 
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
-    const txt = String(boardMsgs[i]?.text || '');
+    const txt = stripNonFileUrls(boardMsgs[i]?.text || '');
+    if (!txt) continue;
     for (const cand of extractGeneralPathsFromText(txt)) {
       if (IGNORED_GENERAL_NON_HOST_SEG_RE.test(cand) || statedWorkFolderPaths.has(cand)) {
         continue;

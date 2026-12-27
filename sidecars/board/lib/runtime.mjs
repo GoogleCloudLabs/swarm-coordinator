@@ -1414,33 +1414,40 @@ export function matchCapturedPath(m) {
   return m[1] || m[2] || m[3] || m[4] || '';
 }
 
-export function extractGeneralPathsFromText(rawText) {
+export function stripNonFileUrls(rawText) {
   const txt = String(rawText || '');
-  if (!txt) return [];
-  const out = [];
-  // Strip whole non-file URL tokens (including query strings like ?next=/workspace/docs) first.
-  const withoutWebUrls = txt.replace(NON_FILE_URL_RE, ' ');
-  // Preserve local file:// URIs before general token scanning.
+  if (!txt) return '';
+  return txt.replace(NON_FILE_URL_RE, (m) => ' '.repeat(m.length));
+}
+
+export function extractGeneralPathsFromText(rawText) {
+  const withoutWebUrls = stripNonFileUrls(rawText);
+  if (!withoutWebUrls) return [];
+  const hits = [];
+  // Preserve local file:// URIs in left-to-right message order alongside plain paths.
   FILE_URI_RE.lastIndex = 0;
   const withoutFileUris = withoutWebUrls.replace(FILE_URI_RE, (...args) => {
+    const full = args[0];
     const uri = args[1] || args[2] || args[3] || args[4] || '';
+    const offset = args[args.length - 2];
     if (uri) {
       try {
         const fsPath = fileURLToPath(uri);
-        if (fsPath && isAbsolute(fsPath)) out.push(fsPath);
+        if (fsPath && isAbsolute(fsPath)) hits.push({ index: offset, path: fsPath });
       } catch {
         // ignore malformed file:// URI
       }
     }
-    return ' ';
+    return ' '.repeat(full.length);
   });
   GENERAL_ABS_PATH_RE.lastIndex = 0;
   let m;
   while ((m = GENERAL_ABS_PATH_RE.exec(withoutFileUris)) !== null) {
     const cand = cleanCandidateFsPath(matchCapturedPath(m));
-    if (cand && isAbsolute(cand)) out.push(cand);
+    if (cand && isAbsolute(cand)) hits.push({ index: m.index, path: cand });
   }
-  return out;
+  hits.sort((a, b) => a.index - b.index);
+  return hits.map((h) => h.path);
 }
 
 export function extractToolCallPath(tc) {
@@ -1557,7 +1564,7 @@ export function extractStatedWorkPathsFromBoardMsgs(boardMsgs = []) {
     out.push(cand);
   };
   for (let i = boardMsgs.length - 1; i >= 0; i--) {
-    const txt = String(boardMsgs[i]?.text || '');
+    const txt = stripNonFileUrls(boardMsgs[i]?.text || '');
     if (!txt) continue;
     for (const re of STATED_WORK_PRIORITY_PATTERNS) {
       re.lastIndex = 0;

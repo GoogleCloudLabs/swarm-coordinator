@@ -951,3 +951,49 @@ test('#286 Round 2 B5: recent checkout in transcript tail outranks older checkou
   const raw = listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null }).find((s) => s.id === swarmId);
   assert.equal(raw?.repoRoot, projB, 'recent write in projB must outrank old read in projA beyond 24 steps');
 });
+
+test('#286 Round 3 B1 & B2: file:// URIs preserve left-to-right message order and web URLs are stripped before priority .coord-worktrees scans', async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'coord-286-r3-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const appData = path.join(tmp, 'app-data');
+  fs.mkdirSync(path.join(appData, 'brain'), { recursive: true });
+  const projA = makeGitProject(path.join(tmp, 'proj-a-r3'), 'acme-org/proj-a-r3', { withCommit: true });
+  const projB = makeGitProject(path.join(tmp, 'proj-b-r3'), 'acme-org/proj-b-r3', { withCommit: true });
+  const wtB = path.join(tmp, '.coord-worktrees', 'proj-b-wt');
+  git(projB, 'worktree', 'add', '-q', '-b', 'feat/r3-wt', wtB);
+
+  // B1: Both orders across two real checkouts A and B.
+  const orderABId = makeId('2901');
+  const orderBAId = makeId('2902');
+  writeSwarm(appData, orderABId, {
+    workers: { 'dev-701': { conversation_id: makeId('2903'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 Working in ${projA} see file://${projB}/notes.txt` }],
+  });
+  writeSwarm(appData, orderBAId, {
+    workers: { 'dev-701': { conversation_id: makeId('2904'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 Working in file://${projB}/notes.txt see ${projA}` }],
+  });
+
+  // B2: Web URL carrying a .coord-worktrees path for checkout B in its query string must not override host A.
+  const urlWtId = makeId('2905');
+  writeSwarm(appData, urlWtId, {
+    workers: { 'dev-701': { conversation_id: makeId('2906'), role: 'dev', killed: false, wake_mode: 'working' } },
+    msgs: [{ kind: 'brief', text: `[#701] @dev-701 See https://example.org/?next=${wtB}` }],
+  });
+
+  const lookup = await primedLookup({
+    [orderABId]: hostAnswer(projA, 'acme-org/proj-a-r3', orderABId),
+    [orderBAId]: hostAnswer(projA, 'acme-org/proj-a-r3', orderBAId),
+    [urlWtId]: hostAnswer(projA, 'acme-org/proj-a-r3', urlWtId),
+  });
+  const raw = listSwarms('', '', { appDataDirs: [appData], skipEnvRepo: true, cwd: null });
+  assert.equal(raw.find((s) => s.id === orderABId)?.repoRoot, projA, 'B1: earlier plain path A must beat later file:// B');
+  assert.equal(raw.find((s) => s.id === orderBAId)?.repoRoot, projB, 'B1: earlier file:// B must beat later plain path A');
+  assert.equal(raw.find((s) => s.id === urlWtId)?.repoRoot, '', 'B2: .coord-worktrees inside web URL query must not infer projB');
+
+  const placed = withHostProjects(raw, lookup, [], { appDataDirs: [appData] });
+  const swUrlWt = placed.find((s) => s.id === urlWtId);
+  assert.equal(swUrlWt?.repoRoot, projA, 'B2: wave hosted in A with web URL mentioning .coord-worktrees B must stay in A');
+  assert.ok(!swUrlWt?.workingElsewhere);
+});

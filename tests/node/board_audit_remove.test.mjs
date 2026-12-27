@@ -2961,5 +2961,35 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
         ],
       }
     );
+
+    // Round 3 B1: plain checkout A before file:// URI for checkout B must select A and return 409 on cleanup in A.
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95959111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95959111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95959112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 Working in ${projA} see file://${projB}/notes.txt` }]
+    );
+
+    // Round 3 B2: web URL query containing a .coord-worktrees checkout for projB must not move wave out of projA (409 in A).
+    const coordWtB = path.join(work, '.coord-worktrees', `wt-b-${Math.random().toString(16).slice(2, 8)}`);
+    fs.mkdirSync(path.join(coordWtB, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(coordWtB, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/acme-org/host-place-b.git\n'
+    );
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '9595a111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '9595a111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '9595a112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 See https://example.org/?next=${coordWtB}` }]
+    );
   });
 });

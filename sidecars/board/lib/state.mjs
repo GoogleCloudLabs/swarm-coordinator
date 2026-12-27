@@ -43,17 +43,14 @@ import {
   PROJECT_UNKNOWN_MESSAGE,
   cloneNameConflict,
   getActiveConversationLookup,
-  inferRepoRootFromSwarm,
   invalidateDiscoveryCaches,
-  learnedSwarmRepoRoots,
   listSwarms,
-  listSwarmsCache,
   parseBoardJsonlFile,
   parseDemoStep,
   projectRootOfFolder,
   readLocalRepoMetadataSync,
   readTranscriptTokenUsage,
-  rememberedSwarmRepoRoots,
+  resolveActiveSwarmRepoRoot,
   selectSwarm,
   stateCacheKey,
   summarizeTranscript,
@@ -714,58 +711,28 @@ function buildFullStateWithoutVersion(
   // another project, picked by hand or joined as a member, reads and writes only its own
   // project. When the swarm's project cannot be told it is '' and no project file is
   // touched.
-  const usedFallbackRoot = Boolean(activeSwarm._learnedRepoRoot || activeSwarm._rememberedRepoRoot);
   const swarmPathOpts = listOpts.appDataDirs
     ? { appDataDirs: listOpts.appDataDirs }
     : appData
     ? { appDataDirs: [appData] }
     : {};
-  let repoRoot = fixture
-    ? fixture.repoRoot || activeSwarm.repoRoot || ''
-    : usedFallbackRoot
-    ? inferRepoRootFromSwarm(
-        { ...activeSwarm, repoRoot: '' },
-        boardMsgs,
-        enrichedMembers,
-        swarmPathOpts
-      ) ||
-      activeSwarm.repoRoot ||
-      ''
-    : inferRepoRootFromSwarm(activeSwarm, boardMsgs, enrichedMembers, swarmPathOpts);
-  if (!fixture && repoRoot && !isLocalBoard) {
-    rememberedSwarmRepoRoots.set(swarmId, repoRoot);
-  }
-  if (!fixture && usedFallbackRoot && repoRoot && repoRoot !== activeSwarm.repoRoot) {
-    // A message or transcript later named another folder; it beats the learned/remembered one.
-    learnedSwarmRepoRoots.delete(swarmId);
-    activeSwarm.repoRoot = repoRoot;
-    activeSwarm.repoSlug = readLocalRepoMetadataSync(repoRoot).repoSlug || '';
-    delete activeSwarm._learnedRepoRoot;
-    delete activeSwarm._rememberedRepoRoot;
-  }
-  if (!fixture && !repoRoot && !isLocalBoard && !multiProject && !noProjectReason && convProjectRoot) {
-    const isCoordinatorChat = Boolean(currentConvId && currentConvId === swarmId);
-    const isListedWorker = Boolean(
-      currentConvId &&
-        Object.values(rawMembers || {}).some((m) => m?.conversation_id === currentConvId)
-    );
-    const folderSlug = readLocalRepoMetadataSync(convProjectRoot).repoSlug;
-    const hostConfirmsProject = Boolean(
-      isListedWorker &&
-        placedInfo?.known &&
-        placedInfo.folderRoot === convProjectRoot &&
-        placedInfo.slug &&
-        placedInfo.slug === folderSlug
-    );
-    if (isCoordinatorChat || hostConfirmsProject) {
-      repoRoot = convProjectRoot;
-      learnedSwarmRepoRoots.set(swarmId, repoRoot);
-      activeSwarm.repoRoot = repoRoot;
-      activeSwarm.repoSlug = folderSlug || '';
-      activeSwarm._learnedRepoRoot = true;
-      invalidateStateSnapshotCache();
-      listSwarmsCache.clear();
-    }
+  let repoRoot = fixture ? fixture.repoRoot || activeSwarm.repoRoot || '' : '';
+  let revalidatedElsewhere = false;
+  if (!fixture) {
+    ({ repoRoot, revalidatedElsewhere } = resolveActiveSwarmRepoRoot({
+      activeSwarm,
+      boardMsgs,
+      enrichedMembers,
+      rawMembers,
+      appData,
+      swarmPathOpts,
+      currentConvId,
+      convProjectRoot,
+      placedInfo,
+      multiProject,
+      noProjectReason,
+      onCacheInvalidate: invalidateStateSnapshotCache,
+    }));
   }
   const projectUnknown = !fixture && !repoRoot;
   const rc = getRepoCache(repoRoot);
@@ -1582,6 +1549,9 @@ function buildFullStateWithoutVersion(
   const roundHistoryByIssue = new Map();
   const activityIndex = buildActivityIndex(backlogData);
   const tickets = [];
+  if (!fixture && activeSwarm.workingElsewhere && !repoRoot) {
+    issueSet.clear();
+  }
   for (const issue of [...issueSet].sort((a, b) => a - b)) {
     const workstream = workstreamById.get(issue) || null;
     const isPrBackedTicket = prBackedTicketNums.has(issue);
@@ -2420,7 +2390,7 @@ function buildFullStateWithoutVersion(
         ? []
         : computeStalePausedIssues(operatorState.pausedIssues, visibleTickets),
   };
-  if (canUseSnapshotCache) {
+  if (canUseSnapshotCache && !revalidatedElsewhere) {
     const storeTs = Date.now();
     if (primaryCacheKey) {
       stateSnapshotCache.set(primaryCacheKey, { ts: storeTs, data: resultSnapshot });

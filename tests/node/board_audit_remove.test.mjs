@@ -2471,3 +2471,525 @@ with p.open("a+", encoding="utf-8") as fh:
   assert.equal(fs.existsSync(liveCliRtLock), false);
   assert.deepEqual(checkLocksNonBlocking([liveCliRtLock, liveCliOpLock]), { [liveCliRtLock]: false, [liveCliOpLock]: false });
 });
+
+test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData apply withHostProjects for other-project, own-project, workingElsewhere, and unknown-project live swarms', async (t) => {
+  const { checkProjectRuntimeLiveness } = await import(
+    path.join(BOARD_DIR, 'lib', 'project_audit_remove.mjs')
+  );
+
+  const hostAnswer = (folder, slug, rootId) => ({
+    response: {
+      conversationMetadata: {
+        metadata: {
+          rootConversationId: rootId,
+          workspaces: [
+            {
+              workspaceFolderAbsoluteUri: `file://${folder}`,
+              repository: slug ? { computedName: slug } : undefined,
+            },
+          ],
+          workspaceUris: [`file://${folder}`],
+        },
+      },
+    },
+  });
+
+  const primedLookup = async (map) => {
+    const lookup = board.createConversationLookup({
+      fetchMetadata: async (id) => {
+        if (Object.hasOwn(map, id)) return map[id];
+        throw new Error('unknown');
+      },
+    });
+    for (const id of Object.keys(map)) {
+      lookup.get(id);
+      await lookup.settled();
+    }
+    return lookup;
+  };
+
+  const projA = makeProject('host-place-a', 'acme-org/host-place-a');
+  const projB = makeProject('host-place-b', 'acme-org/host-place-b');
+  const extDir = path.join(work, `ext-287-${Math.random().toString(16).slice(2, 8)}`);
+  fs.mkdirSync(extDir, { recursive: true });
+  const rtA = path.join(projA, '.agents', 'coordinator', 'runtime');
+  const ledgerA = path.join(rtA, 'board_ledger.jsonl');
+
+  const seedLedger = (foreignRows) => {
+    fs.writeFileSync(
+      path.join(rtA, 'transitions.jsonl'),
+      `${JSON.stringify({ seq: 1, ts: '2026-12-01T10:00:00Z', issue: 42, event: 'PLAN_APPROVED' })}\n`
+    );
+    const rows = [
+      JSON.stringify({ ledgerFormat: 2, rows: 1 + foreignRows.length, legacyImportedSlugs: [] }),
+      JSON.stringify({ key: 'acme-org/host-place-a#42', repoSlug: 'acme-org/host-place-a', issue: 42, title: 'Own #42', gate: 2, steps: 4 }),
+      ...foreignRows.map((r) => JSON.stringify(r)),
+    ];
+    fs.writeFileSync(ledgerA, `${rows.join('\n')}\n`);
+    board.invalidateStateSnapshotCache();
+  };
+
+  // AC7 & AC8: Live swarm with empty inferred repoRoot host-placed to OTHER project (projB) does NOT block cleanup on projA.
+  await t.test('AC7 & AC8: live swarm host-placed to another project does not block audit or removal', async (st) => {
+    seedLedger([{ key: 'acme-org/orders-api#901', repoSlug: 'acme-org/orders-api', issue: 901, title: 'Foreign #901' }]);
+    const swarmB = '91911111-1111-4111-8111-111111111111';
+    const swarmBDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmB);
+    makeSwarm(swarmB, '', {
+      title: 'Other Project Startup Wave',
+      members: {
+        coordinator: { conversation_id: swarmB, role: 'coordinator', killed: false },
+        'dev-19': { conversation_id: '91911112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      msgs: [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#19] @dev-19 Start Gate A' }],
+    });
+    st.after(() => {
+      fs.rmSync(swarmBDir, { recursive: true, force: true });
+      board.invalidateStateSnapshotCache();
+    });
+
+    const convLookup = await primedLookup({
+      [swarmB]: hostAnswer(projB, 'acme-org/host-place-b', swarmB),
+    });
+    // Exercise production fallback to setConversationLookup / getActiveConversationLookup()
+    // when stateOpts.convLookup is omitted.
+    board.setConversationLookup(convLookup);
+    st.after(() => board.setConversationLookup(null));
+    const srv = await startTestBoardServer({
+      boundRepoRoot: projA,
+      stateOpts: { noRefresh: true },
+      auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+    });
+    st.after(() => srv.close());
+
+    const getRes = await fetch(
+      `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projA}`)}`
+    );
+    assert.equal(getRes.status, 200);
+    const getBody = await getRes.json();
+    assert.equal(getBody.ok, true);
+    assert.equal(getBody.liveSwarmActive, false, `unexpected liveSwarmError: ${getBody.liveSwarmError}`);
+    assert.equal(getBody.liveSwarmError, '');
+    assert.equal(getBody.counts.historyRows, 1);
+
+    const rmRes = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+      body: JSON.stringify({
+        workspaceUri: `file://${projA}`,
+        reportFingerprint: getBody.reportFingerprint,
+      }),
+    });
+    assert.equal(rmRes.status, 200);
+    const rmBody = await rmRes.json();
+    assert.equal(rmBody.ok, true);
+    assert.equal(rmBody.removed, true);
+    const remaining = fs.readFileSync(ledgerA, 'utf-8');
+    assert.doesNotMatch(remaining, /orders-api#901/);
+    assert.match(remaining, /host-place-a#42/);
+  });
+
+  // AC7 & AC9: Live swarm with empty inferred repoRoot host-placed to THIS project (projA) uses normal live/non-overlapping checks.
+  await t.test('AC7 & AC9: live swarm host-placed to this project uses non-overlapping ticket checks instead of unknown-project refusal', async (st) => {
+    seedLedger([{ key: 'acme-org/orders-api#902', repoSlug: 'acme-org/orders-api', issue: 902, title: 'Foreign #902' }]);
+    const swarmA = '92921111-1111-4111-8111-111111111111';
+    const swarmADir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmA);
+    makeSwarm(swarmA, '', {
+      title: 'Own Project Startup Wave',
+      members: {
+        coordinator: { conversation_id: swarmA, role: 'coordinator', killed: false },
+        'dev-77': { conversation_id: '92921112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      msgs: [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#77] @dev-77 Start Gate A' }],
+    });
+    st.after(() => {
+      fs.rmSync(swarmADir, { recursive: true, force: true });
+      board.invalidateStateSnapshotCache();
+    });
+
+    const convLookup = await primedLookup({
+      [swarmA]: hostAnswer(projA, 'acme-org/host-place-a', swarmA),
+    });
+    const srv = await startTestBoardServer({
+      boundRepoRoot: projA,
+      stateOpts: { convLookup, noRefresh: true },
+      auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+    });
+    st.after(() => srv.close());
+
+    // Passing swarmId of the host-placed live swarm must not fail scope check with 403.
+    const getNonOverlap = await fetch(
+      `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projA}`)}&swarmId=${encodeURIComponent(swarmA)}`
+    );
+    assert.equal(getNonOverlap.status, 200);
+    const bodyNonOverlap = await getNonOverlap.json();
+    assert.equal(bodyNonOverlap.ok, true);
+    assert.equal(bodyNonOverlap.liveSwarmActive, false, `unexpected liveSwarmError: ${bodyNonOverlap.liveSwarmError}`);
+    assert.doesNotMatch(bodyNonOverlap.liveSwarmError || '', /unknown project folder/i);
+
+    const rmNonOverlap = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+      body: JSON.stringify({
+        workspaceUri: `file://${projA}`,
+        swarmId: swarmA,
+        reportFingerprint: bodyNonOverlap.reportFingerprint,
+      }),
+    });
+    assert.equal(rmNonOverlap.status, 200);
+    const rmNonOverlapBody = await rmNonOverlap.json();
+    assert.equal(rmNonOverlapBody.ok, true);
+    assert.equal(rmNonOverlapBody.removed, true);
+    assert.doesNotMatch(fs.readFileSync(ledgerA, 'utf-8'), /orders-api#902/);
+
+    // Now seed an overlapping un-evidenced row for #77 (active on dev-77): must block on overlap, NOT unknown project.
+    seedLedger([{ key: 'acme-org/host-place-a#77', repoSlug: 'acme-org/host-place-a', issue: 77, title: 'Active #77' }]);
+    const snapBeforeOverlap = snapshotTree(projA);
+    const getOverlap = await fetch(
+      `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projA}`)}&swarmId=${encodeURIComponent(swarmA)}`
+    );
+    assert.equal(getOverlap.status, 200);
+    const bodyOverlap = await getOverlap.json();
+    assert.equal(bodyOverlap.liveSwarmActive, true);
+    assert.doesNotMatch(bodyOverlap.liveSwarmError, /unknown project folder/i);
+    assert.match(bodyOverlap.liveSwarmError, /#77/);
+
+    const rmOverlap = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+      body: JSON.stringify({
+        workspaceUri: `file://${projA}`,
+        swarmId: swarmA,
+        reportFingerprint: bodyOverlap.reportFingerprint,
+      }),
+    });
+    assert.equal(rmOverlap.status, 409);
+    assert.deepEqual(snapshotTree(projA), snapBeforeOverlap);
+  });
+
+  // AC10a: Live swarm marked workingElsewhere still has no known project folder and MUST block cleanup fail-closed.
+  await t.test('AC10a: live swarm marked workingElsewhere still blocks cleanup fail-closed and keeps history row', async (st) => {
+    seedLedger([{ key: 'acme-org/orders-api#903', repoSlug: 'acme-org/orders-api', issue: 903, title: 'Foreign #903' }]);
+    const swarmExt = '93931111-1111-4111-8111-111111111111';
+    const swarmExtDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmExt);
+    makeSwarm(swarmExt, '', {
+      title: 'External Scratch Swarm',
+      members: {
+        coordinator: { conversation_id: swarmExt, role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '93931112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      msgs: [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 WORKSPACE_PATH: ${extDir}` }],
+    });
+    st.after(() => {
+      fs.rmSync(swarmExtDir, { recursive: true, force: true });
+      board.invalidateStateSnapshotCache();
+    });
+
+    const convLookup = await primedLookup({
+      [swarmExt]: hostAnswer(projA, 'acme-org/host-place-a', swarmExt),
+    });
+    const srv = await startTestBoardServer({
+      boundRepoRoot: projA,
+      stateOpts: { convLookup, noRefresh: true },
+      auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+    });
+    st.after(() => srv.close());
+
+    const snapBefore = snapshotTree(projA);
+    const getRes = await fetch(
+      `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projA}`)}`
+    );
+    assert.equal(getRes.status, 200);
+    const getBody = await getRes.json();
+    assert.equal(getBody.ok, true);
+    assert.equal(getBody.liveSwarmActive, true, 'workingElsewhere live swarm must block cleanup fail-closed');
+    assert.match(getBody.liveSwarmError, /unknown project folder/i);
+
+    const rmRes = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+      body: JSON.stringify({
+        workspaceUri: `file://${projA}`,
+        reportFingerprint: getBody.reportFingerprint,
+      }),
+    });
+    assert.equal(rmRes.status, 409);
+    const rmBody = await rmRes.json();
+    assert.equal(rmBody.ok, false);
+    assert.equal(rmBody.removed, false);
+    assert.match(rmBody.error || '', /unknown project folder/i);
+    assert.match(fs.readFileSync(ledgerA, 'utf-8'), /orders-api#903/);
+    assert.deepEqual(snapshotTree(projA), snapBefore);
+
+    // Direct checkProjectRuntimeLiveness contract: workingElsewhere still fails closed when repoRoot is empty.
+    const directRes = checkProjectRuntimeLiveness(projA, 'acme-org/host-place-a', {
+      allowNonOverlappingLiveSwarm: true,
+      swarms: [
+        {
+          id: swarmExt,
+          isLocalBoard: false,
+          isLive: true,
+          repoRoot: '',
+          workingElsewhere: true,
+        },
+      ],
+      auditReport: { historyRows: [], dismissedBanners: [] },
+    });
+    assert.equal(directRes.ok, false);
+    assert.equal(directRes.kind, 'live_swarm');
+    assert.match(directRes.error, /unknown project folder/i);
+  });
+
+  // AC10b: Live swarm with NO known project folder after host placement STILL blocks cleanup fail-closed.
+  await t.test('AC10b: live swarm with no known folder after host placement still blocks cleanup fail-closed', async (st) => {
+    seedLedger([{ key: 'acme-org/orders-api#904', repoSlug: 'acme-org/orders-api', issue: 904, title: 'Foreign #904' }]);
+    const swarmUnk = '94941111-1111-4111-8111-111111111111';
+    const swarmUnkDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmUnk);
+    makeSwarm(swarmUnk, '', {
+      title: 'Truly Unknown Swarm',
+      members: {
+        coordinator: { conversation_id: swarmUnk, role: 'coordinator', killed: false },
+        'dev-88': { conversation_id: '94941112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      msgs: [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#88] @dev-88 Start' }],
+    });
+    st.after(() => {
+      fs.rmSync(swarmUnkDir, { recursive: true, force: true });
+      board.invalidateStateSnapshotCache();
+    });
+
+    const convLookup = await primedLookup({});
+    const srv = await startTestBoardServer({
+      boundRepoRoot: projA,
+      stateOpts: { convLookup, noRefresh: true },
+      auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+    });
+    st.after(() => srv.close());
+
+    const snapBefore = snapshotTree(projA);
+    const getRes = await fetch(
+      `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projA}`)}`
+    );
+    assert.equal(getRes.status, 200);
+    const getBody = await getRes.json();
+    assert.equal(getBody.liveSwarmActive, true);
+    assert.match(getBody.liveSwarmError, /unknown project folder/i);
+
+    const rmRes = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+      body: JSON.stringify({
+        workspaceUri: `file://${projA}`,
+        reportFingerprint: getBody.reportFingerprint,
+      }),
+    });
+    assert.equal(rmRes.status, 409);
+    const rmBody = await rmRes.json();
+    assert.equal(rmBody.ok, false);
+    assert.equal(rmBody.removed, false);
+    assert.match(rmBody.error || '', /unknown project folder/i);
+    assert.deepEqual(snapshotTree(projA), snapBefore);
+  });
+
+  // Round 1 B1 & B2 cleanup regressions: relative /tmp/ text, web URL /workspace/, quoted spaced host folder,
+  // and late 17th worker with host path >24 steps ago must all block removal (409) and preserve overlapping #701.
+  await t.test('Round 1 B1 & B2: relative /tmp/, URL /workspace/, quoted spaced host folder, and late 17th worker protect overlapping #701 from removal', async (st) => {
+    const checkOverlapProtected = async (targetProj, slug, swarmId, members, msgs, workerSteps = null) => {
+      const rt = path.join(targetProj, '.agents', 'coordinator', 'runtime');
+      const ledger = path.join(rt, 'board_ledger.jsonl');
+      fs.writeFileSync(
+        ledger,
+        [
+          JSON.stringify({ ledgerFormat: 2, rows: 1, legacyImportedSlugs: [] }),
+          JSON.stringify({ key: `${slug}#701`, repoSlug: slug, issue: 701, title: 'Active #701' }),
+        ].join('\n') + '\n'
+      );
+      const swarmDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmId);
+      makeSwarm(swarmId, '', { title: 'Protected Overlap Wave', members, msgs });
+      const extraDirs = [swarmDir];
+      if (workerSteps) {
+        const logDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', workerSteps.convId, '.system_generated', 'logs');
+        fs.mkdirSync(logDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(logDir, 'transcript.jsonl'),
+          `${workerSteps.steps.map((s, i) => JSON.stringify({ step_index: i, created_at: '2026-12-01T10:00:05Z', ...s })).join('\n')}\n`
+        );
+        extraDirs.push(path.join(TEST_HOME, '.gemini', 'host-app', 'brain', workerSteps.convId));
+      }
+      const cleanupDirs = () => {
+        for (const d of extraDirs) fs.rmSync(d, { recursive: true, force: true });
+        board.invalidateStateSnapshotCache();
+      };
+      try {
+        board.invalidateStateSnapshotCache();
+        const convLookup = await primedLookup({ [swarmId]: hostAnswer(targetProj, slug, swarmId) });
+        const srv = await startTestBoardServer({
+          boundRepoRoot: targetProj,
+          stateOpts: { convLookup, noRefresh: true },
+          auditOpts: { processProbe: cleanProcesses, now: fixedClock() },
+        });
+        try {
+          const snapBefore = snapshotTree(targetProj);
+          const getRes = await fetch(
+            `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${targetProj}`)}`
+          );
+          assert.equal(getRes.status, 200);
+          const getBody = await getRes.json();
+          assert.equal(getBody.liveSwarmActive, true, `overlap #701 must block audit for ${swarmId}`);
+          assert.match(getBody.liveSwarmError, /#701/);
+
+          const rmRes = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': srv.token },
+            body: JSON.stringify({
+              workspaceUri: `file://${targetProj}`,
+              reportFingerprint: getBody.reportFingerprint,
+            }),
+          });
+          assert.equal(rmRes.status, 409, `overlap #701 must return 409 for ${swarmId}`);
+          assert.deepEqual(snapshotTree(targetProj), snapBefore);
+        } finally {
+          await srv.close();
+        }
+      } finally {
+        cleanupDirs();
+      }
+    };
+
+    // B1a: relative tests/tmp/example.js
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95951111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95951111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95951112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#701] @dev-701 Look at tests/tmp/example.js' }]
+    );
+
+    // B1b: web URL https://example.com/workspace/docs
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95952111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95952111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95952112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#701] @dev-701 See https://example.com/workspace/docs' }]
+    );
+
+    // B1c: quoted host folder containing a space ("host app")
+    const spacedProj = makeProject('host app', 'acme-org/host-app');
+    await checkOverlapProtected(
+      spacedProj,
+      'acme-org/host-app',
+      '95953111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95953111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95953112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 WORKSPACE_PATH: "${spacedProj}"` }]
+    );
+
+    // B2: external brief + late 17th worker (after 15 killed workers) whose host path is >24 steps ago.
+    const lateMembers = {
+      coordinator: { conversation_id: '95954111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+    };
+    for (let i = 1; i <= 15; i++) {
+      const hex = String(i).padStart(4, '0');
+      lateMembers[`dev-${i}`] = { conversation_id: `95954200-${hex}-4111-8111-111111111111`, role: 'dev', killed: true };
+    }
+    const lateConv = '95954999-1111-4111-8111-111111111111';
+    lateMembers['dev-701'] = { conversation_id: lateConv, role: 'dev', killed: false };
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95954111-1111-4111-8111-111111111111',
+      lateMembers,
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 temp WORKSPACE_PATH: ${extDir}` }],
+      {
+        convId: lateConv,
+        steps: [
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'edit_file', args: { Path: path.join(projA, 'src', 'index.mjs') } }] },
+          ...Array.from({ length: 25 }, () => ({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_board', args: {} }] })),
+        ],
+      }
+    );
+
+    // Round 2 B1a: URL query string ?next=/workspace/docs must not drop overlap protection.
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95955111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95955111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95955112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: '[#701] @dev-701 See https://example.org/?next=/workspace/docs' }]
+    );
+
+    // Round 2 B1b: local file:// URI of host project alongside external temp= must protect overlapping #701.
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95956111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95956111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95956112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 Working at file://${projA} temp=${extDir}` }]
+    );
+
+    // Round 2 B5: old read in projB + 25 pathless steps + recent write in projA must place swarm in projA and return 409.
+    const r2b5Conv = '95958112-1111-4111-8111-111111111111';
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95958111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95958111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: r2b5Conv, role: 'dev', killed: false },
+      },
+      [],
+      {
+        convId: r2b5Conv,
+        steps: [
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: path.join(projB, 'README.md') } }] },
+          ...Array.from({ length: 25 }, () => ({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_board', args: {} }] })),
+          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'write_file', args: { Path: path.join(projA, 'src', 'recent.mjs') } }] },
+        ],
+      }
+    );
+
+    // Round 3 B1: plain checkout A before file:// URI for checkout B must select A and return 409 on cleanup in A.
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '95959111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '95959111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '95959112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 Working in ${projA} see file://${projB}/notes.txt` }]
+    );
+
+    // Round 3 B2: web URL query containing a .coord-worktrees checkout for projB must not move wave out of projA (409 in A).
+    const coordWtB = path.join(work, '.coord-worktrees', `wt-b-${Math.random().toString(16).slice(2, 8)}`);
+    fs.mkdirSync(path.join(coordWtB, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(coordWtB, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/acme-org/host-place-b.git\n'
+    );
+    await checkOverlapProtected(
+      projA,
+      'acme-org/host-place-a',
+      '9595a111-1111-4111-8111-111111111111',
+      {
+        coordinator: { conversation_id: '9595a111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
+        'dev-701': { conversation_id: '9595a112-1111-4111-8111-111111111111', role: 'dev', killed: false },
+      },
+      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 See https://example.org/?next=${coordWtB}` }]
+    );
+  });
+});

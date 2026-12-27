@@ -55,6 +55,7 @@ import {
   resolveMainGitRoot,
   setConversationLookup,
   swarmMatchesRepo,
+  withHostProjects,
 } from './discovery.mjs';
 import { getRepoCache, quotaCache, refreshQuota } from './pollers.mjs';
 import { buildRepoScorecard, computeScorecard } from './scorecard.mjs';
@@ -337,6 +338,16 @@ function hasRawWorkspaceParam(params) {
   return false;
 }
 
+function listHostPlacedSwarmsForScope(
+  { realRoot, listOpts, convLookup, alsoIds = [] },
+  auditOpts = {}
+) {
+  if (Array.isArray(auditOpts?.swarms)) return auditOpts.swarms;
+  return withHostProjects(listSwarms('', realRoot, listOpts), convLookup, alsoIds, {
+    appDataDirs: listOpts?.appDataDirs || null,
+  });
+}
+
 function resolveScopedBoardProject(
   params = {},
   { appConfig = {}, boundRepoRoot = '', stateOpts = {}, auditOpts = {} } = {}
@@ -449,10 +460,12 @@ function resolveScopedBoardProject(
   const listOpts = runtimeAppDataDirs
     ? { appDataDirs: runtimeAppDataDirs, skipEnvRepo: true, cwd: null }
     : { skipEnvRepo: true };
-  const swarms = Array.isArray(auditOpts?.swarms)
-    ? auditOpts.swarms
-    : listSwarms('', realRoot, listOpts);
   const requestedSwarmId = typeof input.swarmId === 'string' ? input.swarmId.trim() : '';
+  const alsoIds = [requestedSwarmId, currentConvId, convInfo?.rootConversationId || ''];
+  const swarms = listHostPlacedSwarmsForScope(
+    { realRoot, listOpts, convLookup, alsoIds },
+    auditOpts
+  );
   if (requestedSwarmId) {
     const sw = swarms.find((s) => s && s.id === requestedSwarmId);
     if (sw && !swarmMatchesRepo(sw, realRoot, gitSlug)) {
@@ -464,7 +477,7 @@ function resolveScopedBoardProject(
     }
   }
 
-  return { ok: true, realRoot, gitSlug, listOpts };
+  return { ok: true, realRoot, gitSlug, listOpts, convLookup, alsoIds };
 }
 
 function formatBoardLiveSwarmMessage(liveCheck) {
@@ -505,9 +518,7 @@ export async function boardAuditProjectData(params = {}, opts = {}) {
     if (existingStore && existingStore._canWrite && (existingStore._dirty || existingStore._volatileDirty)) {
       existingStore._flush(Date.now());
     }
-    const swarms = Array.isArray(opts?.auditOpts?.swarms)
-      ? opts.auditOpts.swarms
-      : listSwarms('', realRoot, listOpts);
+    const swarms = listHostPlacedSwarmsForScope(scope, opts?.auditOpts);
     const report = auditProjectData(realRoot, { swarms });
     const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, {
       swarms,
@@ -563,9 +574,7 @@ export async function boardRemoveProjectData(params = {}, opts = {}) {
       existingStore._flush(Date.now());
     }
 
-    const swarms = Array.isArray(auditOpts?.swarms)
-      ? auditOpts.swarms
-      : listSwarms('', realRoot, listOpts);
+    const swarms = listHostPlacedSwarmsForScope(scope, auditOpts);
     const preAudit = auditProjectData(realRoot, { swarms });
     const liveCheck = checkProjectRuntimeLiveness(realRoot, gitSlug, {
       swarms,

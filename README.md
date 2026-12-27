@@ -336,6 +336,7 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | :--- | :--- |
 | `"backlog_source"` | Where tickets come from. Run `init` with `--local-tickets` to keep them as Markdown files in your repo. Set it to `"command"` and fill in `"backlog_command"` to read from Jira, Linear or another tracker. |
 | `"ready_labels"` | The labels that make a GitHub issue ready to be dispatched, for example `["ready-for-agent"]`. Empty means every open issue may be dispatched. Set it on a public repository. |
+| `"human_review_labels"` | Labels (default `["needs-human-review"]`, matched ignoring case) that hold a pull request or wave batch PR for human review even when `"auto_merge": true`. Add on the ticket or PR anytime prior to merge; clears when removed or approved at the head commit. |
 | `"delivery_mode"` | Set to `"local_branch"` to land work as tested branches on disk, with no GitHub pull requests, or `"wave_preview"` to merge each wave onto one preview branch and land it as a single batch pull request. |
 | `"workflow_profile"` | `"traditional"` (default) or `"agent_optimized"`. Picks the Wave Review projection (`Risk Hunks` vs `Virtual File`). `coord_cli.py init --profile agent-optimized` sets `"agent_optimized"` alongside `max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, and an empty `protected_wiring_files` list to populate. |
 | `"review_surface"` | `"github"` (default) for GitHub pull request reviews, or `"coordinator_ui"` to review combined waves in the board's **Wave Review** tab. |
@@ -360,7 +361,7 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | `"code_graph_backend"` | Optional code graph backend (`"auto"`, `"static"`, or `"spannercg"`), paired with optional `"spannercg_repo_id"` and `"spannercg_affected_tests"` when using SpannerCG. |
 | `"merged_retention_hours"` | How long a merged ticket stays on the board. The default is 24. |
 
-With the default settings (`"auto_merge": false`), clean pull requests wait for you to merge them, even on a repo that requires no reviews. Set `"auto_merge": true` in `coordinator.json` or `coordinator.local.json` when you want clean, settled pull requests to merge automatically (and name `"default_reviewers"` if you want a person to approve them first).
+With the default settings (`"auto_merge": false`), clean pull requests wait for you to merge them, even on a repo that requires no reviews. Set `"auto_merge": true` in `coordinator.json` or `coordinator.local.json` when you want clean, settled pull requests to merge automatically (and name `"default_reviewers"` if you want a person to approve them first, or apply a `"human_review_labels"` label such as `needs-human-review` on any ticket or pull request to hold it for human review).
 
 The [workflow profiles and Wave Review guide](docs/wave-review.md) covers `protected_wiring_files`, `max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, and the board review flow. The [design document](docs/TDD.md) lists every setting and file.
 

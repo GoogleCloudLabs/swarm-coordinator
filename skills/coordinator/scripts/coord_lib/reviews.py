@@ -39,9 +39,11 @@ from coord_lib.config import (
     _utc_now,
     gql,
     matches_any_pattern,
+    resolve_backlog_source,
 )
 from coord_lib.pr_enrichment import (
     _enrich_open_pr_node,
+    normalized_human_review_labels,
 )
 from coord_lib.pr_queries import (
     _build_single_open_pr_node_via_rest,
@@ -593,6 +595,36 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     bot_pr_transitions = _read_bot_pr_transition_map(repo_root)
     trusted_logins = configured_trusted_logins(cfg)
     viewer_cache: dict[tuple[str, str], str] = {}
+    human_review_labels = normalized_human_review_labels(cfg)
+    delivery_mode = str(cfg.get("delivery_mode") or "github_pr").strip().lower()
+    review_surface = str(cfg.get("review_surface") or "github").strip().lower()
+    backlog_source = resolve_backlog_source(repo_root, cfg)
+    wave_review_rows: list[dict[str, Any]] | None = None
+    if delivery_mode == "wave_preview" and review_surface == "coordinator_ui":
+        read_wr = cli_attr("read_wave_review_rows", None)
+        if callable(read_wr):
+            wave_review_rows = read_wr(repo_root)
+    issue_labels_by_num: dict[int, list[str]] | None = None
+    issue_labels_load_failed = False
+    if backlog_source in {"local", "command"}:
+        try:
+            loader = (
+                cli_attr("load_local_markdown_tickets", None)
+                if backlog_source == "local"
+                else cli_attr("load_command_tickets", None)
+            )
+            if not callable(loader):
+                raise RuntimeError("ticket loader unavailable")
+            raw_tickets = loader(repo_root, cfg)
+            issue_labels_by_num = {
+                int(t["number"]): [
+                    str(x).strip() for x in (t.get("labels") or []) if str(x).strip()
+                ]
+                for t in raw_tickets
+                if isinstance(t, dict) and isinstance(t.get("number"), int)
+            }
+        except Exception:
+            issue_labels_load_failed = True
 
     enriched_all = [
         _enrich_open_pr_node(
@@ -620,6 +652,13 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
             ci_required=_ci_required(cfg),
             trusted_logins=trusted_logins,
             viewer_cache=viewer_cache,
+            human_review_labels=human_review_labels,
+            delivery_mode=delivery_mode,
+            review_surface=review_surface,
+            backlog_source=backlog_source,
+            wave_review_rows=wave_review_rows,
+            issue_labels_by_num=issue_labels_by_num,
+            issue_labels_load_failed=issue_labels_load_failed,
         )
         for p in (
             open_prs
@@ -828,9 +867,36 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         risk_level = "low"
 
     blocking_concerns = [c for c in concerns if c.get("severity") in {"high", "medium"}]
-    recommended_verdict = "RAISE_CONCERNS" if blocking_concerns else "APPROVE_AND_MERGE"
+    pr_next_action = str(pr_info.get("next_action") or "")
+    pr_human_hold = bool(pr_info.get("human_review_hold"))
+    pr_hold_reason = pr_info.get("human_review_hold_reason")
+    pr_changes_requested = bool(pr_info.get("changes_requested_by")) or (
+        str(pr_info.get("review_decision") or "").upper() == "CHANGES_REQUESTED"
+    )
+    merge_held = (
+        pr_human_hold
+        or pr_changes_requested
+        or pr_next_action in {"WAITING_HUMAN_REVIEW", "AWAITING_WAVE_REVIEW"}
+        or pr_next_action.startswith(("CHANGES_REQUESTED", "WAITING_REREVIEW"))
+    )
+    if blocking_concerns:
+        verdict_tag = "CONCERNS"
+        recommended_verdict = "RAISE_CONCERNS"
+        recommended_action = "ESCALATE_CONCERNS_TO_OPERATOR"
+    elif merge_held:
+        verdict_tag = "LGTM"
+        hold_state = (
+            "AWAITING_WAVE_REVIEW"
+            if pr_info.get("human_review_hold_via_wave") or pr_next_action == "AWAITING_WAVE_REVIEW"
+            else "WAITING_HUMAN_REVIEW"
+        )
+        recommended_verdict = hold_state
+        recommended_action = hold_state
+    else:
+        verdict_tag = "LGTM"
+        recommended_verdict = "APPROVE_AND_MERGE"
+        recommended_action = "APPROVE_AND_MERGE"
     short_sha = head_oid[:7] if head_oid else "unknown"
-    verdict_tag = "LGTM" if recommended_verdict == "APPROVE_AND_MERGE" else "CONCERNS"
     cat_summary = ", ".join(f"{k} ({len(v)})" for k, v in sorted(file_categories.items())) or "none"
     bump_summary = (
         ", ".join(f"{b['package']} {b['from']} -> {b['to']} ({b['bump']})" for b in version_bumps)
@@ -844,6 +910,11 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         f"- **Version updates:** {bump_summary}",
         f"- **Risk level:** `{risk_level}` · **Recommended action:** `{recommended_verdict}`",
     ]
+    if merge_held and not blocking_concerns:
+        hold_detail = pr_hold_reason or (
+            "CHANGES_REQUESTED review active" if pr_changes_requested else pr_next_action
+        )
+        md_lines.append(f"- **Merge hold:** `{recommended_action}` ({hold_detail})")
     if gate_skipped_reason is not None:
         md_lines.append(f"- **Local gate verification:** `SKIPPED` ({gate_skipped_reason})")
     elif gate_result is not None:
@@ -863,13 +934,11 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
     recorded_transition: dict[str, Any] | None = None
     if getattr(args, "record", False):
         issue_id = pr_info["closing_issues"][0] if pr_info.get("closing_issues") else pr_num
-        ev_to_record = (
-            "BOT_PR_APPROVED" if recommended_verdict == "APPROVE_AND_MERGE" else "BOT_PR_CONCERNS"
-        )
+        ev_to_record = "BOT_PR_CONCERNS" if blocking_concerns else "BOT_PR_APPROVED"
         reason_str = (
-            f"Bot PR #{pr_num} assessed clean ({bump_summary})"
-            if recommended_verdict == "APPROVE_AND_MERGE"
-            else "; ".join(f"{c['code']}: {c['detail']}" for c in blocking_concerns)[:220]
+            "; ".join(f"{c['code']}: {c['detail']}" for c in blocking_concerns)[:220]
+            if blocking_concerns
+            else f"Bot PR #{pr_num} assessed clean ({bump_summary})"
         )
         transitions_path = _transitions_file_path(repo_root, None)
         recorded_transition = _append_transition_entry(
@@ -901,6 +970,10 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         "head_branch": pr_info["head_branch"],
         "base_branch": pr_info["base_branch"],
         "merge_state_status": pr_info["merge_state_status"],
+        "next_action": pr_next_action,
+        "human_review_hold": pr_human_hold,
+        "human_review_hold_reason": pr_hold_reason,
+        "has_changes_requested": pr_changes_requested,
         "ci_settled_5m": bool(pr_info["ci_settled_5m"]),
         "pending_checks": pr_info["pending_checks"],
         "failing_checks": pr_info["failing_checks"],
@@ -914,9 +987,7 @@ def cmd_assess_bot_pr(args: argparse.Namespace) -> int:
         "concerns": concerns,
         "risk_level": risk_level,
         "verdict": verdict_tag,
-        "recommended_action": (
-            "APPROVE_AND_MERGE" if verdict_tag == "LGTM" else "ESCALATE_CONCERNS_TO_OPERATOR"
-        ),
+        "recommended_action": recommended_action,
         "recommended_verdict": recommended_verdict,
         "markdown_comment": markdown_comment,
         "recorded_transition": recorded_transition,

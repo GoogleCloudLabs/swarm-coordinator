@@ -260,8 +260,18 @@ export function deriveCardActivity({
   const action = String(pr?.nextAction || '').trim() || String(t.subPhase || '').trim();
   if (Object.hasOwn(NEEDS_YOU_ACTIONS, action)) {
     const ref = prRef(base, pr);
+    const holdReason = String(
+      rawPr?.human_review_hold_reason ||
+        pr?.human_review_hold_reason ||
+        pr?.humanReviewHoldReason ||
+        ''
+    ).trim();
+    const detail =
+      holdReason && (action === 'WAITING_HUMAN_REVIEW' || action === 'AWAITING_WAVE_REVIEW')
+        ? `${NEEDS_YOU_ACTIONS[action]}${ref ? ` on ${ref.ref}` : ''}: ${holdReason} (${action}).`
+        : `${NEEDS_YOU_ACTIONS[action]}${ref ? ` on ${ref.ref}` : ''} (${action}).`;
     return make('needs_you', NEEDS_YOU_ACTIONS[action], {
-      detail: `${NEEDS_YOU_ACTIONS[action]}${ref ? ` on ${ref.ref}` : ''} (${action}).`,
+      detail,
       sinceMs: batonSinceMs,
       blockerRef: ref || { kind: 'human', ref: action },
     });

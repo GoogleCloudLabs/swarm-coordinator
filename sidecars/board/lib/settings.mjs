@@ -119,6 +119,7 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   nit_collector_issues: { default: null },
   ready_labels: [],
   human_only_labels: ['ready-for-human', 'human-only'],
+  human_review_labels: ['needs-human-review'],
   epic_labels: ['epic', 'nit-collector'],
   bot_logins: [
     'github-actions',
@@ -163,6 +164,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
       'tickets_dir',
       'ready_labels',
       'human_only_labels',
+      'human_review_labels',
       'epic_labels',
       'nit_collector_issues',
       'tracker_issue_numbers',
@@ -357,6 +359,13 @@ const FIELD_DEFS = {
     label: 'Human-only labels',
     type: 'string_array',
     description: 'Labels that exclude an issue from autonomous agent dispatch.',
+    policy: true,
+  },
+  human_review_labels: {
+    label: 'Human review labels',
+    type: 'string_array',
+    description:
+      'Labels on a PR or closing issue that hold merging for human review even when auto_merge is true.',
     policy: true,
   },
   epic_labels: {

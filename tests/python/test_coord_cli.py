@@ -552,6 +552,19 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                     "headRefName": "feat/21-leaf",
                                     "headRefOid": oid_101,
                                     "author": {"login": "leaddev"},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                                    "closingIssuesReferences": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "number": 21,
+                                                "labels": {
+                                                    "pageInfo": {"hasNextPage": False},
+                                                    "nodes": [],
+                                                },
+                                            }
+                                        ],
+                                    },
                                     "assignees": {"nodes": [{"login": "leaddev"}]},
                                     "reviewRequests": {"nodes": []},
                                     "commits": {
@@ -616,6 +629,19 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                     "headRefName": "feat/22-schema",
                                     "headRefOid": oid_102,
                                     "author": {"login": "leaddev"},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                                    "closingIssuesReferences": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "number": 22,
+                                                "labels": {
+                                                    "pageInfo": {"hasNextPage": False},
+                                                    "nodes": [],
+                                                },
+                                            }
+                                        ],
+                                    },
                                     "assignees": {"nodes": [{"login": "leaddev"}]},
                                     "reviewRequests": {"nodes": []},
                                     "commits": {
@@ -693,6 +719,19 @@ class BacklogAndPrEnrichmentTests(unittest.TestCase):
                                     "headRefName": "feat/23-settle",
                                     "headRefOid": oid_103,
                                     "author": {"login": "leaddev"},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                                    "closingIssuesReferences": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "number": 23,
+                                                "labels": {
+                                                    "pageInfo": {"hasNextPage": False},
+                                                    "nodes": [],
+                                                },
+                                            }
+                                        ],
+                                    },
                                     "assignees": {"nodes": []},
                                     "reviewRequests": {"nodes": []},
                                     "commits": {
@@ -2109,6 +2148,19 @@ class PortabilityAndBacklogAdapterTests(unittest.TestCase):
                                     "headRefName": "feat/1-endpoint",
                                     "headRefOid": head_oid,
                                     "author": {"login": "dev"},
+                                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                                    "closingIssuesReferences": {
+                                        "pageInfo": {"hasNextPage": False},
+                                        "nodes": [
+                                            {
+                                                "number": 1,
+                                                "labels": {
+                                                    "pageInfo": {"hasNextPage": False},
+                                                    "nodes": [],
+                                                },
+                                            }
+                                        ],
+                                    },
                                     "reviewRequests": {"nodes": []},
                                     "files": {"pageInfo": {"hasNextPage": False}, "nodes": []},
                                     "commits": {
@@ -2524,6 +2576,8 @@ class PortabilityAndBacklogAdapterTests(unittest.TestCase):
                     "headRefName": f"feat/{num}-slice",
                     "headRefOid": head_oid,
                     "author": {"login": "solo-owner"},
+                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                    "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": []},
                     "assignees": {"nodes": []},
                     "reviewRequests": {"nodes": []},
                     "commits": {
@@ -4442,6 +4496,16 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                     "isDraft": is_draft,
                     "mergeStateStatus": "CLEAN",
                     "reviewDecision": "REVIEW_REQUIRED",
+                    "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                    "closingIssuesReferences": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": [
+                            {
+                                "number": issue,
+                                "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                            }
+                        ],
+                    },
                     "reviewRequests": {
                         "nodes": [{"requestedReviewer": {"login": "teammate1"}}],
                     },
@@ -5587,7 +5651,11 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                         "headRefOid": "4950001abcdef",
                         "updatedAt": "2026-11-10T10:00:00Z",
                         "author": {"login": "security-audit", "__typename": "Bot"},
-                        "closingIssuesReferences": {"nodes": []},
+                        "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                        "closingIssuesReferences": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [],
+                        },
                         "files": {"nodes": [{"path": "uv.lock"}]},
                         "reviewRequests": {"nodes": []},
                         "reviews": {"nodes": []},
@@ -5633,7 +5701,11 @@ class CiFailureFlywheelAndPreflightTests(unittest.TestCase):
                         "headRefOid": "4960002abcdef",
                         "updatedAt": "2026-11-10T10:00:00Z",
                         "author": {"login": "dependabot[bot]", "__typename": "Bot"},
-                        "closingIssuesReferences": {"nodes": []},
+                        "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                        "closingIssuesReferences": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [],
+                        },
                         "files": {"nodes": [{"path": "package.json"}, {"path": "src/server.py"}]},
                         "reviewRequests": {"nodes": []},
                         "reviews": {"nodes": []},
@@ -8044,6 +8116,16 @@ class ReadySettleAnchorPromoteReadyAndWatchTests(unittest.TestCase):
             "headRefName": "feat/21-leaf",
             "headRefOid": oid,
             "author": {"login": "leaddev"},
+            "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "closingIssuesReferences": {
+                "pageInfo": {"hasNextPage": False},
+                "nodes": [
+                    {
+                        "number": 21,
+                        "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                    }
+                ],
+            },
             "assignees": {"nodes": []},
             "reviewRequests": {"nodes": []},
             "commits": {

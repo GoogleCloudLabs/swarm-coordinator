@@ -431,11 +431,17 @@ def _make_gql_pr_node(
         "reviewDecision": None,
         "updatedAt": "2026-10-01T00:00:00Z",
         "author": {"login": "dev-worker"},
+        "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "commits": {
             "nodes": [{"commit": {"oid": head_oid, "committedDate": "2026-10-01T00:00:00Z"}}]
         },
         "files": {"pageInfo": {"hasNextPage": False}, "nodes": [{"path": "src/app.py"}]},
-        "closingIssuesReferences": {"nodes": [{"number": number}]},
+        "closingIssuesReferences": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {"number": number, "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+            ],
+        },
         "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "reviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},

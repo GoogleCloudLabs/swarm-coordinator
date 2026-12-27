@@ -207,6 +207,8 @@ def pr_node(
         "headRefName": branch or f"feat/{number}-change",
         "headRefOid": head_oid,
         "author": {"__typename": "User", "login": author},
+        "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        "closingIssuesReferences": {"pageInfo": {"hasNextPage": False}, "nodes": []},
         "assignees": {"nodes": []},
         "reviewRequests": {"nodes": []},
         "commits": {

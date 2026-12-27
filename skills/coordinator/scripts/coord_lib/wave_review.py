@@ -2327,6 +2327,10 @@ def build_wave_review_payload(
         ),
         reviewer_focus=(selected_focus, focus_prior_commit),
     )
+    has_priority_files = any(
+        e.get("_focus_order", 999) < 999 or e.get("_floor_only") for e in files
+    )
+    files_for_payload = ordered(files) if has_priority_files else files
     return {
         "ok": True,
         "schema_version": SCHEMA_VERSION,
@@ -2346,7 +2350,7 @@ def build_wave_review_payload(
         "line_breakdown": line_breakdown,
         "wave_brief": wave_brief,
         "review_bundle": review_bundle,
-        "files": [{k: e[k] for k in public_keys} for e in files],
+        "files": [{k: e[k] for k in public_keys} for e in files_for_payload],
         "lineage": [
             {
                 "sha": c["sha"],

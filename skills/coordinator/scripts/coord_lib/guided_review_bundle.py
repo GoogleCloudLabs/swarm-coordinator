@@ -160,6 +160,12 @@ def select_pr_reviewer_focus(
             prior_ref = rec_head[:7] if len(rec_head) >= 7 else "prior commit"
             tx_prior.append((idx, when, prior_ref, focus))
 
+    if comment_head and tx_head:
+        c_when = comment_head[-1][1]
+        t_when = tx_head[-1][1]
+        if t_when is not None and (c_when is None or t_when > c_when):
+            return tx_head[-1][2], None
+        return comment_head[-1][2], None
     if comment_head:
         return comment_head[-1][2], None
     if tx_head:

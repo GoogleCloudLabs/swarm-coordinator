@@ -1535,19 +1535,23 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
             continue
 
         focus_match = re.match(
-            r"^(?:[-+*]|\d+[.)])\s+`?([^`:\s]+):L?(\d+)`?\s*[:—–-]\s*(.+)$",
+            r"^(?P<bullet>(?:[-+*]|\d+[.)])\s+)?"
+            r"(?:`([^`:\s]+):L?(\d+)`|`([^`:\s]+)`:L?(\d+)|([^`:\s]+):L?(\d+))"
+            r"\s*[:—–-]\s*(.+)$",
             stripped,
         )
         if focus_match:
-            fpath = normalize_focus_path(focus_match.group(1))
-            line_num = int(focus_match.group(2))
-            raw_note = focus_match.group(3)
-            note = clean_focus_note(raw_note, max_len=MAX_FOCUS_NOTE_LEN)
-            if fpath and line_num > 0 and note:
-                file_notes.setdefault(fpath, note)
-                if len(focus_places) < MAX_FOCUS_ITEMS:
-                    focus_places.append({"path": fpath, "line": line_num, "note": note})
-            continue
+            raw_path = focus_match.group(2) or focus_match.group(4) or focus_match.group(6) or ""
+            raw_line = focus_match.group(3) or focus_match.group(5) or focus_match.group(7) or "0"
+            raw_note = focus_match.group(8)
+            if focus_match.group("bullet") or ("/" in raw_path or "." in raw_path):
+                fpath = normalize_focus_path(raw_path)
+                line_num = int(raw_line)
+                note = clean_focus_note(raw_note, max_len=MAX_FOCUS_NOTE_LEN)
+                if fpath and line_num > 0 and note:
+                    if len(focus_places) < MAX_FOCUS_ITEMS:
+                        focus_places.append({"path": fpath, "line": line_num, "note": note})
+                continue
 
         file_match = re.match(
             r"^(?:[-+*]\s+)?`?([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+)`?\s*[:—–-]\s*(.+)$",
@@ -1581,6 +1585,9 @@ def _collect_review_notes(
 ) -> dict[str, Any]:
     """Combine PR body and latest approving adversarial review `### Review notes` (review wins)."""
     pr_notes = _parse_review_notes_section(pr_body)
+    pr_file_notes = dict(pr_notes["file_notes"])
+    for item in pr_notes["focus_places"]:
+        pr_file_notes.setdefault(item["path"], item["note"])
     adv_comments = [
         cm
         for cm, parsed, _when in _verdict_comments_in_order(
@@ -1594,13 +1601,13 @@ def _collect_review_notes(
     adv_notes = (
         _parse_review_notes_section(str(adv_comments[-1].get("body") or ""))
         if adv_comments
-        else {"summary": "", "file_notes": {}, "round1_fix_notes": []}
+        else {"summary": "", "file_notes": {}, "focus_places": [], "round1_fix_notes": []}
     )
     summary = adv_notes["summary"] or pr_notes["summary"]
-    file_notes = {**pr_notes["file_notes"], **adv_notes["file_notes"]}
+    file_notes = {**pr_file_notes, **adv_notes["file_notes"]}
     round1_fix_notes = adv_notes["round1_fix_notes"] or pr_notes["round1_fix_notes"]
     sources: list[str] = []
-    if pr_notes["summary"] or pr_notes["file_notes"] or pr_notes["round1_fix_notes"]:
+    if pr_notes["summary"] or pr_file_notes or pr_notes["round1_fix_notes"]:
         sources.append("pr_body")
     if adv_notes["summary"] or adv_notes["file_notes"] or adv_notes["round1_fix_notes"]:
         sources.append("approving_review")

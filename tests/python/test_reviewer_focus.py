@@ -591,9 +591,13 @@ class AC3AC4WaveReviewFocusTests(_FocusBase):
             self.assertIn(expected_sentence, entry["risk_reasons"][0], path)
 
         # AC3 ordering: focused files lead Must Read ahead of all other
-        # must_read files in reviewer order.
+        # must_read files in reviewer order (including top-level payload["files"]).
         must_read_paths = payload["by_risk"][0]["files"]
         self.assertEqual(must_read_paths[:2], ["src/orders/z_small.py", "src/orders/a_small.py"])
+        self.assertEqual(
+            [f["path"] for f in payload["files"][:2]],
+            ["src/orders/z_small.py", "src/orders/a_small.py"],
+        )
 
         # AC4: large_diff keeps making large files must_read alongside structural & hotspot signals.
         self.assertEqual(files_by_path["src/widgets/layout.py"]["tier"], "must_read")
@@ -691,6 +695,10 @@ class AC3AC4WaveReviewFocusTests(_FocusBase):
         p_a = self._wave_review()
         files_a = {f["path"]: f for f in p_a["files"]}
         self.assertEqual(p_a["by_risk"][0]["files"], ["src/orders/big.py", "src/orders/tie_a.py"])
+        self.assertEqual(
+            [f["path"] for f in p_a["files"][:2]],
+            ["src/orders/big.py", "src/orders/tie_a.py"],
+        )
         for promoted in ("src/orders/big.py", "src/orders/tie_a.py"):
             self.assertEqual(files_a[promoted]["tier"], "must_read", promoted)
             self.assertIn("largest_change", files_a[promoted]["risk_signals"], promoted)
@@ -1068,6 +1076,42 @@ class AC5ReadingGuideFocusTests(_FocusBase):
         self.assertEqual(bundle_by_path["src/generated/api_pb2.py"]["tier"], "generated")
         self.assertEqual(bundle_by_path["src/orders/core.py"]["tier"], "must_read")
 
+    def test_ac5_review_notes_parses_outside_backtick_and_bulletless_focus_lines(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/17-focus-variants")
+        sha = _commit_many(
+            self.repo,
+            {
+                "src/auth/session.py": _py_lines(8),
+                "src/orders/first.py": _py_lines(8),
+                "src/orders/second.py": _py_lines(8),
+                "src/orders/third.py": _py_lines(8),
+            },
+            "feat(#17): focus line syntax variants",
+        )
+        comment = {
+            "id": 106,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2026-12-01T12:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=1, sha=sha[:7])}\n\n"
+                "### Review notes\n"
+                "Note:1: plain prose line without a path stays in summary.\n"
+                "- `src/orders/third.py`:19: Outside-backtick line syntax.\n"
+                "`src/orders/first.py:7`: Bulletless backticked line syntax.\n"
+                "src/orders/second.py:11: Bulletless plain path syntax.\n"
+            ),
+        }
+        data = self._reading_guide(head_oid=sha, issue_comments=[comment])
+        self.assertEqual(
+            [item["path"] for item in data["reading_order"][:3]],
+            ["src/orders/third.py", "src/orders/first.py", "src/orders/second.py"],
+        )
+        self.assertIn("Note:1: plain prose line", data["review_notes"]["summary"])
+        self.assertIn("Outside-backtick line syntax.", data["markdown"])
+        self.assertIn("Bulletless backticked line syntax.", data["markdown"])
+        self.assertIn("Bulletless plain path syntax.", data["markdown"])
+
 
 class AC6CommitSelectionAndFilteringTests(_FocusBase):
     """AC6: head precedence, prior-commit fallback note, ancestor/reopen ignore, missing files."""
@@ -1268,6 +1312,23 @@ class AC6CommitSelectionAndFilteringTests(_FocusBase):
         self.assertEqual(data_tx_head["reading_order"][0]["path"], "src/orders/a_small.py")
         self.assertIn("Check local transition focus on head.", data_tx_head["markdown"])
         self.assertNotIn(c1[:7], data_tx_head["markdown"])
+
+        # 4. Strictly newer tx_head beats an older comment_head on the same head commit.
+        older_head_comment = {
+            "id": 12,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2020-01-01T00:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=2, sha=c2[:7])}\n\n"
+                "### Review notes\n"
+                "- `src/orders/z_small.py:3`: Older head comment focus.\n"
+            ),
+        }
+        data_newer_tx = self._reading_guide(head_oid=c2, issue_comments=[older_head_comment])
+        self.assertEqual(data_newer_tx["reading_order"][0]["path"], "src/orders/a_small.py")
+        self.assertIn("Check local transition focus on head.", data_newer_tx["markdown"])
+        self.assertNotIn("Older head comment focus.", data_newer_tx["markdown"])
 
 
 class AC7SanitizationAndCapTests(_FocusBase):

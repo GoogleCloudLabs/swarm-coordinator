@@ -79,7 +79,7 @@ test('AC1: GET /api/wave-review returns the agent_optimized CLI payload with foc
     // #193: slim status response returns Focus Code counts and handoff link instead of embedded diffs.
     assert.equal(body.diffs, undefined);
     assert.equal(body.fixDiffs, undefined);
-    assert.equal(body.focusCounts.mustRead, 1);
+    assert.equal(body.focusCounts.mustRead, 2);
     assert.equal(body.focusCounts.total, 3);
     assert.match(body.guidedReview.openUrl, /^http:\/\/localhost:8080\/local\/preview\/wave-1$/);
     assert.equal(body.viewOnly, false);

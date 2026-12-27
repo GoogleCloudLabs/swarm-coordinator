@@ -143,9 +143,7 @@ class HumanReviewHoldBase(unittest.TestCase):
             is_draft=is_draft,
             branch=branch,
             author=author,
-            comments=[
-                review_comment(LGTM.format(sha=oid[:7]), at="2026-11-07T11:06:00Z", db_id=1)
-            ],
+            comments=[review_comment(LGTM.format(sha=oid[:7]), at="2026-11-07T11:06:00Z", db_id=1)],
             reviews=reviews or [],
         )
         node["body"] = body
@@ -1159,9 +1157,7 @@ class TestAC6UnreadableLabelsFailClosed(HumanReviewHoldBase):
                 "gql",
                 side_effect=self.cli.GraphQLRateLimitError("rate limited"),
             ),
-            mock.patch.object(
-                self.cli, "gh_rest_json", side_effect=rest_with_failing_issue_labels
-            ),
+            mock.patch.object(self.cli, "gh_rest_json", side_effect=rest_with_failing_issue_labels),
         ):
             code, out, err = run_cli(
                 self.cli,
@@ -1286,7 +1282,7 @@ class TestAC7DefaultUnchangedAndDocs(HumanReviewHoldBase):
             REPO_ROOT / "skills" / "coordinator" / "references" / "role-pr-manager.md"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("`\"human_review_labels\"`", readme)
+        self.assertIn('`"human_review_labels"`', readme)
         self.assertIn("needs-human-review", readme)
         self.assertIn("`human_review_labels`", tdd)
         self.assertIn("needs-human-review", tdd)

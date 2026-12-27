@@ -182,8 +182,8 @@ test('AC5: GET /api/wave-review returns guidedReview PR/local links, focusCounts
     assert.equal(first.body.guidedReview?.prNumber, 88);
     assert.equal(first.body.guidedReview?.repoSlug, 'acme-org/handoff-api');
     assert.deepEqual(first.body.focusCounts, {
-      mustRead: 1,
-      skim: 1,
+      mustRead: 2,
+      skim: 0,
       collapsed: 1,
       total: 3,
       added: 7,

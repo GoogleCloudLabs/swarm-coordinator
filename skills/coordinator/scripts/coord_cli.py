@@ -197,7 +197,6 @@ from coord_lib.config import (  # noqa: E402
     load_coordinator_config as load_coordinator_config,
     matches_any_pattern as matches_any_pattern,
     matches_path_pattern as matches_path_pattern,
-    normalized_human_review_labels as normalized_human_review_labels,
     normalized_label_names as normalized_label_names,
     normalized_ready_labels as normalized_ready_labels,
     not_ready_note as not_ready_note,
@@ -249,6 +248,7 @@ from coord_lib.pr_enrichment import (  # noqa: E402
     cmd_prs as cmd_prs,
     cmd_set_status as cmd_set_status,
     cmd_sync_board as cmd_sync_board,
+    normalized_human_review_labels as normalized_human_review_labels,
 )
 from coord_lib.pr_queries import (  # noqa: E402
     FETCH_GAP_CHECKS as FETCH_GAP_CHECKS,

@@ -39,11 +39,11 @@ from coord_lib.config import (
     _utc_now,
     gql,
     matches_any_pattern,
-    normalized_human_review_labels,
     resolve_backlog_source,
 )
 from coord_lib.pr_enrichment import (
     _enrich_open_pr_node,
+    normalized_human_review_labels,
 )
 from coord_lib.pr_queries import (
     _build_single_open_pr_node_via_rest,

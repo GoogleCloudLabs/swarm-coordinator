@@ -995,21 +995,6 @@ def normalized_ready_labels(cfg: dict[str, Any]) -> list[str]:
     return normalized_label_names(cfg, "ready_labels")
 
 
-def normalized_human_review_labels(cfg: dict[str, Any] | None) -> list[str]:
-    """The `human_review_labels` setting as trimmed lower-case names, each once.
-
-    Omitting the key (or setting it to None) falls back to DEFAULT_CONFIG; an explicit
-    empty list `[]` disables label-based holds.
-    """
-    if (
-        not isinstance(cfg, dict)
-        or "human_review_labels" not in cfg
-        or cfg.get("human_review_labels") is None
-    ):
-        return normalized_label_names(DEFAULT_CONFIG, "human_review_labels")
-    return normalized_label_names(cfg, "human_review_labels")
-
-
 def repo_visibility(
     remote: RemoteRepoInfo,
     gh_cli: str,
@@ -2493,11 +2478,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "ci_required": _ci_required(cfg),
         "dry_run": bool(cfg.get("dry_run", False)),
         "auto_merge": bool(cfg.get("auto_merge", False)),
-        "human_review_labels": list(
-            cfg.get("human_review_labels")
-            if "human_review_labels" in cfg and cfg.get("human_review_labels") is not None
-            else DEFAULT_CONFIG["human_review_labels"]
-        ),
+        "human_review_labels": list(cfg.get("human_review_labels") or []),
         "cross_family_review": bool(cfg.get("cross_family_review", True)),
         "min_cross_family_quota_pct": int(cfg.get("min_cross_family_quota_pct", 15)),
         "merged_retention_hours": float(cfg.get("merged_retention_hours", 24)),

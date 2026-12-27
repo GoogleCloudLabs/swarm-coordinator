@@ -58,7 +58,7 @@ from coord_lib.config import (
     gh_rest_json,
     gql,
     matches_any_pattern,
-    normalized_human_review_labels,
+    normalized_label_names,
     parse_iso_timestamp,
     read_gh_meta_cache,
     resolve_backlog_source,
@@ -91,6 +91,80 @@ from coord_lib.verdicts import (
     resolve_viewer_login,
     summarize_adversarial_reviews,
 )
+
+
+def normalized_human_review_labels(cfg: dict[str, Any] | None) -> list[str]:
+    """The `human_review_labels` setting as trimmed lower-case names, each once.
+
+    Omitting the key (or setting it to None) falls back to DEFAULT_CONFIG; an explicit
+    empty list `[]` disables label-based holds.
+    """
+    if (
+        not isinstance(cfg, dict)
+        or "human_review_labels" not in cfg
+        or cfg.get("human_review_labels") is None
+    ):
+        return normalized_label_names(DEFAULT_CONFIG, "human_review_labels")
+    return normalized_label_names(cfg, "human_review_labels")
+
+
+_PREVIEW_WAVE_REF_RE = re.compile(r"(?:^|/)preview/wave-(\d+)$")
+
+
+def _wave_num_from_branch(ref: str) -> int | None:
+    match = _PREVIEW_WAVE_REF_RE.search(str(ref or "").strip())
+    return int(match.group(1)) if match else None
+
+
+def _read_wave_review_rows_fallback(repo_root: Path) -> list[dict[str, Any]]:
+    path = repo_root / DEFAULT_RUNTIME_REL / "wave_reviews.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for ln in lines:
+        if not ln.strip():
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def _compute_wave_review_state_fallback(
+    rows: list[dict[str, Any]],
+    wave: int,
+    *,
+    head_ref: str,
+    current_head_sha: str | None,
+) -> dict[str, Any]:
+    decisions = [
+        r
+        for r in rows
+        if (
+            (
+                isinstance(r.get("wave"), int)
+                and not isinstance(r.get("wave"), bool)
+                and r["wave"] == wave
+            )
+            or (isinstance(r.get("wave"), str) and r["wave"].isdigit() and int(r["wave"]) == wave)
+        )
+        and r.get("action") in ("approve", "request_fixes")
+    ]
+    last = decisions[-1] if decisions else None
+    if last is None:
+        state = "AWAITING_WAVE_REVIEW"
+    elif last.get("action") == "request_fixes":
+        state = "FIXES_REQUESTED"
+    elif current_head_sha and str(last.get("head_sha") or "") == current_head_sha:
+        state = "APPROVED"
+    else:
+        state = "STALE_HEAD"
+    return {"ok": True, "wave": wave, "state": state, "head_ref": head_ref}
 
 
 def _extract_label_conn(conn: Any) -> tuple[list[str], bool]:
@@ -957,13 +1031,7 @@ def _enrich_open_pr_node(
                             {"label": lbl, "source": "issue", "number": iss_n}
                         )
 
-    from coord_lib.wave_review_ledger import (
-        compute_wave_review_status,
-        read_wave_review_rows,
-        wave_from_ref,
-    )
-
-    wave_num = wave_from_ref(head_branch)
+    wave_num = cli_attr("wave_from_ref", _wave_num_from_branch)(head_branch)
     is_wave_ui_batch = (
         str(delivery_mode or "").strip().lower() == "wave_preview"
         and str(review_surface or "").strip().lower() == "coordinator_ui"
@@ -972,9 +1040,11 @@ def _enrich_open_pr_node(
     wave_review_state: str | None = None
     if is_wave_ui_batch and wave_num is not None:
         wr_rows = (
-            wave_review_rows if wave_review_rows is not None else read_wave_review_rows(repo_root)
+            wave_review_rows
+            if wave_review_rows is not None
+            else cli_attr("read_wave_review_rows", _read_wave_review_rows_fallback)(repo_root)
         )
-        wr_status = compute_wave_review_status(
+        wr_status = cli_attr("compute_wave_review_status", _compute_wave_review_state_fallback)(
             wr_rows,
             wave_num,
             head_ref=head_branch,
@@ -1266,9 +1336,9 @@ def _compute_pr_rows(
     backlog_source = resolve_backlog_source(repo_root, cfg)
     wave_review_rows: list[dict[str, Any]] | None = None
     if delivery_mode == "wave_preview" and review_surface == "coordinator_ui":
-        from coord_lib.wave_review_ledger import read_wave_review_rows
-
-        wave_review_rows = read_wave_review_rows(repo_root)
+        wave_review_rows = cli_attr("read_wave_review_rows", _read_wave_review_rows_fallback)(
+            repo_root
+        )
     issue_labels_by_num: dict[int, list[str]] | None = None
     issue_labels_load_failed = False
     if backlog_source in {"local", "command"} and prs:

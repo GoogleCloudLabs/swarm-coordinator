@@ -355,14 +355,36 @@ def _rest_review_to_node(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _rest_label_nodes(items: list[Any]) -> list[dict[str, str]]:
+def _rest_label_nodes(items: list[Any]) -> tuple[list[dict[str, str]], bool]:
     out: list[dict[str, str]] = []
     for item in items:
-        raw_name = item.get("name") if isinstance(item, dict) else item
-        name = str(raw_name or "").strip()
-        if name:
-            out.append({"name": name})
-    return out
+        if isinstance(item, dict):
+            raw_name = item.get("name")
+        elif isinstance(item, str):
+            raw_name = item
+        else:
+            return [], False
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            return [], False
+        out.append({"name": raw_name.strip()})
+    return out, True
+
+
+def _label_conn_invalid_or_paged(conn: Any) -> bool:
+    if not isinstance(conn, dict):
+        return True
+    if (conn.get("pageInfo") or {}).get("hasNextPage"):
+        return True
+    nodes = conn.get("nodes")
+    if not isinstance(nodes, list):
+        return True
+    for item in nodes:
+        if not isinstance(item, dict):
+            return True
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            return True
+    return False
 
 
 def _mark_truncated_connections(node: dict[str, Any]) -> dict[str, Any]:
@@ -374,36 +396,20 @@ def _mark_truncated_connections(node: dict[str, Any]) -> dict[str, Any]:
         rollup = (commit_node.get("commit") or {}).get("statusCheckRollup") or {}
         if ((rollup.get("contexts") or {}).get("pageInfo") or {}).get("hasNextPage"):
             _note_fetch_gap(node, FETCH_GAP_CHECKS)
-    if "labels" in node:
-        lbl_conn = node.get("labels")
-        if (
-            not isinstance(lbl_conn, dict)
-            or not isinstance(lbl_conn.get("nodes"), list)
-            or (lbl_conn.get("pageInfo") or {}).get("hasNextPage")
-        ):
-            _note_fetch_gap(node, FETCH_GAP_LABELS)
-    if "closingIssuesReferences" in node:
-        cir = node.get("closingIssuesReferences")
-        if (
-            not isinstance(cir, dict)
-            or not isinstance(cir.get("nodes"), list)
-            or (cir.get("pageInfo") or {}).get("hasNextPage")
-        ):
-            _note_fetch_gap(node, FETCH_GAP_LABELS)
-        else:
-            for iss in cir.get("nodes") or []:
-                if not isinstance(iss, dict):
-                    _note_fetch_gap(node, FETCH_GAP_LABELS)
-                    break
-                if "labels" in iss:
-                    iss_lbl = iss.get("labels")
-                    if (
-                        not isinstance(iss_lbl, dict)
-                        or not isinstance(iss_lbl.get("nodes"), list)
-                        or (iss_lbl.get("pageInfo") or {}).get("hasNextPage")
-                    ):
-                        _note_fetch_gap(node, FETCH_GAP_LABELS)
-                        break
+    if _label_conn_invalid_or_paged(node.get("labels")):
+        _note_fetch_gap(node, FETCH_GAP_LABELS)
+    cir = node.get("closingIssuesReferences")
+    if (
+        not isinstance(cir, dict)
+        or not isinstance(cir.get("nodes"), list)
+        or (cir.get("pageInfo") or {}).get("hasNextPage")
+    ):
+        _note_fetch_gap(node, FETCH_GAP_LABELS)
+    else:
+        for iss in cir.get("nodes") or []:
+            if not isinstance(iss, dict) or _label_conn_invalid_or_paged(iss.get("labels")):
+                _note_fetch_gap(node, FETCH_GAP_LABELS)
+                break
     return node
 
 
@@ -842,7 +848,14 @@ def _complete_rich_pr_node(
         else:
             _note_fetch_gap(node, gap)
 
-    if "labels" in node:
+    if "labels" not in node:
+        lbl_items, lbl_ok = _rest_list_all_pages(gh_cli, remote, f"{base_ep}/issues/{num}/labels")
+        lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
+        if lbl_ok and lbl_valid:
+            node["labels"] = {"pageInfo": {"hasNextPage": False}, "nodes": lbl_nodes}
+        else:
+            _note_fetch_gap(node, FETCH_GAP_LABELS)
+    else:
         lbl_conn = node.get("labels")
         if not isinstance(lbl_conn, dict) or not isinstance(lbl_conn.get("nodes"), list):
             _note_fetch_gap(node, FETCH_GAP_LABELS)
@@ -850,46 +863,66 @@ def _complete_rich_pr_node(
             lbl_items, lbl_ok = _rest_list_all_pages(
                 gh_cli, remote, f"{base_ep}/issues/{num}/labels"
             )
-            if lbl_ok:
-                node["labels"] = {
-                    "pageInfo": {"hasNextPage": False},
-                    "nodes": _rest_label_nodes(lbl_items),
-                }
+            lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
+            if lbl_ok and lbl_valid:
+                node["labels"] = {"pageInfo": {"hasNextPage": False}, "nodes": lbl_nodes}
             else:
                 _note_fetch_gap(node, FETCH_GAP_LABELS)
-
-    if "closingIssuesReferences" in node:
-        cir = node.get("closingIssuesReferences")
-        if not isinstance(cir, dict) or not isinstance(cir.get("nodes"), list):
+        elif _label_conn_invalid_or_paged(lbl_conn):
             _note_fetch_gap(node, FETCH_GAP_LABELS)
-        else:
-            if (cir.get("pageInfo") or {}).get("hasNextPage"):
+
+    cir = node.get("closingIssuesReferences")
+    if (
+        "closingIssuesReferences" not in node
+        or not isinstance(cir, dict)
+        or not isinstance(cir.get("nodes"), list)
+    ):
+        _note_fetch_gap(node, FETCH_GAP_LABELS)
+    else:
+        if (cir.get("pageInfo") or {}).get("hasNextPage"):
+            _note_fetch_gap(node, FETCH_GAP_LABELS)
+        for iss_node in cir.get("nodes") or []:
+            if not isinstance(iss_node, dict):
                 _note_fetch_gap(node, FETCH_GAP_LABELS)
-            for iss_node in cir.get("nodes") or []:
-                if not isinstance(iss_node, dict):
-                    _note_fetch_gap(node, FETCH_GAP_LABELS)
-                    continue
-                if "labels" not in iss_node:
-                    continue
-                iss_lbl = iss_node.get("labels")
-                if not isinstance(iss_lbl, dict) or not isinstance(iss_lbl.get("nodes"), list):
-                    _note_fetch_gap(node, FETCH_GAP_LABELS)
-                    continue
-                if (iss_lbl.get("pageInfo") or {}).get("hasNextPage"):
-                    iss_num = int(iss_node.get("number") or 0)
-                    if iss_num > 0:
-                        iss_items, iss_ok = _rest_list_all_pages(
-                            gh_cli, remote, f"{base_ep}/issues/{iss_num}/labels"
-                        )
-                        if iss_ok:
-                            iss_node["labels"] = {
-                                "pageInfo": {"hasNextPage": False},
-                                "nodes": _rest_label_nodes(iss_items),
-                            }
-                        else:
-                            _note_fetch_gap(node, FETCH_GAP_LABELS)
+                continue
+            iss_num = int(iss_node.get("number") or 0)
+            if "labels" not in iss_node:
+                if iss_num > 0:
+                    iss_items, iss_ok = _rest_list_all_pages(
+                        gh_cli, remote, f"{base_ep}/issues/{iss_num}/labels"
+                    )
+                    iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
+                    if iss_ok and iss_valid:
+                        iss_node["labels"] = {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": iss_nodes,
+                        }
                     else:
                         _note_fetch_gap(node, FETCH_GAP_LABELS)
+                else:
+                    _note_fetch_gap(node, FETCH_GAP_LABELS)
+                continue
+            iss_lbl = iss_node.get("labels")
+            if not isinstance(iss_lbl, dict) or not isinstance(iss_lbl.get("nodes"), list):
+                _note_fetch_gap(node, FETCH_GAP_LABELS)
+                continue
+            if (iss_lbl.get("pageInfo") or {}).get("hasNextPage"):
+                if iss_num > 0:
+                    iss_items, iss_ok = _rest_list_all_pages(
+                        gh_cli, remote, f"{base_ep}/issues/{iss_num}/labels"
+                    )
+                    iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
+                    if iss_ok and iss_valid:
+                        iss_node["labels"] = {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": iss_nodes,
+                        }
+                    else:
+                        _note_fetch_gap(node, FETCH_GAP_LABELS)
+                else:
+                    _note_fetch_gap(node, FETCH_GAP_LABELS)
+            elif _label_conn_invalid_or_paged(iss_lbl):
+                _note_fetch_gap(node, FETCH_GAP_LABELS)
     return node
 
 
@@ -1012,12 +1045,17 @@ def _build_single_open_pr_node_via_rest(
                 lbl_items, lbl_ok = _rest_list_all_pages(
                     gh_cli, remote, f"{base_ep}/issues/{num}/labels"
                 )
-                if lbl_ok:
-                    pr_label_nodes = _rest_label_nodes(lbl_items)
+                lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
+                if lbl_ok and lbl_valid:
+                    pr_label_nodes = lbl_nodes
                 else:
                     gaps.append(FETCH_GAP_LABELS)
             else:
-                pr_label_nodes = _rest_label_nodes(raw_pr_labels)
+                lbl_nodes, lbl_valid = _rest_label_nodes(raw_pr_labels)
+                if lbl_valid:
+                    pr_label_nodes = lbl_nodes
+                else:
+                    gaps.append(FETCH_GAP_LABELS)
         else:
             gaps.append(FETCH_GAP_LABELS)
     elif isinstance(pr_summary.get("labels"), list):
@@ -1026,16 +1064,22 @@ def _build_single_open_pr_node_via_rest(
             lbl_items, lbl_ok = _rest_list_all_pages(
                 gh_cli, remote, f"{base_ep}/issues/{num}/labels"
             )
-            if lbl_ok:
-                pr_label_nodes = _rest_label_nodes(lbl_items)
+            lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
+            if lbl_ok and lbl_valid:
+                pr_label_nodes = lbl_nodes
             else:
                 gaps.append(FETCH_GAP_LABELS)
         else:
-            pr_label_nodes = _rest_label_nodes(raw_sum_labels)
+            lbl_nodes, lbl_valid = _rest_label_nodes(raw_sum_labels)
+            if lbl_valid:
+                pr_label_nodes = lbl_nodes
+            else:
+                gaps.append(FETCH_GAP_LABELS)
     else:
         lbl_items, lbl_ok = _rest_list_all_pages(gh_cli, remote, f"{base_ep}/issues/{num}/labels")
-        if lbl_ok:
-            pr_label_nodes = _rest_label_nodes(lbl_items)
+        lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
+        if lbl_ok and lbl_valid:
+            pr_label_nodes = lbl_nodes
         else:
             gaps.append(FETCH_GAP_LABELS)
 
@@ -1047,13 +1091,14 @@ def _build_single_open_pr_node_via_rest(
         iss_items, iss_ok = _rest_list_all_pages(
             gh_cli, remote, f"{base_ep}/issues/{iss_num}/labels"
         )
-        if iss_ok:
+        iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
+        if iss_ok and iss_valid:
             closing_ref_nodes.append(
                 {
                     "number": iss_num,
                     "labels": {
                         "pageInfo": {"hasNextPage": False},
-                        "nodes": _rest_label_nodes(iss_items),
+                        "nodes": iss_nodes,
                     },
                 }
             )

@@ -318,6 +318,42 @@ class TestAC1HumanReviewLabelsConfigAndHold(HumanReviewHoldBase):
         self.assertIs(row.get("human_review_hold"), True)
         self.assertIn("42", str(row.get("human_review_hold_reason") or ""))
 
+    def test_b2_local_ticket_checked_even_when_pr_num_equals_ticket_num_or_github_cir_present(
+        self,
+    ) -> None:
+        tdir = self.repo / ".agents" / "coordinator" / "tickets"
+        tdir.mkdir(parents=True, exist_ok=True)
+        # Local ticket #13 shares the same number as PR #13 and has the hold label even though
+        # GitHub closingIssuesReferences listed #13 with empty labels.
+        (tdir / "13-same-num.md").write_text(
+            "---\nnumber: 13\ntitle: Ticket 13\nstate: open\n"
+            "labels: [needs-human-review]\n---\n\nDetails.\n",
+            encoding="utf-8",
+        )
+        node = self._ready_pr(
+            13,
+            labels=_labels_conn([]),
+            closing_issues=_closing_issues_conn([(13, [])]),
+            body="Closes #13",
+        )
+        code, rows, err = self._run_prs_gql([node], cfg={"backlog_source": "local"})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rows[0]["next_action"], "WAITING_HUMAN_REVIEW")
+        self.assertIs(rows[0].get("human_review_hold"), True)
+        self.assertIn("#13", str(rows[0].get("human_review_hold_reason") or ""))
+
+        # Missing/unreadable local ticket (#999 not on disk) fails closed with labels gap.
+        missing_node = self._ready_pr(
+            14,
+            labels=_labels_conn([]),
+            closing_issues=_closing_issues_conn([]),
+            body="Closes #999",
+        )
+        code_m, rows_m, err_m = self._run_prs_gql([missing_node], cfg={"backlog_source": "local"})
+        self.assertEqual(code_m, 0, err_m)
+        self.assertIn("labels", rows_m[0]["data_gaps"])
+        self.assertTrue(rows_m[0]["next_action"].startswith("WAITING_COMPLETE_DATA"))
+
     def test_rest_fallback_positive_hold_and_release_parity(self) -> None:
         write_config(
             self.repo,
@@ -789,11 +825,54 @@ class TestAC3HoldReleaseConditions(HumanReviewHoldBase):
             branch="preview/wave-1",
             labels=_labels_conn(["needs-human-review"]),
             closing_issues=_closing_issues_conn([(42, [])]),
+            reviews=[_review_node("teammate", "APPROVED", new_wave_head)],
         )
-        code, rows, err = self._run_prs_gql([stale_wave_node], cfg=wave_cfg)
+        code, rows, err = self._run_prs_gql(
+            [stale_wave_node],
+            cfg={**wave_cfg, "teammate_logins": ["teammate"]},
+        )
         self.assertEqual(code, 0, err)
+        # B4: GitHub head approval must NOT clear a wave_preview + coordinator_ui wave hold.
         self.assertEqual(rows[0]["next_action"], "AWAITING_WAVE_REVIEW")
         self.assertIs(rows[0].get("human_review_hold"), True)
+
+    def test_b3_head_approval_does_not_bypass_requested_or_configured_reviewers(self) -> None:
+        # Unlabeled PR with reviewDecision=None, reviewer-a still requested, reviewer-b approved:
+        # must stay WAITING_HUMAN_REVIEW (never bypass requested_reviewers to READY_TO_MERGE).
+        node = self._ready_pr(
+            2901,
+            labels=_labels_conn([]),
+            closing_issues=_closing_issues_conn([(42, [])]),
+            requested_reviewers=["reviewer-a"],
+            review_decision=None,
+            reviews=[_review_node("reviewer-b", "APPROVED", self.head)],
+        )
+        code, rows, err = self._run_prs_gql(
+            [node],
+            cfg={"teammate_logins": ["reviewer-a", "reviewer-b"], "auto_merge": True},
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(rows[0]["next_action"], "WAITING_HUMAN_REVIEW")
+
+        # Also when default_reviewers is configured and review_decision is empty.
+        node2 = self._ready_pr(
+            2902,
+            labels=_labels_conn([]),
+            closing_issues=_closing_issues_conn([(42, [])]),
+            requested_reviewers=[],
+            review_decision=None,
+            reviews=[_review_node("reviewer-b", "APPROVED", self.head)],
+        )
+        code2, rows2, err2 = self._run_prs_gql(
+            [node2],
+            cfg={
+                "default_reviewers": ["reviewer-a"],
+                "teammate_logins": ["reviewer-a", "reviewer-b"],
+                "auto_merge": True,
+            },
+        )
+        self.assertEqual(code2, 0, err2)
+        self.assertNotEqual(rows2[0]["next_action"], "READY_TO_MERGE")
 
 
 class TestAC4ChangesRequestedAlwaysHolds(HumanReviewHoldBase):
@@ -1073,6 +1152,28 @@ class TestAC6UnreadableLabelsFailClosed(HumanReviewHoldBase):
                     closing_issues=_closing_issues_conn([(42, [])]),
                 ),
             ),
+            (
+                "malformed_empty_dict_label_node",
+                self._ready_pr(
+                    581,
+                    labels={"pageInfo": {"hasNextPage": False}, "nodes": [{}]},
+                ),
+            ),
+            (
+                "malformed_null_name_label_node",
+                self._ready_pr(
+                    582,
+                    labels={"pageInfo": {"hasNextPage": False}, "nodes": [{"name": None}]},
+                ),
+            ),
+            (
+                "missing_pr_labels_key_and_rest_fail",
+                {k: v for k, v in self._ready_pr(583).items() if k != "labels"},
+            ),
+            (
+                "missing_closing_issues_key",
+                {k: v for k, v in self._ready_pr(584).items() if k != "closingIssuesReferences"},
+            ),
         ]
 
         def fail_labels(_gh: str, endpoint: str, **_kwargs: Any) -> Any:
@@ -1251,6 +1352,68 @@ class TestAC6UnreadableLabelsFailClosed(HumanReviewHoldBase):
         self.assertIn("labels", a_payload.get("data_gaps") or [])
         self.assertEqual(a_payload.get("recommended_action"), "ASSESS_AGAIN_LATER")
 
+    def test_b5_assess_bot_pr_separates_cleanliness_from_merge_hold(self) -> None:
+        held_bot_node = self._ready_pr(
+            62,
+            author="dependabot[bot]",
+            author_type="Bot",
+            body="Bump urllib3 from 2.2.2 to 2.2.3",
+            labels=_labels_conn(["needs-human-review"]),
+            closing_issues=_closing_issues_conn([]),
+            extra={
+                "title": "Bump urllib3 from 2.2.2 to 2.2.3",
+                "files": {
+                    "pageInfo": {"hasNextPage": False},
+                    "nodes": [{"path": "requirements.txt"}],
+                },
+            },
+        )
+        write_config(
+            self.repo,
+            owner_login="leaddev",
+            default_reviewers=[],
+            settle_seconds=0,
+            dry_run=False,
+            auto_merge=True,
+        )
+        with (
+            mock.patch.object(self.cli, "gql", return_value=_gql_open_prs([held_bot_node])),
+            mock.patch.object(
+                self.cli,
+                "gh_rest_json",
+                side_effect=lambda _gh, ep, **_kw: (
+                    [{"number": 62, "head": {"sha": self.head}, "base": {"ref": "main"}}]
+                    if "/pulls?state=open" in ep
+                    else []
+                ),
+            ),
+            mock.patch.object(
+                self.cli,
+                "_fetch_pr_unified_diff",
+                return_value=f"+++ {'b'}/requirements.txt\n+urllib3==2.2.3\n",
+            ),
+        ):
+            code, out, err = run_cli(
+                self.cli,
+                [
+                    "--repo-dir",
+                    str(self.repo),
+                    "assess-bot-pr",
+                    "--pr",
+                    "62",
+                    "--no-cache",
+                    "--json",
+                ],
+            )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["verdict"], "LGTM")
+        self.assertIs(payload["human_review_hold"], True)
+        self.assertNotEqual(payload["recommended_action"], "APPROVE_AND_MERGE")
+        self.assertNotEqual(payload["recommended_verdict"], "APPROVE_AND_MERGE")
+        self.assertEqual(payload["recommended_action"], "WAITING_HUMAN_REVIEW")
+        self.assertIn("Merge hold", payload["markdown_comment"])
+
 
 class TestAC7DefaultUnchangedAndDocs(HumanReviewHoldBase):
     """AC7: Default behavior unchanged when label unused; README, TDD, and skill docs updated."""
@@ -1292,6 +1455,7 @@ class TestAC7DefaultUnchangedAndDocs(HumanReviewHoldBase):
         self.assertIn("human_review_labels", prmgr)
         self.assertIn("WAITING_HUMAN_REVIEW", prmgr)
         self.assertIn("CHANGES_REQUESTED", prmgr)
+        self.assertIn("prs --no-cache --json", prmgr)
 
 
 if __name__ == "__main__":

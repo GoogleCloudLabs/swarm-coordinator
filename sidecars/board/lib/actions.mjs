@@ -1638,6 +1638,29 @@ async function executeOperatorActionInner(
     return fullCandidates[0] || '';
   };
 
+  const inspectBotPrHold = (prNum, targetCard) => {
+    const cachedPrs = getRepoCache(repoRoot)?.prs;
+    const prList = Array.isArray(cachedPrs?.list)
+      ? cachedPrs.list
+      : Array.isArray(cachedPrs?.data)
+      ? cachedPrs.data
+      : [];
+    const cachedPr = prList.find((p) => Number(p?.number || 0) === prNum) || null;
+    const cardPr = targetCard?.pr || {};
+    const actions = [String(cardPr.nextAction || '').trim(), String(cachedPr?.next_action || '').trim()];
+    const humanHold =
+      Boolean(cardPr.humanReviewHold || cachedPr?.human_review_hold) ||
+      actions.some((a) => a === 'WAITING_HUMAN_REVIEW' || a === 'AWAITING_WAVE_REVIEW');
+    const hasChangesRequested =
+      Boolean((cardPr.changesRequestedBy?.length || 0) > 0 || (cachedPr?.changes_requested_by?.length || 0) > 0) ||
+      String(cardPr.reviewDecision || cachedPr?.review_decision || '').toUpperCase() === 'CHANGES_REQUESTED' ||
+      actions.some((a) => a.startsWith('CHANGES_REQUESTED') || a.startsWith('WAITING_REREVIEW'));
+    const holdReason = String(
+      cardPr.humanReviewHoldReason || cachedPr?.human_review_hold_reason || ''
+    ).trim();
+    return { humanHold, hasChangesRequested, holdReason };
+  };
+
   if (action === 'assess_bot_pr') {
     const prNumber = Number(body?.prNumber || body?.pr || issue || 0);
     if (!prNumber) return { ok: false, error: 'Missing PR number for assess_bot_pr' };
@@ -1652,9 +1675,17 @@ async function executeOperatorActionInner(
       const msg = `Invalid or unresolved PR head commit SHA "${bodyHead}" for Bot PR #${prNumber}; a full 40-character hexadecimal SHA is required.`;
       return { ok: false, error: msg, message: msg };
     }
-    if (dryRun || !autoMerge) {
+    const { humanHold, hasChangesRequested, holdReason: labelHoldReason } = inspectBotPrHold(
+      prNumber,
+      targetCard
+    );
+    if (dryRun || !autoMerge || humanHold || hasChangesRequested) {
       const holdReason = dryRun
         ? 'dry_run is true (no approval or merge permitted)'
+        : hasChangesRequested
+        ? 'a trusted reviewer requested changes (CHANGES_REQUESTED holds merge)'
+        : humanHold
+        ? `human review hold is active (${labelHoldReason || 'WAITING_HUMAN_REVIEW'})`
         : 'auto_merge is false (default; manual approval/merge required)';
       const headHint = headOid ? ` (head ${headOid})` : '';
       await deliverCoordinatorMessage(
@@ -1664,6 +1695,10 @@ async function executeOperatorActionInner(
         ok: true,
         message: dryRun
           ? `Requested Coordinator to assess Bot PR #${prNumber} (assess-only; dry_run enabled).`
+          : hasChangesRequested
+          ? `Requested Coordinator to assess Bot PR #${prNumber} (assess-only; CHANGES_REQUESTED hold active).`
+          : humanHold
+          ? `Requested Coordinator to assess Bot PR #${prNumber} (assess-only; human review hold active).`
           : `Requested Coordinator to assess Bot PR #${prNumber} (assess-only; auto_merge disabled).`,
       };
     }
@@ -1672,7 +1707,7 @@ async function executeOperatorActionInner(
       return { ok: false, error: msg, message: msg };
     }
     await deliverCoordinatorMessage(
-      `[Operator UI · PR #${prNumber} · Bot PR Assessment & Merge] Guardrails: auto_merge is true and dry_run is false (pinned head ${headOid}). Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM), approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`) once CI & the 5m settle window are green, then record MERGED.`
+      `[Operator UI · PR #${prNumber} · Bot PR Assessment & Merge] Guardrails: auto_merge is true and dry_run is false (pinned head ${headOid}). Record BOT_PR_ASSESSING via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_ASSESSING --pr ${prNumber} --agent coordinator\` and run a full bot-PR assessment via \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" assess-bot-pr --pr ${prNumber} --run-gate --record --post --json\`. If it answers ASSESS_AGAIN_LATER (exit code 3), part of the PR could not be read and nothing was recorded: run the same command again in a few minutes. If concerns are found, escalate to the operator with [NEEDS_DECISION]. If clean (verdict LGTM and recommended_action == APPROVE_AND_MERGE), re-check live state with \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" prs --no-cache --json\` immediately before merging and only when \`next_action == "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"\` at head ${headOid} approve (\`${ghCli} pr review ${prNumber} --approve\`) and squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`), then record MERGED.`
     );
     return {
       ok: true,
@@ -1689,6 +1724,17 @@ async function executeOperatorActionInner(
       const msg = `Dry-run mode active (dry_run: true): holding Bot PR #${prNumber} without approving or merging.`;
       return { ok: false, dryRun: true, error: msg, message: msg };
     }
+    const { humanHold, hasChangesRequested, holdReason: labelHoldReason } = inspectBotPrHold(
+      prNumber,
+      targetCard
+    );
+    if (hasChangesRequested || humanHold) {
+      const why = hasChangesRequested
+        ? 'a trusted reviewer requested changes (CHANGES_REQUESTED)'
+        : `human review hold is active (${labelHoldReason || 'WAITING_HUMAN_REVIEW'})`;
+      const msg = `Holding Bot PR #${prNumber} without approving or merging because ${why}.`;
+      return { ok: false, error: msg, message: msg };
+    }
     const bodyHead = String(body?.head_oid || body?.headOid || '').trim();
     const headOid = resolveBotPrHeadOid(prNumber, targetCard);
     if (!headOid) {
@@ -1699,7 +1745,7 @@ async function executeOperatorActionInner(
     }
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
-      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber} at head ${headOid}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`) once CI checks pass, and record \`MERGED\`.`
+      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber} at head ${headOid}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, verify live state with \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" prs --no-cache --json\` confirming \`next_action == "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"\` at head ${headOid} (aborting if held or if CHANGES_REQUESTED is active), then approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`), and record \`MERGED\`.`
     );
     return {
       ok: true,

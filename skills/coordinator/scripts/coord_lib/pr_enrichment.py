@@ -180,9 +180,10 @@ def _extract_label_conn(conn: Any) -> tuple[list[str], bool]:
     for item in nodes:
         if not isinstance(item, dict):
             return [], False
-        name = str(item.get("name") or "").strip()
-        if name:
-            names.append(name)
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            return [], False
+        names.append(raw_name.strip())
     return names, True
 
 
@@ -295,13 +296,9 @@ def _select_pr_next_action(
         return "WAITING_HUMAN_REVIEW"
     if human_review_hold:
         return "AWAITING_WAVE_REVIEW" if human_review_hold_via_wave else "WAITING_HUMAN_REVIEW"
-    head_approved_clear = bool(approved_head_by) and review_decision == ""
-    wave_approved_clear = bool(wave_review_approved_on_head) and review_decision == ""
     if (
         (
             review_decision == "APPROVED"
-            or head_approved_clear
-            or wave_approved_clear
             or (
                 not configured_reviewers
                 and not requested_reviewers
@@ -946,13 +943,23 @@ def _enrich_open_pr_node(
         )
         if str(x).strip()
     }
-    labels_known_schema = ("labels" in pr) or (pr.get("fetchSource") == "rest")
     pr_labels: list[str] = []
     labels_gap = FETCH_GAP_LABELS in data_gaps
     if "labels" in pr:
         pr_labels, pr_lbl_ok = _extract_label_conn(pr.get("labels"))
         if not pr_lbl_ok:
             labels_gap = True
+    elif pr_num_int > 0 and pr.get("fetchSource") != "rest":
+        lbl_items, lbl_ok = _rest_list_all_pages(
+            gh_cli, remote, f"repos/{remote.owner}/{remote.name}/issues/{pr_num_int}/labels"
+        )
+        lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
+        if lbl_ok and lbl_valid:
+            pr_labels = [n["name"] for n in lbl_nodes]
+        else:
+            labels_gap = True
+    else:
+        labels_gap = True
 
     closing_issue_labels: dict[int, list[str]] = {}
     if "closingIssuesReferences" in pr:
@@ -975,8 +982,21 @@ def _enrich_open_pr_node(
                         labels_gap = True
                     elif iss_n > 0:
                         closing_issue_labels[iss_n] = iss_lbls
-                elif labels_known_schema and iss_n > 0:
+                elif iss_n > 0 and backlog_source == "github" and pr.get("fetchSource") != "rest":
+                    iss_items, iss_ok = _rest_list_all_pages(
+                        gh_cli,
+                        remote,
+                        f"repos/{remote.owner}/{remote.name}/issues/{iss_n}/labels",
+                    )
+                    iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
+                    if iss_ok and iss_valid:
+                        closing_issue_labels[iss_n] = [n["name"] for n in iss_nodes]
+                    else:
+                        labels_gap = True
+                elif backlog_source == "github":
                     labels_gap = True
+    elif backlog_source == "github":
+        labels_gap = True
 
     body_closing_issues, _ = extract_pr_issue_refs(
         pr.get("title") or "",
@@ -985,25 +1005,38 @@ def _enrich_open_pr_node(
         nit_nums,
         closing_issues_references=None,
     )
-    label_check_issues = (closing_issues | body_closing_issues) - {pr_num_int}
-    for iss_n in sorted(label_check_issues):
-        if iss_n in closing_issue_labels:
-            continue
-        if backlog_source in {"local", "command"}:
-            if issue_labels_load_failed:
+    all_closing_candidates = closing_issues | body_closing_issues
+    if backlog_source in {"local", "command"}:
+        # Check configured local/command ticket labels independently of GitHub closing issues
+        # and without excluding pr_num_int (local ticket numbers are a separate namespace).
+        for iss_n in sorted(all_closing_candidates):
+            if issue_labels_load_failed or issue_labels_by_num is None:
                 labels_gap = True
-            elif issue_labels_by_num is not None:
-                closing_issue_labels[iss_n] = list(issue_labels_by_num.get(iss_n) or [])
-        elif labels_known_schema and pr.get("fetchSource") != "rest":
-            iss_items, iss_ok = _rest_list_all_pages(
-                gh_cli,
-                remote,
-                f"repos/{remote.owner}/{remote.name}/issues/{iss_n}/labels",
-            )
-            if iss_ok:
-                closing_issue_labels[iss_n] = [
-                    n["name"] for n in _rest_label_nodes(iss_items) if n.get("name")
-                ]
+            elif iss_n not in issue_labels_by_num:
+                labels_gap = True
+            else:
+                merged_lbls = list(closing_issue_labels.get(iss_n) or [])
+                seen_lower = {x.lower() for x in merged_lbls}
+                for lbl in issue_labels_by_num[iss_n]:
+                    if lbl.lower() not in seen_lower:
+                        seen_lower.add(lbl.lower())
+                        merged_lbls.append(lbl)
+                closing_issue_labels[iss_n] = merged_lbls
+    else:
+        for iss_n in sorted(all_closing_candidates - {pr_num_int}):
+            if iss_n in closing_issue_labels:
+                continue
+            if pr.get("fetchSource") != "rest":
+                iss_items, iss_ok = _rest_list_all_pages(
+                    gh_cli,
+                    remote,
+                    f"repos/{remote.owner}/{remote.name}/issues/{iss_n}/labels",
+                )
+                iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
+                if iss_ok and iss_valid:
+                    closing_issue_labels[iss_n] = [n["name"] for n in iss_nodes]
+                else:
+                    labels_gap = True
             else:
                 labels_gap = True
 
@@ -1053,7 +1086,10 @@ def _enrich_open_pr_node(
         wave_review_state = str(wr_status.get("state") or "AWAITING_WAVE_REVIEW")
 
     wave_review_approved_on_head = wave_review_state == "APPROVED"
-    hold_cleared_by_approval = bool(approved_head_by) or wave_review_approved_on_head
+    # In wave_preview + coordinator_ui, only Wave Review APPROVED at head clears a wave hold.
+    hold_cleared_by_approval = (
+        wave_review_approved_on_head if is_wave_ui_batch else bool(approved_head_by)
+    )
     human_review_hold = bool(human_review_hold_matches) and not hold_cleared_by_approval
     active_hold_matches = human_review_hold_matches if human_review_hold else []
     human_review_hold_reason = _format_human_review_hold_reason(active_hold_matches)

@@ -110,13 +110,14 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
      4. **Pre-Merge Trial Gate (`needs_trial_merge_gate`):**
         - When `needs_trial_merge_gate == false`, skip scratch trial-merge testing and squash-merge immediately.
         - When `needs_trial_merge_gate == true`, create a temporary detached worktree in your scratch directory (`git worktree add --detach <scratch>/wt-merge-<PR> origin/<base_branch>`), run `git merge --no-commit --no-ff origin/<head_branch>`, execute `gate_command`, and clean up `<scratch>/wt-merge-<PR>` + `git worktree prune`. Bounce to `@coordinator` if the combined trial fails.
-     5. **Pinned Squash-Merge & Per-PR Typed Transition (Inside the Loop):**
+     5. **Uncached Pre-Merge Check, Pinned Squash-Merge & Per-PR Typed Transition (Inside the Loop):**
+        Immediately before each `pr merge` (including after any `needs_trial_merge_gate` trial), run `python3 <SKILL_DIR>/scripts/coord_cli.py prs --no-cache --json`. Abort and report/bounce if the command fails or `next_action` is no longer `READY_TO_MERGE` for `<head_oid>` (for example, a late `human_review_labels` label, unreadable labels, or `CHANGES_REQUESTED` review). Only when still `READY_TO_MERGE`:
         ```bash
         <gh_cli> pr merge <PR> -R <gh_repo_arg> --squash --delete-branch --match-head-commit <head_oid>
         python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event MERGED --head <head_oid[:7]> --agent pr-mgr
         ```
         When draining multiple PRs in a single sweep turn, record `coord_cli.py transition ... --event MERGED` immediately **for each merged PR inside the loop** (not just once at the end of the turn), and when `human_escape == true` on that PR also run `python3 <SKILL_DIR>/scripts/coord_cli.py record-escape --pr <PR> --issue <N>` and include `HUMAN_ESCAPE_CAPTURED PR #<PR>` in your merge notice.
-     6. **Immediate Same-Turn Re-Poll:** Wait 5 seconds, fetch `origin`, and re-run `coord_cli.py prs --json` to merge the next `READY_TO_MERGE` PR or immediately bounce any newly `DIRTY` sibling PR. Once the batch loop finishes, run `coord_cli.py sync-board --apply`, `coord_cli.py worktrees --skip-sizes --prune-merged`, and post `@coordinator MERGED PR #<PR> ...`.
+     6. **Immediate Same-Turn Re-Poll:** Wait 5 seconds, fetch `origin`, and re-run `coord_cli.py prs --no-cache --json` to merge the next `READY_TO_MERGE` PR or immediately bounce any newly `DIRTY` or held sibling PR. Once the batch loop finishes, run `coord_cli.py sync-board --apply`, `coord_cli.py worktrees --skip-sizes --prune-merged`, and post `@coordinator MERGED PR #<PR> ...`.
 
    - **`BOT_PR_NEEDS_ASSESSMENT`, `BOT_PR_ASSESSING`, or `BOT_PR_CONCERNS_NEEDS_OPERATOR`:**
      - When an open bot-authored PR (`is_bot_pr == true`) has `next_action == "BOT_PR_NEEDS_ASSESSMENT"`, run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <PR> --pr <PR> --event BOT_PR_ASSESSING --head <head_oid[:7]> --agent pr-mgr` and execute `python3 <SKILL_DIR>/scripts/coord_cli.py assess-bot-pr --pr <PR> --run-gate --record --post --json` (or notify `@coordinator` to run it). Note that `--run-gate` automatically skips fork pull requests (`isCrossRepository: true`), unverified authors, and pull requests with any `high`-severity static concern (reporting `gate_skipped_reason` and leaving `verdict == "CONCERNS"`).
@@ -125,8 +126,8 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
 
    - **`BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE`:**
      - Applies when a bot-authored PR (`is_bot_pr == true`) has passed assessment (`bot_assessment_status == "approved"`), `ci_settled_5m == true`, `merge_state_status` is `CLEAN` or `HAS_HOOKS`, and 0 unresolved threads remain.
-     - If `assess-bot-pr --run-gate` was not already run on `<head_oid>`, run `python3 <SKILL_DIR>/scripts/coord_cli.py assess-bot-pr --pr <PR> --run-gate --record --post --json` first and abort if any concern is raised.
-     - Approve via `<gh_cli> pr review <PR> -R <gh_repo_arg> --approve`, squash-merge via `<gh_cli> pr merge <PR> -R <gh_repo_arg> --squash --delete-branch --match-head-commit <head_oid>`, record `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <PR> --pr <PR> --event MERGED --head <head_oid[:7]> --agent pr-mgr`, and run `coord_cli.py sync-board --apply` + `coord_cli.py worktrees --skip-sizes --prune-merged`.
+     - If `assess-bot-pr --run-gate` was not already run on `<head_oid>`, run `python3 <SKILL_DIR>/scripts/coord_cli.py assess-bot-pr --pr <PR> --run-gate --record --post --json` first and abort if any concern or hold is raised.
+     - Immediately before approving or merging, run `python3 <SKILL_DIR>/scripts/coord_cli.py prs --no-cache --json` and abort if it fails or `next_action` is no longer `BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE` at `<head_oid>`. Only then approve via `<gh_cli> pr review <PR> -R <gh_repo_arg> --approve`, squash-merge via `<gh_cli> pr merge <PR> -R <gh_repo_arg> --squash --delete-branch --match-head-commit <head_oid>`, record `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <PR> --pr <PR> --event MERGED --head <head_oid[:7]> --agent pr-mgr`, and run `coord_cli.py sync-board --apply` + `coord_cli.py worktrees --skip-sizes --prune-merged`.
 
 ## Change Requests Say Why
 

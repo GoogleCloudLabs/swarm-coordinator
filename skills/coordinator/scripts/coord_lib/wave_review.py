@@ -782,33 +782,33 @@ def _select_transition_reviewer_focus(
     return [], None
 
 
-def _is_floor_production_entry(entry: dict[str, Any], cfg: dict[str, Any]) -> bool:
+def _is_floor_production_path(
+    path: str, cfg: dict[str, Any], *, changed_lines: int, binary: bool = False
+) -> bool:
     """True for changed plain production source files eligible for the 2-file floor."""
-    path = entry["path"]
-    if entry.get("binary") or int(entry.get("changed_lines") or 0) <= 0:
-        return False
-    if not _is_source(path):
+    if binary or changed_lines <= 0 or not _is_source(path):
         return False
     if _is_test_path(path, cfg) or _is_style_or_asset(path):
         return False
-    raw_generated = cfg.get("generated_file_globs")
-    generated = [str(x) for x in raw_generated] if isinstance(raw_generated, list) else []
-    if generated and matches_any_pattern(path, generated):
-        return False
-    return True
+    return not _is_portable_generated(path, cfg)
 
 
 def _apply_largest_change_floor(files: list[dict[str, Any]], cfg: dict[str, Any]) -> None:
     """Ensure at least 2 changed production source files are must_read when available."""
-    prod_must_read = sum(
-        1 for e in files if e["tier"] == "must_read" and _is_floor_production_entry(e, cfg)
-    )
+
+    def _eligible(entry: dict[str, Any]) -> bool:
+        return _is_floor_production_path(
+            entry["path"],
+            cfg,
+            changed_lines=int(entry.get("changed_lines") or 0),
+            binary=bool(entry.get("binary")),
+        )
+
+    prod_must_read = sum(1 for e in files if e["tier"] == "must_read" and _eligible(e))
     if prod_must_read >= LARGEST_CHANGE_FLOOR:
         return
     needed = LARGEST_CHANGE_FLOOR - prod_must_read
-    candidates = [
-        e for e in files if e["tier"] != "must_read" and _is_floor_production_entry(e, cfg)
-    ]
+    candidates = [e for e in files if e["tier"] != "must_read" and _eligible(e)]
     candidates.sort(key=lambda e: (-e["changed_lines"], e["path"]))
     for cand in candidates[:needed]:
         cand["tier"] = "must_read"
@@ -859,7 +859,7 @@ def _classify(
 
     signals: list[str] = []
     reasons: list[str] = []
-    if plain and focus_reasons:
+    if plain and not _is_portable_generated(path, cfg) and focus_reasons:
         signals.append("reviewer_focus")
         reasons.extend(focus_reasons)
     if hotspot and plain and is_source:
@@ -2022,10 +2022,8 @@ def build_portable_review_bundle(
         entries.append(entry)
 
     def _is_floor_portable(item: dict[str, Any]) -> bool:
-        return (
-            item["tier"] not in {"tests", "styles", "generated"}
-            and (item["additions"] + item["deletions"]) > 0
-            and _is_portable_source(item["path"])
+        return item["tier"] not in {"tests", "styles", "generated"} and _is_floor_production_path(
+            item["path"], cfg, changed_lines=item["additions"] + item["deletions"]
         )
 
     prod_must_read = sum(

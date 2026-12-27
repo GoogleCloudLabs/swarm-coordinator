@@ -362,7 +362,7 @@ def format_focus_reason(
     """Clean, length-cap, and format one reviewer focus sentence."""
     cleaned = clean_focus_note(note, max_len=MAX_FOCUS_NOTE_LEN)
     sanitized = str(sanitizer(cleaned) or "") if sanitizer is not None else cleaned
-    body = clean_focus_note(sanitized or cleaned, max_len=MAX_FOCUS_NOTE_LEN)
+    body = clean_focus_note(sanitized, max_len=MAX_FOCUS_NOTE_LEN)
     if not body:
         return ""
     is_pos_line = isinstance(line, int) and not isinstance(line, bool) and line > 0

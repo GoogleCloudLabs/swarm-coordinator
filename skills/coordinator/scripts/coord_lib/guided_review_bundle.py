@@ -122,10 +122,13 @@ def select_pr_reviewer_focus(
             viewer_resolver=viewer_resolver,
         )
     ):
-        if parsed.get("verdict") not in {VERDICT_LGTM, VERDICT_CHANGES_NEEDED}:
+        verdict = parsed.get("verdict")
+        if parsed.get("loose") or verdict not in {VERDICT_LGTM, VERDICT_CHANGES_NEEDED}:
+            continue
+        shas = [str(s).strip() for s in (parsed.get("shas") or []) if str(s).strip()]
+        if verdict == VERDICT_LGTM and not shas:
             continue
         focus = parse_notes_fn(str(cm.get("body") or ""))["focus_places"]
-        shas = [str(s).strip() for s in (parsed.get("shas") or []) if str(s).strip()]
         if head_oid and any(_same_commit_oid(s, head_oid) for s in shas):
             comment_head.append((idx, when, focus))
         else:
@@ -161,21 +164,29 @@ def select_pr_reviewer_focus(
             tx_prior.append((idx, when, prior_ref, focus))
 
     if comment_head and tx_head:
-        c_when = comment_head[-1][1]
-        t_when = tx_head[-1][1]
-        if t_when is not None and (c_when is None or t_when > c_when):
-            return tx_head[-1][2], None
-        return comment_head[-1][2], None
+        c_when, c_focus = comment_head[-1][1], comment_head[-1][2]
+        t_when, t_focus = tx_head[-1][1], tx_head[-1][2]
+        if t_focus and t_when is not None and (c_when is None or t_when > c_when):
+            return t_focus, None
+        if c_focus:
+            return c_focus, None
+        return t_focus, None
     if comment_head:
         return comment_head[-1][2], None
     if tx_head:
         return tx_head[-1][2], None
     if comment_prior and tx_prior:
-        c_when = comment_prior[-1][1]
-        t_when = tx_prior[-1][1]
+        c_when, c_ref, c_focus = comment_prior[-1][1], comment_prior[-1][2], comment_prior[-1][3]
+        t_when, t_ref, t_focus = tx_prior[-1][1], tx_prior[-1][2], tx_prior[-1][3]
+        if _same_commit_oid(c_ref, t_ref):
+            if t_focus and t_when is not None and (c_when is None or t_when > c_when):
+                return t_focus, t_ref
+            if c_focus:
+                return c_focus, c_ref
+            return t_focus, t_ref
         if t_when is not None and (c_when is None or t_when > c_when):
-            return tx_prior[-1][3], tx_prior[-1][2]
-        return comment_prior[-1][3], comment_prior[-1][2]
+            return t_focus, t_ref
+        return c_focus, c_ref
     if comment_prior:
         return comment_prior[-1][3], comment_prior[-1][2]
     if tx_prior:

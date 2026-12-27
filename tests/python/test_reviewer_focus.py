@@ -1455,5 +1455,221 @@ class AC8FallbackBoundariesAndDocsTests(_FocusBase):
         self.assertIn("largest_change", tdd_doc)
 
 
+class Round1RegressionTests(_FocusBase):
+    """Regression tests for Round 1 adversarial findings B1, B2, and B3."""
+
+    def test_b1_optional_empty_transition_preserves_comment_focus_and_skips_loose_commitless(
+        self,
+    ) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/30-b1")
+        c1 = _commit_many(
+            self.repo,
+            {
+                "src/orders/alpha.py": _py_lines(12),
+                "src/orders/beta.py": _py_lines(12),
+            },
+            "feat(#30): first commit",
+        )
+        c2 = commit_file(self.repo, "src/orders/alpha.py", _py_lines(15), "fix(#30): head")
+
+        # 1. Comment on head with focus, followed by newer transition omitting --focus.
+        head_comment = {
+            "id": 301,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2020-01-01T00:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=1, sha=c2[:7])}\n\n"
+                "### Review notes\n"
+                "- `src/orders/beta.py:5`: Check empty input handling.\n"
+            ),
+        }
+        # Commitless LGTM comment and loose non-review comment mentioning ADV_CHANGES_NEEDED.
+        commitless_lgtm = {
+            "id": 302,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2026-12-01T01:00:00Z",
+            "body": (
+                "### Adversarial Review — Round 2 — LGTM\n\n"
+                "### Review notes\n"
+                "- `src/orders/alpha.py:1`: Commitless LGTM must be ignored.\n"
+            ),
+        }
+        loose_note = {
+            "id": 303,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2026-12-01T02:00:00Z",
+            "body": "Status note: earlier ADV_CHANGES_NEEDED was resolved.",
+        }
+        code, _out, err = self._run(
+            "transition",
+            "--issue",
+            "30",
+            "--pr",
+            "42",
+            "--event",
+            "ADV_REVIEW_CLEAN",
+            "--head",
+            c2,
+            "--agent",
+            "adv-rev-30",
+        )
+        self.assertEqual(code, 0, err)
+
+        rg = self._reading_guide(
+            issue_num=30,
+            pr_body="Closes #30\n",
+            head_oid=c2,
+            issue_comments=[head_comment, commitless_lgtm, loose_note],
+        )
+        self.assertEqual(rg["reading_order"][0]["path"], "src/orders/beta.py")
+        self.assertIn("Check empty input handling.", rg["markdown"])
+        self.assertNotIn("Commitless LGTM must be ignored.", rg["markdown"])
+        self.assertIn("approving_review", rg["review_notes"]["sources"])
+
+        # 2. Same-commit prior review (c1): newer transition omitting --focus preserves comment.
+        git(self.repo, "checkout", "-q", "-b", "feat/31-b1-prior", "origin/main")
+        p1 = _commit_many(
+            self.repo,
+            {"src/orders/alpha.py": _py_lines(10), "src/orders/beta.py": _py_lines(10)},
+            "feat(#31): c1",
+        )
+        p2 = commit_file(self.repo, "src/orders/alpha.py", _py_lines(14), "fix(#31): c2")
+        prior_cm = {
+            "id": 310,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2020-01-01T00:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=1, sha=p1[:7])}\n\n"
+                "### Review notes\n"
+                "- `src/orders/beta.py:4`: Prior commit focus must survive.\n"
+            ),
+        }
+        code, _out, err = self._run(
+            "transition",
+            "--issue",
+            "31",
+            "--pr",
+            "43",
+            "--event",
+            "ADV_REVIEW_CLEAN",
+            "--head",
+            p1,
+            "--agent",
+            "adv-rev-31",
+        )
+        self.assertEqual(code, 0, err)
+        rg_prior = self._reading_guide(
+            pr_num=43,
+            issue_num=31,
+            pr_body="Closes #31\n",
+            head_oid=p2,
+            issue_comments=[prior_cm],
+        )
+        self.assertEqual(rg_prior["reading_order"][0]["path"], "src/orders/beta.py")
+        self.assertIn("Prior commit focus must survive.", rg_prior["markdown"])
+        self.assertIn(p1[:7], rg_prior["markdown"])
+        self.assertNotEqual(c1, c2)
+
+    def test_b2_default_generated_sql_and_fixture_parity_across_projections(self) -> None:
+        # Leave generated_file_globs unset (default None) to verify both projections agree.
+        git(self.repo, "checkout", "-q", "-b", "feat/32-b2")
+        sha = _commit_many(
+            self.repo,
+            {
+                "migrations/001_init.sql": "CREATE TABLE items (id INT);\n" * 40,
+                "src/generated/api_pb2.py": _py_lines(50),
+                "src/api.gen.go": "package api\n" * 20,
+                "src/fixtures/seed.py": _py_lines(25),
+                "src/orders/alpha.py": _py_lines(20),
+                "src/orders/beta.py": _py_lines(10),
+                "src/orders/gamma.py": _py_lines(4),
+            },
+            "feat(#32): sql, default generated, fixtures, and three prod files",
+        )
+        wr = self._wave_review()
+        native = {f["path"]: f for f in wr["files"]}
+        bundle = {f["path"]: f for f in wr["review_bundle"]["files"]}
+
+        # Both projections must match on must_read set: sql (sensitive) + alpha & beta (floor).
+        expected_must = {"migrations/001_init.sql", "src/orders/alpha.py", "src/orders/beta.py"}
+        self.assertEqual(
+            {p for p, f in native.items() if f["tier"] == "must_read"},
+            expected_must,
+        )
+        self.assertEqual(
+            {p for p, f in bundle.items() if f["tier"] == "must_read"},
+            expected_must,
+        )
+        self.assertEqual(native["src/orders/gamma.py"]["tier"], "skim")
+        self.assertEqual(bundle["src/orders/gamma.py"]["tier"], "skim")
+        self.assertNotEqual(native["src/generated/api_pb2.py"]["tier"], "must_read")
+        self.assertEqual(bundle["src/generated/api_pb2.py"]["tier"], "generated")
+
+        # Naming fixture or default-generated files in Review notes
+        # must not promote in reading-guide.
+        comment = {
+            "id": 320,
+            "author_association": "MEMBER",
+            "user": {"login": "adv"},
+            "created_at": "2026-12-01T12:00:00Z",
+            "body": (
+                f"{LGTM_TMPL.format(k=1, sha=sha[:7])}\n\n"
+                "### Review notes\n"
+                "- `src/fixtures/seed.py:1`: Fixture must stay out of focus.\n"
+                "- `src/api.gen.go:1`: Generated go file must stay out of focus.\n"
+                "- `src/generated/api_pb2.py:1`: Generated pb2 must stay out of focus.\n"
+            ),
+        }
+        rg = self._reading_guide(
+            issue_num=32,
+            pr_body="Closes #32\n",
+            head_oid=sha,
+            issue_comments=[comment],
+        )
+        self.assertNotIn("### Reviewer focus", rg["markdown"])
+        rg_bundle = {f["path"]: f for f in rg["review_bundle"]["files"]}
+        self.assertEqual(rg_bundle["src/fixtures/seed.py"]["tier"], "tests")
+        self.assertEqual(rg_bundle["src/api.gen.go"]["tier"], "generated")
+        self.assertEqual(rg_bundle["src/generated/api_pb2.py"]["tier"], "generated")
+
+    def test_b3_tag_only_focus_note_is_dropped_instead_of_leaking_unsanitized(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "feat/33-b3")
+        sha = _commit_many(
+            self.repo,
+            {
+                "src/auth/session.py": _py_lines(10),
+                "src/worker/lock_pool.py": _py_lines(10),
+                "src/orders/plain.py": _py_lines(8),
+            },
+            "feat(#33): tag-only focus note test",
+        )
+        code, _out, err = self._run(
+            "transition",
+            "--issue",
+            "33",
+            "--event",
+            "ADV_REVIEW_CLEAN",
+            "--head",
+            sha,
+            "--focus",
+            "src/orders/plain.py:3: ORIGIN: CODE_BUG ADV_REVIEW_CLEAN",
+        )
+        self.assertEqual(code, 0, err)
+
+        wr = self._wave_review()
+        plain = {f["path"]: f for f in wr["files"]}["src/orders/plain.py"]
+        self.assertEqual(plain["tier"], "skim")
+        self.assertNotIn("reviewer_focus", plain["risk_signals"])
+        for reason in plain["risk_reasons"]:
+            self.assertNotIn("ORIGIN:", reason)
+            self.assertNotIn("CODE_BUG", reason)
+        bundle_plain = {f["path"]: f for f in wr["review_bundle"]["files"]}["src/orders/plain.py"]
+        self.assertEqual(bundle_plain["tier"], "skim")
+
+
 if __name__ == "__main__":
     unittest.main()

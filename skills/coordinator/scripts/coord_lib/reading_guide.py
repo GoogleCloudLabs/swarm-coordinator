@@ -83,7 +83,9 @@ from coord_lib.verdicts import (
 )
 from coord_lib.wave_review import (
     _index_reviewer_focus,
+    _is_portable_generated,
     _is_style_or_asset,
+    _is_test_path,
 )
 
 READING_GUIDE_MARKER = "<!-- swarm-coordinator:reading-guide -->"
@@ -1609,7 +1611,12 @@ def _collect_review_notes(
     sources: list[str] = []
     if pr_notes["summary"] or pr_file_notes or pr_notes["round1_fix_notes"]:
         sources.append("pr_body")
-    if adv_notes["summary"] or adv_notes["file_notes"] or adv_notes["round1_fix_notes"]:
+    if (
+        adv_notes["summary"]
+        or adv_notes["file_notes"]
+        or adv_notes["focus_places"]
+        or adv_notes["round1_fix_notes"]
+    ):
         sources.append("approving_review")
     return {
         "summary": summary,
@@ -1870,11 +1877,12 @@ def build_reading_guide_data(
     for item in reading_order:
         path = item["path"]
         focus_hit = focus_map.get(path)
-        plain_focusable = item["bucket"] not in {
-            "tests",
-            "lockfiles",
-            "generated",
-        } and not _is_style_or_asset(path)
+        plain_focusable = (
+            item["bucket"] not in {"tests", "lockfiles", "generated"}
+            and not _is_test_path(path, cfg)
+            and not _is_portable_generated(path, cfg)
+            and not _is_style_or_asset(path)
+        )
         if focus_hit and plain_focusable:
             item["reviewer_focus"] = True
             item["focus_reason"] = focus_hit[1][0]

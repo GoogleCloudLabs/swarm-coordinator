@@ -2666,8 +2666,8 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
     assert.deepEqual(snapshotTree(projA), snapBeforeOverlap);
   });
 
-  // AC10a: Live swarm marked workingElsewhere (external folder outside host project) does NOT block cleanup.
-  await t.test('AC10a: live swarm marked workingElsewhere does not count as unknown project and does not block cleanup', async (st) => {
+  // AC10a: Live swarm marked workingElsewhere still has no known project folder and MUST block cleanup fail-closed.
+  await t.test('AC10a: live swarm marked workingElsewhere still blocks cleanup fail-closed and keeps history row', async (st) => {
     seedLedger([{ key: 'acme-org/orders-api#903', repoSlug: 'acme-org/orders-api', issue: 903, title: 'Foreign #903' }]);
     const swarmExt = '93931111-1111-4111-8111-111111111111';
     const swarmExtDir = path.join(TEST_HOME, '.gemini', 'host-app', 'brain', swarmExt);
@@ -2694,13 +2694,15 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
     });
     st.after(() => srv.close());
 
+    const snapBefore = snapshotTree(projA);
     const getRes = await fetch(
       `${srv.baseUrl}/api/audit-project-data?workspaceUri=${encodeURIComponent(`file://${projA}`)}`
     );
     assert.equal(getRes.status, 200);
     const getBody = await getRes.json();
     assert.equal(getBody.ok, true);
-    assert.equal(getBody.liveSwarmActive, false, `workingElsewhere swarm must not block: ${getBody.liveSwarmError}`);
+    assert.equal(getBody.liveSwarmActive, true, 'workingElsewhere live swarm must block cleanup fail-closed');
+    assert.match(getBody.liveSwarmError, /unknown project folder/i);
 
     const rmRes = await fetch(`${srv.baseUrl}/api/audit-project-data/remove`, {
       method: 'POST',
@@ -2710,13 +2712,15 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
         reportFingerprint: getBody.reportFingerprint,
       }),
     });
-    assert.equal(rmRes.status, 200);
+    assert.equal(rmRes.status, 409);
     const rmBody = await rmRes.json();
-    assert.equal(rmBody.ok, true);
-    assert.equal(rmBody.removed, true);
-    assert.doesNotMatch(fs.readFileSync(ledgerA, 'utf-8'), /orders-api#903/);
+    assert.equal(rmBody.ok, false);
+    assert.equal(rmBody.removed, false);
+    assert.match(rmBody.error || '', /unknown project folder/i);
+    assert.match(fs.readFileSync(ledgerA, 'utf-8'), /orders-api#903/);
+    assert.deepEqual(snapshotTree(projA), snapBefore);
 
-    // Direct checkProjectRuntimeLiveness contract for workingElsewhere swarm (public shape only).
+    // Direct checkProjectRuntimeLiveness contract: workingElsewhere still fails closed when repoRoot is empty.
     const directRes = checkProjectRuntimeLiveness(projA, 'acme-org/host-place-a', {
       allowNonOverlappingLiveSwarm: true,
       swarms: [
@@ -2730,7 +2734,9 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
       ],
       auditReport: { historyRows: [], dismissedBanners: [] },
     });
-    assert.equal(directRes.ok, true);
+    assert.equal(directRes.ok, false);
+    assert.equal(directRes.kind, 'live_swarm');
+    assert.match(directRes.error, /unknown project folder/i);
   });
 
   // AC10b: Live swarm with NO known project folder after host placement STILL blocks cleanup fail-closed.
@@ -2933,35 +2939,6 @@ test('Ticket #287 AC7..AC10: boardAuditProjectData and boardRemoveProjectData ap
         'dev-701': { conversation_id: '95956112-1111-4111-8111-111111111111', role: 'dev', killed: false },
       },
       [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 Working at file://${projA} temp=${extDir}` }]
-    );
-
-    // Round 2 B2: 260 distinct external reads + host write + 140x1050-char pathless steps beyond 128 KiB tail must return 409.
-    const r2b2Conv = '95957112-1111-4111-8111-111111111111';
-    const r2b2Pad = 'p'.repeat(1050);
-    await checkOverlapProtected(
-      projA,
-      'acme-org/host-place-a',
-      '95957111-1111-4111-8111-111111111111',
-      {
-        coordinator: { conversation_id: '95957111-1111-4111-8111-111111111111', role: 'coordinator', killed: false },
-        'dev-701': { conversation_id: r2b2Conv, role: 'dev', killed: false },
-      },
-      [{ seq: 1, ts: '2026-12-01T10:00:00Z', agent: 'coordinator', kind: 'brief', text: `[#701] @dev-701 temp WORKSPACE_PATH: ${extDir}` }],
-      {
-        convId: r2b2Conv,
-        steps: [
-          ...Array.from({ length: 260 }, (_, i) => ({
-            type: 'PLANNER_RESPONSE',
-            tool_calls: [{ name: 'read_file', args: { Path: path.join(extDir, `ext-${i}.txt`) } }],
-          })),
-          { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'write_file', args: { Path: path.join(projA, 'src', 'keep.mjs') } }] },
-          ...Array.from({ length: 140 }, () => ({
-            type: 'PLANNER_RESPONSE',
-            content: r2b2Pad,
-            tool_calls: [{ name: 'read_board', args: {} }],
-          })),
-        ],
-      }
     );
 
     // Round 2 B5: old read in projB + 25 pathless steps + recent write in projA must place swarm in projA and return 409.

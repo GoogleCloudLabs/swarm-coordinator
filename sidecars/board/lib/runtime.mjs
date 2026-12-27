@@ -1459,24 +1459,6 @@ export function extractToolCallPath(tc) {
   return s.startsWith('/') ? s : '';
 }
 
-export const MAX_TRANSCRIPT_HINTED_PATHS = 4096;
-
-export function accumulateStepHintedPaths(step, targetSet, maxPaths = MAX_TRANSCRIPT_HINTED_PATHS) {
-  if (!step || step.type !== 'PLANNER_RESPONSE' || !(targetSet instanceof Set)) return false;
-  const tcs = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-  let truncated = false;
-  for (const tc of tcs) {
-    const p = extractToolCallPath(tc);
-    if (!p || targetSet.has(p)) continue;
-    if (targetSet.size < maxPaths) {
-      targetSet.add(p);
-    } else {
-      truncated = true;
-    }
-  }
-  return truncated;
-}
-
 export function realizeExistingPrefix(p) {
   let cur = resolve(String(p || ''));
   const tail = [];
@@ -1735,14 +1717,7 @@ export function parseJsonObjectLineBuf(lineBuf) {
   }
 }
 
-export function scanJsonLinesFromOffsetSync(
-  fd,
-  startOffset,
-  size,
-  onCommittedLine,
-  onTailLine,
-  onSkippedLine = null
-) {
+export function scanJsonLinesFromOffsetSync(fd, startOffset, size, onCommittedLine, onTailLine) {
   const buf = Buffer.allocUnsafe(STREAM_JSONL_CHUNK_BYTES);
   let pos = startOffset;
   let carry = [];
@@ -1768,8 +1743,7 @@ export function scanJsonLinesFromOffsetSync(
       carry = [];
       carryBytes = 0;
       tooLong = false;
-      if (bad) onSkippedLine?.();
-      else onCommittedLine(lineBuf);
+      if (!bad) onCommittedLine(lineBuf);
       committedOffset = pos + nl + 1;
       lineStart = nl + 1;
     }
@@ -1785,12 +1759,9 @@ export function scanJsonLinesFromOffsetSync(
     pos += n;
   }
 
-  if (tooLong) {
-    onSkippedLine?.();
-  } else if (carry.length > 0 && typeof onTailLine === 'function') {
+  if (carry.length > 0 && !tooLong && typeof onTailLine === 'function') {
     const tailBuf = Buffer.concat(carry);
     if (tailBuf.length <= MAX_JSON_LINE_BYTES) onTailLine(tailBuf);
-    else onSkippedLine?.();
   }
   return committedOffset;
 }

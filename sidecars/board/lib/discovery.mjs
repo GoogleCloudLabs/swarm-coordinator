@@ -45,7 +45,6 @@ import {
   PLUGIN_ROOT,
   QUOTA_ERR_RE,
   STATED_WORK_PRIORITY_PATTERNS,
-  accumulateStepHintedPaths,
   accumulateStepQuota,
   accumulateStepTokenFields,
   cleanCandidateFsPath,
@@ -713,13 +712,13 @@ const killedTranscriptCache = new Map();
 const transcriptTokenCache = new Map();
 
 function readTranscriptUsageAndQuota(p) {
-  if (!p) return { tokenUsage: null, quotaErrors: null, allHintedPaths: [], hintedPathsTruncated: false };
+  if (!p) return { tokenUsage: null, quotaErrors: null };
   let st;
   try {
     st = statSync(p);
   } catch {
     transcriptTokenCache.delete(p);
-    return { tokenUsage: null, quotaErrors: null, allHintedPaths: [], hintedPathsTruncated: false };
+    return { tokenUsage: null, quotaErrors: null };
   }
   const size = Number(st.size || 0);
   const mtimeMs = Number(st.mtimeMs || 0);
@@ -727,7 +726,7 @@ function readTranscriptUsageAndQuota(p) {
   const dev = typeof st.dev === 'number' && Number.isFinite(st.dev) ? st.dev : 0;
   if (size <= 0) {
     transcriptTokenCache.delete(p);
-    return { tokenUsage: null, quotaErrors: null, allHintedPaths: [], hintedPathsTruncated: false };
+    return { tokenUsage: null, quotaErrors: null };
   }
 
   let entry = transcriptTokenCache.get(p);
@@ -736,12 +735,7 @@ function readTranscriptUsageAndQuota(p) {
   if (entry && !inodeChanged && !shrunk && entry.offset === size && entry.mtimeMs === mtimeMs) {
     transcriptTokenCache.delete(p);
     transcriptTokenCache.set(p, entry);
-    return {
-      tokenUsage: entry.lastResult,
-      quotaErrors: entry.lastQuotaResult,
-      allHintedPaths: entry.lastAllHintedPaths || [],
-      hintedPathsTruncated: Boolean(entry.lastHintedPathsTruncated),
-    };
+    return { tokenUsage: entry.lastResult, quotaErrors: entry.lastQuotaResult };
   }
 
   let fd;
@@ -754,8 +748,6 @@ function readTranscriptUsageAndQuota(p) {
         hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
         seenQuotaSteps: {}, seenQuotaCount: 0, quotaTruncated: false,
         quotaByClass: { '429': 0, '503': 0, other: 0 }, quotaSteps: [],
-        hintedPathSet: new Set(), hintedPathsTruncated: false,
-        lastAllHintedPaths: [], lastHintedPathsTruncated: false,
         lastResult: null, lastQuotaResult: null,
       };
     }
@@ -764,30 +756,19 @@ function readTranscriptUsageAndQuota(p) {
       // Evaluate trailing bytes without advancing committed offset so partial lines retry cleanly.
       const tailTok = { hasTokenFields: false, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
       const tailQ = { seenQuotaSteps: {}, seenQuotaCount: 0, quotaTruncated: false, quotaByClass: { '429': 0, '503': 0, other: 0 }, quotaSteps: [] };
-      const tailPathSet = new Set();
-      let tailTruncated = false;
       entry.offset = scanJsonLinesFromOffsetSync(
         fd, entry.offset, size,
         (lineBuf) => {
           const step = parseJsonObjectLineBuf(lineBuf);
           accumulateStepTokenFields(step, entry);
           accumulateStepQuota(step, entry.lineCount++, entry);
-          if (accumulateStepHintedPaths(step, entry.hintedPathSet)) entry.hintedPathsTruncated = true;
         },
         (tailBuf) => {
           const step = parseJsonObjectLineBuf(tailBuf);
           accumulateStepTokenFields(step, tailTok);
           accumulateStepQuota(step, entry.lineCount, tailQ, entry.seenQuotaSteps);
-          if (accumulateStepHintedPaths(step, tailPathSet)) tailTruncated = true;
-        },
-        () => {
-          entry.hintedPathsTruncated = true;
         }
       );
-      entry.lastAllHintedPaths = tailPathSet.size > 0
-        ? [...new Set([...entry.hintedPathSet, ...tailPathSet])]
-        : [...entry.hintedPathSet];
-      entry.lastHintedPathsTruncated = Boolean(entry.hintedPathsTruncated || tailTruncated);
       if (entry.offset > entry.prefixLen && entry.prefixLen < 256) {
         entry.prefixLen = Math.min(256, entry.offset);
         entry.prefixHash = readPrefixFingerprint(fd, entry.prefixLen);
@@ -815,19 +796,9 @@ function readTranscriptUsageAndQuota(p) {
     transcriptTokenCache.delete(p);
     transcriptTokenCache.set(p, entry);
     while (transcriptTokenCache.size > MAX_TOKEN_CACHE) transcriptTokenCache.delete(transcriptTokenCache.keys().next().value);
-    return {
-      tokenUsage: entry.lastResult,
-      quotaErrors: entry.lastQuotaResult,
-      allHintedPaths: entry.lastAllHintedPaths || [],
-      hintedPathsTruncated: Boolean(entry.lastHintedPathsTruncated),
-    };
+    return { tokenUsage: entry.lastResult, quotaErrors: entry.lastQuotaResult };
   } catch {
-    return {
-      tokenUsage: entry?.lastResult ?? null,
-      quotaErrors: entry?.lastQuotaResult ?? null,
-      allHintedPaths: entry?.lastAllHintedPaths || [],
-      hintedPathsTruncated: true,
-    };
+    return { tokenUsage: entry?.lastResult ?? null, quotaErrors: entry?.lastQuotaResult ?? null };
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch { /* ignore */ }
@@ -847,11 +818,6 @@ export function summarizeTranscript(appData, conv, opts = {}) {
     const next = { ...base };
     if (scan.tokenUsage) next.tokenUsage = scan.tokenUsage;
     if (scan.quotaErrors) next.quotaErrors = scan.quotaErrors;
-    if (Array.isArray(scan.allHintedPaths) && scan.allHintedPaths.length > 0) {
-      const baseAll = Array.isArray(base.allHintedPaths) ? base.allHintedPaths : base.hintedPaths || [];
-      next.allHintedPaths = [...new Set([...scan.allHintedPaths, ...baseAll])];
-    }
-    if (scan.hintedPathsTruncated) next.hintedPathsTruncated = true;
     return next;
   };
   if (isKilled && killedTranscriptCache.has(killedKey)) {
@@ -876,9 +842,8 @@ export function summarizeTranscript(appData, conv, opts = {}) {
   const scan = readTranscriptUsageAndQuota(p);
   const key = `${s.mtime}:${s.size}`;
   const hit = transcriptCache.get(p);
-  const hasScanExtras = Boolean(scan.tokenUsage || scan.quotaErrors || scan.allHintedPaths?.length || scan.hintedPathsTruncated);
   if (hit && hit.key === key) {
-    const data = hasScanExtras ? attachScan(hit.data, scan) : hit.data;
+    const data = scan.tokenUsage || scan.quotaErrors ? attachScan(hit.data, scan) : hit.data;
     if (isKilled) killedTranscriptCache.set(killedKey, data);
     return data;
   }
@@ -896,7 +861,7 @@ export function summarizeTranscript(appData, conv, opts = {}) {
 
   const baseData = summarizeTranscriptSteps(steps, s.mtime);
   transcriptCache.set(p, { key, data: baseData });
-  const data = hasScanExtras ? attachScan(baseData, scan) : baseData;
+  const data = scan.tokenUsage || scan.quotaErrors ? attachScan(baseData, scan) : baseData;
   if (isKilled) killedTranscriptCache.set(killedKey, data);
   return data;
 }
@@ -1530,7 +1495,6 @@ function swarmTranscriptMembers(memberMap = {}, coordId = '') {
 function collectNativeSwarmStatedWorkPaths({ id = '', appData = null, memberMap = {}, boardMsgs = [] } = {}) {
   const seen = new Set();
   const paths = [];
-  let incomplete = false;
   const add = (p) => {
     if (p && !seen.has(p)) {
       seen.add(p);
@@ -1539,48 +1503,31 @@ function collectNativeSwarmStatedWorkPaths({ id = '', appData = null, memberMap 
   };
   for (const p of extractStatedWorkPathsFromBoardMsgs(boardMsgs)) add(p);
   if (appData && id && ID_RE.test(id)) {
-    const coordTr = summarizeTranscript(appData, id);
-    if (coordTr?.hintedPathsTruncated) incomplete = true;
-    for (const p of extractStatedWorkPathsFromTranscript(coordTr)) add(p);
+    for (const p of extractStatedWorkPathsFromTranscript(summarizeTranscript(appData, id))) add(p);
   }
   if (appData) {
     for (const { conv, killed } of swarmTranscriptMembers(memberMap, id)) {
       const tr = summarizeTranscript(appData, conv, { killed });
-      if (tr?.hintedPathsTruncated) incomplete = true;
       for (const p of extractStatedWorkPathsFromTranscript(tr)) add(p);
     }
   }
-  return { paths, incomplete };
+  return paths;
 }
 
-function evaluateSwarmStatedPaths(
-  swarm,
-  projectRoot,
-  { appDataDirs = null, extraPaths = null, incomplete = false } = {}
-) {
-  if (!swarm || !projectRoot) return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+export function isSwarmWorkingOutsideProject(swarm, projectRoot, { appDataDirs = null, extraPaths = null } = {}) {
+  if (!swarm || !projectRoot) return false;
   const stated = [
     ...(Array.isArray(swarm.statedWorkPaths) ? swarm.statedWorkPaths : []),
     ...(Array.isArray(extraPaths) ? extraPaths : []),
   ];
-  if (stated.length === 0) return { hasStatedWorkPath: false, matchesProject: false, workingElsewhere: false };
+  if (stated.length === 0) return false;
   const pathOpts = appDataDirs ? { appDataDirs } : swarm.appData ? { appDataDirs: [swarm.appData] } : {};
-  const verdict = evaluateStatedWorkPathsForProject(stated, projectRoot, {
+  return evaluateStatedWorkPathsForProject(stated, projectRoot, {
     appDataDirs: pathOpts.appDataDirs || null,
     pluginDirs: [...getPluginFolders()],
     resolveGitRoot: (cand) => resolveMainGitRoot(cand, pathOpts),
-  });
-  if (verdict.workingElsewhere && (incomplete || Boolean(swarm.statedWorkPathsIncomplete))) {
-    return { ...verdict, workingElsewhere: false };
-  }
-  return verdict;
+  }).workingElsewhere;
 }
-
-export const isSwarmWorkingOutsideProject = (swarm, projectRoot, opts) =>
-  evaluateSwarmStatedPaths(swarm, projectRoot, opts).workingElsewhere;
-
-export const swarmStatesPathInProject = (swarm, projectRoot, opts) =>
-  evaluateSwarmStatedPaths(swarm, projectRoot, opts).matchesProject;
 
 function inferNativeSwarmRepoRoot({ id = '', appData = null, memberMap = {}, boardMsgs = [], appDataDirs = null } = {}) {
   const opts = appDataDirs ? { appDataDirs } : appData ? { appDataDirs: [appData] } : {};
@@ -1643,8 +1590,8 @@ function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap
 
   const boardMsgs = parseBoardJsonlFile(bPath);
   const repoRoot = inferNativeSwarmRepoRoot({ id, appData, memberMap, boardMsgs, appDataDirs });
-  const collected = repoRoot
-    ? { paths: [], incomplete: false }
+  const statedWorkPaths = repoRoot
+    ? []
     : collectNativeSwarmStatedWorkPaths({ id, appData, memberMap, boardMsgs });
   const repoSlug = repoRoot ? readLocalRepoMetadataSync(repoRoot).repoSlug : '';
   const liveness = classifySwarmLiveness({
@@ -1657,8 +1604,7 @@ function resolveNativeSwarmSummary({ id, appData, sdir, bPath, ms, bs, memberMap
   const data = {
     repoRoot,
     repoSlug,
-    statedWorkPaths: collected.paths,
-    statedWorkPathsIncomplete: collected.incomplete,
+    statedWorkPaths,
     ...liveness,
   };
   swarmSummaryCache.set(sdir, { key: cacheKey, data });
@@ -1757,12 +1703,10 @@ export function resolveActiveSwarmRepoRoot({
     }
     const freshEnriched = {};
     const paths = [...extractStatedWorkPathsFromBoardMsgs(boardMsgs)];
-    let incomplete = Boolean(activeSwarm.statedWorkPathsIncomplete);
     const seenConvs = new Set();
     const addTr = (key, tr) => {
       if (!tr) return;
       freshEnriched[key] = { tr };
-      if (tr.hintedPathsTruncated) incomplete = true;
       paths.push(...extractStatedWorkPathsFromTranscript(tr));
     };
     for (const [name, m] of Object.entries(freshMembers || {})) {
@@ -1783,7 +1727,7 @@ export function resolveActiveSwarmRepoRoot({
     if (appData && ID_RE.test(swarmId) && !seenConvs.has(swarmId)) {
       addTr('coordinator', summarizeTranscript(appData, swarmId));
     }
-    freshEvidenceCache = { freshEnriched, paths, incomplete };
+    freshEvidenceCache = { freshEnriched, paths };
     return freshEvidenceCache;
   };
   const freshInferred =
@@ -1800,12 +1744,10 @@ export function resolveActiveSwarmRepoRoot({
     : inferRepoRootFromSwarm(activeSwarm, boardMsgs, enrichedMembers, swarmPathOpts);
   let revalidatedElsewhere = false;
   if (!isLocalBoard && usedHostFallback && !freshInferred && repoRoot && !activeSwarm._inferredRemembered) {
-    const ev = getFreshEvidence();
     if (
       isSwarmWorkingOutsideProject(activeSwarm, repoRoot, {
         ...swarmPathOpts,
-        extraPaths: ev.paths,
-        incomplete: ev.incomplete,
+        extraPaths: getFreshEvidence().paths,
       })
     ) {
       repoRoot = '';
@@ -1834,13 +1776,11 @@ export function resolveActiveSwarmRepoRoot({
     delete activeSwarm._rememberedRepoRoot;
   }
   if (!repoRoot && !isLocalBoard && !multiProject && !noProjectReason && convProjectRoot) {
-    const ev = getFreshEvidence();
     const outsideConvProject =
       Boolean(activeSwarm.workingElsewhere) ||
       isSwarmWorkingOutsideProject(activeSwarm, convProjectRoot, {
         ...swarmPathOpts,
-        extraPaths: ev.paths,
-        incomplete: ev.incomplete,
+        extraPaths: getFreshEvidence().paths,
       });
     if (outsideConvProject) {
       activeSwarm.workingElsewhere = true;
@@ -2053,7 +1993,6 @@ export function listSwarms(currentConvId = '', explicitRepoDir = '', opts = {}) 
           repoRoot: summary.repoRoot || '',
           repoSlug: summary.repoSlug || '',
           statedWorkPaths: summary.statedWorkPaths || [],
-          statedWorkPathsIncomplete: Boolean(summary.statedWorkPathsIncomplete),
           isLive: summary.isLive,
           isArchived: summary.isArchived,
           liveWorkerCount: summary.liveWorkerCount,

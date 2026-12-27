@@ -1174,6 +1174,28 @@ class TestAC6UnreadableLabelsFailClosed(HumanReviewHoldBase):
                 "missing_closing_issues_key",
                 {k: v for k, v in self._ready_pr(584).items() if k != "closingIssuesReferences"},
             ),
+            (
+                "missing_pr_labels_page_info",
+                self._ready_pr(585, labels={"nodes": []}),
+            ),
+            (
+                "missing_closing_issues_page_info",
+                self._ready_pr(
+                    586,
+                    closing_issues={
+                        "nodes": [
+                            {
+                                "number": 42,
+                                "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                            }
+                        ]
+                    },
+                ),
+            ),
+            (
+                "non_bool_has_next_page",
+                self._ready_pr(587, labels={"pageInfo": {"hasNextPage": None}, "nodes": []}),
+            ),
         ]
 
         def fail_labels(_gh: str, endpoint: str, **_kwargs: Any) -> Any:
@@ -1191,6 +1213,52 @@ class TestAC6UnreadableLabelsFailClosed(HumanReviewHoldBase):
                 self.assertNotEqual(row["next_action"], "READY_TO_MERGE")
                 blocker_codes = [b["code"] for b in self.cli.promote_ready_blockers(row)]
                 self.assertIn("LABELS_UNKNOWN", blocker_codes)
+
+    def test_b1_rest_non_dict_labels_and_unnumbered_closing_issue_via_prs(self) -> None:
+        # 1. Missing PR labels key with REST returning [None] -> fail closed with labels gap.
+        node_null = {k: v for k, v in self._ready_pr(588).items() if k != "labels"}
+        code, rows, err = self._run_prs_gql(
+            [node_null],
+            rest_side_effect=lambda _gh, ep, **_kw: [None] if "/labels" in ep else [],
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("labels", rows[0]["data_gaps"])
+        self.assertTrue(rows[0]["next_action"].startswith("WAITING_COMPLETE_DATA"))
+
+        # 2. Missing PR labels with REST returning ["needs-human-review"] -> WAITING_HUMAN_REVIEW.
+        node_str = {k: v for k, v in self._ready_pr(589).items() if k != "labels"}
+        code2, rows2, err2 = self._run_prs_gql(
+            [node_str],
+            rest_side_effect=lambda _gh, ep, **_kw: (
+                ["needs-human-review"] if "/labels" in ep else []
+            ),
+        )
+        self.assertEqual(code2, 0, err2)
+        self.assertEqual(rows2[0]["data_gaps"], [])
+        self.assertEqual(rows2[0]["next_action"], "WAITING_HUMAN_REVIEW")
+        self.assertIs(rows2[0]["human_review_hold"], True)
+
+        # 3. Closing issue node missing `number` emits labels gap AND still scans valid labels.
+        node_no_num = self._ready_pr(
+            590,
+            closing_issues={
+                "pageInfo": {"hasNextPage": False},
+                "nodes": [
+                    {
+                        "labels": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": [{"name": "needs-human-review"}],
+                        }
+                    }
+                ],
+            },
+        )
+        code3, rows3, err3 = self._run_prs_gql([node_no_num])
+        self.assertEqual(code3, 0, err3)
+        self.assertIn("labels", rows3[0]["data_gaps"])
+        self.assertTrue(rows3[0]["next_action"].startswith("WAITING_COMPLETE_DATA"))
+        self.assertIs(rows3[0]["human_review_hold"], True)
+        self.assertIn("needs-human-review", str(rows3[0].get("human_review_hold_reason") or ""))
 
     def test_rest_fallback_label_fetch_failure_fails_closed(self) -> None:
         write_config(

@@ -1745,7 +1745,7 @@ async function executeOperatorActionInner(
     }
     const ghCli = repoInfo.ghCli || 'gh';
     await deliverCoordinatorMessage(
-      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber} at head ${headOid}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --agent operator --reason "Operator approved bot PR for merge"\`, verify live state with \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" prs --no-cache --json\` confirming \`next_action == "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"\` at head ${headOid} (aborting if held or if CHANGES_REQUESTED is active), then approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`), and record \`MERGED\`.`
+      `[Operator UI · PR #${prNumber} · Operator Approved Bot PR] Operator reviewed and approved Bot PR #${prNumber} at head ${headOid}. Record \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" transition --issue ${prNumber} --event BOT_PR_APPROVED --pr ${prNumber} --head ${headOid} --agent operator --reason "Operator approved bot PR for merge"\`, verify live state with \`python3 "${BUNDLED_COORD_CLI}" --repo-dir "${repoRoot}" prs --no-cache --json\` confirming \`next_action == "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"\` at head ${headOid} (aborting if held or if CHANGES_REQUESTED is active), then approve (\`${ghCli} pr review ${prNumber} --approve\`), squash-merge (\`${ghCli} pr merge ${prNumber} --squash --delete-branch --match-head-commit ${headOid}\`), and record \`MERGED\`.`
     );
     return {
       ok: true,

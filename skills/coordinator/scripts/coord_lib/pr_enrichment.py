@@ -171,7 +171,8 @@ def _extract_label_conn(conn: Any) -> tuple[list[str], bool]:
     """Extract label names from a GraphQL connection; False when missing, malformed, or paged."""
     if not isinstance(conn, dict):
         return [], False
-    if (conn.get("pageInfo") or {}).get("hasNextPage"):
+    page_info = conn.get("pageInfo")
+    if not isinstance(page_info, dict) or page_info.get("hasNextPage") is not False:
         return [], False
     nodes = conn.get("nodes")
     if not isinstance(nodes, list):
@@ -190,10 +191,12 @@ def _extract_label_conn(conn: Any) -> tuple[list[str], bool]:
 def _format_human_review_hold_reason(matches: list[dict[str, Any]]) -> str | None:
     if not matches:
         return None
-    parts = [
-        f"'{m['label']}' on {'PR' if m['source'] == 'pr' else 'issue'} #{m['number']}"
-        for m in matches
-    ]
+    parts: list[str] = []
+    for m in matches:
+        kind = "PR" if m["source"] == "pr" else "issue"
+        num = m.get("number")
+        suffix = f" #{num}" if num else ""
+        parts.append(f"'{m['label']}' on {kind}{suffix}")
     prefix = "label" if len(parts) == 1 else "labels"
     return f"{prefix} {', '.join(parts)}"
 
@@ -951,7 +954,10 @@ def _enrich_open_pr_node(
             labels_gap = True
     elif pr_num_int > 0 and pr.get("fetchSource") != "rest":
         lbl_items, lbl_ok = _rest_list_all_pages(
-            gh_cli, remote, f"repos/{remote.owner}/{remote.name}/issues/{pr_num_int}/labels"
+            gh_cli,
+            remote,
+            f"repos/{remote.owner}/{remote.name}/issues/{pr_num_int}/labels",
+            preserve_non_dict=True,
         )
         lbl_nodes, lbl_valid = _rest_label_nodes(lbl_items) if lbl_ok else ([], False)
         if lbl_ok and lbl_valid:
@@ -962,12 +968,15 @@ def _enrich_open_pr_node(
         labels_gap = True
 
     closing_issue_labels: dict[int, list[str]] = {}
+    unnumbered_issue_labels: list[str] = []
     if "closingIssuesReferences" in pr:
         cir = pr.get("closingIssuesReferences")
+        cir_pi = cir.get("pageInfo") if isinstance(cir, dict) else None
         if (
             not isinstance(cir, dict)
+            or not isinstance(cir_pi, dict)
+            or cir_pi.get("hasNextPage") is not False
             or not isinstance(cir.get("nodes"), list)
-            or (cir.get("pageInfo") or {}).get("hasNextPage")
         ):
             labels_gap = True
         else:
@@ -975,22 +984,38 @@ def _enrich_open_pr_node(
                 if not isinstance(iss_node, dict):
                     labels_gap = True
                     continue
-                iss_n = int(iss_node.get("number") or 0)
+                raw_iss_num = iss_node.get("number")
+                valid_iss_num = (
+                    raw_iss_num
+                    if isinstance(raw_iss_num, int)
+                    and not isinstance(raw_iss_num, bool)
+                    and raw_iss_num > 0
+                    else None
+                )
+                if valid_iss_num is None:
+                    labels_gap = True
                 if "labels" in iss_node:
                     iss_lbls, iss_ok = _extract_label_conn(iss_node.get("labels"))
                     if not iss_ok:
                         labels_gap = True
-                    elif iss_n > 0:
-                        closing_issue_labels[iss_n] = iss_lbls
-                elif iss_n > 0 and backlog_source == "github" and pr.get("fetchSource") != "rest":
+                    elif valid_iss_num is not None:
+                        closing_issue_labels[valid_iss_num] = iss_lbls
+                    else:
+                        unnumbered_issue_labels.extend(iss_lbls)
+                elif (
+                    valid_iss_num is not None
+                    and backlog_source == "github"
+                    and pr.get("fetchSource") != "rest"
+                ):
                     iss_items, iss_ok = _rest_list_all_pages(
                         gh_cli,
                         remote,
-                        f"repos/{remote.owner}/{remote.name}/issues/{iss_n}/labels",
+                        f"repos/{remote.owner}/{remote.name}/issues/{valid_iss_num}/labels",
+                        preserve_non_dict=True,
                     )
                     iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
                     if iss_ok and iss_valid:
-                        closing_issue_labels[iss_n] = [n["name"] for n in iss_nodes]
+                        closing_issue_labels[valid_iss_num] = [n["name"] for n in iss_nodes]
                     else:
                         labels_gap = True
                 elif backlog_source == "github":
@@ -1031,6 +1056,7 @@ def _enrich_open_pr_node(
                     gh_cli,
                     remote,
                     f"repos/{remote.owner}/{remote.name}/issues/{iss_n}/labels",
+                    preserve_non_dict=True,
                 )
                 iss_nodes, iss_valid = _rest_label_nodes(iss_items) if iss_ok else ([], False)
                 if iss_ok and iss_valid:
@@ -1063,6 +1089,12 @@ def _enrich_open_pr_node(
                         human_review_hold_matches.append(
                             {"label": lbl, "source": "issue", "number": iss_n}
                         )
+        for lbl in unnumbered_issue_labels:
+            if lbl.lower() in hold_label_set:
+                hkey = ("issue", 0, lbl.lower())
+                if hkey not in seen_hold_keys:
+                    seen_hold_keys.add(hkey)
+                    human_review_hold_matches.append({"label": lbl, "source": "issue", "number": 0})
 
     wave_num = cli_attr("wave_from_ref", _wave_num_from_branch)(head_branch)
     is_wave_ui_batch = (

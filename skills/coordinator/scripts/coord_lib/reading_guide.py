@@ -59,12 +59,20 @@ from coord_lib.guided_review_bundle import (
 )
 from coord_lib.pr_enrichment import _resolve_repo_dir
 from coord_lib.risk_band import (
+    _all_transition_records,
     escape_markdown_text,
     evaluate_risk_band,
     format_risk_band_banner,
     record_risk_band,
 )
-from coord_lib.transitions import _transitions_file_path
+from coord_lib.transitions import (
+    FOCUS_EVENTS,
+    MAX_FOCUS_ITEMS,
+    MAX_FOCUS_NOTE_LEN,
+    _transitions_file_path,
+    clean_focus_note,
+    normalize_focus_path,
+)
 from coord_lib.verdicts import (
     VERDICT_CHANGES_NEEDED,
     VERDICT_LGTM,
@@ -73,6 +81,12 @@ from coord_lib.verdicts import (
     configured_trusted_logins,
     resolve_viewer_login,
     summarize_adversarial_reviews,
+)
+from coord_lib.wave_review import (
+    _extract_stored_focus_items,
+    _index_reviewer_focus,
+    _is_style_or_asset,
+    _same_commit_oid,
 )
 
 READING_GUIDE_MARKER = "<!-- swarm-coordinator:reading-guide -->"
@@ -1496,6 +1510,7 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     explicit_summary = ""
     prose_lines: list[str] = []
     file_notes: dict[str, str] = {}
+    focus_places: list[dict[str, Any]] = []
     round1_fix_notes: list[str] = []
 
     for raw in collected:
@@ -1522,6 +1537,21 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
             explicit_summary = sum_match.group(1).strip()
             continue
 
+        focus_match = re.match(
+            r"^(?:[-+*]|\d+[.)])\s+`?([^`:\s]+):L?(\d+)`?\s*[:—–-]\s*(.+)$",
+            stripped,
+        )
+        if focus_match:
+            fpath = normalize_focus_path(focus_match.group(1))
+            line_num = int(focus_match.group(2))
+            raw_note = focus_match.group(3)
+            note = clean_focus_note(raw_note, max_len=MAX_FOCUS_NOTE_LEN)
+            if fpath and line_num > 0 and note:
+                file_notes.setdefault(fpath, note)
+                if len(focus_places) < MAX_FOCUS_ITEMS:
+                    focus_places.append({"path": fpath, "line": line_num, "note": note})
+            continue
+
         file_match = re.match(
             r"^(?:[-+*]\s+)?`?([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+)`?\s*[:—–-]\s*(.+)$",
             stripped,
@@ -1540,8 +1570,92 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     return {
         "summary": summary,
         "file_notes": file_notes,
+        "focus_places": focus_places,
         "round1_fix_notes": round1_fix_notes,
     }
+
+
+def _select_pr_reviewer_focus(
+    repo_root: Path,
+    *,
+    pr_num: int,
+    issue_num: int | None,
+    comments: list[dict[str, Any]],
+    head_oid: str,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Select reviewer focus items from trusted PR comments and local transitions.
+
+    Newest adversarial review for the current head commit wins (never falling back past a
+    newer head review with zero focus items). If none exists for the current head commit,
+    falls back to the newest adversarial review for a prior commit of the same change.
+    """
+    comment_head: list[tuple[int, datetime | None, list[dict[str, Any]]]] = []
+    comment_prior: list[tuple[int, datetime | None, str, list[dict[str, Any]]]] = []
+    for idx, (cm, parsed, when) in enumerate(
+        _verdict_comments_in_order(
+            comments,
+            "adversarial",
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+        )
+    ):
+        if parsed.get("verdict") not in {VERDICT_LGTM, VERDICT_CHANGES_NEEDED}:
+            continue
+        focus = _parse_review_notes_section(str(cm.get("body") or ""))["focus_places"]
+        shas = [str(s).strip() for s in (parsed.get("shas") or []) if str(s).strip()]
+        if head_oid and any(_same_commit_oid(s, head_oid) for s in shas):
+            comment_head.append((idx, when, focus))
+        else:
+            commit_ref = _verdict_commit_for_head(shas, head_oid) or (shas[-1] if shas else "")
+            comment_prior.append(
+                (idx, when, commit_ref[:7] if commit_ref else "prior commit", focus)
+            )
+
+    tx_head: list[tuple[int, datetime | None, list[dict[str, Any]]]] = []
+    tx_prior: list[tuple[int, datetime | None, str, list[dict[str, Any]]]] = []
+    active_tx: list[tuple[int, dict[str, Any]]] = []
+    for idx, rec in enumerate(_all_transition_records(repo_root)):
+        rec_pr = rec.get("pr")
+        rec_issue = rec.get("issue")
+        matches_target = (rec_pr == pr_num) or (
+            rec_pr is None and issue_num is not None and rec_issue == issue_num
+        )
+        if not matches_target:
+            continue
+        ev = str(rec.get("event") or "").strip().upper()
+        if ev == "REOPENED":
+            active_tx = []
+            continue
+        if ev in FOCUS_EVENTS:
+            active_tx.append((idx, rec))
+    for idx, rec in active_tx:
+        rec_head = str(rec.get("head_oid") or "").strip()
+        when = parse_iso_timestamp(rec.get("ts"))
+        focus = _extract_stored_focus_items(rec.get("focus"))
+        if head_oid and _same_commit_oid(rec_head, head_oid):
+            tx_head.append((idx, when, focus))
+        else:
+            tx_prior.append(
+                (idx, when, rec_head[:7] if len(rec_head) >= 7 else "prior commit", focus)
+            )
+
+    if comment_head:
+        return comment_head[-1][2], None
+    if tx_head:
+        return tx_head[-1][2], None
+    if comment_prior and tx_prior:
+        c_when = comment_prior[-1][1]
+        t_when = tx_prior[-1][1]
+        if t_when is not None and (c_when is None or t_when > c_when):
+            return tx_prior[-1][3], tx_prior[-1][2]
+        return comment_prior[-1][3], comment_prior[-1][2]
+    if comment_prior:
+        return comment_prior[-1][3], comment_prior[-1][2]
+    if tx_prior:
+        return tx_prior[-1][3], tx_prior[-1][2]
+    return [], None
 
 
 def _collect_review_notes(
@@ -1820,6 +1934,41 @@ def build_reading_guide_data(
     def _viewer_login() -> str:
         return viewer_fn(remote, gh_cli, cache=viewer_cache)
 
+    selected_focus, focus_prior_commit = _select_pr_reviewer_focus(
+        repo_root,
+        pr_num=pr_num,
+        issue_num=issue_num,
+        comments=comments,
+        head_oid=head_oid,
+        trusted_logins=trusted_logins,
+        viewer_resolver=_viewer_login,
+    )
+    focus_map = _index_reviewer_focus(selected_focus, focus_prior_commit)
+
+    for item in reading_order:
+        path = item["path"]
+        focus_hit = focus_map.get(path)
+        plain_focusable = item["bucket"] not in {
+            "tests",
+            "lockfiles",
+            "generated",
+        } and not _is_style_or_asset(path)
+        if focus_hit and plain_focusable:
+            item["reviewer_focus"] = True
+            item["focus_reason"] = focus_hit[1][0]
+            item["_focus_order"] = focus_hit[0]
+
+    reading_order.sort(
+        key=lambda item: (
+            int(item.get("_focus_order", 999)),
+            group_rank[item["group"]],
+            -item["lines"],
+            item["path"],
+        )
+    )
+    for item in reading_order:
+        item.pop("_focus_order", None)
+
     changes_after = _compute_changes_after_approval(
         repo_root=repo_root,
         repo_dir=repo_dir,
@@ -1978,6 +2127,7 @@ def build_reading_guide_data(
         linked_tickets=linked_tickets,
         fallback_summary=review_notes.get("summary") or pr_title,
         extra_roots=extra_roots,
+        reviewer_focus=(selected_focus, focus_prior_commit),
     )
 
     data: dict[str, Any] = {
@@ -2052,8 +2202,16 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
         out: list[str] = []
         for item in group_items:
             code_path = format_markdown_code_span(item["path"], max_len=240)
-            note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
-            note_suffix = f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
+            if item.get("reviewer_focus") and item.get("focus_reason"):
+                note_txt = str(item["focus_reason"]).strip()
+                note_suffix = (
+                    f" — {escape_markdown_text(note_txt, max_len=240)}" if note_txt else ""
+                )
+            else:
+                note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
+                note_suffix = (
+                    f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
+                )
             out.append(f"- {code_path} (+{item['additions']}/-{item['deletions']}){note_suffix}")
         return out
 
@@ -2080,13 +2238,17 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             ]
         )
 
-    sensitive_items = [r for r in ro if r["group"] == "sensitive"]
-    core_items = [r for r in ro if r["group"] == "core_logic"]
-    ui_items = [r for r in ro if r["group"] == "ui"]
-    boilerplate_items = [r for r in ro if r["group"] == "boilerplate_docs"]
-    test_items = [r for r in ro if r["group"] == "tests"]
-    skip_items = [r for r in ro if r["group"] == "lockfiles_generated"]
+    focus_items = [r for r in ro if r.get("reviewer_focus")]
+    remaining = [r for r in ro if not r.get("reviewer_focus")]
+    sensitive_items = [r for r in remaining if r["group"] == "sensitive"]
+    core_items = [r for r in remaining if r["group"] == "core_logic"]
+    ui_items = [r for r in remaining if r["group"] == "ui"]
+    boilerplate_items = [r for r in remaining if r["group"] == "boilerplate_docs"]
+    test_items = [r for r in remaining if r["group"] == "tests"]
+    skip_items = [r for r in remaining if r["group"] == "lockfiles_generated"]
 
+    if focus_items:
+        _append_group_section("Reviewer focus (read first)", focus_items, show_notes=True)
     if data.get("sensitive_paths_enabled", True) and sensitive_items:
         _append_group_section("Sensitive files (read first)", sensitive_items, show_notes=True)
     _append_group_section("Start here (core logic)", core_items, show_notes=True)

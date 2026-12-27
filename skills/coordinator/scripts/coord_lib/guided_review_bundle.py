@@ -145,6 +145,7 @@ def build_pr_review_bundle(
     linked_tickets: set[int],
     fallback_summary: str = "",
     extra_roots: Sequence[Path] = (),
+    reviewer_focus: tuple[Sequence[dict[str, Any]], str | None] | None = None,
 ) -> dict[str, Any]:
     """Build a portable review-bundle.json dict for a Wave PR or traditional PR."""
     wave = wave_from_ref(head_branch)
@@ -212,6 +213,7 @@ def build_pr_review_bundle(
             *extra_roots,
             *([repo_dir] if repo_dir and repo_dir != repo_root else []),
         ),
+        reviewer_focus=reviewer_focus,
     )
 
 

@@ -731,7 +731,11 @@ class GuidedReviewBundleTests(unittest.TestCase):
         self.assertEqual(absent_bundle["line_breakdown"]["prod_deleted"], 0)
         self.assertTrue(absent_bundle.get("focus_guide"), "Deterministic focus_guide required")
         self.assertEqual(absent_bundle["files"][0]["path"], "src/metrics/counter.py")
-        self.assertEqual(absent_bundle["files"][0]["tier"], "skim")
+        self.assertEqual(absent_bundle["files"][0]["tier"], "must_read")
+        self.assertEqual(
+            absent_bundle["files"][0]["reasons"],
+            ["Largest production change in this review."],
+        )
         self.assertEqual(absent_bundle["files"][0]["virtual_unit"], "src/metrics")
         self.assertEqual(absent_bundle["files"][0]["ticket_id"], "#77")
 

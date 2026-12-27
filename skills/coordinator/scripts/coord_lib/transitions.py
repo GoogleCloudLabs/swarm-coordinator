@@ -26,7 +26,7 @@ import stat
 import tempfile
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -318,6 +318,106 @@ REVIEW_ROUND_EVENTS = (
     "ADV_REVIEW_CLEAN",
 )
 MAX_REVIEW_ROUND = 99
+FOCUS_EVENTS: tuple[str, ...] = ("ADV_REVIEW_CLEAN", "ADV_CHANGES_NEEDED")
+MAX_FOCUS_ITEMS = 3
+MAX_FOCUS_NOTE_LEN = 200
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _truncate_focus_text(text: str, max_len: int) -> str:
+    if max_len <= 0 or len(text) <= max_len:
+        return text
+    if max_len <= 3:
+        return text[:max_len]
+    cut = text[: max_len - 3]
+    last_space = cut.rfind(" ")
+    if last_space > (max_len - 3) // 2:
+        cut = cut[:last_space]
+    return cut.rstrip(" ,;:") + "..."
+
+
+def clean_focus_note(raw: Any, *, max_len: int = MAX_FOCUS_NOTE_LEN) -> str:
+    """Strip control characters, collapse whitespace, and cap length at a word boundary."""
+    stripped = _CONTROL_CHARS_RE.sub(" ", str(raw or ""))
+    collapsed = " ".join(stripped.split())
+    return _truncate_focus_text(collapsed, max_len)
+
+
+def normalize_focus_path(raw: Any) -> str:
+    """Validate and normalize a repo-relative POSIX path for reviewer focus items."""
+    if not isinstance(raw, str):
+        return ""
+    if _CONTROL_CHARS_RE.search(raw):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    if (
+        text.startswith(("/", "\\", "~"))
+        or _WINDOWS_DRIVE_RE.match(text)
+        or _URI_SCHEME_RE.match(text)
+        or ":" in text
+    ):
+        return ""
+    text = text.replace("\\", "/")
+    while text.startswith("./"):
+        text = text.removeprefix("./")
+    if not text or text.startswith("/"):
+        return ""
+    parts = [seg for seg in text.split("/") if seg]
+    if not parts or any(seg in {".", ".."} for seg in parts):
+        return ""
+    return "/".join(parts)
+
+
+def parse_focus_arg(raw: str) -> dict[str, Any]:
+    """Parse one `--focus "path:line: what to check"` value or raise SystemExit."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise SystemExit('--focus requires "path:line: what to check".')
+    lead = raw.lstrip()
+    if (
+        lead.startswith(("/", "\\", "~"))
+        or _WINDOWS_DRIVE_RE.match(lead)
+        or _URI_SCHEME_RE.match(lead)
+    ):
+        raise SystemExit(
+            f"Invalid --focus path in {raw!r}: path must be repo-relative "
+            "(no leading '/', '\\\\', '~', drive letter, or URI scheme)."
+        )
+    parts = raw.split(":", 2)
+    if len(parts) != 3:
+        raise SystemExit(f"Invalid --focus value {raw!r}; expected 'path:line: what to check'.")
+    raw_path, raw_line, raw_note = parts
+    norm_path = normalize_focus_path(raw_path)
+    if not norm_path:
+        raise SystemExit(
+            f"Invalid --focus path {raw_path!r}: "
+            "path must be repo-relative and stay inside the repo."
+        )
+    line_str = raw_line.strip()
+    if not re.fullmatch(r"\d+", line_str) or int(line_str) <= 0:
+        raise SystemExit(
+            f"Invalid --focus line number {raw_line!r} in {raw!r}; expected a positive integer."
+        )
+    note = clean_focus_note(raw_note, max_len=MAX_FOCUS_NOTE_LEN)
+    if not note:
+        raise SystemExit(f"Invalid --focus value {raw!r}: note text must not be empty.")
+    return {"path": norm_path, "line": int(line_str), "note": note}
+
+
+def parse_focus_args(raw_items: Sequence[str] | None, *, event: str) -> list[dict[str, Any]]:
+    """Validate repeatable `--focus` values for an adversarial transition event."""
+    if not raw_items:
+        return []
+    if event not in FOCUS_EVENTS:
+        raise SystemExit(
+            f"--focus is for {', '.join(FOCUS_EVENTS)} only; leave it out for {event}."
+        )
+    if len(raw_items) > MAX_FOCUS_ITEMS:
+        raise SystemExit(f"--focus accepts at most {MAX_FOCUS_ITEMS} items; got {len(raw_items)}.")
+    return [parse_focus_arg(item) for item in raw_items]
 
 
 def names_a_finding(reason: str) -> bool:
@@ -371,6 +471,7 @@ def _append_transition_entry(
     round_num: int | None = None,
     test_category: str = "",
     trigger: str = "",
+    focus: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     if issue <= 0:
         raise SystemExit("transition requires --issue > 0")
@@ -423,6 +524,7 @@ def _append_transition_entry(
         )
     if norm_trigger and norm_event != "BOUNCE":
         raise SystemExit(f"--trigger is for BOUNCE only; leave it out for {norm_event}.")
+    parsed_focus = parse_focus_args(focus, event=norm_event)
     if norm_event in CHANGE_REQUEST_EVENTS:
         # A change request that does not say why cannot be learned from later.
         if not norm_origin:
@@ -460,6 +562,8 @@ def _append_transition_entry(
             entry["test_category"] = norm_category
         if norm_trigger:
             entry["trigger"] = norm_trigger
+        if parsed_focus:
+            entry["focus"] = parsed_focus
         if forced:
             # The check that normally guards this event was skipped by hand. The
             # reason field says why.

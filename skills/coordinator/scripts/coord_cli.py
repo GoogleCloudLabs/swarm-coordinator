@@ -378,7 +378,10 @@ from coord_lib.reviews import (  # noqa: E402
 from coord_lib.transitions import (  # noqa: E402
     CAUSE_ORDER as CAUSE_ORDER,
     CHANGE_REQUEST_EVENTS as CHANGE_REQUEST_EVENTS,
+    FOCUS_EVENTS as FOCUS_EVENTS,
     GATE2_ORIGIN_BUCKETS as GATE2_ORIGIN_BUCKETS,
+    MAX_FOCUS_ITEMS as MAX_FOCUS_ITEMS,
+    MAX_FOCUS_NOTE_LEN as MAX_FOCUS_NOTE_LEN,
     MAX_REVIEW_ROUND as MAX_REVIEW_ROUND,
     MENTION_RE as MENTION_RE,
     REVIEW_ROUND_EVENTS as REVIEW_ROUND_EVENTS,
@@ -392,7 +395,11 @@ from coord_lib.transitions import (  # noqa: E402
     _format_default_transition_message as _format_default_transition_message,
     _runtime_dir_path as _runtime_dir_path,
     _transitions_file_path as _transitions_file_path,
+    clean_focus_note as clean_focus_note,
     names_a_finding as names_a_finding,
+    normalize_focus_path as normalize_focus_path,
+    parse_focus_arg as parse_focus_arg,
+    parse_focus_args as parse_focus_args,
 )
 from coord_lib.verdicts import (  # noqa: E402
     VERDICT_CHANGES_NEEDED as VERDICT_CHANGES_NEEDED,
@@ -1182,6 +1189,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="For BOUNCE: what set it off, as a short label (FAILING_CI, BOT_BLOCKER, ...)",
     )
+    sp_bd.add_argument(
+        "--focus",
+        action="append",
+        default=None,
+        metavar="PATH:LINE:TEXT",
+        help=(
+            "Repeatable (up to 3) for ADV_REVIEW_CLEAN / ADV_CHANGES_NEEDED: "
+            "'path:line: what to check'"
+        ),
+    )
     sp_bd.add_argument("--channel", default="main", help="Logical channel name")
     sp_bd.add_argument("--kind", default="post", help="Message kind (post or brief)")
     sp_bd.add_argument("--since", type=int, default=0, help="Return messages with seq > since")
@@ -1240,6 +1257,16 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional origin: SPEC|PLAN|WEAK_TESTS|CODE_BUG|INFRA, or for "
         "TESTS_CHANGES_NEEDED also MOCK_DRIFT|MISSING_AC|WEAK_ASSERTION|ASYMMETRY|RACE_CLOCK",
+    )
+    sp_tr.add_argument(
+        "--focus",
+        action="append",
+        default=None,
+        metavar="PATH:LINE:TEXT",
+        help=(
+            "Repeatable (up to 3) for ADV_REVIEW_CLEAN / ADV_CHANGES_NEEDED: "
+            "'path:line: what to check'"
+        ),
     )
     sp_tr.add_argument(
         "--post",

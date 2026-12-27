@@ -60,6 +60,13 @@ from coord_lib.path_policy import (
     matches_any_pattern,
 )
 from coord_lib.risk_band import SOURCE_LINES_MEDIUM_MIN, _all_transition_records
+from coord_lib.transitions import (
+    FOCUS_EVENTS,
+    MAX_FOCUS_ITEMS,
+    MAX_FOCUS_NOTE_LEN,
+    clean_focus_note,
+    normalize_focus_path,
+)
 from coord_lib.wave_gate import WAVE_RECEIPTS_NAME
 from coord_lib.wave_review_ledger import (
     LedgerError,
@@ -84,7 +91,11 @@ TIER_TITLES = {"must_read": "Must Read", "skim": "Skim", "collapsed": "Collapsed
 SPLIT_MIN_CHANGED_LINES = 150
 MAX_PROMPTS = 6
 MAX_BLOB_BYTES = 2_000_000
+LARGEST_CHANGE_FLOOR = 2
+LARGEST_CHANGE_REASON = "Largest production change in this review."
+MAX_FOCUS_REASON_TOTAL_LEN = 240
 MUST_READ_WEIGHTS = {
+    "reviewer_focus": 100,
     "hotspot": 50,
     "sensitive_path": 40,
     "concurrency_path": 30,
@@ -92,6 +103,7 @@ MUST_READ_WEIGHTS = {
     "shared_contract": 30,
     "protected_wiring": 30,
     "large_diff": 25,
+    "largest_change": 10,
 }
 COLLAPSE_SIGNALS = (
     "generated",
@@ -700,8 +712,206 @@ def _epoch(ts: Any) -> int | None:
     return int(stamp.timestamp()) if stamp else None
 
 
+def _same_commit_oid(a: str, b: str) -> bool:
+    la = str(a or "").strip().lower()
+    lb = str(b or "").strip().lower()
+    return len(la) >= 7 and len(lb) >= 7 and (la.startswith(lb) or lb.startswith(la))
+
+
+def format_focus_reason(
+    note: str,
+    *,
+    line: int | None = None,
+    prior_commit: str | None = None,
+) -> str:
+    """Clean, length-cap, and format one reviewer focus sentence."""
+    cleaned = clean_focus_note(note, max_len=MAX_FOCUS_NOTE_LEN)
+    sanitized = _sanitize_finding_text(cleaned)
+    body = clean_focus_note(sanitized or cleaned, max_len=MAX_FOCUS_NOTE_LEN)
+    if not body:
+        return ""
+    prefix = (
+        f"Line {line}: "
+        if isinstance(line, int) and not isinstance(line, bool) and line > 0
+        else ""
+    )
+    short_commit = str(prior_commit or "").strip()
+    suffix = f" (written for {short_commit[:7]})" if short_commit else ""
+    budget = MAX_FOCUS_REASON_TOTAL_LEN - len(prefix) - len(suffix)
+    if budget > 0 and len(body) > budget:
+        body = clean_focus_note(body, max_len=budget)
+    return f"{prefix}{body}{suffix}"
+
+
+def _extract_stored_focus_items(raw_focus: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_focus, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for raw in raw_focus:
+        if len(items) >= MAX_FOCUS_ITEMS:
+            break
+        if not isinstance(raw, dict):
+            continue
+        path = normalize_focus_path(raw.get("path") or raw.get("file"))
+        raw_line = raw.get("line")
+        if not path or isinstance(raw_line, bool) or not isinstance(raw_line, int) or raw_line <= 0:
+            continue
+        note = clean_focus_note(raw.get("note") or raw.get("why") or raw.get("text"))
+        if not note:
+            continue
+        items.append({"path": path, "line": raw_line, "note": note})
+    return items
+
+
+def _index_reviewer_focus(
+    focus_items: Sequence[dict[str, Any]] | None,
+    prior_commit: str | None = None,
+) -> dict[str, tuple[int, list[str]]]:
+    """Map normalized repo path -> (first_rank_idx, [formatted_focus_reasons])."""
+    indexed: dict[str, tuple[int, list[str]]] = {}
+    if not focus_items:
+        return indexed
+    rank_idx = 0
+    for item in focus_items[:MAX_FOCUS_ITEMS]:
+        if not isinstance(item, dict):
+            continue
+        path = normalize_focus_path(item.get("path") or item.get("file"))
+        if not path:
+            continue
+        raw_line = item.get("line")
+        line_val = (
+            raw_line
+            if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0
+            else None
+        )
+        reason = format_focus_reason(
+            str(item.get("note") or item.get("why") or item.get("text") or ""),
+            line=line_val,
+            prior_commit=prior_commit,
+        )
+        if not reason:
+            continue
+        if path not in indexed:
+            indexed[path] = (rank_idx, [reason])
+            rank_idx += 1
+        elif reason not in indexed[path][1]:
+            indexed[path][1].append(reason)
+    return indexed
+
+
+def _select_transition_reviewer_focus(
+    records: list[dict[str, Any]],
+    *,
+    git_dir: Path,
+    merge_base: str,
+    head_sha: str,
+    commits: list[dict[str, Any]],
+    all_tickets: set[int],
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Select the newest head-commit adversarial review, or newest prior-commit review."""
+    by_issue: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for idx, rec in enumerate(records):
+        try:
+            issue = int(rec.get("issue") or 0)
+        except (TypeError, ValueError):
+            continue
+        if issue <= 0:
+            continue
+        event = str(rec.get("event") or "").strip().upper()
+        if event == "REOPENED":
+            by_issue[issue] = []
+            continue
+        if event in FOCUS_EVENTS:
+            by_issue.setdefault(issue, []).append((idx, rec))
+
+    active: list[tuple[int, int, dict[str, Any]]] = []
+    for issue, rows in by_issue.items():
+        for idx, rec in rows:
+            active.append((idx, issue, rec))
+    active.sort(key=lambda item: item[0])
+
+    branch_shas = [str(c.get("sha") or "").lower() for c in commits if c.get("sha")]
+    ancestor_cache: dict[str, bool] = {}
+
+    def _is_merge_base_ancestor(sha: str) -> bool:
+        key = sha.lower()
+        if key not in ancestor_cache:
+            code, _ = _git(git_dir, "merge-base", "--is-ancestor", key, merge_base)
+            ancestor_cache[key] = code == 0
+        return ancestor_cache[key]
+
+    head_matches: list[tuple[int, dict[str, Any]]] = []
+    prior_matches: list[tuple[int, dict[str, Any]]] = []
+    for idx, issue, rec in active:
+        rec_head = str(rec.get("head_oid") or "").strip().lower()
+        if _same_commit_oid(rec_head, head_sha):
+            head_matches.append((idx, rec))
+            continue
+        if rec_head and _is_merge_base_ancestor(rec_head):
+            continue
+        in_branch = bool(rec_head) and any(_same_commit_oid(rec_head, sha) for sha in branch_shas)
+        if in_branch or issue in all_tickets:
+            prior_matches.append((idx, rec))
+
+    if head_matches:
+        _idx, chosen = head_matches[-1]
+        return _extract_stored_focus_items(chosen.get("focus")), None
+    if prior_matches:
+        _idx, chosen = prior_matches[-1]
+        rec_head = str(chosen.get("head_oid") or "").strip()
+        prior_label = rec_head[:7] if len(rec_head) >= 7 else "prior commit"
+        return _extract_stored_focus_items(chosen.get("focus")), prior_label
+    return [], None
+
+
+def _is_floor_production_entry(entry: dict[str, Any], cfg: dict[str, Any]) -> bool:
+    """True for changed plain production source files eligible for the 2-file floor."""
+    path = entry["path"]
+    if entry.get("binary") or int(entry.get("changed_lines") or 0) <= 0:
+        return False
+    if not _is_source(path):
+        return False
+    if _is_test_path(path, cfg) or _is_style_or_asset(path):
+        return False
+    raw_generated = cfg.get("generated_file_globs")
+    generated = [str(x) for x in raw_generated] if isinstance(raw_generated, list) else []
+    if generated and matches_any_pattern(path, generated):
+        return False
+    return True
+
+
+def _apply_largest_change_floor(files: list[dict[str, Any]], cfg: dict[str, Any]) -> None:
+    """Ensure at least 2 changed production source files are must_read when available."""
+    prod_must_read = sum(
+        1 for e in files if e["tier"] == "must_read" and _is_floor_production_entry(e, cfg)
+    )
+    if prod_must_read >= LARGEST_CHANGE_FLOOR:
+        return
+    needed = LARGEST_CHANGE_FLOOR - prod_must_read
+    candidates = [
+        e for e in files if e["tier"] != "must_read" and _is_floor_production_entry(e, cfg)
+    ]
+    candidates.sort(key=lambda e: (-e["changed_lines"], e["path"]))
+    for cand in candidates[:needed]:
+        cand["tier"] = "must_read"
+        cand["risk_signals"] = [
+            "largest_change",
+            *[s for s in cand["risk_signals"] if s != "largest_change"],
+        ]
+        cand["risk_reasons"] = [LARGEST_CHANGE_REASON]
+        cand["risk_score"] = (
+            MUST_READ_WEIGHTS["largest_change"] + min(cand["changed_lines"], 500) // 10
+        )
+        cand["_floor_only"] = True
+
+
 def _classify(
-    entry: dict[str, Any], cfg: dict[str, Any], wiring: list[str], hotspot: bool
+    entry: dict[str, Any],
+    cfg: dict[str, Any],
+    wiring: list[str],
+    hotspot: bool,
+    *,
+    focus_reasons: list[str] | None = None,
 ) -> tuple[str, list[str], list[str], int]:
     """(tier, signals, reasons, risk score) for one changed file.
 
@@ -731,6 +941,9 @@ def _classify(
 
     signals: list[str] = []
     reasons: list[str] = []
+    if plain and focus_reasons:
+        signals.append("reviewer_focus")
+        reasons.extend(focus_reasons)
     if hotspot and plain and is_source:
         signals.append("hotspot")
         reasons.append("Had a verified code bug fix or wave fix comment.")
@@ -992,6 +1205,18 @@ def _unit_lines(entry: dict[str, Any]) -> list[str]:
     return [head, *body]
 
 
+def _file_sort_key(entry: dict[str, Any], rank: dict[str, int]) -> tuple[Any, ...]:
+    floor_only = bool(entry.get("_floor_only"))
+    return (
+        rank[entry["tier"]],
+        int(entry.get("_focus_order", 999)),
+        1 if floor_only else 0,
+        -int(entry["changed_lines"]) if floor_only else 0,
+        -int(entry["risk_score"]),
+        entry["path"],
+    )
+
+
 def _virtual_files(
     files: list[dict[str, Any]], texts: dict[str, str], profile: str
 ) -> list[dict[str, Any]]:
@@ -1001,9 +1226,16 @@ def _virtual_files(
         for entry in files:
             parent = PurePosixPath(entry["path"]).parent.as_posix()
             dirs.setdefault(parent or ".", []).append(entry)
-        out = []
+        sortable_out: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         for directory, units in dirs.items():
-            units = sorted(units, key=lambda e: e["path"])
+            units = sorted(
+                units,
+                key=lambda e: (
+                    int(e.get("_focus_order", 999)),
+                    1 if e.get("_floor_only") else 0,
+                    e["path"],
+                ),
+            )
             content: list[str] = []
             bounds = []
             for unit in units:
@@ -1016,15 +1248,20 @@ def _virtual_files(
                      "status": unit["status"], "changed_lines": unit["changed_lines"]}
                 )  # fmt: skip
             best = min(units, key=lambda e: rank[e["tier"]])["tier"]
-            out.append(
-                {"id": f"vf:{directory}", "directory": directory, "tier": best,
-                 "total_lines": len(content), "content": "\n".join(content) + "\n",
-                 "boundaries": bounds}
+            min_focus = min(int(e.get("_focus_order", 999)) for e in units)
+            min_floor = min(0 if not e.get("_floor_only") else 1 for e in units)
+            sortable_out.append(
+                (
+                    (rank[best], min_focus, min_floor, directory),
+                    {"id": f"vf:{directory}", "directory": directory, "tier": best,
+                     "total_lines": len(content), "content": "\n".join(content) + "\n",
+                     "boundaries": bounds},
+                )
             )  # fmt: skip
-        out.sort(key=lambda v: (rank[v["tier"]], v["directory"]))
-        return out
+        sortable_out.sort(key=lambda pair: pair[0])
+        return [item for _, item in sortable_out]
     out = []
-    for entry in sorted(files, key=lambda e: (rank[e["tier"]], -e["risk_score"], e["path"])):
+    for entry in sorted(files, key=lambda e: _file_sort_key(e, rank)):
         split = entry["changed_lines"] > SPLIT_MIN_CHANGED_LINES and bool(entry["hunks"])
         if split:
             sections = _split_sections(entry, texts.get(entry["path"]))
@@ -1182,7 +1419,9 @@ def _context_card(
     for entry in scope_files:
         sig = entry["risk_signals"]
         path = entry["path"]
-        if "sensitive_path" in sig:
+        if "reviewer_focus" in sig and entry.get("risk_reasons"):
+            prompts.append(f"{path}: {entry['risk_reasons'][0]}")
+        elif "sensitive_path" in sig:
             prompts.append(f"Confirm {path} does not widen access to secrets, auth or permissions.")
         elif "concurrency_path" in sig:
             prompts.append(f"Check lock ordering and shared state in {path}.")
@@ -1196,6 +1435,8 @@ def _context_card(
             prompts.append(f"{path} changed {entry['changed_lines']} lines; read it by section.")
         elif "hotspot" in sig:
             prompts.append(f"Verify the fix in {path} handles edge cases cleanly.")
+        elif "largest_change" in sig:
+            prompts.append(f"Review {path}: {LARGEST_CHANGE_REASON}")
     for ticket in scope_tickets:
         for ac in acceptance["tickets"].get(str(ticket), []):
             if ac["status"] == "unmapped":
@@ -1357,6 +1598,7 @@ def _portable_tier_and_reasons(
     wiring: list[str],
     hotspot: bool,
     extra_reasons: list[str] | None = None,
+    focus_reasons: list[str] | None = None,
 ) -> tuple[str, list[str]]:
     """Classify one file into must_read | skim | generated | tests | styles."""
     if _is_portable_generated(path, cfg):
@@ -1368,6 +1610,8 @@ def _portable_tier_and_reasons(
 
     contracts = [str(x) for x in (cfg.get("shared_contract_patterns") or [])]
     reasons: list[str] = []
+    if focus_reasons:
+        reasons.extend(focus_reasons)
     if hotspot:
         reasons.append("Adversarial or review hotspot (verified code bug fix or wave fix comment).")
     if is_effective_sensitive_path(path, cfg):
@@ -1797,12 +2041,16 @@ def build_portable_review_bundle(
     fallback_summary: str = "",
     fix_files: set[str] | None = None,
     extra_roots: Sequence[Path] = (),
+    reviewer_focus: tuple[Sequence[dict[str, Any]], str | None] | None = None,
 ) -> dict[str, Any]:
     """Build a sanitized portable review-bundle.json dict matching guided-review's schema."""
     values, errors = resolve_workflow_settings(cfg)
     wiring = [] if "protected_wiring_files" in errors else list(values["protected_wiring_files"])
     wave_brief = _load_wave_brief(repo_root, head_sha, wave) if head_sha else None
     file_summaries = (wave_brief or {}).get("file_summaries") or {}
+    focus_map = (
+        _index_reviewer_focus(reviewer_focus[0], reviewer_focus[1]) if reviewer_focus else {}
+    )
 
     norm_paths = [p for raw in raw_files if (p := _safe_repo_rel_path(raw.get("path")))]
     findings, hotspots = collect_portable_findings_and_hotspots(
@@ -1815,6 +2063,7 @@ def build_portable_review_bundle(
     )
 
     entries: list[dict[str, Any]] = []
+    active_focus_rank: dict[str, int] = {}
     for raw in sorted(raw_files, key=lambda item: str(item.get("path") or "")):
         rel = _safe_repo_rel_path(raw.get("path"))
         if not rel:
@@ -1823,6 +2072,7 @@ def build_portable_review_bundle(
         rem = max(0, int(raw.get("deletions") or 0))
         fs = file_summaries.get(rel) or {}
         extra_reasons = [str(fs.get("why_flagged") or ""), str(fs.get("summary") or "")]
+        focus_hit = focus_map.get(rel)
         tier, reasons = _portable_tier_and_reasons(
             rel,
             additions=add,
@@ -1831,7 +2081,10 @@ def build_portable_review_bundle(
             wiring=wiring,
             hotspot=rel in hotspots,
             extra_reasons=[r for r in extra_reasons if r],
+            focus_reasons=focus_hit[1] if focus_hit else None,
         )
+        if focus_hit and tier == "must_read":
+            active_focus_rank[rel] = focus_hit[0]
         vunit, role = _assign_virtual_unit(rel, file_texts.get(rel))
         tickets_for_file = sorted(set(file_tickets.get(rel) or []))
         entry: dict[str, Any] = {
@@ -1849,6 +2102,45 @@ def build_portable_review_bundle(
         if reasons:
             entry["reasons"] = reasons
         entries.append(entry)
+
+    def _is_floor_portable(item: dict[str, Any]) -> bool:
+        return (
+            item["tier"] not in {"tests", "styles", "generated"}
+            and (item["additions"] + item["deletions"]) > 0
+            and _is_portable_source(item["path"])
+        )
+
+    prod_must_read = sum(
+        1 for item in entries if item["tier"] == "must_read" and _is_floor_portable(item)
+    )
+    floor_promoted: set[str] = set()
+    if prod_must_read < LARGEST_CHANGE_FLOOR:
+        needed = LARGEST_CHANGE_FLOOR - prod_must_read
+        candidates = [
+            item for item in entries if item["tier"] != "must_read" and _is_floor_portable(item)
+        ]
+        candidates.sort(key=lambda item: (-(item["additions"] + item["deletions"]), item["path"]))
+        for cand in candidates[:needed]:
+            cand["tier"] = "must_read"
+            existing_reasons = [
+                r for r in (cand.get("reasons") or []) if r != LARGEST_CHANGE_REASON
+            ]
+            cand["reasons"] = [LARGEST_CHANGE_REASON, *existing_reasons]
+            floor_promoted.add(cand["path"])
+
+    if active_focus_rank or floor_promoted:
+
+        def _portable_order_key(item: dict[str, Any]) -> tuple[int, int, str]:
+            path = item["path"]
+            if path in active_focus_rank:
+                return (0, active_focus_rank[path], path)
+            if item["tier"] == "must_read" and path not in floor_promoted:
+                return (1, 0, path)
+            if path in floor_promoted:
+                return (2, -(item["additions"] + item["deletions"]), path)
+            return (3, 0, path)
+
+        entries.sort(key=_portable_order_key)
 
     breakdown = compute_portable_line_breakdown(entries)
     must_count = sum(1 for f in entries if f["tier"] == "must_read")
@@ -1946,7 +2238,8 @@ def build_wave_review_payload(
     texts = _read_blobs(git_dir, head_sha, readable)
 
     commits = _collect_lineage(git_dir, merge_base, head_sha) if entries else []
-    history = _ticket_history(_all_transition_records(repo_root))
+    transition_records = _all_transition_records(repo_root)
+    history = _ticket_history(transition_records)
     ledger_rows = read_wave_review_rows(repo_root)
     fix_files = {
         normalize_rel_path(r.get("file"))
@@ -1954,6 +2247,23 @@ def build_wave_review_payload(
         if wave is not None and _row_wave(r) == wave and r.get("action") == "comment"
         and r.get("comment_kind") == "fix" and r.get("file")
     }  # fmt: skip
+
+    prelim_tickets: set[int] = set()
+    for entry in entries:
+        names = {entry["path"], entry["old_path"]} - {None}
+        for c in commits:
+            if names & set(c["files"]):
+                prelim_tickets.update(c["tickets"])
+
+    selected_focus, focus_prior_commit = _select_transition_reviewer_focus(
+        transition_records,
+        git_dir=git_dir,
+        merge_base=merge_base,
+        head_sha=head_sha,
+        commits=commits,
+        all_tickets=prelim_tickets,
+    )
+    focus_map = _index_reviewer_focus(selected_focus, focus_prior_commit)
 
     wave_brief = _load_wave_brief(repo_root, head_sha, wave)
     file_summaries = (wave_brief or {}).get("file_summaries") or {}
@@ -1966,7 +2276,14 @@ def build_wave_review_payload(
             history.get(t, {}).get("hotspot") for t in tickets
         )
         entry["changed_lines"] = entry["added"] + entry["removed"]
-        tier, signals, reasons, score = _classify(entry, cfg, wiring, raw_hotspot)
+        focus_hit = focus_map.get(entry["path"])
+        tier, signals, reasons, score = _classify(
+            entry,
+            cfg,
+            wiring,
+            raw_hotspot,
+            focus_reasons=focus_hit[1] if focus_hit else None,
+        )
         fs = file_summaries.get(entry["path"])
         entry.update(
             {
@@ -1981,9 +2298,15 @@ def build_wave_review_payload(
                 "hotspot": "hotspot" in signals,
                 "summary": fs["summary"] if fs and fs.get("summary") else None,
                 "why_flagged": fs["why_flagged"] if fs and fs.get("why_flagged") else None,
+                "_focus_order": focus_hit[0]
+                if (focus_hit and "reviewer_focus" in signals)
+                else 999,
+                "_floor_only": False,
             }
         )
         files.append(entry)
+
+    _apply_largest_change_floor(files, cfg)
 
     acceptance = _build_acceptance(
         repo_root,
@@ -1996,7 +2319,7 @@ def build_wave_review_payload(
     rank = {t: i for i, t in enumerate(TIER_ORDER)}
 
     def ordered(subset: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return sorted(subset, key=lambda e: (rank[e["tier"]], -e["risk_score"], e["path"]))
+        return sorted(subset, key=lambda e: _file_sort_key(e, rank))
 
     def card(subset: list[dict[str, Any]], tickets: list[int]) -> dict[str, Any]:
         return _context_card(subset, tickets, history, commits, acceptance, head_sha)
@@ -2084,6 +2407,7 @@ def build_wave_review_payload(
             *extra_roots,
             *([git_dir] if git_dir and git_dir != repo_root else []),
         ),
+        reviewer_focus=(selected_focus, focus_prior_commit),
     )
     return {
         "ok": True,

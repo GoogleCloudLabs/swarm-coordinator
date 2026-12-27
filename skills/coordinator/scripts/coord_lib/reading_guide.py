@@ -56,6 +56,7 @@ from coord_lib.guided_review_bundle import (
     find_existing_guided_review_comment_id,
     guided_review_enabled,
     publish_guided_review_handoff,
+    select_pr_reviewer_focus,
 )
 from coord_lib.pr_enrichment import _resolve_repo_dir
 from coord_lib.risk_band import (
@@ -64,7 +65,13 @@ from coord_lib.risk_band import (
     format_risk_band_banner,
     record_risk_band,
 )
-from coord_lib.transitions import _transitions_file_path
+from coord_lib.transitions import (
+    MAX_FOCUS_ITEMS,
+    MAX_FOCUS_NOTE_LEN,
+    _transitions_file_path,
+    clean_focus_note,
+    normalize_focus_path,
+)
 from coord_lib.verdicts import (
     VERDICT_CHANGES_NEEDED,
     VERDICT_LGTM,
@@ -73,6 +80,12 @@ from coord_lib.verdicts import (
     configured_trusted_logins,
     resolve_viewer_login,
     summarize_adversarial_reviews,
+)
+from coord_lib.wave_review import (
+    _index_reviewer_focus,
+    _is_portable_generated,
+    _is_style_or_asset,
+    _is_test_path,
 )
 
 READING_GUIDE_MARKER = "<!-- swarm-coordinator:reading-guide -->"
@@ -1496,6 +1509,7 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     explicit_summary = ""
     prose_lines: list[str] = []
     file_notes: dict[str, str] = {}
+    focus_places: list[dict[str, Any]] = []
     round1_fix_notes: list[str] = []
 
     for raw in collected:
@@ -1522,6 +1536,25 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
             explicit_summary = sum_match.group(1).strip()
             continue
 
+        focus_match = re.match(
+            r"^(?P<bullet>(?:[-+*]|\d+[.)])\s+)?"
+            r"(?:`([^`:\s]+):L?(\d+)`|`([^`:\s]+)`:L?(\d+)|([^`:\s]+):L?(\d+))"
+            r"\s*[:—–-]\s*(.+)$",
+            stripped,
+        )
+        if focus_match:
+            raw_path = focus_match.group(2) or focus_match.group(4) or focus_match.group(6) or ""
+            raw_line = focus_match.group(3) or focus_match.group(5) or focus_match.group(7) or "0"
+            raw_note = focus_match.group(8)
+            if focus_match.group("bullet") or ("/" in raw_path or "." in raw_path):
+                fpath = normalize_focus_path(raw_path)
+                line_num = int(raw_line)
+                note = clean_focus_note(raw_note, max_len=MAX_FOCUS_NOTE_LEN)
+                if fpath and line_num > 0 and note:
+                    if len(focus_places) < MAX_FOCUS_ITEMS:
+                        focus_places.append({"path": fpath, "line": line_num, "note": note})
+                continue
+
         file_match = re.match(
             r"^(?:[-+*]\s+)?`?([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+)`?\s*[:—–-]\s*(.+)$",
             stripped,
@@ -1540,6 +1573,7 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     return {
         "summary": summary,
         "file_notes": file_notes,
+        "focus_places": focus_places,
         "round1_fix_notes": round1_fix_notes,
     }
 
@@ -1553,6 +1587,9 @@ def _collect_review_notes(
 ) -> dict[str, Any]:
     """Combine PR body and latest approving adversarial review `### Review notes` (review wins)."""
     pr_notes = _parse_review_notes_section(pr_body)
+    pr_file_notes = dict(pr_notes["file_notes"])
+    for item in pr_notes["focus_places"]:
+        pr_file_notes.setdefault(item["path"], item["note"])
     adv_comments = [
         cm
         for cm, parsed, _when in _verdict_comments_in_order(
@@ -1566,15 +1603,20 @@ def _collect_review_notes(
     adv_notes = (
         _parse_review_notes_section(str(adv_comments[-1].get("body") or ""))
         if adv_comments
-        else {"summary": "", "file_notes": {}, "round1_fix_notes": []}
+        else {"summary": "", "file_notes": {}, "focus_places": [], "round1_fix_notes": []}
     )
     summary = adv_notes["summary"] or pr_notes["summary"]
-    file_notes = {**pr_notes["file_notes"], **adv_notes["file_notes"]}
+    file_notes = {**pr_file_notes, **adv_notes["file_notes"]}
     round1_fix_notes = adv_notes["round1_fix_notes"] or pr_notes["round1_fix_notes"]
     sources: list[str] = []
-    if pr_notes["summary"] or pr_notes["file_notes"] or pr_notes["round1_fix_notes"]:
+    if pr_notes["summary"] or pr_file_notes or pr_notes["round1_fix_notes"]:
         sources.append("pr_body")
-    if adv_notes["summary"] or adv_notes["file_notes"] or adv_notes["round1_fix_notes"]:
+    if (
+        adv_notes["summary"]
+        or adv_notes["file_notes"]
+        or adv_notes["focus_places"]
+        or adv_notes["round1_fix_notes"]
+    ):
         sources.append("approving_review")
     return {
         "summary": summary,
@@ -1820,6 +1862,43 @@ def build_reading_guide_data(
     def _viewer_login() -> str:
         return viewer_fn(remote, gh_cli, cache=viewer_cache)
 
+    selected_focus, focus_prior_commit = select_pr_reviewer_focus(
+        repo_root,
+        pr_num=pr_num,
+        issue_num=issue_num,
+        comments=comments,
+        head_oid=head_oid,
+        parse_notes_fn=_parse_review_notes_section,
+        trusted_logins=trusted_logins,
+        viewer_resolver=_viewer_login,
+    )
+    focus_map = _index_reviewer_focus(selected_focus, focus_prior_commit)
+
+    for item in reading_order:
+        path = item["path"]
+        focus_hit = focus_map.get(path)
+        plain_focusable = (
+            item["bucket"] not in {"tests", "lockfiles", "generated"}
+            and not _is_test_path(path, cfg)
+            and not _is_portable_generated(path, cfg)
+            and not _is_style_or_asset(path)
+        )
+        if focus_hit and plain_focusable:
+            item["reviewer_focus"] = True
+            item["focus_reason"] = focus_hit[1][0]
+            item["_focus_order"] = focus_hit[0]
+
+    reading_order.sort(
+        key=lambda item: (
+            int(item.get("_focus_order", 999)),
+            group_rank[item["group"]],
+            -item["lines"],
+            item["path"],
+        )
+    )
+    for item in reading_order:
+        item.pop("_focus_order", None)
+
     changes_after = _compute_changes_after_approval(
         repo_root=repo_root,
         repo_dir=repo_dir,
@@ -1978,6 +2057,7 @@ def build_reading_guide_data(
         linked_tickets=linked_tickets,
         fallback_summary=review_notes.get("summary") or pr_title,
         extra_roots=extra_roots,
+        reviewer_focus=(selected_focus, focus_prior_commit),
     )
 
     data: dict[str, Any] = {
@@ -2052,8 +2132,16 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
         out: list[str] = []
         for item in group_items:
             code_path = format_markdown_code_span(item["path"], max_len=240)
-            note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
-            note_suffix = f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
+            if item.get("reviewer_focus") and item.get("focus_reason"):
+                note_txt = str(item["focus_reason"]).strip()
+                note_suffix = (
+                    f" — {escape_markdown_text(note_txt, max_len=240)}" if note_txt else ""
+                )
+            else:
+                note_txt = str(file_notes.get(item["path"]) or "").strip() if show_notes else ""
+                note_suffix = (
+                    f" — {escape_markdown_text(note_txt, max_len=200)}" if note_txt else ""
+                )
             out.append(f"- {code_path} (+{item['additions']}/-{item['deletions']}){note_suffix}")
         return out
 
@@ -2080,13 +2168,17 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             ]
         )
 
-    sensitive_items = [r for r in ro if r["group"] == "sensitive"]
-    core_items = [r for r in ro if r["group"] == "core_logic"]
-    ui_items = [r for r in ro if r["group"] == "ui"]
-    boilerplate_items = [r for r in ro if r["group"] == "boilerplate_docs"]
-    test_items = [r for r in ro if r["group"] == "tests"]
-    skip_items = [r for r in ro if r["group"] == "lockfiles_generated"]
+    focus_items = [r for r in ro if r.get("reviewer_focus")]
+    remaining = [r for r in ro if not r.get("reviewer_focus")]
+    sensitive_items = [r for r in remaining if r["group"] == "sensitive"]
+    core_items = [r for r in remaining if r["group"] == "core_logic"]
+    ui_items = [r for r in remaining if r["group"] == "ui"]
+    boilerplate_items = [r for r in remaining if r["group"] == "boilerplate_docs"]
+    test_items = [r for r in remaining if r["group"] == "tests"]
+    skip_items = [r for r in remaining if r["group"] == "lockfiles_generated"]
 
+    if focus_items:
+        _append_group_section("Reviewer focus (read first)", focus_items, show_notes=True)
     if data.get("sensitive_paths_enabled", True) and sensitive_items:
         _append_group_section("Sensitive files (read first)", sensitive_items, show_notes=True)
     _append_group_section("Start here (core logic)", core_items, show_notes=True)

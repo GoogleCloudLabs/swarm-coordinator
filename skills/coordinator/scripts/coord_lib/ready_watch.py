@@ -1579,6 +1579,7 @@ def cmd_transition(args: argparse.Namespace) -> int:
             round_num=args.round,
             test_category=str(args.test_category or ""),
             trigger=str(args.trigger or ""),
+            focus=getattr(args, "focus", None),
         )
         order_warnings = _check_transition_order_warnings(
             repo_root, transitions_path, args.transitions_file, record
@@ -1686,6 +1687,10 @@ def cmd_board(args: argparse.Namespace) -> int:
             raise SystemExit("board post requires both --author and --message")
         issue_num = int(args.issue) if args.issue is not None else None
         transition_entry: dict[str, Any] | None = None
+        if getattr(args, "focus", None) and not getattr(args, "event", None):
+            raise SystemExit(
+                "board post --focus requires --event ADV_REVIEW_CLEAN or ADV_CHANGES_NEEDED"
+            )
         if getattr(args, "event", None):
             if issue_num is None or issue_num <= 0:
                 raise SystemExit("board post --event requires --issue <N>")
@@ -1722,6 +1727,7 @@ def cmd_board(args: argparse.Namespace) -> int:
                     round_num=getattr(args, "round", None),
                     test_category=str(getattr(args, "test_category", "") or ""),
                     trigger=str(getattr(args, "trigger", "") or ""),
+                    focus=getattr(args, "focus", None),
                 )
                 tr_warnings = _check_transition_order_warnings(
                     repo_root, transitions_path, args.transitions_file, transition_entry

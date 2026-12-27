@@ -45,7 +45,8 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - When `workflow_profile == "agent_optimized"` (check `coord_cli.py info --json`), also enforce the `agent_optimized` Review Rules below on every changed unit.
 
 3. **Post Round Comment on PR `#<PR>`:**
-   Keep the top of every review comment short and scannable: leave the verdict heading, commit SHA, `ORIGIN:` line, a 1–2 sentence takeaway, and any `**Blocking Issues**` visible at top level. Fold `**Verified**` checklists, reproduction logs, and optional `### Review notes` into `<details>` blocks with blank lines around `<details>`, `<summary>...</summary>`, and `</details>` tags so Markdown renders inside them.
+   Keep the top of every review comment short and scannable: leave the verdict heading, commit SHA, `ORIGIN:` line, a 1–2 sentence takeaway, and any `**Blocking Issues**` visible at top level. Fold `**Verified**` checklists, reproduction logs, and `### Review notes` into `<details>` blocks with blank lines around `<details>`, `<summary>...</summary>`, and `</details>` tags so Markdown renders inside them.
+   In **every** adversarial review (both `LGTM` passes and `Changes Needed` rounds), list **1 to 3 production places to read first** under `### Review notes`, ranked highest risk at the top: `- \`path/to/file:42\`: <one plain sentence on what to check>`. Pick spots in production code where a mistake is most likely or would hurt most — do not sort by file size.
    - When blocking defects exist:
      ```markdown
      ### Adversarial Review — Round <K> (`<head_sha[:7]>`) — Changes Needed
@@ -57,15 +58,19 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
      - **B1 (`path/to/file:L42`) [ORIGIN: CODE_BUG]:** <Plain explanation of failure mode, repro evidence, and concrete fix required.>
 
      <details>
-     <summary>Verified (<N> checks) & reproduction logs</summary>
+     <summary>Verified (<N> checks), reproduction logs & Review notes</summary>
 
      **Verified**
      - <1-3 bullets on checks confirmed solid.>
      - Repro command: `<command>` — `<concise failure output>`.
 
+     ### Review notes
+     <1-line plain-English summary of what changed.>
+     - `path/to/file:42`: <one plain sentence on what to check first>
+
      </details>
      ```
-   - When zero blocking defects remain (keep `### Review notes` inside `<details>` with 1-line summary, optional `- \`path/to/file\`: short double-check hint`, and `- Round 1 fix: <summary>` when blocking findings were fixed so `coord_cli.py reading-guide` highlights them for the human reviewer):
+   - When zero blocking defects remain (keep `### Review notes` inside `<details>` with 1-line summary, 1 to 3 ranked `- \`path/to/file:42\`: <one plain sentence on what to check>` bullets, and `- Round 1 fix: <summary>` when blocking findings were fixed so `coord_cli.py reading-guide` and `wave-review` put those files first for the human reviewer):
      ```markdown
      ### Adversarial Review — Round <K> (`<head_sha[:7]>`) — LGTM
 
@@ -79,7 +84,7 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
 
      ### Review notes
      <1-line plain-English summary of what changed.>
-     - `path/to/file`: <optional short double-check hint>
+     - `path/to/file:42`: <one plain sentence on what to check first>
      - Round 1 fix: <summary when prior blocking findings were fixed>
 
      </details>
@@ -98,9 +103,10 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    *(Pass `--epic <epic_key>` as well when the repository maps epic nit-collector issues in `coordinator.json`.)*
 
 5. **Record Typed Transition & Handoff on the Board:**
-   - **Blocking Issues >= 1 AND under round cap:** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event ADV_CHANGES_NEEDED --head <head_sha> --agent adv-rev-<N> --round <K> --origin <cause> --reason "<the main blocking finding in one sentence: what is wrong and where>"` (see "Choosing the cause" below), then tag `@dev-<N>` ONLY (`@dev-<N> ADV_REVIEW_CHANGES_NEEDED on PR #<PR> Round <K> (<head_sha[:7]>) ORIGIN=<bucket> — see PR comment for B1..Bm`) and park.
+   Pass the same 1 to 3 ranked production focus places via repeatable `--focus "path/to/file:42: <one plain sentence on what to check>"` on `ADV_CHANGES_NEEDED` and `ADV_REVIEW_CLEAN` so offline `wave-review` and `reading-guide` share the same read-first order.
+   - **Blocking Issues >= 1 AND under round cap:** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event ADV_CHANGES_NEEDED --head <head_sha> --agent adv-rev-<N> --round <K> --origin <cause> --reason "<the main blocking finding in one sentence: what is wrong and where>" --focus "path/to/file:42: <one plain sentence on what to check>"` (see "Choosing the cause" below), then tag `@dev-<N>` ONLY (`@dev-<N> ADV_REVIEW_CHANGES_NEEDED on PR #<PR> Round <K> (<head_sha[:7]>) ORIGIN=<bucket> — see PR comment for B1..Bm`) and park.
    - **Blocking Issues >= 1 AND at round cap:** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event LOOP_CAP_REACHED --head <head_sha> --agent adv-rev-<N> --reason "Round <K> cap"`, then tag `@coordinator` ONLY (`@coordinator LOOP_CAP_REACHED PR #<PR> Round <K> (<head_sha[:7]>) — <summary>`) and park.
-   - **0 Blocking Issues (`LGTM`):** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event ADV_REVIEW_CLEAN --head <head_sha> --agent adv-rev-<N>`, then tag `@coordinator ADV_REVIEW_CLEAN PR #<PR> head=<head_sha>` and include 1-2 **Pattern Notes** if a generalizable trap belongs in `.agents/coordinator/review-pitfalls.md`.
+   - **0 Blocking Issues (`LGTM`):** Run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event ADV_REVIEW_CLEAN --head <head_sha> --agent adv-rev-<N> --focus "path/to/file:42: <one plain sentence on what to check>"`, then tag `@coordinator ADV_REVIEW_CLEAN PR #<PR> head=<head_sha>` and include 1-2 **Pattern Notes** if a generalizable trap belongs in `.agents/coordinator/review-pitfalls.md`.
 
 ## Agent-Optimized Review Rules (`agent_optimized`)
 

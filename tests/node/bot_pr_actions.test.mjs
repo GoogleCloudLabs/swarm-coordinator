@@ -973,3 +973,96 @@ test('AC6: pipeline.js and drawer.js reflect autoMerge/dryRun in labels/tooltips
   assert.doesNotMatch(dDry.controlsHtml, /Assess &amp; Merge Bot PR/);
   assert.match(dDry.controlsHtml, /dry_run/i);
 });
+
+test('B5 (#290): assess_bot_pr and approve_merge_bot_pr respect human_review_hold and CHANGES_REQUESTED and require uncached prs --no-cache check', async () => {
+  await withTempRepo(async (repoRoot) => {
+    // 1. assess_bot_pr with auto_merge: true on a clean unheld bot PR requires uncached prs check.
+    const cleanDelivered = [];
+    const cleanSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: true,
+      dryRun: false,
+      prNumber: 495,
+      headOid: FULL_SHA_1,
+    });
+    const cleanRes = await executeOperatorAction(
+      { action: 'assess_bot_pr', issue: 495, prNumber: 495, repoDir: repoRoot },
+      { snap: cleanSnap, sendToConversation: async (_cid, msg) => cleanDelivered.push(String(msg)) }
+    );
+    assert.equal(cleanRes.ok, true);
+    assert.match(cleanDelivered[0], /prs --no-cache --json/);
+    assert.match(cleanDelivered[0], /BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE/);
+
+    // 2. assess_bot_pr with humanReviewHold stays assess-only even when auto_merge: true.
+    const heldDelivered = [];
+    const heldSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: true,
+      dryRun: false,
+      prNumber: 495,
+      headOid: FULL_SHA_1,
+    });
+    heldSnap.tickets[0].pr.humanReviewHold = true;
+    heldSnap.tickets[0].pr.humanReviewHoldReason = "label 'needs-human-review' on PR #495";
+    heldSnap.tickets[0].pr.nextAction = 'WAITING_HUMAN_REVIEW';
+    const heldRes = await executeOperatorAction(
+      { action: 'assess_bot_pr', issue: 495, prNumber: 495, repoDir: repoRoot },
+      { snap: heldSnap, sendToConversation: async (_cid, msg) => heldDelivered.push(String(msg)) }
+    );
+    assert.equal(heldRes.ok, true);
+    assert.match(heldRes.message, /assess-only/i);
+    assert.doesNotMatch(heldDelivered[0], /pr review\b[^\n]*--approve/);
+    assert.doesNotMatch(heldDelivered[0], /\bpr merge\b/);
+
+    // 3. approve_merge_bot_pr refuses when humanReviewHold or CHANGES_REQUESTED is active.
+    const refusedDelivered = [];
+    const refusedHold = await executeOperatorAction(
+      { action: 'approve_merge_bot_pr', issue: 495, prNumber: 495, headOid: FULL_SHA_1, repoDir: repoRoot },
+      { snap: heldSnap, sendToConversation: async (_cid, msg) => refusedDelivered.push(String(msg)) }
+    );
+    assert.equal(refusedHold.ok, false);
+    assert.match(refusedHold.error || '', /needs-human-review|human review hold/i);
+    assert.equal(refusedDelivered.length, 0);
+
+    const crSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: true,
+      dryRun: false,
+      prNumber: 497,
+      headOid: FULL_SHA_2,
+      botAssessmentStatus: 'concerns',
+    });
+    crSnap.tickets[0].pr.changesRequestedBy = [{ login: 'reviewer-a' }];
+    const refusedCr = await executeOperatorAction(
+      { action: 'approve_merge_bot_pr', issue: 497, prNumber: 497, headOid: FULL_SHA_2, repoDir: repoRoot },
+      { snap: crSnap, sendToConversation: async (_cid, msg) => refusedDelivered.push(String(msg)) }
+    );
+    assert.equal(refusedCr.ok, false);
+    assert.match(refusedCr.error || '', /CHANGES_REQUESTED/i);
+    assert.equal(refusedDelivered.length, 0);
+
+    // 4. Successful operator approve_merge_bot_pr emits --head <headOid> on BOT_PR_APPROVED
+    // and requires an uncached prs --no-cache check before approving/merging.
+    const approvedDelivered = [];
+    const okApproveSnap = makeBotPrSnap({
+      repoRoot,
+      autoMerge: true,
+      dryRun: false,
+      prNumber: 497,
+      headOid: FULL_SHA_2,
+      botAssessmentStatus: 'concerns',
+    });
+    const okApproveRes = await executeOperatorAction(
+      { action: 'approve_merge_bot_pr', issue: 497, prNumber: 497, headOid: FULL_SHA_2, repoDir: repoRoot },
+      { snap: okApproveSnap, sendToConversation: async (_cid, msg) => approvedDelivered.push(String(msg)) }
+    );
+    assert.equal(okApproveRes.ok, true);
+    assert.equal(approvedDelivered.length, 1);
+    assert.match(
+      approvedDelivered[0],
+      new RegExp(`transition --issue 497 --event BOT_PR_APPROVED --pr 497 --head ${FULL_SHA_2}\\b`)
+    );
+    assert.match(approvedDelivered[0], /prs --no-cache --json/);
+    assert.match(approvedDelivered[0], /BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE/);
+  });
+});

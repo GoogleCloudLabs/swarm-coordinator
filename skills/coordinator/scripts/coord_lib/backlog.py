@@ -795,6 +795,12 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         verified_gate_shas = set(gate_receipt_map.keys())
         bot_pr_transitions = cli_attr("_read_bot_pr_transition_map")(repo_root)
         existing_ci_ids: set[str] = set()
+        human_review_labels = normalized_label_names(
+            DEFAULT_CONFIG if cfg.get("human_review_labels") is None else cfg,
+            "human_review_labels",
+        )
+        delivery_mode = str(cfg.get("delivery_mode") or "github_pr").strip().lower()
+        review_surface = str(cfg.get("review_surface") or "github").strip().lower()
 
         for pr in open_prs:
             enriched = cli_attr("_enrich_open_pr_node")(
@@ -818,7 +824,13 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                 existing_ci_ids=existing_ci_ids,
                 allow_ci_ingest=False,
                 bot_pr_transitions=bot_pr_transitions,
+                owner_login=owner_login,
                 ci_required=_ci_required(cfg),
+                trusted_logins=trusted_logins,
+                human_review_labels=human_review_labels,
+                delivery_mode=delivery_mode,
+                review_surface=review_surface,
+                backlog_source=backlog_source,
             )
             pr_num = int(enriched["number"])
             enriched_pr_by_num[pr_num] = enriched

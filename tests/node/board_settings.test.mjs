@@ -337,7 +337,7 @@ function createSettingsDomHarness(ElementProto) {
   };
 }
 
-test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (56 keys, 5 groups, Apache headers)', async () => {
+test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (57 keys, 5 groups, Apache headers)', async () => {
   assert.ok(fs.existsSync(SETTINGS_MJS), 'Expected sidecars/board/lib/settings.mjs to exist');
   assert.ok(fs.existsSync(SETTINGS_UI_JS), 'Expected sidecars/board/ui/settings.js to exist');
   for (const p of [SETTINGS_MJS, SETTINGS_UI_JS]) {
@@ -352,7 +352,8 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (56 k
 
   const pyDefaults = loadPythonDefaultConfig();
   const pyKeys = Object.keys(pyDefaults).sort();
-  assert.equal(pyKeys.length, 56, `Expected 56 keys in Python DEFAULT_CONFIG, got ${pyKeys.length}`);
+  assert.equal(pyKeys.length, 57, `Expected 57 keys in Python DEFAULT_CONFIG, got ${pyKeys.length}`);
+  assert.deepEqual(pyDefaults.human_review_labels, ['needs-human-review']);
 
   const settingsMod = await import(pathToFileURL(SETTINGS_MJS).href);
   const mainMod = await import(pathToFileURL(MAIN_MJS).href);
@@ -372,13 +373,15 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (56 k
 
   const schemaFields = settingsMod.SETTINGS_SCHEMA.fields || {};
   assert.deepEqual(Object.keys(schemaFields).sort(), pyKeys);
+  assert.equal(schemaFields.human_review_labels?.type, 'string_array');
+  assert.equal(schemaFields.human_review_labels?.section, 'backlog');
   const sectionIds = new Set((settingsMod.SETTINGS_SCHEMA.sections || []).map((s) => s.id));
   for (const requiredId of ['delivery', 'backlog', 'trust', 'gates', 'advanced']) {
     assert.ok(sectionIds.has(requiredId), `Missing settings section ${requiredId}`);
   }
 });
 
-test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (56 keys, source badges, layer parity, malformed JSON resilience)', async () => {
+test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (57 keys, source badges, layer parity, malformed JSON resilience)', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-merge', { initialized: true });
     const repoCfgPath = path.join(repoDir, '.agents', 'coordinator', 'coordinator.json');
@@ -427,9 +430,11 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
       assert.equal(body.repoRoot, repoDir);
       assert.equal(body.paths.repoConfig, repoCfgPath);
       assert.equal(body.paths.localConfig, localCfgPath);
-      assert.equal(body.fields.length, 56);
+      assert.equal(body.fields.length, 57);
 
       const byKey = new Map(body.fields.map((f) => [f.key, f]));
+      assert.deepEqual(byKey.get('human_review_labels')?.value, ['needs-human-review']);
+      assert.equal(byKey.get('human_review_labels')?.source, 'default');
       assert.equal(byKey.get('dry_run').value, false);
       assert.equal(byKey.get('dry_run').source, 'default');
       assert.equal(byKey.get('dry_run').hasLocalOverride, false);
@@ -751,6 +756,7 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors (i
             max_parallel_gates: -2,
             scoped_gates: ['not-a-map'],
             ready_labels: 'not-an-array',
+            human_review_labels: 'not-an-array',
             tracker_issue_numbers: [-1, 'x'],
             nit_collector_issues: { default: 'invalid' },
             tickets_dir: 'bad\u0000dir',
@@ -774,6 +780,7 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors (i
         'max_parallel_gates',
         'scoped_gates',
         'ready_labels',
+        'human_review_labels',
         'tracker_issue_numbers',
         'nit_collector_issues',
         'tickets_dir',
@@ -785,6 +792,12 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors (i
           `Expected per-field validation message for ${badKey}`
         );
       }
+
+      assert.doesNotMatch(
+        body.errors.human_review_labels,
+        /unknown configuration key/i,
+        'human_review_labels must fail array type validation, not unknown-key check'
+      );
 
       const badTarget = await fetch(`${srv.baseUrl}/api/settings`, {
         method: 'POST',
@@ -817,7 +830,7 @@ test('7. Uninitialized projects return read-only state on GET and non-mutating H
       const getBody = await getResp.json();
       assert.equal(getBody.ok, true);
       assert.equal(getBody.initialized, false);
-      assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 56);
+      assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 57);
 
       for (const payload of [
         { target: 'local', updates: { dry_run: true } },

@@ -1046,6 +1046,10 @@ class RiskBandCliPersistenceAndIntegrationTests(unittest.TestCase):
             ],
         )
         node_u["body"] = "Closes #2"
+        node_u["closingIssuesReferences"] = {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"number": 2, "labels": {"pageInfo": {"hasNextPage": False}, "nodes": []}}],
+        }
         pr_meta_u = {
             "number": 42,
             "title": "feat: unknown diff (#2)",

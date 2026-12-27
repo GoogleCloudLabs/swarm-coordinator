@@ -242,6 +242,39 @@ test('AC1: READY_FOR_MANUAL_MERGE, AWAITING_WAVE_REVIEW and WAITING_HUMAN_REVIEW
   assert.equal(card(snap, 918).activity.reason, 'Awaiting human review');
 });
 
+test('AC2/AC5 (#290): WAITING_HUMAN_REVIEW and AWAITING_WAVE_REVIEW surface human_review_hold_reason in detail', () => {
+  const snap = snapshot({
+    transitions: [
+      tr(1, 919, 'TAKEOVER', '2026-11-14T04:50:00Z', { pr: 1919 }),
+      tr(2, 920, 'TAKEOVER', '2026-11-14T04:50:00Z', { pr: 1920 }),
+    ],
+    prs: [
+      openPr(1919, 919, {
+        next_action: 'WAITING_HUMAN_REVIEW',
+        ci_settled_5m: true,
+        settle_seconds_remaining: 0,
+        human_review_hold: true,
+        human_review_hold_reason: "label 'needs-human-review' on issue #919",
+      }),
+      openPr(1920, 920, {
+        next_action: 'AWAITING_WAVE_REVIEW',
+        ci_settled_5m: true,
+        settle_seconds_remaining: 0,
+        human_review_hold: true,
+        human_review_hold_reason: "label 'needs-human-review' on PR #1920",
+      }),
+    ],
+  });
+  const humanCard = card(snap, 919);
+  assert.equal(humanCard.activity.state, 'needs_you');
+  assert.match(humanCard.activity.detail, /needs-human-review.*#919/);
+
+  const waveCard = card(snap, 920);
+  assert.equal(waveCard.activity.state, 'needs_you');
+  assert.equal(waveCard.batonBucket, 'human_wait');
+  assert.match(waveCard.activity.detail, /needs-human-review.*#1920/);
+});
+
 test('AC1: a [NEEDS_DECISION] escalation names its card as needs_you; other cards are untouched', () => {
   const snap = snapshot({
     members: { 'dev-906': devMember(906), 'dev-911': devMember(911) },

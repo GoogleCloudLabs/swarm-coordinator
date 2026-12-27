@@ -53,6 +53,7 @@ from coord_lib.pr_queries import (
     FETCH_GAP_CHECKS,
     FETCH_GAP_COMMENTS,
     FETCH_GAP_DETAILS,
+    FETCH_GAP_LABELS,
     FETCH_GAP_REVIEW_THREADS,
     FETCH_GAP_REVIEWS,
     _apply_rest_suite_workflows,
@@ -241,6 +242,17 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
                 "The coordinator must rule on it before it can be promoted.",
             }
         )
+    if row.get("human_review_hold") and row.get("human_review_hold_via_wave"):
+        reason_detail = str(row.get("human_review_hold_reason") or "human review label")
+        blockers.append(
+            {
+                "code": "AWAITING_WAVE_REVIEW",
+                "detail": (
+                    f"Held for Wave Review ({reason_detail}): approve the wave at the "
+                    "current head commit in the board's Wave Review tab first."
+                ),
+            }
+        )
     gap_blockers = {
         FETCH_GAP_REVIEW_THREADS: (
             "REVIEW_THREADS_UNKNOWN",
@@ -262,6 +274,11 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
         FETCH_GAP_DETAILS: (
             "PR_DETAILS_UNKNOWN",
             "The pull request's own record could not be read. Retry.",
+        ),
+        FETCH_GAP_LABELS: (
+            "LABELS_UNKNOWN",
+            "Labels on the pull request or its closing issues could not be read in full, "
+            "so human-review hold labels cannot be verified. Retry.",
         ),
     }
     for gap in row.get("data_gaps") or []:
@@ -742,6 +759,14 @@ def _watch_summarize(kind: str, data: Any) -> Any:
                 "head_oid": str((p.get("head") or {}).get("sha") or ""),
                 "is_draft": bool(p.get("draft")),
                 "title": str(p.get("title") or ""),
+                "labels": sorted(
+                    {
+                        str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
+                        for lbl in (p.get("labels") or [])
+                        if (lbl.get("name") if isinstance(lbl, dict) else lbl)
+                        and str(lbl.get("name") if isinstance(lbl, dict) else lbl).strip()
+                    }
+                ),
             }
             for p in (data if isinstance(data, list) else [])
             if isinstance(p, dict) and int(p.get("number") or 0) > 0
@@ -908,6 +933,7 @@ def _watch_fingerprint(
         "head_oid": sha,
         "is_draft": bool(pull["is_draft"]),
         "title": pull.get("title") or "",
+        "labels": list(pull.get("labels") or []),
         "checks": checks,
         "status": status,
         "reviews": reviews,
@@ -935,6 +961,12 @@ def _watch_diff(
         add(
             "draft_to_ready" if not cur["is_draft"] else "ready_to_draft",
             "Marked ready for review." if not cur["is_draft"] else "Converted back to Draft.",
+        )
+    if "labels" in prev and prev.get("labels") != cur.get("labels"):
+        cur_labels = cur.get("labels") or []
+        add(
+            "labels_changed",
+            f"PR labels updated ({', '.join(cur_labels) if cur_labels else 'none'}).",
         )
     p_checks = prev.get("checks") or {}
     c_checks = cur["checks"]
@@ -993,6 +1025,8 @@ def _watch_compact_row(row: dict[str, Any]) -> dict[str, Any]:
         "effective_adv_lgtm": row.get("effective_adv_lgtm"),
         "needs_adv_rereview": row.get("needs_adv_rereview"),
         "closing_issues": row.get("closing_issues") or [],
+        "human_review_hold": bool(row.get("human_review_hold", False)),
+        "human_review_hold_reason": row.get("human_review_hold_reason"),
     }
 
 

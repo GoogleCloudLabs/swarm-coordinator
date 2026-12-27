@@ -111,6 +111,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "nit_collector_issues": {"default": None},
     "ready_labels": [],
     "human_only_labels": ["ready-for-human", "human-only"],
+    "human_review_labels": ["needs-human-review"],
     "epic_labels": ["epic", "nit-collector"],
     "bot_logins": [
         "github-actions",
@@ -2477,6 +2478,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "ci_required": _ci_required(cfg),
         "dry_run": bool(cfg.get("dry_run", False)),
         "auto_merge": bool(cfg.get("auto_merge", False)),
+        "human_review_labels": list(cfg.get("human_review_labels") or []),
         "cross_family_review": bool(cfg.get("cross_family_review", True)),
         "min_cross_family_quota_pct": int(cfg.get("min_cross_family_quota_pct", 15)),
         "merged_retention_hours": float(cfg.get("merged_retention_hours", 24)),

@@ -34,6 +34,18 @@ from coord_lib.config import (
     parse_iso_timestamp,
     run_gh_cli,
 )
+from coord_lib.risk_band import _all_transition_records
+from coord_lib.transitions import (
+    FOCUS_EVENTS,
+    _same_commit_oid,
+    extract_stored_focus_items,
+)
+from coord_lib.verdicts import (
+    VERDICT_CHANGES_NEEDED,
+    VERDICT_LGTM,
+    _verdict_comments_in_order,
+    _verdict_commit_for_head,
+)
 from coord_lib.wave_review import (
     REVIEW_BUNDLE_SCHEMA_VERSION,
     _collect_lineage,
@@ -77,9 +89,92 @@ __all__ = [
     "normalize_guided_review_url",
     "publish_guided_review_handoff",
     "sanitize_portable_bundle",
+    "select_pr_reviewer_focus",
     "upsert_guided_review_comment",
     "write_review_bundle_file",
 ]
+
+
+def select_pr_reviewer_focus(
+    repo_root: Path,
+    *,
+    pr_num: int,
+    issue_num: int | None,
+    comments: list[dict[str, Any]],
+    head_oid: str,
+    parse_notes_fn: Any,
+    trusted_logins: set[str] | frozenset[str] | None = None,
+    viewer_resolver: Any = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Select reviewer focus items from trusted PR comments and local transitions.
+
+    Newest adversarial review for the current head commit wins (never falling back past a
+    newer head review with zero focus items). If none exists for the current head commit,
+    falls back to the newest adversarial review for a prior commit of the same change.
+    """
+    comment_head: list[tuple[int, datetime | None, list[dict[str, Any]]]] = []
+    comment_prior: list[tuple[int, datetime | None, str, list[dict[str, Any]]]] = []
+    for idx, (cm, parsed, when) in enumerate(
+        _verdict_comments_in_order(
+            comments,
+            "adversarial",
+            trusted_logins=trusted_logins,
+            viewer_resolver=viewer_resolver,
+        )
+    ):
+        if parsed.get("verdict") not in {VERDICT_LGTM, VERDICT_CHANGES_NEEDED}:
+            continue
+        focus = parse_notes_fn(str(cm.get("body") or ""))["focus_places"]
+        shas = [str(s).strip() for s in (parsed.get("shas") or []) if str(s).strip()]
+        if head_oid and any(_same_commit_oid(s, head_oid) for s in shas):
+            comment_head.append((idx, when, focus))
+        else:
+            commit_ref = _verdict_commit_for_head(shas, head_oid) or (shas[-1] if shas else "")
+            prior_ref = commit_ref[:7] if commit_ref else "prior commit"
+            comment_prior.append((idx, when, prior_ref, focus))
+
+    tx_head: list[tuple[int, datetime | None, list[dict[str, Any]]]] = []
+    tx_prior: list[tuple[int, datetime | None, str, list[dict[str, Any]]]] = []
+    active_tx: list[tuple[int, dict[str, Any]]] = []
+    for idx, rec in enumerate(_all_transition_records(repo_root)):
+        rec_pr = rec.get("pr")
+        rec_issue = rec.get("issue")
+        matches_target = (rec_pr == pr_num) or (
+            rec_pr is None and issue_num is not None and rec_issue == issue_num
+        )
+        if not matches_target:
+            continue
+        ev = str(rec.get("event") or "").strip().upper()
+        if ev == "REOPENED":
+            active_tx = []
+            continue
+        if ev in FOCUS_EVENTS:
+            active_tx.append((idx, rec))
+    for idx, rec in active_tx:
+        rec_head = str(rec.get("head_oid") or "").strip()
+        when = parse_iso_timestamp(rec.get("ts"))
+        focus = extract_stored_focus_items(rec.get("focus"))
+        if head_oid and _same_commit_oid(rec_head, head_oid):
+            tx_head.append((idx, when, focus))
+        else:
+            prior_ref = rec_head[:7] if len(rec_head) >= 7 else "prior commit"
+            tx_prior.append((idx, when, prior_ref, focus))
+
+    if comment_head:
+        return comment_head[-1][2], None
+    if tx_head:
+        return tx_head[-1][2], None
+    if comment_prior and tx_prior:
+        c_when = comment_prior[-1][1]
+        t_when = tx_prior[-1][1]
+        if t_when is not None and (c_when is None or t_when > c_when):
+            return tx_prior[-1][3], tx_prior[-1][2]
+        return comment_prior[-1][3], comment_prior[-1][2]
+    if comment_prior:
+        return comment_prior[-1][3], comment_prior[-1][2]
+    if tx_prior:
+        return tx_prior[-1][3], tx_prior[-1][2]
+    return [], None
 
 
 def _extract_top_lines_from_patch(patch: str) -> str:

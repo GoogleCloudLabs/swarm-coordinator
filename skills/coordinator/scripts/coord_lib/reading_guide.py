@@ -56,17 +56,16 @@ from coord_lib.guided_review_bundle import (
     find_existing_guided_review_comment_id,
     guided_review_enabled,
     publish_guided_review_handoff,
+    select_pr_reviewer_focus,
 )
 from coord_lib.pr_enrichment import _resolve_repo_dir
 from coord_lib.risk_band import (
-    _all_transition_records,
     escape_markdown_text,
     evaluate_risk_band,
     format_risk_band_banner,
     record_risk_band,
 )
 from coord_lib.transitions import (
-    FOCUS_EVENTS,
     MAX_FOCUS_ITEMS,
     MAX_FOCUS_NOTE_LEN,
     _transitions_file_path,
@@ -83,10 +82,8 @@ from coord_lib.verdicts import (
     summarize_adversarial_reviews,
 )
 from coord_lib.wave_review import (
-    _extract_stored_focus_items,
     _index_reviewer_focus,
     _is_style_or_asset,
-    _same_commit_oid,
 )
 
 READING_GUIDE_MARKER = "<!-- swarm-coordinator:reading-guide -->"
@@ -1575,89 +1572,6 @@ def _parse_review_notes_section(markdown_text: str) -> dict[str, Any]:
     }
 
 
-def _select_pr_reviewer_focus(
-    repo_root: Path,
-    *,
-    pr_num: int,
-    issue_num: int | None,
-    comments: list[dict[str, Any]],
-    head_oid: str,
-    trusted_logins: set[str] | frozenset[str] | None = None,
-    viewer_resolver: Any = None,
-) -> tuple[list[dict[str, Any]], str | None]:
-    """Select reviewer focus items from trusted PR comments and local transitions.
-
-    Newest adversarial review for the current head commit wins (never falling back past a
-    newer head review with zero focus items). If none exists for the current head commit,
-    falls back to the newest adversarial review for a prior commit of the same change.
-    """
-    comment_head: list[tuple[int, datetime | None, list[dict[str, Any]]]] = []
-    comment_prior: list[tuple[int, datetime | None, str, list[dict[str, Any]]]] = []
-    for idx, (cm, parsed, when) in enumerate(
-        _verdict_comments_in_order(
-            comments,
-            "adversarial",
-            trusted_logins=trusted_logins,
-            viewer_resolver=viewer_resolver,
-        )
-    ):
-        if parsed.get("verdict") not in {VERDICT_LGTM, VERDICT_CHANGES_NEEDED}:
-            continue
-        focus = _parse_review_notes_section(str(cm.get("body") or ""))["focus_places"]
-        shas = [str(s).strip() for s in (parsed.get("shas") or []) if str(s).strip()]
-        if head_oid and any(_same_commit_oid(s, head_oid) for s in shas):
-            comment_head.append((idx, when, focus))
-        else:
-            commit_ref = _verdict_commit_for_head(shas, head_oid) or (shas[-1] if shas else "")
-            comment_prior.append(
-                (idx, when, commit_ref[:7] if commit_ref else "prior commit", focus)
-            )
-
-    tx_head: list[tuple[int, datetime | None, list[dict[str, Any]]]] = []
-    tx_prior: list[tuple[int, datetime | None, str, list[dict[str, Any]]]] = []
-    active_tx: list[tuple[int, dict[str, Any]]] = []
-    for idx, rec in enumerate(_all_transition_records(repo_root)):
-        rec_pr = rec.get("pr")
-        rec_issue = rec.get("issue")
-        matches_target = (rec_pr == pr_num) or (
-            rec_pr is None and issue_num is not None and rec_issue == issue_num
-        )
-        if not matches_target:
-            continue
-        ev = str(rec.get("event") or "").strip().upper()
-        if ev == "REOPENED":
-            active_tx = []
-            continue
-        if ev in FOCUS_EVENTS:
-            active_tx.append((idx, rec))
-    for idx, rec in active_tx:
-        rec_head = str(rec.get("head_oid") or "").strip()
-        when = parse_iso_timestamp(rec.get("ts"))
-        focus = _extract_stored_focus_items(rec.get("focus"))
-        if head_oid and _same_commit_oid(rec_head, head_oid):
-            tx_head.append((idx, when, focus))
-        else:
-            tx_prior.append(
-                (idx, when, rec_head[:7] if len(rec_head) >= 7 else "prior commit", focus)
-            )
-
-    if comment_head:
-        return comment_head[-1][2], None
-    if tx_head:
-        return tx_head[-1][2], None
-    if comment_prior and tx_prior:
-        c_when = comment_prior[-1][1]
-        t_when = tx_prior[-1][1]
-        if t_when is not None and (c_when is None or t_when > c_when):
-            return tx_prior[-1][3], tx_prior[-1][2]
-        return comment_prior[-1][3], comment_prior[-1][2]
-    if comment_prior:
-        return comment_prior[-1][3], comment_prior[-1][2]
-    if tx_prior:
-        return tx_prior[-1][3], tx_prior[-1][2]
-    return [], None
-
-
 def _collect_review_notes(
     pr_body: str,
     comments: list[dict[str, Any]],
@@ -1934,12 +1848,13 @@ def build_reading_guide_data(
     def _viewer_login() -> str:
         return viewer_fn(remote, gh_cli, cache=viewer_cache)
 
-    selected_focus, focus_prior_commit = _select_pr_reviewer_focus(
+    selected_focus, focus_prior_commit = select_pr_reviewer_focus(
         repo_root,
         pr_num=pr_num,
         issue_num=issue_num,
         comments=comments,
         head_oid=head_oid,
+        parse_notes_fn=_parse_review_notes_section,
         trusted_logins=trusted_logins,
         viewer_resolver=_viewer_login,
     )

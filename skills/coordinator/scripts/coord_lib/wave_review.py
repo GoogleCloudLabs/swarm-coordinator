@@ -62,10 +62,9 @@ from coord_lib.path_policy import (
 from coord_lib.risk_band import SOURCE_LINES_MEDIUM_MIN, _all_transition_records
 from coord_lib.transitions import (
     FOCUS_EVENTS,
-    MAX_FOCUS_ITEMS,
-    MAX_FOCUS_NOTE_LEN,
-    clean_focus_note,
-    normalize_focus_path,
+    _same_commit_oid,
+    extract_stored_focus_items,
+    index_reviewer_focus,
 )
 from coord_lib.wave_gate import WAVE_RECEIPTS_NAME
 from coord_lib.wave_review_ledger import (
@@ -93,7 +92,6 @@ MAX_PROMPTS = 6
 MAX_BLOB_BYTES = 2_000_000
 LARGEST_CHANGE_FLOOR = 2
 LARGEST_CHANGE_REASON = "Largest production change in this review."
-MAX_FOCUS_REASON_TOTAL_LEN = 240
 MUST_READ_WEIGHTS = {
     "reviewer_focus": 100,
     "hotspot": 50,
@@ -712,91 +710,11 @@ def _epoch(ts: Any) -> int | None:
     return int(stamp.timestamp()) if stamp else None
 
 
-def _same_commit_oid(a: str, b: str) -> bool:
-    la = str(a or "").strip().lower()
-    lb = str(b or "").strip().lower()
-    return len(la) >= 7 and len(lb) >= 7 and (la.startswith(lb) or lb.startswith(la))
-
-
-def format_focus_reason(
-    note: str,
-    *,
-    line: int | None = None,
-    prior_commit: str | None = None,
-) -> str:
-    """Clean, length-cap, and format one reviewer focus sentence."""
-    cleaned = clean_focus_note(note, max_len=MAX_FOCUS_NOTE_LEN)
-    sanitized = _sanitize_finding_text(cleaned)
-    body = clean_focus_note(sanitized or cleaned, max_len=MAX_FOCUS_NOTE_LEN)
-    if not body:
-        return ""
-    prefix = (
-        f"Line {line}: "
-        if isinstance(line, int) and not isinstance(line, bool) and line > 0
-        else ""
-    )
-    short_commit = str(prior_commit or "").strip()
-    suffix = f" (written for {short_commit[:7]})" if short_commit else ""
-    budget = MAX_FOCUS_REASON_TOTAL_LEN - len(prefix) - len(suffix)
-    if budget > 0 and len(body) > budget:
-        body = clean_focus_note(body, max_len=budget)
-    return f"{prefix}{body}{suffix}"
-
-
-def _extract_stored_focus_items(raw_focus: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw_focus, list):
-        return []
-    items: list[dict[str, Any]] = []
-    for raw in raw_focus:
-        if len(items) >= MAX_FOCUS_ITEMS:
-            break
-        if not isinstance(raw, dict):
-            continue
-        path = normalize_focus_path(raw.get("path") or raw.get("file"))
-        raw_line = raw.get("line")
-        if not path or isinstance(raw_line, bool) or not isinstance(raw_line, int) or raw_line <= 0:
-            continue
-        note = clean_focus_note(raw.get("note") or raw.get("why") or raw.get("text"))
-        if not note:
-            continue
-        items.append({"path": path, "line": raw_line, "note": note})
-    return items
-
-
 def _index_reviewer_focus(
     focus_items: Sequence[dict[str, Any]] | None,
     prior_commit: str | None = None,
 ) -> dict[str, tuple[int, list[str]]]:
-    """Map normalized repo path -> (first_rank_idx, [formatted_focus_reasons])."""
-    indexed: dict[str, tuple[int, list[str]]] = {}
-    if not focus_items:
-        return indexed
-    rank_idx = 0
-    for item in focus_items[:MAX_FOCUS_ITEMS]:
-        if not isinstance(item, dict):
-            continue
-        path = normalize_focus_path(item.get("path") or item.get("file"))
-        if not path:
-            continue
-        raw_line = item.get("line")
-        line_val = (
-            raw_line
-            if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0
-            else None
-        )
-        reason = format_focus_reason(
-            str(item.get("note") or item.get("why") or item.get("text") or ""),
-            line=line_val,
-            prior_commit=prior_commit,
-        )
-        if not reason:
-            continue
-        if path not in indexed:
-            indexed[path] = (rank_idx, [reason])
-            rank_idx += 1
-        elif reason not in indexed[path][1]:
-            indexed[path][1].append(reason)
-    return indexed
+    return index_reviewer_focus(focus_items, prior_commit, sanitizer=_sanitize_finding_text)
 
 
 def _select_transition_reviewer_focus(
@@ -855,12 +773,12 @@ def _select_transition_reviewer_focus(
 
     if head_matches:
         _idx, chosen = head_matches[-1]
-        return _extract_stored_focus_items(chosen.get("focus")), None
+        return extract_stored_focus_items(chosen.get("focus")), None
     if prior_matches:
         _idx, chosen = prior_matches[-1]
         rec_head = str(chosen.get("head_oid") or "").strip()
         prior_label = rec_head[:7] if len(rec_head) >= 7 else "prior commit"
-        return _extract_stored_focus_items(chosen.get("focus")), prior_label
+        return extract_stored_focus_items(chosen.get("focus")), prior_label
     return [], None
 
 

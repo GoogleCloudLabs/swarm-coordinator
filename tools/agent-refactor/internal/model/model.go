@@ -68,7 +68,7 @@ type ReadinessReport struct {
 	TotalProdLines  int           `json:"total_prod_lines"`
 	MedianProdLines float64       `json:"median_prod_lines"`
 	MaxProdLines    int           `json:"max_prod_lines"`
-	FilesOver150    int           `json:"files_over_150"`
+	FilesOver300    int           `json:"files_over_300"`
 	FilesOver500    int           `json:"files_over_500"`
 	Hotspots        []HotspotRank `json:"hotspots,omitempty"`
 	Files           []FileMetrics `json:"files,omitempty"`

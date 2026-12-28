@@ -27,7 +27,7 @@ import (
 )
 
 // DefaultTargetLines is the default maximum line count per production file.
-const DefaultTargetLines = 150
+const DefaultTargetLines = 300
 
 // RankHotspots ranks production files exceeding targetLines by refactoring ROI.
 func RankHotspots(files []model.FileMetrics, targetLines int) []model.HotspotRank {

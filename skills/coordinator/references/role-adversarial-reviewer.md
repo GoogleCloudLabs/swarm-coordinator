@@ -41,7 +41,7 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
    - Inspect `head_gate_receipt` for the PR in `python3 <SKILL_DIR>/scripts/coord_cli.py prs --no-fetch --json` (or `.agents/coordinator/runtime/gate_receipts.jsonl`). When `head_gate_receipt.passed == true` on the exact `head_sha`, skip re-running the full multi-minute repository test suite that `verify-gate` already attested on `head_sha`; run fast targeted behavioral and edge-case tests on the touched modules instead so your turn focuses on finding subtle logic, spec, security, and concurrency defects.
    - **Axis 1 — Spec & PR-Claim Fidelity:** Every `AC1..ACk` item and issue requirement holds; zero silent fallbacks where fail-closed behavior is required; every claim in the PR description matches the code.
    - **Axis 2 — Security, Concurrency & Repo Invariants:** Auth/boundary checks, idempotency and race safety, zero secret leaks or high-entropy test tokens, schema/config backward compatibility, and zero unapproved baseline test deletions.
-   - **Axis 3 — Code & Test Quality:** Behavioral tests fail when the fix is mentally inverted; clean module boundaries without dead code or scope creep.
+   - **Axis 3 — Code & Test Quality:** Behavioral tests fail when the fix is mentally inverted; clean module boundaries without dead code or scope creep. Prefer new tests in a new test file named for the change (editing an existing test file only when the change alters what it checks), with helper code in one existing helper file or using distinct names so parallel test files do not collide at compile time (`AGENTS.md` wins if it says otherwise); ask for this via `append-nits` as a non-blocking suggestion rather than blocking merge over it.
    - When `workflow_profile == "agent_optimized"` (check `coord_cli.py info --json`), also enforce the `agent_optimized` Review Rules below on every changed unit.
 
 3. **Post Round Comment on PR `#<PR>`:**
@@ -114,7 +114,7 @@ When `coord_cli.py info --json` reports `workflow_profile == "agent_optimized"` 
 
 1. **Disconnected UI stubs or placeholder components:** Any interactive UI unit that uses hardcoded fake data, no-op callbacks, or isolated local dummy state instead of binding live to the repository's shared runtime state contract in `AGENTS.md`.
 2. **Unapproved `protected_wiring_files` edits:** Any modification to a path matching `protected_wiring_files` when the ticket is not explicitly scoped to central wiring (new routes, plugins, variants, and panels must use auto-discovery directories instead).
-3. **Central barrel files:** Any added or renamed `index.ts`, `index.tsx`, root/non-leaf `__init__.py`, cross-package/parent-relative `__init__.py`, or oversized `> max_unit_lines` re-export file. Small (`<=150L` / `<= max_unit_lines`) strangler-fig facades and Python leaf subpackage `__init__.py` direct-sibling re-exports are allowed during brownfield decomposition.
+3. **Central barrel files:** Any added or renamed `index.ts`, `index.tsx`, root/non-leaf `__init__.py`, cross-package/parent-relative `__init__.py`, or oversized `> max_unit_lines` re-export file. Small (`<= max_unit_lines`, default `300L`) strangler-fig facades and Python leaf subpackage `__init__.py` direct-sibling re-exports are allowed during brownfield decomposition.
 4. **Oversized or unlabeled units:** Any production source file exceeding `max_unit_lines` lines, mixing unrelated responsibilities, or missing an accurate `AGENT_UNIT:` header on line 1 (line 2 after `#!`).
 
 ## Change Requests Say Why

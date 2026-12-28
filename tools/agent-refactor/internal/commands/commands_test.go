@@ -115,9 +115,9 @@ func makeFixtureRepo(t *testing.T) string {
 	runGit(t, dir, "init", "-q")
 
 	writeFixtureFile(t, dir, "pkg/small.go", generateGoFile("pkg", "Small", 20))
-	writeFixtureFile(t, dir, "pkg/monolith.go", generateGoFile("pkg", "Handle", 220))
-	writeFixtureFile(t, dir, "pkg/monolith_test.go", generateGoFile("pkg", "TestHelper", 210))
-	writeFixtureFile(t, dir, "scripts/worker.py", generatePythonFile(190))
+	writeFixtureFile(t, dir, "pkg/monolith.go", generateGoFile("pkg", "Handle", 380))
+	writeFixtureFile(t, dir, "pkg/monolith_test.go", generateGoFile("pkg", "TestHelper", 350))
+	writeFixtureFile(t, dir, "scripts/worker.py", generatePythonFile(340))
 
 	runGit(t, dir, "add", ".")
 	runGit(t, dir, "commit", "-q", "-m", "initial fixture")
@@ -195,11 +195,11 @@ func TestScanCommandTableAndJSON(t *testing.T) {
 	if reportAfter.TotalProdFiles != 3 {
 		t.Errorf("TotalProdFiles = %d, want 3", reportAfter.TotalProdFiles)
 	}
-	if reportAfter.FilesOver150 != 2 {
-		t.Errorf("FilesOver150 = %d, want 2", reportAfter.FilesOver150)
+	if reportAfter.FilesOver300 != 2 {
+		t.Errorf("FilesOver300 = %d, want 2", reportAfter.FilesOver300)
 	}
-	if reportAfter.MaxProdLines != 220 {
-		t.Errorf("MaxProdLines = %d, want 220", reportAfter.MaxProdLines)
+	if reportAfter.MaxProdLines != 380 {
+		t.Errorf("MaxProdLines = %d, want 380", reportAfter.MaxProdLines)
 	}
 	if len(reportAfter.Hotspots) != 2 {
 		t.Fatalf("len(Hotspots) = %d, want 2", len(reportAfter.Hotspots))
@@ -266,7 +266,7 @@ func TestPlanCommandBreakdownAndJSON(t *testing.T) {
 	if len(fullPlan.LockedWiringFiles) != 2 {
 		t.Errorf("len(LockedWiringFiles) = %d, want 2 (%v)", len(fullPlan.LockedWiringFiles), fullPlan.LockedWiringFiles)
 	}
-	if fullPlan.RatchetCeilings["pkg/monolith.go"] != 220 || fullPlan.RatchetCeilings["scripts/worker.py"] != 190 {
+	if fullPlan.RatchetCeilings["pkg/monolith.go"] != 380 || fullPlan.RatchetCeilings["scripts/worker.py"] != 340 {
 		t.Errorf("unexpected RatchetCeilings: %v", fullPlan.RatchetCeilings)
 	}
 	phases := map[int]int{}
@@ -395,33 +395,33 @@ func TestRatchetCheckPassAndFailures(t *testing.T) {
 		t.Fatalf("ratchet-check flags-before-repo exited %d, stderr=%q", code, stderr)
 	}
 
-	// Growth failure: grandfathered pkg/monolith.go grows from 220 to 235 lines.
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 235))
+	// Growth failure: grandfathered pkg/monolith.go grows from 380 to 395 lines.
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 395))
 	code, _, stderr = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline})
 	if code != 1 {
 		t.Fatalf("ratchet-check growth exited %d, want 1", code)
 	}
-	for _, want := range []string{"pkg/monolith.go", "235", "220"} {
+	for _, want := range []string{"pkg/monolith.go", "395", "380"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("growth stderr missing %q: %q", want, stderr)
 		}
 	}
 
 	// Restore monolith.go and verify pass again.
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 220))
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 380))
 	code, _, stderr = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline})
 	if code != 0 {
 		t.Fatalf("ratchet-check after restore exited %d, stderr=%q", code, stderr)
 	}
 
-	// New production file over default_max_lines (150) fails with exit 1.
-	writeFixtureFile(t, repo, "pkg/new_big.go", generateGoFile("pkg", "NewBig", 160))
+	// New production file over default_max_lines (300) fails with exit 1.
+	writeFixtureFile(t, repo, "pkg/new_big.go", generateGoFile("pkg", "NewBig", 310))
 	runGit(t, repo, "add", "pkg/new_big.go")
 	code, _, stderr = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline})
 	if code != 1 {
-		t.Fatalf("ratchet-check new file over 150 exited %d, want 1", code)
+		t.Fatalf("ratchet-check new file over 300 exited %d, want 1", code)
 	}
-	for _, want := range []string{"pkg/new_big.go", "160", "150"} {
+	for _, want := range []string{"pkg/new_big.go", "310", "300"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("new-file stderr missing %q: %q", want, stderr)
 		}
@@ -459,9 +459,9 @@ func TestRatchetCheckUpdateShrinkingAndGraduation(t *testing.T) {
 	}
 	baseline := filepath.Join(outDir, "max_unit_lines_ratchet.json")
 
-	// Shrink monolith.go (220 -> 180, still >150) and worker.py (190 -> 100, <=150 graduated).
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 180))
-	writeFixtureFile(t, repo, "scripts/worker.py", generatePythonFile(100))
+	// Shrink monolith.go (380 -> 340, still >300) and worker.py (340 -> 200, <=300 graduated).
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 340))
+	writeFixtureFile(t, repo, "scripts/worker.py", generatePythonFile(200))
 
 	// Dry check (no --update): exits 0, reports both shrunk files, baseline untouched.
 	code, stdout, stderr := runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline})
@@ -474,23 +474,23 @@ func TestRatchetCheckUpdateShrinkingAndGraduation(t *testing.T) {
 		}
 	}
 	unchanged := readRatchetBaseline(t, baseline)
-	if unchanged.GrandfatheredCeilings["pkg/monolith.go"] != 220 || unchanged.GrandfatheredCeilings["scripts/worker.py"] != 190 {
+	if unchanged.GrandfatheredCeilings["pkg/monolith.go"] != 380 || unchanged.GrandfatheredCeilings["scripts/worker.py"] != 340 {
 		t.Errorf("baseline mutated without --update: %+v", unchanged)
 	}
 
 	// Violation + --update: must exit 1 and NOT mutate baseline.
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 230))
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 390))
 	code, _, _ = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline, "--update"})
 	if code != 1 {
 		t.Fatalf("ratchet-check violation with --update exited %d, want 1", code)
 	}
 	stillUnchanged := readRatchetBaseline(t, baseline)
-	if stillUnchanged.GrandfatheredCeilings["pkg/monolith.go"] != 220 || stillUnchanged.GrandfatheredCeilings["scripts/worker.py"] != 190 {
+	if stillUnchanged.GrandfatheredCeilings["pkg/monolith.go"] != 380 || stillUnchanged.GrandfatheredCeilings["scripts/worker.py"] != 340 {
 		t.Errorf("baseline mutated during failing check with --update: %+v", stillUnchanged)
 	}
 
-	// Passing --update: tightens monolith.go to 180 and graduates worker.py out of grandfathered_ceilings.
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 180))
+	// Passing --update: tightens monolith.go to 340 and graduates worker.py out of grandfathered_ceilings.
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 340))
 	code, stdout, stderr = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline, "--update"})
 	if code != 0 {
 		t.Fatalf("ratchet-check --update exited %d, stderr=%q", code, stderr)
@@ -499,35 +499,35 @@ func TestRatchetCheckUpdateShrinkingAndGraduation(t *testing.T) {
 		t.Errorf("expected stdout to mention tightened pkg/monolith.go:\n%s", stdout)
 	}
 	updated := readRatchetBaseline(t, baseline)
-	if updated.DefaultMaxLines != 150 {
-		t.Errorf("updated DefaultMaxLines = %d, want 150", updated.DefaultMaxLines)
+	if updated.DefaultMaxLines != 300 {
+		t.Errorf("updated DefaultMaxLines = %d, want 300", updated.DefaultMaxLines)
 	}
-	if updated.GrandfatheredCeilings["pkg/monolith.go"] != 180 {
-		t.Errorf("updated ceiling for pkg/monolith.go = %d, want 180", updated.GrandfatheredCeilings["pkg/monolith.go"])
+	if updated.GrandfatheredCeilings["pkg/monolith.go"] != 340 {
+		t.Errorf("updated ceiling for pkg/monolith.go = %d, want 340", updated.GrandfatheredCeilings["pkg/monolith.go"])
 	}
 	if _, exists := updated.GrandfatheredCeilings["scripts/worker.py"]; exists {
-		t.Errorf("expected graduated scripts/worker.py (100L <= 150L) to be removed from grandfathered_ceilings: %+v", updated.GrandfatheredCeilings)
+		t.Errorf("expected graduated scripts/worker.py (200L <= 300L) to be removed from grandfathered_ceilings: %+v", updated.GrandfatheredCeilings)
 	}
 
-	// Verify tightened ceiling is enforced (185 > 180 fails).
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 185))
+	// Verify tightened ceiling is enforced (345 > 340 fails).
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 345))
 	code, _, stderr = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline})
 	if code != 1 {
-		t.Fatalf("expected tightened ceiling failure (185 > 180), got exit %d", code)
+		t.Fatalf("expected tightened ceiling failure (345 > 340), got exit %d", code)
 	}
-	if !strings.Contains(stderr, "180") {
-		t.Errorf("expected stderr to reference tightened ceiling 180, got: %q", stderr)
+	if !strings.Contains(stderr, "340") {
+		t.Errorf("expected stderr to reference tightened ceiling 340, got: %q", stderr)
 	}
 
-	// Verify graduated file is now enforced against default_max_lines (160 > 150 fails).
-	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 180))
-	writeFixtureFile(t, repo, "scripts/worker.py", generatePythonFile(160))
+	// Verify graduated file is now enforced against default_max_lines (310 > 300 fails).
+	writeFixtureFile(t, repo, "pkg/monolith.go", generateGoFile("pkg", "Handle", 340))
+	writeFixtureFile(t, repo, "scripts/worker.py", generatePythonFile(310))
 	code, _, stderr = runRegisteredCommand(t, "ratchet-check", []string{repo, "--baseline", baseline})
 	if code != 1 {
-		t.Fatalf("expected graduated file failure (160 > 150), got exit %d", code)
+		t.Fatalf("expected graduated file failure (310 > 300), got exit %d", code)
 	}
-	if !strings.Contains(stderr, "scripts/worker.py") || !strings.Contains(stderr, "150") {
-		t.Errorf("expected stderr to reference scripts/worker.py and 150, got: %q", stderr)
+	if !strings.Contains(stderr, "scripts/worker.py") || !strings.Contains(stderr, "300") {
+		t.Errorf("expected stderr to reference scripts/worker.py and 300, got: %q", stderr)
 	}
 }
 

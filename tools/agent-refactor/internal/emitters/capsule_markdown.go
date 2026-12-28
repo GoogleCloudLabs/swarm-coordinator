@@ -51,7 +51,7 @@ func renderCapsulesMarkdown(plan model.MigrationPlan, langs []string) string {
 	}
 
 	b.WriteString("\n## Atomic Capsule Rules\n\n")
-	b.WriteString("1. **One feature, one capsule directory:** Co-locate `spec.md`, production source files (`<= 150` lines each), and co-located tests inside a single capsule folder.\n")
+	fmt.Fprintf(&b, "1. **One feature, one capsule directory:** Co-locate `spec.md`, production source files (`<= %d` lines each), and co-located tests inside a single capsule folder.\n", DefaultMaxUnitLines)
 	b.WriteString("2. **Zero edits to central wiring files:** Register new capsules via auto-discovery (Go `init()` + `scripts/gen_capsule_imports.sh`, Python/TS unit discovery, or Swift target registration) instead of editing locked central routers or registries.\n")
 	b.WriteString("3. **Hermetic verification first:** Run `./scripts/test_capsule.sh <capsule-name>` to execute only the capsule's co-located tests before running the repository-wide suite.\n")
 	if slices.Contains(langs, "go") {
@@ -66,7 +66,7 @@ func renderCapsulesMarkdown(plan model.MigrationPlan, langs []string) string {
 	b.WriteString("## Public Interface\n")
 	b.WriteString("- Exported contract / registered handler / component entry point.\n\n")
 	b.WriteString("## Invariants\n")
-	b.WriteString("- Every production source file stays <= 150 lines.\n")
+	fmt.Fprintf(&b, "- Every production source file stays <= %d lines.\n", DefaultMaxUnitLines)
 	b.WriteString("- Zero edits to locked central wiring files.\n\n")
 	b.WriteString("## Verification\n")
 	b.WriteString("- `./scripts/test_capsule.sh <name>`\n")
@@ -94,13 +94,13 @@ func effectiveCapsuleLanguages(langs []string) []string {
 func writeCapsuleConvention(b *strings.Builder, lang string) {
 	switch lang {
 	case "go":
-		b.WriteString("- **Go:** `units/<name>/` — contains `spec.md`, `<name>.go` (`<= 150L`, self-registered via `init()`), and co-located `<name>_test.go`. Regenerate `units/capsules_gen.go` with `./scripts/gen_capsule_imports.sh`.\n")
+		fmt.Fprintf(b, "- **Go:** `units/<name>/` — contains `spec.md`, `<name>.go` (`<= %dL`, self-registered via `init()`), and co-located `<name>_test.go`. Regenerate `units/capsules_gen.go` with `./scripts/gen_capsule_imports.sh`.\n", DefaultMaxUnitLines)
 	case "python":
-		b.WriteString("- **Python:** `backend/<pkg>/units/<name>/` — contains `spec.md`, `<name>.py` (`<= 150L`), and co-located `test_<name>.py` discovered without editing central routers.\n")
+		fmt.Fprintf(b, "- **Python:** `backend/<pkg>/units/<name>/` — contains `spec.md`, `<name>.py` (`<= %dL`), and co-located `test_<name>.py` discovered without editing central routers.\n", DefaultMaxUnitLines)
 	case "typescript":
-		b.WriteString("- **TypeScript / JavaScript:** `frontend/src/units/<name>/` — contains `spec.md`, `<name>.ts`/`.tsx` (`<= 150L`), and co-located `<name>.test.ts`/`.tsx`.\n")
+		fmt.Fprintf(b, "- **TypeScript / JavaScript:** `frontend/src/units/<name>/` — contains `spec.md`, `<name>.ts`/`.tsx` (`<= %dL`), and co-located `<name>.test.ts`/`.tsx`.\n", DefaultMaxUnitLines)
 	case "swift":
-		b.WriteString("- **Swift:** `Sources/<Target>/Units/<Name>/` — contains `spec.md`, `<Name>.swift` (`<= 150L`), and co-located / target-scoped unit tests run via `swift test --filter <Name>`.\n")
+		fmt.Fprintf(b, "- **Swift:** `Sources/<Target>/Units/<Name>/` — contains `spec.md`, `<Name>.swift` (`<= %dL`), and co-located / target-scoped unit tests run via `swift test --filter <Name>`.\n", DefaultMaxUnitLines)
 	}
 }
 

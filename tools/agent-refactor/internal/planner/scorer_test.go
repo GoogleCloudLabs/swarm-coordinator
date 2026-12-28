@@ -27,10 +27,10 @@ import (
 
 func TestRankHotspotsFilteringAndROI(t *testing.T) {
 	files := []model.FileMetrics{
-		{RelPath: "pkg/small.go", Language: "go", LineCount: 150, CommitsInWindow: 20, ImportFanIn: 10},
+		{RelPath: "pkg/small.go", Language: "go", LineCount: 300, CommitsInWindow: 20, ImportFanIn: 10},
 		{RelPath: "pkg/huge_test.go", Language: "go", LineCount: 2500, IsTest: true, CommitsInWindow: 40, ImportFanIn: 15},
-		{RelPath: "pkg/edge.go", Language: "go", LineCount: 151, CommitsInWindow: 0, ImportFanIn: 0},
-		{RelPath: "pkg/medium.go", Language: "go", LineCount: 400, CommitsInWindow: 5, ImportFanIn: 3},
+		{RelPath: "pkg/edge.go", Language: "go", LineCount: 301, CommitsInWindow: 0, ImportFanIn: 0},
+		{RelPath: "pkg/medium.go", Language: "go", LineCount: 600, CommitsInWindow: 5, ImportFanIn: 3},
 	}
 
 	got := RankHotspots(files, 0)
@@ -40,7 +40,7 @@ func TestRankHotspotsFilteringAndROI(t *testing.T) {
 	if got[0].RelPath != "pkg/medium.go" || got[1].RelPath != "pkg/edge.go" {
 		t.Fatalf("unexpected hotspot order: %+v", got)
 	}
-	if got[0].LineCount != 400 || got[0].CommitsInWindow != 5 || got[0].ImportFanIn != 3 {
+	if got[0].LineCount != 600 || got[0].CommitsInWindow != 5 || got[0].ImportFanIn != 3 {
 		t.Fatalf("unexpected HotspotRank fields: %+v", got[0])
 	}
 	if got[1].ROIScore <= 0 || math.IsNaN(got[1].ROIScore) || math.IsInf(got[1].ROIScore, 0) {
@@ -57,9 +57,9 @@ func TestRankHotspotsFilteringAndROI(t *testing.T) {
 	}
 
 	// Verify ROI strictly increases with each individual factor.
-	base := model.FileMetrics{RelPath: "base.go", LineCount: 300, CommitsInWindow: 0, ImportFanIn: 0}
+	base := model.FileMetrics{RelPath: "base.go", LineCount: 450, CommitsInWindow: 0, ImportFanIn: 0}
 	moreLines := base
-	moreLines.LineCount = 600
+	moreLines.LineCount = 900
 	moreCommits := base
 	moreCommits.CommitsInWindow = 10
 	moreFanIn := base
@@ -108,7 +108,7 @@ func TestRankHotspotsReasons(t *testing.T) {
 	}
 	reasons := got[0].Reasons
 	wantSubstrings := []string{
-		"1,805 lines (12x over 150L target)",
+		"1,805 lines (6x over 300L target)",
 		"modified in 14 recent commits",
 		"imported by 9 files",
 		"co-changed with 3 other files",
@@ -129,7 +129,7 @@ func TestRankHotspotsReasons(t *testing.T) {
 	// Singular grammar checks.
 	singular := model.FileMetrics{
 		RelPath:          "pkg/one.go",
-		LineCount:        225,
+		LineCount:        450,
 		CommitsInWindow:  1,
 		ImportFanIn:      1,
 		CochangePartners: []string{"other.go"},
@@ -139,7 +139,7 @@ func TestRankHotspotsReasons(t *testing.T) {
 		t.Fatalf("expected 1 hotspot for singular, got %d", len(gotSing))
 	}
 	wantSingular := []string{
-		"225 lines (1.5x over 150L target)",
+		"450 lines (1.5x over 300L target)",
 		"modified in 1 recent commit",
 		"imported by 1 file",
 		"co-changed with 1 other file",
@@ -151,32 +151,32 @@ func TestRankHotspotsReasons(t *testing.T) {
 	}
 
 	// Zero churn/fan-in/co-change omits those reasons cleanly.
-	quiet := model.FileMetrics{RelPath: "pkg/quiet.go", LineCount: 300}
+	quiet := model.FileMetrics{RelPath: "pkg/quiet.go", LineCount: 600}
 	gotQuiet := RankHotspots([]model.FileMetrics{quiet}, DefaultTargetLines)
 	if len(gotQuiet) != 1 {
 		t.Fatalf("expected 1 hotspot for quiet, got %d", len(gotQuiet))
 	}
-	if len(gotQuiet[0].Reasons) != 1 || gotQuiet[0].Reasons[0] != "300 lines (2x over 150L target)" {
-		t.Errorf("quiet reasons = %q, want [\"300 lines (2x over 150L target)\"]", gotQuiet[0].Reasons)
+	if len(gotQuiet[0].Reasons) != 1 || gotQuiet[0].Reasons[0] != "600 lines (2x over 300L target)" {
+		t.Errorf("quiet reasons = %q, want [\"600 lines (2x over 300L target)\"]", gotQuiet[0].Reasons)
 	}
 
-	// Barely over target (151L) should not display misleading "1.0x".
-	barely := model.FileMetrics{RelPath: "pkg/barely.go", LineCount: 151}
+	// Barely over target (301L) should not display misleading "1.0x".
+	barely := model.FileMetrics{RelPath: "pkg/barely.go", LineCount: 301}
 	gotBarely := RankHotspots([]model.FileMetrics{barely}, DefaultTargetLines)
 	if len(gotBarely) != 1 || len(gotBarely[0].Reasons) == 0 {
 		t.Fatalf("expected 1 hotspot with reason for barely, got %+v", gotBarely)
 	}
-	if strings.Contains(gotBarely[0].Reasons[0], "1.0x") || !strings.Contains(gotBarely[0].Reasons[0], "151 lines") {
+	if strings.Contains(gotBarely[0].Reasons[0], "1.0x") || !strings.Contains(gotBarely[0].Reasons[0], "301 lines") {
 		t.Errorf("unexpected barely-over-target reason: %q", gotBarely[0].Reasons[0])
 	}
 }
 
 func TestRankHotspotsDeterministicOrdering(t *testing.T) {
-	tiedA := model.FileMetrics{RelPath: "a/alpha.go", LineCount: 450, CommitsInWindow: 6, ImportFanIn: 2}
-	tiedB := model.FileMetrics{RelPath: "bb/beta.go", LineCount: 450, CommitsInWindow: 6, ImportFanIn: 2}
-	tiedC := model.FileMetrics{RelPath: "c/gamma.go", LineCount: 450, CommitsInWindow: 6, ImportFanIn: 2}
+	tiedA := model.FileMetrics{RelPath: "a/alpha.go", LineCount: 600, CommitsInWindow: 6, ImportFanIn: 2}
+	tiedB := model.FileMetrics{RelPath: "bb/beta.go", LineCount: 600, CommitsInWindow: 6, ImportFanIn: 2}
+	tiedC := model.FileMetrics{RelPath: "c/gamma.go", LineCount: 600, CommitsInWindow: 6, ImportFanIn: 2}
 	top := model.FileMetrics{RelPath: "z/monolith.go", LineCount: 1200, CommitsInWindow: 15, ImportFanIn: 8}
-	low := model.FileMetrics{RelPath: "a/small_over.go", LineCount: 200, CommitsInWindow: 1}
+	low := model.FileMetrics{RelPath: "a/small_over.go", LineCount: 350, CommitsInWindow: 1}
 
 	perm1 := []model.FileMetrics{tiedC, low, top, tiedA, tiedB}
 	perm2 := []model.FileMetrics{tiedB, tiedA, tiedC, top, low}
@@ -204,9 +204,9 @@ func TestScoreRepositoryMetricsAndImmutability(t *testing.T) {
 	input := []model.FileMetrics{
 		{RelPath: "z/monolith.go", Language: "go", LineCount: 600, CommitsInWindow: 10},
 		{RelPath: "a/tiny.go", Language: "go", LineCount: 60, CommitsInWindow: 1},
-		{RelPath: "m/mid.go", Language: "go", LineCount: 150, CommitsInWindow: 2},
+		{RelPath: "m/mid.go", Language: "go", LineCount: 300, CommitsInWindow: 2},
 		{RelPath: "bb/small.go", Language: "go", LineCount: 120, CommitsInWindow: 1},
-		{RelPath: "d/over.go", Language: "go", LineCount: 200, CommitsInWindow: 3},
+		{RelPath: "d/over.go", Language: "go", LineCount: 400, CommitsInWindow: 3},
 		{RelPath: "t/big_test.go", Language: "go", LineCount: 1500, IsTest: true, CommitsInWindow: 50},
 		{RelPath: "t/other_test.go", Language: "go", LineCount: 800, IsTest: true, CommitsInWindow: 25},
 	}
@@ -222,17 +222,17 @@ func TestScoreRepositoryMetricsAndImmutability(t *testing.T) {
 	if rep.TotalProdFiles != 5 {
 		t.Errorf("TotalProdFiles = %d, want 5", rep.TotalProdFiles)
 	}
-	if rep.TotalProdLines != 1130 {
-		t.Errorf("TotalProdLines = %d, want 1130", rep.TotalProdLines)
+	if rep.TotalProdLines != 1480 {
+		t.Errorf("TotalProdLines = %d, want 1480", rep.TotalProdLines)
 	}
-	if rep.MedianProdLines != 150.0 {
-		t.Errorf("MedianProdLines = %v, want 150.0", rep.MedianProdLines)
+	if rep.MedianProdLines != 300.0 {
+		t.Errorf("MedianProdLines = %v, want 300.0", rep.MedianProdLines)
 	}
 	if rep.MaxProdLines != 600 {
 		t.Errorf("MaxProdLines = %d, want 600", rep.MaxProdLines)
 	}
-	if rep.FilesOver150 != 2 {
-		t.Errorf("FilesOver150 = %d, want 2", rep.FilesOver150)
+	if rep.FilesOver300 != 2 {
+		t.Errorf("FilesOver300 = %d, want 2", rep.FilesOver300)
 	}
 	if rep.FilesOver500 != 1 {
 		t.Errorf("FilesOver500 = %d, want 1", rep.FilesOver500)
@@ -346,12 +346,12 @@ func TestScoreRepositoryMonotonicity(t *testing.T) {
 		}
 	}
 
-	t.Run("increasing_over150_loc_share", func(t *testing.T) {
-		s120 := ScoreRepository("/r", makeBase(120, 2), DefaultTargetLines).Score
+	t.Run("increasing_over300_loc_share", func(t *testing.T) {
 		s250 := ScoreRepository("/r", makeBase(250, 2), DefaultTargetLines).Score
 		s450 := ScoreRepository("/r", makeBase(450, 2), DefaultTargetLines).Score
-		if !(s120 > s250 && s250 >= s450 && s120 > s450) {
-			t.Errorf("expected monotonic decrease with >150L growth: s120=%d, s250=%d, s450=%d", s120, s250, s450)
+		s700 := ScoreRepository("/r", makeBase(700, 2), DefaultTargetLines).Score
+		if !(s250 > s450 && s450 >= s700 && s250 > s700) {
+			t.Errorf("expected monotonic decrease with >300L growth: s250=%d, s450=%d, s700=%d", s250, s450, s700)
 		}
 	})
 
@@ -478,19 +478,19 @@ func TestScoreRepositoryEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("non_positive_target_defaults_to_150", func(t *testing.T) {
+	t.Run("non_positive_target_defaults_to_300", func(t *testing.T) {
 		files := []model.FileMetrics{
-			{RelPath: "ok.go", LineCount: 150},
-			{RelPath: "over.go", LineCount: 180, CommitsInWindow: 2},
+			{RelPath: "ok.go", LineCount: 300},
+			{RelPath: "over.go", LineCount: 360, CommitsInWindow: 2},
 		}
-		r150 := ScoreRepository("/def", files, 150)
+		r300 := ScoreRepository("/def", files, 300)
 		r0 := ScoreRepository("/def", files, 0)
 		rNeg := ScoreRepository("/def", files, -50)
-		if len(r150.Hotspots) != 1 || r150.Hotspots[0].RelPath != "over.go" {
-			t.Fatalf("expected over.go hotspot at target=150, got %+v", r150.Hotspots)
+		if len(r300.Hotspots) != 1 || r300.Hotspots[0].RelPath != "over.go" {
+			t.Fatalf("expected over.go hotspot at target=300, got %+v", r300.Hotspots)
 		}
-		if !reflect.DeepEqual(r150, r0) || !reflect.DeepEqual(r150, rNeg) {
-			t.Errorf("non-positive targetLines did not match default 150:\nr150=%+v\nr0=%+v\nrNeg=%+v", r150, r0, rNeg)
+		if !reflect.DeepEqual(r300, r0) || !reflect.DeepEqual(r300, rNeg) {
+			t.Errorf("non-positive targetLines did not match default 300:\nr300=%+v\nr0=%+v\nrNeg=%+v", r300, r0, rNeg)
 		}
 	})
 }

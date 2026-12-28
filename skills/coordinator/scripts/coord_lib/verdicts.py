@@ -342,7 +342,6 @@ _READING_GUIDE_FILE_HEADING_RE = re.compile(
     r"|Start\s+here\s+\(core\s+logic\)|UI\s+changes)\s*$",
     re.IGNORECASE,
 )
-_READING_GUIDE_WHERE_HEADING_RE = re.compile(r"^###\s+Where\s+to\s+look\s*$", re.IGNORECASE)
 _READING_GUIDE_MISSING_TESTS_HEADING_RE = re.compile(r"^###\s+Missing\s+tests\s*$", re.IGNORECASE)
 _READING_GUIDE_CHANGES_AFTER_HEADING_RE = re.compile(
     r"^###\s+Changes\s+after\s+last\s+adversarial\s+approval\s*$", re.IGNORECASE
@@ -352,26 +351,33 @@ _READING_GUIDE_PAST_MISSES_HEADING_RE = re.compile(
 )
 _READING_GUIDE_DETAILS_FILES_RE = re.compile(
     r"^(?:<details\b[^>]*>\s*)?<summary\b[^>]*>"
-    r"(?:Boilerplate,\s+wiring,\s+formatting\s+and\s+docs|Tests|Lockfiles\s+and\s+generated\s+files)"
-    r"\s+\([^)]*\)</summary\s*>$",
+    r"(?:Boilerplate,\s+wiring,\s+formatting\s+and\s+docs\s+\(\d[\d,]*\s+files?,"
+    r"\s+safe\s+to\s+skim\)"
+    r"|Tests\s+\(\d[\d,]*\s+files?,\s+\d+%\s+of\s+diff,"
+    r"\s+safe\s+to\s+skip\s+unless\s+checking\s+coverage\)"
+    r"|Lockfiles\s+and\s+generated\s+files\s+\(\d[\d,]*\s+files?,\s+safe\s+to\s+skip\))"
+    r"</summary\s*>$",
     re.IGNORECASE,
 )
 _READING_GUIDE_DETAILS_CHECKED_RE = re.compile(
-    r"^(?:<details\b[^>]*>\s*)?<summary\b[^>]*>What\s+the\s+agents\s+checked\s+\([^)]*\)"
-    r"</summary\s*>$",
+    r"^(?:<details\b[^>]*>\s*)?<summary\b[^>]*>"
+    r"What\s+the\s+agents\s+checked\s+\(\d[\d,]*\s+checks?\)</summary\s*>$",
     re.IGNORECASE,
 )
 _READING_GUIDE_DETAILS_CAUGHT_RE = re.compile(
     r"^(?:<details\b[^>]*>\s*)?<summary\b[^>]*>"
-    r"What\s+the\s+agent\s+review\s+caught\s+and\s+fixed\s+\([^)]*\)</summary\s*>$",
+    r"What\s+the\s+agent\s+review\s+caught\s+and\s+fixed\s+\(\d[\d,]*\s+items?\)</summary\s*>$",
     re.IGNORECASE,
 )
 _READING_GUIDE_FOOTER_NOTE_RE = re.compile(
-    r"^Please\s+leave\s+findings\s+as\s+inline\s+comments\s+where\s+you\s+can\.",
+    r"^Please\s+leave\s+findings\s+as\s+inline\s+comments\s+where\s+you\s+can\.\s+"
+    r"This\s+is\s+a\s+request\s+only\s+\u2014\s+findings\s+written\s+in\s+the\s+review\s+body\s+"
+    r"count\s+the\s+same\.$",
     re.IGNORECASE,
 )
 _GUIDED_REVIEW_OPEN_LINK_RE = re.compile(
-    r"^\*\*\[Open\s+Guided\s+Review\]\([^)]+\)\*\*$", re.IGNORECASE
+    r"^\*\*\[Open\s+Guided\s+Review\]\(https?://\S+/review/[^\s/]+/[^\s/]+/pull/\d+\)\*\*$",
+    re.IGNORECASE,
 )
 _GUIDED_REVIEW_TABLE_ROW_RE = re.compile(
     r"^\|\s*(?:Category\s*\|\s*Additions\s*\|\s*Deletions"
@@ -457,8 +463,8 @@ def _is_generated_caught_row(line: str) -> bool:
 
 
 def _is_generated_past_miss_row(line: str) -> bool:
-    """True for a row generated under `Past human-review misses on these files`."""
-    if re.match(r"^-\s+(?:Warning:\s+|\.\.\.and\s+\d+\s+more\s+older\s+miss)", line):
+    """True for a data-bearing row generated under `Past human-review misses on these files`."""
+    if re.match(r"^-\s+Warning:\s+", line):
         return True
     masked, span_marker, spans = _mask_inline_code_spans(line)
     if not spans:
@@ -468,12 +474,7 @@ def _is_generated_past_miss_row(line: str) -> bool:
 
 
 def _is_generated_missing_test_row(line: str) -> bool:
-    """True for a row generated under `Missing tests`."""
-    if line in {
-        "- Zero test files changed alongside these code files:",
-        "- Changed code files with no matching test coverage found:",
-    }:
-        return True
+    """True for a filename bullet generated under `Missing tests`."""
     masked, span_marker, spans = _mask_inline_code_spans(line)
     if not spans:
         return False
@@ -482,40 +483,24 @@ def _is_generated_missing_test_row(line: str) -> bool:
 
 
 def _is_generated_changes_after_row(line: str) -> bool:
-    """True for a row generated under `Changes after last adversarial approval`."""
-    if _is_generated_file_row(line):
-        return True
-    if line == (
-        "- No adversarial approval is on record: **all changed files are unreviewed by an agent**."
-    ):
-        return True
-    masked, span_marker, spans = _mask_inline_code_spans(line)
-    if not spans:
-        return False
-    tok = rf"{re.escape(span_marker)}\d+\x00"
-    return bool(
-        re.fullmatch(
-            rf"-\s+(?:Could\s+not\s+compute\s+diff\s+since\s+adversarial\s+approval\s+\({tok}\)\."
-            rf"|Changes\s+since\s+adversarial\s+approval\s+\({tok}\):)",
-            masked,
-        )
-    )
+    """True for a file row generated under `Changes after last adversarial approval`."""
+    return _is_generated_file_row(line)
 
 
 def _coordinator_summary_exempt_lines(own_lines: list[str], summary_kind: str | None) -> set[int]:
-    """Return line indices that belong strictly to generated coordinator summary content.
+    """Return line indices that belong strictly to generated coordinator summary data rows.
 
-    Only recognized generated rows before the summary footer are exempted so arbitrary
-    appended bullets, headings, verdict lines, or blocker sections still reject.
+    Fixed headings, expandable summary labels, rules, and footer text are never exempted so
+    appending rejection wording to them still rejects. Only recognized data-bearing rows
+    before the footer (or the single embedded guided-review bundle comment) are exempted.
     """
     if summary_kind is None or len(own_lines) < 2:
         return set()
-    exempt: set[int] = {0, 1}
+    exempt: set[int] = set()
     if summary_kind == "guided_review_link":
         for idx in range(2, len(own_lines)):
             line = own_lines[idx]
             if _GUIDED_REVIEW_OPEN_LINK_RE.match(line) or _GUIDED_REVIEW_TABLE_ROW_RE.match(line):
-                exempt.add(idx)
                 continue
             if _GUIDED_REVIEW_BUNDLE_LINE_RE.match(line):
                 exempt.add(idx)
@@ -528,38 +513,23 @@ def _coordinator_summary_exempt_lines(own_lines: list[str], summary_kind: str | 
 
     section: str | None = "top"
     details_kind: str | None = None
-    saw_footer_rule = False
     for idx in range(2, len(own_lines)):
         line = own_lines[idx]
-        if saw_footer_rule:
-            if _READING_GUIDE_FOOTER_NOTE_RE.match(line):
-                exempt.add(idx)
-            break
-        if line == "---":
-            exempt.add(idx)
-            saw_footer_rule = True
-            section = None
-            details_kind = None
-            continue
-        if _READING_GUIDE_FOOTER_NOTE_RE.match(line):
-            exempt.add(idx)
+        if line == "---" or _READING_GUIDE_FOOTER_NOTE_RE.match(line):
             break
         if re.fullmatch(r"</details\s*>", line, re.IGNORECASE):
             details_kind = None
             section = None
             continue
         if _READING_GUIDE_DETAILS_FILES_RE.match(line):
-            exempt.add(idx)
             details_kind = "files"
             section = None
             continue
         if _READING_GUIDE_DETAILS_CHECKED_RE.match(line):
-            exempt.add(idx)
             details_kind = "checked"
             section = None
             continue
         if _READING_GUIDE_DETAILS_CAUGHT_RE.match(line):
-            exempt.add(idx)
             details_kind = "caught"
             section = None
             continue
@@ -567,27 +537,18 @@ def _coordinator_summary_exempt_lines(own_lines: list[str], summary_kind: str | 
             section = None
             continue
         if _READING_GUIDE_FILE_HEADING_RE.match(line):
-            exempt.add(idx)
             section = "files"
             details_kind = None
             continue
-        if _READING_GUIDE_WHERE_HEADING_RE.match(line):
-            exempt.add(idx)
-            section = "where"
-            details_kind = None
-            continue
         if _READING_GUIDE_MISSING_TESTS_HEADING_RE.match(line):
-            exempt.add(idx)
             section = "missing_tests"
             details_kind = None
             continue
         if _READING_GUIDE_CHANGES_AFTER_HEADING_RE.match(line):
-            exempt.add(idx)
             section = "changes_after"
             details_kind = None
             continue
         if _READING_GUIDE_PAST_MISSES_HEADING_RE.match(line):
-            exempt.add(idx)
             section = "past_misses"
             details_kind = None
             continue
@@ -607,17 +568,11 @@ def _coordinator_summary_exempt_lines(own_lines: list[str], summary_kind: str | 
         if details_kind is not None:
             continue
         if _READING_GUIDE_ALL_CLEAR_RE.match(line):
-            exempt.add(idx)
             section = None
             continue
         if section == "top" and _READING_GUIDE_TOP_LINE_RE.match(line):
             exempt.add(idx)
         elif section == "files" and _is_generated_file_row(line):
-            exempt.add(idx)
-        elif section == "where" and line in {
-            "- No changed files reported.",
-            "- Diff files could not be read.",
-        }:
             exempt.add(idx)
         elif section == "missing_tests" and _is_generated_missing_test_row(line):
             exempt.add(idx)

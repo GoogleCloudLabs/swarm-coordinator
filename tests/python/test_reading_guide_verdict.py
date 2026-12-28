@@ -673,6 +673,22 @@ class ReadingGuideVerdictTests(unittest.TestCase):
                 "Changes needed in retry path.\n",
             ),
             (
+                "full_rendered_guide_plus_same_line_footer_event",
+                f"{full_guide_md.rstrip()} Recorded ADV_CHANGES_NEEDED for round 2.\n",
+            ),
+            (
+                "guide_header_plus_all_clear_with_event",
+                f"{READING_GUIDE_MARKER}\n## Reviewer Reading Guide (`{self.short}`)\n\n"
+                "**All clear:** Recorded ADV_CHANGES_NEEDED for round 2.\n",
+            ),
+            (
+                "guide_header_plus_summary_label_with_event",
+                f"{READING_GUIDE_MARKER}\n## Reviewer Reading Guide (`{self.short}`)\n\n"
+                "<details>\n"
+                "<summary>Tests (1 file, Recorded ADV_CHANGES_NEEDED)</summary>\n"
+                "</details>\n",
+            ),
+            (
                 "full_rendered_guide_plus_wide_plain_review",
                 f"{full_guide_md}\nAdversarial Security Review: CHANGES NEEDED\n",
             ),
@@ -750,15 +766,28 @@ class ReadingGuideVerdictTests(unittest.TestCase):
             db_id=1,
         )
 
-        with self.subTest(case="genuine_guided_review_bundle"):
-            self.assertEqual(self.cli.parse_review_sections(guided_body, "adversarial"), [])
-            self.assertIsNone(self.cli.parse_adversarial_verdict(guided_body))
+        guided_body_paren_url = self.format_guided_review_comment(
+            "https://review.example.test/path(v1)",
+            "acme-org/widget-api",
+            7,
+            bundle,
+            repo_root=self.repo,
+        )
+        self.assertIn("/path(v1)/review/", guided_body_paren_url)
 
-            row = self._enrich_ready(
-                [prior_lgtm, review_comment(guided_body, at="2026-11-07T12:05:00Z", db_id=2)]
-            )
-            self.assertTrue(row["adv_lgtm_on_head"])
-            self.assertTrue(row["effective_adv_lgtm"])
+        for label, body in (
+            ("genuine_guided_review_bundle", guided_body),
+            ("genuine_guided_review_bundle_parenthesized_url", guided_body_paren_url),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(self.cli.parse_review_sections(body, "adversarial"), [])
+                self.assertIsNone(self.cli.parse_adversarial_verdict(body))
+
+                row = self._enrich_ready(
+                    [prior_lgtm, review_comment(body, at="2026-11-07T12:05:00Z", db_id=2)]
+                )
+                self.assertTrue(row["adv_lgtm_on_head"])
+                self.assertTrue(row["effective_adv_lgtm"])
 
         # Combining a guided-pr-review-link marker with a real rejection must still reject.
         for label, bad_body in (
@@ -838,6 +867,10 @@ class ReadingGuideVerdictTests(unittest.TestCase):
             (
                 "full_guided_bundle_plus_wide_plain_review",
                 f"{guided_body}\nAdversarial Security Review: CHANGES NEEDED\n",
+            ),
+            (
+                "full_guided_bundle_paren_url_plus_event",
+                f"{guided_body_paren_url}\nRecorded ADV_CHANGES_NEEDED for round 2.\n",
             ),
         ):
             with self.subTest(guided_bypass=label):

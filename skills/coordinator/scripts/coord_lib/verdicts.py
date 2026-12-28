@@ -325,6 +325,64 @@ _BOT_SUMMARY_BLOCKER_RE = re.compile(
     r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
     re.IGNORECASE,
 )
+_READING_GUIDE_MARKER_RE = re.compile(
+    r"^<!--\s*swarm-coordinator:reading-guide\s*-->$", re.IGNORECASE
+)
+_READING_GUIDE_HEADING_RE = re.compile(
+    r"^##\s+Reviewer\s+Reading\s+Guide(?:\s*\(`?[0-9a-f]{7,40}`?\))?\s*$", re.IGNORECASE
+)
+_GUIDED_REVIEW_LINK_MARKER_RE = re.compile(r"^<!--\s*guided-pr-review-link\s*-->$", re.IGNORECASE)
+_GUIDED_REVIEW_LINK_HEADING_RE = re.compile(r"^##\s+Guided\s+PR\s+Review\s*$", re.IGNORECASE)
+_GUIDED_REVIEW_BUNDLE_LINE_RE = re.compile(r"^<!--\s*guided-review-bundle:.*-->$", re.IGNORECASE)
+_READING_GUIDE_SUMMARY_LINE_RE = re.compile(
+    r"^(?:-\s|\*\*Bottom\s+line:\*\*|\*\*Risk\s+band:)", re.IGNORECASE
+)
+_ESCAPED_INLINE_CODE_TOKEN_RE = re.compile(r"(?<!\\)\\`[^\s`]+\\`")
+
+
+def _opening_coordinator_summary(body: str, stripped_lines: list[str]) -> tuple[bool, str | None]:
+    """Return (opens_with_summary_marker, genuine_summary_kind).
+
+    `opens_with_summary_marker` is True only when the first non-blank raw line of `body`
+    is an unindented reading-guide or guided-pr-review-link HTML marker.
+    `genuine_summary_kind` is `"reading_guide"` or `"guided_review_link"` only when that
+    opening marker is immediately followed by its expected Markdown heading as the next
+    non-blank raw line.
+    """
+    non_empty_raw = [raw for raw in (body or "").replace("\r\n", "\n").split("\n") if raw.strip()]
+    if not non_empty_raw or non_empty_raw[0].startswith(("    ", "\t")) or not stripped_lines:
+        return False, None
+    first_clean = " ".join(non_empty_raw[0].split())
+    if stripped_lines[0] != first_clean:
+        return False, None
+    second_raw = non_empty_raw[1] if len(non_empty_raw) > 1 else ""
+    next_line = (
+        ""
+        if not second_raw or second_raw.startswith(("    ", "\t"))
+        else " ".join(second_raw.split())
+    )
+    if _READING_GUIDE_MARKER_RE.match(first_clean):
+        kind = "reading_guide" if _READING_GUIDE_HEADING_RE.match(next_line) else None
+        return True, kind
+    if _GUIDED_REVIEW_LINK_MARKER_RE.match(first_clean):
+        kind = "guided_review_link" if _GUIDED_REVIEW_LINK_HEADING_RE.match(next_line) else None
+        return True, kind
+    return False, None
+
+
+def _strip_quoted_event_spans(line: str) -> str:
+    """Mask inline-code spans and escaped single-token backtick spans before event matching."""
+    masked, _, _ = _mask_inline_code_spans(line)
+    return _ESCAPED_INLINE_CODE_TOKEN_RE.sub(" ", masked)
+
+
+def _is_coordinator_summary_content_line(line: str, summary_kind: str | None) -> bool:
+    """True for lines that legitimately carry quoted ticket/bundle text in a summary comment."""
+    if summary_kind == "reading_guide":
+        return bool(_READING_GUIDE_SUMMARY_LINE_RE.match(line))
+    if summary_kind == "guided_review_link":
+        return bool(_GUIDED_REVIEW_BUNDLE_LINE_RE.match(line))
+    return False
 
 
 def _mask_inline_code_spans(line: str) -> tuple[str, str, list[str]]:
@@ -970,12 +1028,14 @@ def parse_review_sections(body: str, kind: str = "adversarial") -> list[dict[str
     Otherwise it can still reject, and only reject: see `_loose_rejection`.
     """
     rules = _VERDICT_KINDS[kind]
+    stripped_lines = strip_quotes_and_code(body)
+    opens_with_summary_marker, summary_kind = _opening_coordinator_summary(body, stripped_lines)
     marker_re = rules.get("marker")
     marker_ids: list[str] = []
     marker_line = ""
     marker_at = 0
     own_lines: list[str] = []
-    for line in strip_quotes_and_code(body):
+    for line in stripped_lines:
         marker = marker_re.match(line) if marker_re is not None else None
         if marker is None:
             own_lines.append(line)
@@ -984,6 +1044,11 @@ def parse_review_sections(body: str, kind: str = "adversarial") -> list[dict[str
             marker_line, marker_at = line, len(own_lines)
         if (short := marker.group(1)[:7].lower()) not in marker_ids:
             marker_ids.append(short)
+    if opens_with_summary_marker and summary_kind is None and own_lines:
+        # A bare summary marker prepended without its summary heading must never shift
+        # an unmarked first-line review title off idx == 0.
+        own_lines = own_lines[1:]
+        marker_at = max(0, marker_at - 1)
     candidates = [
         (idx, title_kind)
         for idx, line in enumerate(own_lines)
@@ -1037,8 +1102,11 @@ def parse_review_sections(body: str, kind: str = "adversarial") -> list[dict[str
         end = titles[pos + 1][0] if pos + 1 < len(titles) else len(own_lines)
         window = own_lines[idx:end]
         # Under a marker line the comment is a review whatever its title looks like, so
-        # a title written without Markdown may approve too.
-        may_approve = title_kind == "review" or (title_kind == "plain" and bool(marker_ids))
+        # a title written without Markdown may approve too. Comments opening with a
+        # coordinator summary marker (reading-guide or guided-pr-review-link) never approve.
+        may_approve = (
+            title_kind == "review" or (title_kind == "plain" and bool(marker_ids))
+        ) and not opens_with_summary_marker
         section = _parse_review_section(
             window, may_approve, rules, opening=idx == 0, first_title=first_title
         )
@@ -1052,17 +1120,24 @@ def parse_review_sections(body: str, kind: str = "adversarial") -> list[dict[str
         # the lines under it. A reply heading stays a reply, marker or not, and a first
         # line such as "Adversarial Self-Review" stays what it is.
         window = [marker_line, *own_lines[marker_at:]]
-        sections.append(_parse_review_section(window, True, rules, opening=True))
+        sections.append(
+            _parse_review_section(window, not opens_with_summary_marker, rules, opening=True)
+        )
     if marker_ids and sections:
         for section in sections:
             _apply_marker(section, marker_ids, own_lines)
         return sections
     if not sections:
         # A rejection anywhere in the comment comes first.
-        loose = _loose_rejection(own_lines, rules)
+        loose = _loose_rejection(
+            own_lines,
+            rules,
+            summary_kind=summary_kind,
+            check_bare_blockers=opens_with_summary_marker,
+        )
         if loose is not None:
             return [loose]
-        if not marker_ids and not candidates:
+        if not marker_ids and not candidates and not opens_with_summary_marker:
             opened = _verdict_line_opening(own_lines, rules)
             if opened is not None:
                 return [opened]
@@ -1242,7 +1317,11 @@ def _apply_marker(section: dict[str, Any], marker_ids: list[str], own_lines: lis
 
 
 def _loose_rejection(
-    own_lines: list[str], rules: dict[str, re.Pattern[str]]
+    own_lines: list[str],
+    rules: dict[str, re.Pattern[str]],
+    *,
+    summary_kind: str | None = None,
+    check_bare_blockers: bool = False,
 ) -> dict[str, Any] | None:
     """A rejection in a comment that is not a review. None when there is none.
 
@@ -1251,8 +1330,10 @@ def _loose_rejection(
     "**Verdict: CHANGES NEEDED** — head abc1234", "Final Verdict: REJECTED" or
     "Verdict: NOT ADV_REVIEW_CLEAN", with the value on the next line when the Verdict line
     holds none; the plugin's own event word ADV_CHANGES_NEEDED or
-    ADV_REVIEW_CHANGES_NEEDED anywhere in a line; and a non-negated blocker section or
-    rejecting review title wrapped in `<details>`/`<summary>` tags.
+    ADV_REVIEW_CHANGES_NEEDED outside inline code spans (and outside genuine coordinator
+    summary content lines); and a non-negated blocker section or rejecting review title
+    wrapped in `<details>`/`<summary>` tags (plus bare blocker labels on comments opening
+    with a coordinator summary marker).
 
     The result is marked `loose`. It counts against the head commit like any rejection,
     but not as a review round: the reviewer's hand-off line often stands beside the
@@ -1264,10 +1345,11 @@ def _loose_rejection(
         return None
     for idx, line in enumerate(own_lines):
         clean_line = _strip_details_tags_for_rejection(line)
-        field = _LOOSE_VERDICT_LINE_RE.match(clean_line)
+        masked_clean, span_marker, spans = _mask_inline_code_spans(clean_line)
+        field = _LOOSE_VERDICT_LINE_RE.match(masked_clean)
         rejects = False
         if field:
-            value = field.group(1)
+            value = _unmask_inline_code_spans(field.group(1), span_marker, spans)
             if not re.search(r"\w", value) and idx + 1 < len(own_lines):
                 # "## Verdict" alone: the line after it is the verdict.
                 value = line = _strip_details_tags_for_rejection(own_lines[idx + 1])
@@ -1282,7 +1364,12 @@ def _loose_rejection(
             )
         ):
             rejects = True
-        if rejects or event_reject.search(line):
+        elif check_bare_blockers and _is_blocking_section_line(line, following, rules):
+            rejects = True
+        event_match = False
+        if not _is_coordinator_summary_content_line(line, summary_kind):
+            event_match = bool(event_reject.search(_strip_quoted_event_spans(line)))
+        if rejects or event_match:
             return {
                 "verdict": VERDICT_CHANGES_NEEDED,
                 "shas": [],

@@ -38,7 +38,7 @@ const (
 
 type scorerStats struct {
 	totalProdFiles, totalProdLines, maxProdLines int
-	filesOver150, filesOver500                   int
+	filesOver300, filesOver500                   int
 	locOverTarget, locOverSevere                 int
 	totalCommits, oversizedCommits, autoRegFiles int
 	prodLineCounts                               []int
@@ -63,7 +63,7 @@ func ScoreRepository(repoRoot string, files []model.FileMetrics, targetLines int
 		stats.prodLineCounts = append(stats.prodLineCounts, lines)
 		stats.maxProdLines = max(stats.maxProdLines, lines)
 		if lines > DefaultTargetLines {
-			stats.filesOver150++
+			stats.filesOver300++
 		}
 		if lines > scorerSevereMinLines {
 			stats.filesOver500++
@@ -88,7 +88,7 @@ func ScoreRepository(repoRoot string, files []model.FileMetrics, targetLines int
 		TotalProdLines:  stats.totalProdLines,
 		MedianProdLines: scorerMedianLines(stats.prodLineCounts),
 		MaxProdLines:    stats.maxProdLines,
-		FilesOver150:    stats.filesOver150,
+		FilesOver300:    stats.filesOver300,
 		FilesOver500:    stats.filesOver500,
 		Hotspots:        RankHotspots(files, targetLines),
 		Files:           scorerCloneSortedFiles(files),

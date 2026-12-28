@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// AGENT_UNIT: Cohesive <=150L leaf module clusterer driven by Analysis.Symbols and Analysis.Routes.
+// AGENT_UNIT: Cohesive <=300L leaf module clusterer driven by Analysis.Symbols and Analysis.Routes.
 package planner
 
 import (

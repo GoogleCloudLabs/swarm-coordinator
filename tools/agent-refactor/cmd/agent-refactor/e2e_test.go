@@ -456,7 +456,7 @@ func TestMultiLanguageBrownfieldPipelineE2E(t *testing.T) {
 			buildRepo:     buildGoFixtureRepo,
 			appendOneLine: func(orig string) string { return orig + "// extra line triggering ratchet\n" },
 			makeSmallFile: func() string { return "package health\n\nfunc OK() bool { return true }\n" },
-			makeBigFile:   func() string { return generateGoMonolith("oversized", "Blob", 160, false) },
+			makeBigFile:   func() string { return generateGoMonolith("oversized", "Blob", 310, false) },
 		},
 		{
 			name:          "python-fastapi-monolith",
@@ -469,7 +469,7 @@ func TestMultiLanguageBrownfieldPipelineE2E(t *testing.T) {
 			buildRepo:     buildPythonFixtureRepo,
 			appendOneLine: func(orig string) string { return orig + "# extra line triggering ratchet\n" },
 			makeSmallFile: func() string { return "def health_check():\n    return {'ok': True}\n" },
-			makeBigFile:   func() string { return generatePythonMonolith(160, false) },
+			makeBigFile:   func() string { return generatePythonMonolith(310, false) },
 		},
 		{
 			name:          "typescript-react-monolith",
@@ -482,7 +482,7 @@ func TestMultiLanguageBrownfieldPipelineE2E(t *testing.T) {
 			buildRepo:     buildTypeScriptFixtureRepo,
 			appendOneLine: func(orig string) string { return orig + "// extra line triggering ratchet\n" },
 			makeSmallFile: func() string { return "export function isHealthy(): boolean {\n  return true;\n}\n" },
-			makeBigFile:   func() string { return generateTSMonolith(160, false) },
+			makeBigFile:   func() string { return generateTSMonolith(310, false) },
 		},
 		{
 			name:          "swift-package-monolith",
@@ -495,7 +495,7 @@ func TestMultiLanguageBrownfieldPipelineE2E(t *testing.T) {
 			buildRepo:     buildSwiftFixtureRepo,
 			appendOneLine: func(orig string) string { return orig + "// extra line triggering ratchet\n" },
 			makeSmallFile: func() string { return "import Foundation\n\npublic func isHealthy() -> Bool { true }\n" },
-			makeBigFile:   func() string { return generateSwiftMonolith(160) },
+			makeBigFile:   func() string { return generateSwiftMonolith(310) },
 		},
 	}
 
@@ -555,8 +555,8 @@ func verifyScanReport(t *testing.T, tc langFixtureSpec, report model.ReadinessRe
 	if report.Score < 0 || report.Score >= 100 {
 		t.Errorf("score = %d, want in [0, 99] for brownfield monolith", report.Score)
 	}
-	if report.FilesOver150 < 1 {
-		t.Errorf("files_over_150 = %d, want >= 1", report.FilesOver150)
+	if report.FilesOver300 < 1 {
+		t.Errorf("files_over_300 = %d, want >= 1", report.FilesOver300)
 	}
 	if report.MaxProdLines != monolithLines {
 		t.Errorf("max_prod_lines = %d, want %d", report.MaxProdLines, monolithLines)
@@ -707,8 +707,8 @@ func verifyEmittedArtifacts(t *testing.T, tc langFixtureSpec, outDir string, pla
 	if err := json.Unmarshal(ratchetBytes, &ratchet); err != nil {
 		t.Fatalf("unmarshal max_unit_lines_ratchet.json: %v", err)
 	}
-	if ratchet.DefaultMaxLines != 150 {
-		t.Errorf("ratchet default_max_lines = %d, want 150", ratchet.DefaultMaxLines)
+	if ratchet.DefaultMaxLines != 300 {
+		t.Errorf("ratchet default_max_lines = %d, want 300", ratchet.DefaultMaxLines)
 	}
 	if got := ratchet.GrandfatheredCeilings[tc.monolithRel]; got != monolithLines {
 		t.Errorf("ratchet ceiling[%q] = %d, want %d", tc.monolithRel, got, monolithLines)
@@ -725,8 +725,8 @@ func verifyEmittedArtifacts(t *testing.T, tc langFixtureSpec, outDir string, pla
 	if patch.WorkflowProfile != "agent_optimized" {
 		t.Errorf("coordinator.patch.json workflow_profile = %q, want %q", patch.WorkflowProfile, "agent_optimized")
 	}
-	if patch.MaxUnitLines != 150 {
-		t.Errorf("coordinator.patch.json max_unit_lines = %d, want 150", patch.MaxUnitLines)
+	if patch.MaxUnitLines != 300 {
+		t.Errorf("coordinator.patch.json max_unit_lines = %d, want 300", patch.MaxUnitLines)
 	}
 	return ratchetPath
 }
@@ -774,12 +774,12 @@ func verifyRatchetEnforcement(t *testing.T, root, binPath, repoDir, ratchetPath 
 		t.Fatalf("ratchet-check after restoring monolith exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
 
-	// 4. Adding a new production file > 150 lines fails (exit 1).
+	// 4. Adding a new production file > 300 lines fails (exit 1).
 	writeFileChecked(t, repoDir, tc.newBigRel, tc.makeBigFile())
 	runGitFixture(t, repoDir, "add", tc.newBigRel)
 	code, out, errOut = runExec(t, root, binPath, "ratchet-check", repoDir, "--baseline", ratchetPath)
 	if code != 1 {
-		t.Errorf("ratchet-check on new >150L file %s exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", tc.newBigRel, code, out, errOut)
+		t.Errorf("ratchet-check on new >300L file %s exit = %d, want 1\nstdout:\n%s\nstderr:\n%s", tc.newBigRel, code, out, errOut)
 	}
 	if !strings.Contains(errOut, tc.newBigRel) {
 		t.Errorf("ratchet-check stderr missing new oversized file %q:\n%s", tc.newBigRel, errOut)
@@ -804,8 +804,8 @@ func initRepoWithTwoCommits(t *testing.T, files map[string]string, secondCommitF
 
 func buildGoFixtureRepo(t *testing.T) (string, int) {
 	t.Helper()
-	v1 := generateGoMonolith("main", "Handle", 215, true)
-	v2 := generateGoMonolith("main", "Handle", 235, true)
+	v1 := generateGoMonolith("main", "Handle", 340, true)
+	v2 := generateGoMonolith("main", "Handle", 360, true)
 	files := map[string]string{
 		"go.mod":                    "module example.com/brownfield-go\n\ngo 1.23\n",
 		"internal/config/config.go": "package config\n\ntype Config struct{ Port string }\n\nfunc Default() Config { return Config{Port: \":8080\"} }\n",
@@ -849,8 +849,8 @@ func generateGoMonolith(pkg, prefix string, targetLines int, withHTTP bool) stri
 
 func buildPythonFixtureRepo(t *testing.T) (string, int) {
 	t.Helper()
-	v1 := generatePythonMonolith(215, true)
-	v2 := generatePythonMonolith(235, true)
+	v1 := generatePythonMonolith(340, true)
+	v2 := generatePythonMonolith(360, true)
 	files := map[string]string{
 		"pyproject.toml":  "[project]\nname = \"brownfield-py\"\nversion = \"0.1.0\"\n",
 		"app/settings.py": "APP_NAME = 'brownfield-py'\nDEFAULT_PORT = 8000\n",
@@ -882,8 +882,8 @@ func generatePythonMonolith(targetLines int, withFastAPI bool) string {
 
 func buildTypeScriptFixtureRepo(t *testing.T) (string, int) {
 	t.Helper()
-	v1 := generateTSMonolith(215, true)
-	v2 := generateTSMonolith(235, true)
+	v1 := generateTSMonolith(340, true)
+	v2 := generateTSMonolith(360, true)
 	files := map[string]string{
 		"package.json":  "{\n  \"name\": \"brownfield-ts\",\n  \"version\": \"0.1.0\"\n}\n",
 		"src/config.ts": "export const API_BASE = '/api';\n",
@@ -925,8 +925,8 @@ func generateTSMonolith(targetLines int, withRoutes bool) string {
 
 func buildSwiftFixtureRepo(t *testing.T) (string, int) {
 	t.Helper()
-	v1 := generateSwiftMonolith(215)
-	v2 := generateSwiftMonolith(235)
+	v1 := generateSwiftMonolith(340)
+	v2 := generateSwiftMonolith(360)
 	files := map[string]string{
 		"Package.swift":                   "// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(name: \"BrownfieldSwift\")\n",
 		"Sources/App/Config.swift":        "import Foundation\n\npublic struct AppConfig {\n    public let port: Int\n}\n",
@@ -1066,7 +1066,7 @@ func TestLevel2BrownfieldE2E(t *testing.T) {
 		newBigRel:     "src/control_plane/oversized_worker.py",
 		appendOneLine: func(orig string) string { return orig + "# extra line triggering ratchet\n" },
 		makeSmallFile: func() string { return "def health_check() -> bool:\n    return True\n" },
-		makeBigFile:   func() string { return generatePythonMonolith(160, false) },
+		makeBigFile:   func() string { return generatePythonMonolith(310, false) },
 	}
 	verifyRatchetEnforcement(t, root, binPath, repoDir, ratchetPath, pySpec)
 	if err := os.Remove(filepath.Join(repoDir, filepath.FromSlash(pySpec.newBigRel))); err != nil {
@@ -1482,7 +1482,7 @@ func buildLevel2MultiLangFixtureRepo(t *testing.T) (string, int, int) {
 	t.Helper()
 	pyV1 := generateLevel2PythonMonolith(false)
 	pyV2 := generateLevel2PythonMonolith(true)
-	goMonolith := generateGoMonolith("main", "Handle", 220, true)
+	goMonolith := generateGoMonolith("main", "Handle", 340, true)
 
 	pyproject := strings.Join([]string{
 		"[project]",
@@ -1536,8 +1536,8 @@ func generateLevel2PythonMonolith(withExtraTail bool) string {
 		b.WriteString("    return total\n\n")
 	}
 
-	writePyFunc("sessions_alpha_flow", 88)
-	writePyFunc("sessions_beta_flow", 88)
+	writePyFunc("sessions_alpha_flow", 165)
+	writePyFunc("sessions_beta_flow", 165)
 
 	otherDomains := []string{
 		"auth", "billing", "catalog", "dispatch", "events", "flags",
@@ -1681,7 +1681,7 @@ func verifyWave4ReactPlan(
 				if tk.AssignedFiles[1] != wantTest {
 					t.Errorf("Phase 2 subfolder ticket %s colocated test = %q, want %q", tk.TicketID, tk.AssignedFiles[1], wantTest)
 				}
-				for _, want := range []string{"disjoint subfolder", "every `.tsx` file <= 150 lines", "zero barrel `index.ts`/`index.tsx` files"} {
+				for _, want := range []string{"disjoint subfolder", "every `.tsx` file <= 300 lines", "zero barrel `index.ts`/`index.tsx` files"} {
 					if !strings.Contains(acJoined, want) {
 						t.Errorf("Phase 2 subfolder ticket %s AC missing %q:\n%s", tk.TicketID, want, acJoined)
 					}
@@ -1707,7 +1707,7 @@ func verifyWave4ReactPlan(
 				"`sections/`",
 				"`components/`",
 				"zero barrel `index.ts`/`index.tsx` files",
-				"<= 150L public facade",
+				"<= 300L public facade",
 			}
 			for _, want := range wantP3Snippets {
 				if !strings.Contains(acJoined, want) {
@@ -1787,7 +1787,7 @@ func verifyWave4BareEmitArtifacts(
 			strings.Contains(text, "`components/`") {
 			mdGiantP3 = true
 		}
-		if strings.Contains(text, "area: parallel-leaf-extraction") && strings.Contains(text, "every `.tsx` file <= 150 lines") {
+		if strings.Contains(text, "area: parallel-leaf-extraction") && strings.Contains(text, "every `.tsx` file <= 300 lines") {
 			for _, slug := range subSlugs {
 				dirPath := subDirPrefix + slug + "/"
 				testPath := dirPath + slug + ".test.tsx"
@@ -1839,7 +1839,7 @@ func verifyWave4BareEmitArtifacts(
 			}
 			if len(iss.AssignedFiles) == 2 && strings.HasPrefix(iss.AssignedFiles[0], subDirPrefix) && strings.HasSuffix(iss.AssignedFiles[0], "/") {
 				slug := strings.TrimSuffix(strings.TrimPrefix(iss.AssignedFiles[0], subDirPrefix), "/")
-				if iss.AssignedFiles[1] == iss.AssignedFiles[0]+slug+".test.tsx" && strings.Contains(iss.Body, "every `.tsx` file <= 150 lines") {
+				if iss.AssignedFiles[1] == iss.AssignedFiles[0]+slug+".test.tsx" && strings.Contains(iss.Body, "every `.tsx` file <= 300 lines") {
 					ghSubfolders[slug] = true
 				}
 			}
@@ -1874,8 +1874,8 @@ func verifyWave4BareEmitArtifacts(
 	if err := json.Unmarshal(ratchetBytes, &ratchet); err != nil {
 		t.Fatalf("unmarshal max_unit_lines_ratchet.json: %v", err)
 	}
-	if ratchet.DefaultMaxLines != 150 {
-		t.Errorf("ratchet default_max_lines = %d, want 150", ratchet.DefaultMaxLines)
+	if ratchet.DefaultMaxLines != 300 {
+		t.Errorf("ratchet default_max_lines = %d, want 300", ratchet.DefaultMaxLines)
 	}
 	if got := ratchet.GrandfatheredCeilings[monolithRel]; got != monolithLines {
 		t.Errorf("ratchet ceiling[%q] = %d, want %d", monolithRel, got, monolithLines)
@@ -1889,8 +1889,8 @@ func verifyWave4BareEmitArtifacts(
 	if err := json.Unmarshal(patchBytes, &patch); err != nil {
 		t.Fatalf("unmarshal coordinator.patch.json: %v", err)
 	}
-	if patch.WorkflowProfile != "agent_optimized" || patch.MaxUnitLines != 150 {
-		t.Errorf("coordinator.patch.json profile=%q max_unit_lines=%d, want agent_optimized/150", patch.WorkflowProfile, patch.MaxUnitLines)
+	if patch.WorkflowProfile != "agent_optimized" || patch.MaxUnitLines != 300 {
+		t.Errorf("coordinator.patch.json profile=%q max_unit_lines=%d, want agent_optimized/300", patch.WorkflowProfile, patch.MaxUnitLines)
 	}
 	if !slices.Contains(patch.LockedWiringFiles, monolithRel) || !slices.Contains(patch.ProtectedWiringFiles, monolithRel) {
 		t.Errorf("coordinator.patch.json missing monolith %q in locked/protected wiring files: locked=%v protected=%v",
@@ -2055,10 +2055,10 @@ func generateWave4ReactMonolith(withExtraTail bool) string {
 	b.WriteString("  return { endpoint, ready: true };\n")
 	b.WriteString("}\n\n")
 
-	writeComponent("WorkspaceOverviewPanel", "/workspace", 84)
-	writeComponent("WorkspaceDetailsPanel", "", 84)
-	writeComponent("TimelineHeaderPanel", "/timeline", 84)
-	writeComponent("TimelineGridPanel", "", 84)
+	writeComponent("WorkspaceOverviewPanel", "/workspace", 165)
+	writeComponent("WorkspaceDetailsPanel", "", 165)
+	writeComponent("TimelineHeaderPanel", "/timeline", 165)
+	writeComponent("TimelineGridPanel", "", 165)
 
 	otherDomains := []string{
 		"Alerts", "Billing", "Catalog", "Dispatch", "Events",

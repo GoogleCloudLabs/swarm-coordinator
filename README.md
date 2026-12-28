@@ -245,7 +245,9 @@ python3 skills/coordinator/scripts/coord_cli.py init --repo /path/to/your/repo
 Swarm Coordinator supports two repository workflows configured by `workflow_profile`:
 
 * **`traditional` (default):** Fits existing repositories, keeps your current file layout, and lands each ticket as a GitHub pull request (`"delivery_mode": "github_pr"`).
-* **`agent_optimized`:** Enforces small, single-purpose source files (`max_unit_lines: 150`, `forbid_barrel_files: true`, `require_agent_unit_headers: true`), a 60-second check budget (`gate_budget_seconds: 60`, `gate_budget_mode: "fail"`), wave preview delivery (`"delivery_mode": "wave_preview"`), review inside the board UI (`"review_surface": "coordinator_ui"`), and a starter `AGENTS.md`:
+* **`agent_optimized`:** Enforces small, single-purpose source files (`max_unit_lines: 300`, `forbid_barrel_files: true`, `require_agent_unit_headers: true`), a 60-second check budget (`gate_budget_seconds: 60`, `gate_budget_mode: "fail"`), wave preview delivery (`"delivery_mode": "wave_preview"`), review inside the board UI (`"review_surface": "coordinator_ui"`), and a starter `AGENTS.md`:
+
+In both profiles, tests for a change go in a new test file named for that change (edit an existing test file only when the change alters what it checks), helper code lives in one existing helper file or uses distinct names so parallel test files do not collide, a repo's `AGENTS.md` wins if it says otherwise, and reviewers ask for this without blocking merge.
 
 ```bash
 python3 skills/coordinator/scripts/coord_cli.py init --profile agent-optimized --repo /path/to/your/repo
@@ -356,7 +358,7 @@ You can view and edit these settings in the board's **Settings** tab (saving to 
 | `"cross_family_review"` | Review by a different model family. On by default. The Cross-Model button in the board toolbar switches it too. |
 | `"model_tiers"` | Optional 3-tier role and risk routing map (`"mechanical"`, `"standard"`, and `"frontier"` model lists) queried by `coord_cli.py models --role <role> --risk <low\|standard\|high>`. Omitted keys preserve default routing. |
 | `"quota_fallback_models"` | Optional priority list of fallback model IDs, labels, quota pools, or vendor families used with `"quota_threshold_pct"` in `coordinator.local.json` when a primary quota bucket runs low. |
-| `"semantic_graph_path"` | Optional path to a Turn-1 code graph file (defaults to `.agent/graph.json`, or `.agent/graph.index.json` when sharded), paired with optional `"semantic_graph_check_cmd"` for freshness checks in `verify-wave`. |
+| `"semantic_graph_path"` | Optional path to a Turn-1 code graph file (defaults to `.agent/graph.json`, or `.agent/graph.index.json` when sharded), paired with optional `"semantic_graph_check_cmd"` for freshness checks in `verify-wave`. A committed generated graph file conflicts across parallel branches; generate it on demand or regenerate it at merge. |
 | `"capsule_test_cmd"` | Optional fast per-capsule test command used during red-green iterations before running the full `verify-gate` check. |
 | `"code_graph_backend"` | Optional code graph backend (`"auto"`, `"static"`, or `"spannercg"`), paired with optional `"spannercg_repo_id"` and `"spannercg_affected_tests"` when using SpannerCG. |
 | `"merged_retention_hours"` | How long a merged ticket stays on the board. The default is 24. |

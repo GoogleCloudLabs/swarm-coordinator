@@ -631,17 +631,17 @@ func TestBuildPlanViteDeterminismAndRaceSafety(t *testing.T) {
 	}
 }
 
-// Regression test (Wave 4 B1): When an oversized (>150L) .tsx leaf emits a nested subfolder test
+// Regression test (Wave 4 B1): When an oversized (>300L) .tsx leaf emits a nested subfolder test
 // (e.g. src/pages/<stem>/<leaf>/<leaf>.test.tsx), a single-level glob like src/pages/*.test.tsx
 // covers the Phase 0 characterization test and flat leaves but misses the subfolder leaf test,
 // so Phase 0 MUST emit the Vite test.include AC (and omit it for recursive **/*.test.tsx globs).
 func TestBuildPlanViteOversizedSubfolderLeafCoverage(t *testing.T) {
 	makeOversizedTSX := func(rel string) model.FileMetrics {
 		syms := []model.SymbolInfo{
-			{Name: "WorkspaceCanvas", Kind: "component", StartLine: 1, EndLine: 110, ClusterHint: "workspace_canvas"},
-			{Name: "WorkspaceToolbar", Kind: "component", StartLine: 111, EndLine: 220, ClusterHint: "workspace_toolbar"},
+			{Name: "WorkspaceCanvas", Kind: "component", StartLine: 1, EndLine: 180, ClusterHint: "workspace_canvas"},
+			{Name: "WorkspaceToolbar", Kind: "component", StartLine: 181, EndLine: 360, ClusterHint: "workspace_toolbar"},
 		}
-		line := 221
+		line := 361
 		for i := 1; i <= 11; i++ {
 			syms = append(syms, model.SymbolInfo{
 				Name:        fmt.Sprintf("Section%02dView", i),

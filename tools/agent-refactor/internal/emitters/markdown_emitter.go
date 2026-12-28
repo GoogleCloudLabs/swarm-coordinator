@@ -108,9 +108,9 @@ func renderMarkdownTicket(tk model.RefactorTicket) string {
 func renderPlanMarkdown(plan model.MigrationPlan, ticketRels []string) string {
 	r := plan.Readiness
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Strangler-Fig Refactoring Plan\n\n- **Repository:** `%s`\n- **Agent-Readiness Score:** %d / 100\n- **Production Files:** %d (%d total lines, median %.1fL, max %dL)\n- **Files > 150L / > 500L:** %d / %d\n- **Grandfathered Ratchet Ceilings:** %d\n",
+	fmt.Fprintf(&b, "# Strangler-Fig Refactoring Plan\n\n- **Repository:** `%s`\n- **Agent-Readiness Score:** %d / 100\n- **Production Files:** %d (%d total lines, median %.1fL, max %dL)\n- **Files > 300L / > 500L:** %d / %d\n- **Grandfathered Ratchet Ceilings:** %d\n",
 		plan.RepoRoot, r.Score, r.TotalProdFiles, r.TotalProdLines, r.MedianProdLines, r.MaxProdLines,
-		r.FilesOver150, r.FilesOver500, len(plan.RatchetCeilings))
+		r.FilesOver300, r.FilesOver500, len(plan.RatchetCeilings))
 
 	if len(r.Hotspots) > 0 {
 		b.WriteString("\n## Top Hotspots\n\n| File | Lines | Commits | Fan-In | ROI |\n| --- | ---: | ---: | ---: | ---: |\n")

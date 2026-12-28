@@ -240,10 +240,58 @@ class ReadingGuideVerdictTests(unittest.TestCase):
             "</details>\n"
         )
 
+        mapped_verdict_and_blocking_guide = self.cli.render_reading_guide_markdown(
+            _sample_reading_guide_data(
+                self.head,
+                source="pr_mapping",
+                extra_files=[
+                    {
+                        "path": "Blocking Issues.md",
+                        "bucket": "source",
+                        "group": "core_logic",
+                        "sensitive": False,
+                        "additions": 5,
+                        "deletions": 1,
+                        "lines": 6,
+                    },
+                    {
+                        "path": "verdict.py",
+                        "bucket": "source",
+                        "group": "core_logic",
+                        "sensitive": False,
+                        "additions": 4,
+                        "deletions": 0,
+                        "lines": 4,
+                    },
+                ],
+                items=[
+                    {
+                        "check": "Verdict parser ignores `ADV_CHANGES_NEEDED`",
+                        "files": ["src/a.py"],
+                    },
+                    {
+                        "check": "Blocking Issues check",
+                        "description": "Keeps `Blocking Issues.md` out of verdict rejections.",
+                        "files": ["Blocking Issues.md", "verdict.py"],
+                    },
+                ],
+                file_notes={
+                    "Blocking Issues.md": "Documents blocked states.",
+                    "verdict.py": "Handles blocked and rejected states.",
+                },
+            )
+        )
+        self.assertIn("`Blocking Issues.md` (+5/-1)", mapped_verdict_and_blocking_guide)
+        self.assertIn(
+            r"**Verdict parser ignores \`ADV_CHANGES_NEEDED\`:** `src/a.py`",
+            mapped_verdict_and_blocking_guide,
+        )
+
         for label, body in (
             ("pr_mapping_guide", pr_mapped_md),
             ("ticket_fallback_guide", ticket_fallback_md),
             ("inline_code_guide", inline_code_guide),
+            ("mapped_verdict_and_blocking_guide", mapped_verdict_and_blocking_guide),
         ):
             with self.subTest(guide=label):
                 self.assertEqual(self.cli.parse_review_sections(body, "adversarial"), [])
@@ -367,6 +415,15 @@ class ReadingGuideVerdictTests(unittest.TestCase):
             (
                 "guided_link_marker_prepended_to_verdict_clean",
                 f"{GUIDED_REVIEW_LINK_MARKER}\nVerdict: ADV_REVIEW_CLEAN @ {self.short}\n",
+            ),
+            (
+                "full_guide_plus_plain_lgtm_title",
+                f"{guide_md}\nAdversarial Review — Round 2 ({self.short}) — LGTM\n",
+            ),
+            (
+                "guided_link_plus_plain_lgtm_title",
+                f"{GUIDED_REVIEW_LINK_MARKER}\n## Guided PR Review\n\n"
+                f"Adversarial Review — Round 2 ({self.short}) — LGTM\n",
             ),
         ]
         for label, body in spoofed_approvals:
@@ -596,6 +653,29 @@ class ReadingGuideVerdictTests(unittest.TestCase):
                 "full_rendered_guide_plus_recorded_event",
                 f"{full_guide_md}\nRecorded ADV_CHANGES_NEEDED for round 2.\n",
             ),
+            (
+                "full_rendered_guide_plus_bullet_event_after_footer",
+                f"{full_guide_md}\n- Recorded ADV_CHANGES_NEEDED for round 2.\n",
+            ),
+            (
+                "guide_header_plus_arbitrary_bullet_event_before_footer",
+                f"{READING_GUIDE_MARKER}\n## Reviewer Reading Guide (`{self.short}`)\n\n"
+                "### Start here (core logic)\n"
+                "- Recorded ADV_CHANGES_NEEDED for round 2.\n",
+            ),
+            (
+                "full_rendered_guide_plus_plain_review_title",
+                f"{full_guide_md}\nAdversarial Review — Round 2 ({self.short}) — Changes Needed\n",
+            ),
+            (
+                "full_rendered_guide_plus_plain_review_prose",
+                f"{full_guide_md}\nAdversarial Review — Round 2 ({self.short})\n"
+                "Changes needed in retry path.\n",
+            ),
+            (
+                "full_rendered_guide_plus_wide_plain_review",
+                f"{full_guide_md}\nAdversarial Security Review: CHANGES NEEDED\n",
+            ),
         ]
         for label, body in bypass_cases:
             with self.subTest(bypass=label):
@@ -747,6 +827,18 @@ class ReadingGuideVerdictTests(unittest.TestCase):
                 "full_guided_bundle_plus_recorded_event",
                 f"{guided_body}\nRecorded ADV_CHANGES_NEEDED for round 2.\n",
             ),
+            (
+                "full_guided_bundle_plus_bullet_event",
+                f"{guided_body}\n- Recorded ADV_CHANGES_NEEDED for round 2.\n",
+            ),
+            (
+                "full_guided_bundle_plus_plain_review_title",
+                f"{guided_body}\nAdversarial Review — Round 2 ({self.short}) — Changes Needed\n",
+            ),
+            (
+                "full_guided_bundle_plus_wide_plain_review",
+                f"{guided_body}\nAdversarial Security Review: CHANGES NEEDED\n",
+            ),
         ):
             with self.subTest(guided_bypass=label):
                 parsed = self.cli.parse_adversarial_verdict(bad_body)
@@ -816,6 +908,14 @@ class ReadingGuideVerdictTests(unittest.TestCase):
             (
                 "escaped_backticks_with_bare_event_between",
                 r"See \`foo\` and ADV_CHANGES_NEEDED and \`bar\`.",
+            ),
+            (
+                "single_escaped_backtick_before_event_and_later_code_span",
+                r"Use \` to quote. Recorded ADV_CHANGES_NEEDED for `HEAD`.",
+            ),
+            (
+                "triple_backslash_escaped_backtick_before_event_and_code_span",
+                r"Use \\\` to quote. Recorded ADV_CHANGES_NEEDED for `HEAD`.",
             ),
         ]
         for label, body in must_reject:

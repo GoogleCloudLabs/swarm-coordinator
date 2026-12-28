@@ -55,7 +55,7 @@ from coord_lib.path_policy import (
 
 DEFAULT_SEMANTIC_GRAPH_PATH = ".agent/graph.json"
 SHARDED_SEMANTIC_GRAPH_INDEX = ".agent/graph.index.json"
-DEFAULT_FACADE_MAX_LINES = 150
+DEFAULT_FACADE_MAX_LINES = 300
 _SAFE_CAPSULE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CAPSULE_PLACEHOLDERS = ("<name>", "{capsule}", "{name}")
 
@@ -122,7 +122,7 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
         "review_surface": "coordinator_ui",
         "gate_budget_seconds": 60,
         "gate_budget_mode": "fail",
-        "max_unit_lines": 150,
+        "max_unit_lines": 300,
         "forbid_barrel_files": True,
         "require_agent_unit_headers": True,
         "auto_merge": False,

@@ -39,7 +39,7 @@ func sampleMigrationPlan() model.MigrationPlan {
 			TotalProdLines:  1950,
 			MedianProdLines: 95.5,
 			MaxProdLines:    420,
-			FilesOver150:    2,
+			FilesOver300:    2,
 			FilesOver500:    0,
 			Hotspots: []model.HotspotRank{
 				{
@@ -361,8 +361,8 @@ func TestRatchetEmitterWritesBaselineAgentsAndCoordinatorPatch(t *testing.T) {
 	if err := json.Unmarshal(ratchetRaw, &ratchet); err != nil {
 		t.Fatalf("unmarshal typed ratchet json: %v", err)
 	}
-	if ratchet.DefaultMaxLines != 150 {
-		t.Errorf("default_max_lines = %d, want 150", ratchet.DefaultMaxLines)
+	if ratchet.DefaultMaxLines != 300 {
+		t.Errorf("default_max_lines = %d, want 300", ratchet.DefaultMaxLines)
 	}
 	if ratchet.GrandfatheredCeilings["internal/server/monolith.go"] != 420 || ratchet.GrandfatheredCeilings["web/app.ts"] != 280 {
 		t.Errorf("grandfathered_ceilings = %v, want monolith=420 and web/app.ts=280", ratchet.GrandfatheredCeilings)
@@ -389,8 +389,8 @@ func TestRatchetEmitterWritesBaselineAgentsAndCoordinatorPatch(t *testing.T) {
 	if patch.DeliveryMode != "wave_preview" {
 		t.Errorf("delivery_mode = %q, want wave_preview", patch.DeliveryMode)
 	}
-	if patch.MaxUnitLines != 150 {
-		t.Errorf("max_unit_lines = %d, want 150", patch.MaxUnitLines)
+	if patch.MaxUnitLines != 300 {
+		t.Errorf("max_unit_lines = %d, want 300", patch.MaxUnitLines)
 	}
 	wantLocked := []string{"internal/server/monolith.go", "web/app.ts"}
 	if !slices.Equal(patch.LockedWiringFiles, wantLocked) {
@@ -407,7 +407,7 @@ func TestRatchetEmitterWritesBaselineAgentsAndCoordinatorPatch(t *testing.T) {
 	}
 	agentsText := string(agentsRaw)
 	for _, want := range []string{
-		"150",
+		"300",
 		"max_unit_lines_ratchet.json",
 		"ratchet-check",
 		"internal/server/monolith.go",
@@ -602,7 +602,7 @@ func TestEmittersIntegrateWithPlannerBuildPlan(t *testing.T) {
 		TotalProdFiles: 4,
 		TotalProdLines: 620,
 		MaxProdLines:   360,
-		FilesOver150:   1,
+		FilesOver300:   1,
 		Files: []model.FileMetrics{
 			{
 				RelPath:         "internal/api/server.go",

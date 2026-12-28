@@ -83,6 +83,7 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   ci: 'auto',
   dry_run: false,
   auto_merge: false,
+  fresh_coordinator_per_wave: true,
   cross_family_review: true,
   min_cross_family_quota_pct: 15,
   merged_retention_hours: 24,
@@ -144,6 +145,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
       'review_surface',
       'base_branch',
       'auto_merge',
+      'fresh_coordinator_per_wave',
       'unattended',
       'dry_run',
       'cross_family_review',
@@ -263,6 +265,13 @@ const FIELD_DEFS = {
     label: 'Auto-merge approved PRs',
     type: 'boolean',
     description: 'When true, @pr-mgr squash-merges approved, settled, CLEAN PRs (or merges local_branch).',
+    policy: true,
+  },
+  fresh_coordinator_per_wave: {
+    label: 'Fresh coordinator per wave',
+    type: 'boolean',
+    description:
+      'When true, ends each wave by writing a handoff note and starting the next wave in a new conversation; set false to keep one coordinator across waves.',
     policy: true,
   },
   unattended: {

@@ -92,7 +92,7 @@ Model routing (cross-family review is on by default):
 
 Read `<SKILL_DIR>/references/model-routing.md` before you pick a model for a worker or reviewer, or when a pool runs low: it holds the full tier table, the operator override, named workstreams for nit and chore lanes, and Best-of-N planning before Gate 1 for complex or open-ended tickets.
 
-**Worker names.** First number is the issue (`dev-129`, `adv-rev-129`); bundles list every ticket (`dev-300-301`). For extra workers or spawn copies, add a letter before any suffix (`adv-rev-129-a`, `adv-rev-129-x-1`, never `adv-rev-129-1`). Bundle briefs open with every ticket (`[#300] [#301]`), reviewers included (`test-rev-300-301`, `adv-rev-300-301`).
+**Worker names.** First number is the issue (`dev-129`, `adv-rev-129`); bundles list every ticket (`dev-300-301`). For extra workers or spawn copies, add a letter before any suffix (`adv-rev-129-a`, `adv-rev-129-x-1`, never `adv-rev-129-1`). On a bundle, the first line of every brief names all of the bundle's tickets (`[#300] [#301]`), reviewers included (`test-rev-300-301`, `adv-rev-300-301`).
 
 ## 4. The Canonical 6-Gate Pipeline
 

@@ -23,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ from coord_lib.config import (
     extract_text_blockers,
     normalized_label_names,
     normalized_ready_labels,
+    parse_iso_timestamp,
     resolve_backlog_source,
 )
 from coord_lib.models import _exec_agentapi, _extract_trailing_json, _resolve_agentapi_bin
@@ -58,7 +60,7 @@ WAVE_HANDOFF_MAX_LINES = 99
 _MISSING = object()
 _NEEDS_DECISION_RE = re.compile(r"\[NEEDS_DECISION\]|\bNEEDS_DECISION\b|\bNEEDS_USER\b", re.I)
 _DECISION_RESOLVED_RE = re.compile(r"\[DECISION_RESOLVED\]|\bDECISION_RESOLVED\b", re.I)
-_OWNER_AGENTS = frozenset({"owner", "operator", "human", "user"})
+_OWNER_AGENTS = frozenset({"owner", "operator", "operator-ui", "human", "user"})
 _GIT_MERGE_MARKERS: tuple[str, ...] = (
     "MERGE_HEAD",
     "REBASE_HEAD",
@@ -319,6 +321,19 @@ def _dirty_non_runtime_paths(wt_path: Path) -> tuple[list[str], str | None]:
     return dirty, None
 
 
+def _parse_runtime_ts(raw: Any) -> datetime | None:
+    """Parse ISO-8601 (`...Z`) or board (`YYYY-MM-DD HH:MM:SS UTC`) timestamps into UTC."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.endswith(" UTC"):
+        text = text[:-4].strip().replace(" ", "T", 1) + "Z"
+    try:
+        return parse_iso_timestamp(text)
+    except ValueError:
+        return None
+
+
 def _is_board_escalation_dismissed(seq: int, dismissed: dict[str, Any]) -> bool:
     if seq <= 0 or not dismissed:
         return False
@@ -405,6 +420,10 @@ def evaluate_handoff_holds(
         )
     else:
         for idx, row in enumerate(board_rows):
+            row_kind = str(row.get("kind") or "post").strip().lower()
+            row_agent = str(row.get("agent") or "").strip().lower()
+            if row_kind in {"brief", "directive"} or row_agent in _OWNER_AGENTS:
+                continue
             text = str(row.get("text") or "")
             if not _NEEDS_DECISION_RE.search(text):
                 continue
@@ -419,15 +438,29 @@ def evaluate_handoff_holds(
                 else None
             )
             if issue_num is not None and issue_num in latest_by_issue:
-                latest_ev = str(latest_by_issue[issue_num].get("event") or "").upper()
+                latest_tr = latest_by_issue[issue_num]
+                latest_ev = str(latest_tr.get("event") or "").upper()
                 if latest_ev in {"LOOP_RESOLVED", "MERGED"}:
-                    continue
+                    post_dt = _parse_runtime_ts(row.get("time") or row.get("ts"))
+                    tr_dt = _parse_runtime_ts(latest_tr.get("ts"))
+                    if post_dt is not None and tr_dt is not None and tr_dt >= post_dt:
+                        continue
             answered_later = False
             for later in board_rows[idx + 1 :]:
                 later_agent = str(later.get("agent") or "").strip().lower()
                 later_text = str(later.get("text") or "")
-                later_issue = later.get("issue")
-                issue_match = issue_num is None or later_issue in (None, issue_num)
+                raw_later_issue = later.get("issue")
+                later_issue = (
+                    int(raw_later_issue)
+                    if isinstance(raw_later_issue, int)
+                    and not isinstance(raw_later_issue, bool)
+                    and raw_later_issue > 0
+                    else None
+                )
+                if issue_num is None:
+                    issue_match = later_issue is None
+                else:
+                    issue_match = later_issue in (None, issue_num)
                 if not issue_match:
                     continue
                 if later_agent in _OWNER_AGENTS or _DECISION_RESOLVED_RE.search(later_text):
@@ -449,14 +482,26 @@ def evaluate_handoff_holds(
             f"Cannot verify cached PR triage state ({cache_err}).",
         )
     else:
-        for pr in gh_cache.get("open_prs") or []:
-            if not isinstance(pr, dict):
-                continue
-            if str(pr.get("next_action") or "") == "UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR":
-                add_hold(
-                    "unanswered_owner_question",
-                    f"PR #{pr.get('number')} is waiting on operator triage for untrusted threads.",
-                )
+        raw_open_prs = gh_cache.get("open_prs")
+        if raw_open_prs is not None and (
+            not isinstance(raw_open_prs, list)
+            or any(not isinstance(pr, dict) for pr in raw_open_prs)
+        ):
+            add_hold(
+                "unanswered_owner_question",
+                "gh_meta_cache.json open_prs must be a list of objects.",
+            )
+        elif isinstance(raw_open_prs, list):
+            for pr in raw_open_prs:
+                if (
+                    str(pr.get("next_action") or "")
+                    == "UNRESOLVED_UNTRUSTED_THREADS_NEEDS_OPERATOR"
+                ):
+                    add_hold(
+                        "unanswered_owner_question",
+                        f"PR #{pr.get('number')} is waiting on operator triage for "
+                        "untrusted threads.",
+                    )
 
     # --- 2) Active merge in progress ---
     if merge_in_progress:
@@ -468,6 +513,8 @@ def evaluate_handoff_holds(
         add_hold("unsaved_work", f"Cannot inspect git worktrees ({wt_err}).")
     else:
         for entry in wt_entries:
+            if "bare" in entry:
+                continue
             wt_path = Path(entry["worktree"])
             if not wt_path.exists():
                 continue
@@ -515,6 +562,8 @@ def evaluate_handoff_holds(
     # --- 3) Unsaved work ---
     if not wt_err:
         for entry in wt_entries:
+            if "bare" in entry:
+                continue
             wt_path = Path(entry["worktree"])
             if not wt_path.exists():
                 continue
@@ -547,6 +596,7 @@ def _collect_handoff_sections(
 
     # 1) Merged work (transitions MERGED + gh_meta_cache merged_prs)
     merged_by_key: dict[tuple[int | None, int | None], dict[str, Any]] = {}
+    cached_merged_issues: set[int] = set()
     raw_merged_prs = gh_cache.get("merged_prs")
     if isinstance(raw_merged_prs, dict):
         for rec in raw_merged_prs.values():
@@ -555,8 +605,11 @@ def _collect_handoff_sections(
             pr_num = rec.get("number")
             pr_int = int(pr_num) if isinstance(pr_num, int) and pr_num > 0 else None
             closing = [
-                int(x) for x in (rec.get("closingIssues") or []) if isinstance(x, int) and x > 0
+                int(x)
+                for x in (rec.get("closingIssues") or [])
+                if isinstance(x, int) and not isinstance(x, bool) and x > 0
             ]
+            cached_merged_issues.update(closing)
             issue_int = closing[0] if closing else None
             key = (pr_int, issue_int)
             merged_by_key[key] = {
@@ -594,7 +647,8 @@ def _collect_handoff_sections(
     open_prs: list[dict[str, Any]] = []
     open_pr_issues: set[int] = set()
     file_locks: dict[str, list[str]] = {}
-    for pr in gh_cache.get("open_prs") or []:
+    raw_open_prs = gh_cache.get("open_prs")
+    for pr in raw_open_prs if isinstance(raw_open_prs, list) else []:
         if not isinstance(pr, dict):
             continue
         num = pr.get("number")
@@ -642,6 +696,7 @@ def _collect_handoff_sections(
     # 3) In-flight tickets with their gate
     latest_by_issue: dict[int, dict[str, Any]] = {}
     merged_issues: set[int] = set()
+    reopened_issues: set[int] = set()
     for row in transitions:
         issue_val = row.get("issue")
         if not isinstance(issue_val, int) or isinstance(issue_val, bool) or issue_val <= 0:
@@ -654,6 +709,8 @@ def _collect_handoff_sections(
         if ev == "MERGED":
             merged_issues.add(issue_num)
             continue
+        if ev == "REOPENED":
+            reopened_issues.add(issue_num)
         in_flight_nums.add(issue_num)
         in_flight.append(
             {
@@ -664,6 +721,25 @@ def _collect_handoff_sections(
                 "agent": str(row.get("agent") or ""),
             }
         )
+    raw_tombstones = gh_cache.get("tombstones")
+    reopened_tombstones: set[int] = set()
+    if isinstance(raw_tombstones, dict):
+        for raw_key, tb in raw_tombstones.items():
+            if not isinstance(tb, dict):
+                continue
+            try:
+                tb_issue = int(str(raw_key).strip())
+            except ValueError:
+                continue
+            if tb_issue <= 0:
+                continue
+            if tb.get("terminal") is True and tb_issue not in reopened_issues:
+                merged_issues.add(tb_issue)
+            elif tb.get("terminal") is False:
+                reopened_tombstones.add(tb_issue)
+    for m_iss in cached_merged_issues:
+        if m_iss not in reopened_issues and m_iss not in reopened_tombstones:
+            merged_issues.add(m_iss)
     for pr_rec in open_prs:
         for issue_num in pr_rec["issues"]:
             if issue_num not in in_flight_nums and issue_num not in merged_issues:
@@ -743,19 +819,29 @@ def _collect_handoff_sections(
     else:
         raw_issues = gh_cache.get("issues")
         if isinstance(raw_issues, dict):
-            open_issue_nums = {
-                int(rec["number"])
-                for rec in raw_issues.values()
-                if isinstance(rec, dict)
-                and isinstance(rec.get("number"), int)
-                and str(rec.get("state") or "").upper() == "OPEN"
-            }
+            closed_or_merged = set(merged_issues)
+            for rec in raw_issues.values():
+                if not isinstance(rec, dict):
+                    continue
+                rnum = rec.get("number")
+                if (
+                    isinstance(rnum, int)
+                    and not isinstance(rnum, bool)
+                    and rnum > 0
+                    and str(rec.get("state") or "").upper() != "OPEN"
+                ):
+                    closed_or_merged.add(rnum)
             for rec in sorted(
                 (r for r in raw_issues.values() if isinstance(r, dict)),
                 key=lambda r: int(r.get("number") or 0),
             ):
                 num = rec.get("number")
-                if not isinstance(num, int) or num <= 0 or num in active_or_done:
+                if (
+                    not isinstance(num, int)
+                    or isinstance(num, bool)
+                    or num <= 0
+                    or num in active_or_done
+                ):
                     continue
                 if str(rec.get("state") or "").upper() != "OPEN":
                     continue
@@ -764,8 +850,20 @@ def _collect_handoff_sections(
                     continue
                 if ready_labels and not (lbls & ready_labels):
                     continue
-                blockers = extract_text_blockers(str(rec.get("body") or ""))
-                if any(b in open_issue_nums for b in blockers):
+                blockers: set[int] = set(extract_text_blockers(str(rec.get("body") or "")))
+                for bkey in (
+                    "native_open_blockers",
+                    "text_open_blockers",
+                    "open_blockers",
+                    "blocked_by",
+                ):
+                    raw_blks = rec.get(bkey)
+                    if isinstance(raw_blks, list):
+                        for bval in raw_blks:
+                            if isinstance(bval, int) and not isinstance(bval, bool) and bval > 0:
+                                blockers.add(bval)
+                blockers.discard(num)
+                if any(b not in closed_or_merged for b in blockers):
                     continue
                 next_ready.append(
                     {"number": num, "title": _clean_single_line(rec.get("title") or "", max_len=68)}
@@ -1117,10 +1215,15 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
     if not do_write and not do_launch:
         return _cmd_wave_handoff_read(args, repo_root)
 
-    if do_write and _view_only():
-        msg = "wave-handoff --write is disabled when COORD_VIEW_ONLY=1."
+    if (do_write or do_launch) and _view_only():
+        msg = "wave-handoff --write/--launch is disabled when COORD_VIEW_ONLY=1."
         if args.json:
-            print(json.dumps({"written": False, "held": False, "error": msg}, indent=2))
+            print(
+                json.dumps(
+                    {"written": False, "launched": False, "held": False, "error": msg},
+                    indent=2,
+                )
+            )
         else:
             print(msg, file=sys.stderr)
         return 1

@@ -1000,6 +1000,333 @@ class WaveHandoffTests(unittest.TestCase):
                 f"{label} must cover in-place fallback when host cannot open a new conversation",
             )
 
+    # ------------------------------------------------------------------
+    # Round 1 adversarial review regression tests (B1..B5)
+    # ------------------------------------------------------------------
+
+    def test_r1_b1_board_escalation_briefs_directives_timestamps_and_scope(self) -> None:
+        # 1) kind="brief" and agent="operator-ui" / kind="directive" posts quoting
+        #    [NEEDS_DECISION] instructions must NOT trigger false holds.
+        repo = self._new_repo()
+        rt = repo / ".agents" / "coordinator" / "runtime"
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 1,
+                    "time": "2026-12-28 19:00:00 UTC",
+                    "agent": "coordinator",
+                    "kind": "brief",
+                    "issue": 10,
+                    "text": "If concerns are found, escalate with [NEEDS_DECISION].",
+                },
+                {
+                    "seq": 2,
+                    "time": "2026-12-28 19:01:00 UTC",
+                    "agent": "operator-ui",
+                    "kind": "directive",
+                    "issue": 10,
+                    "text": "[Operator UI] Assess PR #10 and post [NEEDS_DECISION] on concerns.",
+                },
+            ],
+        )
+        code_ok, data_ok, out_ok, err_ok = self._handoff(repo, "--write")
+        self.assertEqual(code_ok, 0, f"False hold on brief/directive: {out_ok}\n{err_ok}")
+        assert data_ok is not None
+        self.assertTrue(data_ok["written"])
+        (rt / "wave_handoff.md").unlink()
+
+        # 2) Genuine operator-ui reply clears a real coordinator [NEEDS_DECISION] hold.
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 3,
+                    "time": "2026-12-28 19:05:00 UTC",
+                    "agent": "coordinator",
+                    "kind": "post",
+                    "issue": 15,
+                    "text": "[NEEDS_DECISION] #15 — Pick rollout option",
+                },
+                {
+                    "seq": 4,
+                    "time": "2026-12-28 19:06:00 UTC",
+                    "agent": "operator-ui",
+                    "kind": "directive",
+                    "issue": 15,
+                    "text": "Proceed with option A.",
+                },
+            ],
+        )
+        code_op, data_op, out_op, err_op = self._handoff(repo, "--write")
+        self.assertEqual(code_op, 0, f"operator-ui reply should clear hold: {out_op}\n{err_op}")
+        assert data_op is not None
+        self.assertTrue(data_op["written"])
+        (rt / "wave_handoff.md").unlink()
+
+        # 3) A new [NEEDS_DECISION] posted AFTER LOOP_RESOLVED (or with missing timestamps)
+        #    must NOT be silently cleared by the earlier LOOP_RESOLVED transition.
+        _write_jsonl(
+            rt / "transitions.jsonl",
+            [
+                {
+                    "seq": 10,
+                    "ts": "2026-12-28T19:10:00Z",
+                    "issue": 20,
+                    "event": "LOOP_RESOLVED",
+                    "agent": "coordinator",
+                    "reason": "Earlier ruling",
+                }
+            ],
+        )
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 5,
+                    "time": "2026-12-28 19:15:00 UTC",
+                    "agent": "coordinator",
+                    "kind": "post",
+                    "issue": 20,
+                    "text": "[NEEDS_DECISION] #20 — New schema question after loop ruling",
+                }
+            ],
+        )
+        code_newer, data_newer, out_newer, err_newer = self._handoff(repo, "--write")
+        self.assertEqual(
+            code_newer, 1, f"Expected hold on newer question: {out_newer}\n{err_newer}"
+        )
+        assert data_newer is not None
+        self.assertIn("unanswered_owner_question", [h["condition"] for h in data_newer["holds"]])
+
+        # Missing board post timestamp fails closed instead of letting LOOP_RESOLVED clear it.
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 6,
+                    "agent": "coordinator",
+                    "kind": "post",
+                    "issue": 20,
+                    "text": "[NEEDS_DECISION] #20 — Timestamp-less escalation",
+                }
+            ],
+        )
+        code_nots, data_nots, _, _ = self._handoff(repo, "--write")
+        self.assertEqual(code_nots, 1)
+        assert data_nots is not None
+        self.assertIn("unanswered_owner_question", [h["condition"] for h in data_nots["holds"]])
+
+        # Earlier question before LOOP_RESOLVED IS cleared when timestamps compare cleanly.
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 7,
+                    "time": "2026-12-28 19:05:00 UTC",
+                    "agent": "coordinator",
+                    "kind": "post",
+                    "issue": 20,
+                    "text": "[NEEDS_DECISION] #20 — Resolved earlier question",
+                }
+            ],
+        )
+        code_old, _, out_old, err_old = self._handoff(repo, "--write")
+        self.assertEqual(code_old, 0, f"Earlier question should clear: {out_old}\n{err_old}")
+        (rt / "wave_handoff.md").unlink()
+
+        # 4) An owner reply scoped to issue=99 must NOT clear a general issue=None question.
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 8,
+                    "time": "2026-12-28 19:20:00 UTC",
+                    "agent": "coordinator",
+                    "kind": "post",
+                    "issue": None,
+                    "text": "[NEEDS_DECISION] Release window freeze?",
+                },
+                {
+                    "seq": 9,
+                    "time": "2026-12-28 19:21:00 UTC",
+                    "agent": "owner",
+                    "kind": "post",
+                    "issue": 99,
+                    "text": "Looks good on #99.",
+                },
+            ],
+        )
+        code_scope, data_scope, _, _ = self._handoff(repo, "--write")
+        self.assertEqual(code_scope, 1)
+        assert data_scope is not None
+        self.assertIn("unanswered_owner_question", [h["condition"] for h in data_scope["holds"]])
+
+        # An unscoped owner reply (issue=None) DOES clear the general question.
+        _write_jsonl(
+            rt / "board.jsonl",
+            [
+                {
+                    "seq": 8,
+                    "time": "2026-12-28 19:20:00 UTC",
+                    "agent": "coordinator",
+                    "kind": "post",
+                    "issue": None,
+                    "text": "[NEEDS_DECISION] Release window freeze?",
+                },
+                {
+                    "seq": 10,
+                    "time": "2026-12-28 19:22:00 UTC",
+                    "agent": "owner",
+                    "kind": "post",
+                    "issue": None,
+                    "text": "Yes, freeze until Monday.",
+                },
+            ],
+        )
+        code_gen, _, out_gen, err_gen = self._handoff(repo, "--write")
+        self.assertEqual(code_gen, 0, f"Unscoped owner reply should clear: {out_gen}\n{err_gen}")
+
+    def test_r1_b2_malformed_open_prs_fails_closed_without_crashing(self) -> None:
+        for bad_open_prs in (123, "bad", {"a": 1}, ["not-a-dict"]):
+            with self.subTest(open_prs=bad_open_prs):
+                repo = self._new_repo()
+                rt = repo / ".agents" / "coordinator" / "runtime"
+                _write_json(rt / "gh_meta_cache.json", {"open_prs": bad_open_prs})
+                code, data, out, err = self._handoff(repo, "--write")
+                self.assertEqual(code, 1, f"stdout={out}\nstderr={err}")
+                self.assertIsNotNone(data)
+                assert data is not None
+                self.assertTrue(data["held"])
+                self.assertFalse(data["written"])
+                self.assertIn("unanswered_owner_question", [h["condition"] for h in data["holds"]])
+
+    def test_r1_b3_cached_blockers_and_tombstones_filter_next_ready_tickets(self) -> None:
+        repo = self._new_repo()
+        rt = repo / ".agents" / "coordinator" / "runtime"
+        _write_json(
+            rt / "gh_meta_cache.json",
+            {
+                "merged_prs": {
+                    "289": {
+                        "number": 289,
+                        "title": "Merged feature (#289)",
+                        "mergedAt": "2026-12-28T17:00:00Z",
+                        "closingIssues": [289],
+                    }
+                },
+                "tombstones": {
+                    "290": {
+                        "terminal": True,
+                        "merged_pr": 290,
+                        "merged_at": "2026-12-28T17:30:00Z",
+                        "seq": 50,
+                    }
+                },
+                "issues": {
+                    "100": {
+                        "number": 100,
+                        "title": "Unblocked foundation",
+                        "state": "OPEN",
+                        "labels": [],
+                    },
+                    "101": {
+                        "number": 101,
+                        "title": "Blocked by native blocker",
+                        "state": "OPEN",
+                        "labels": [],
+                        "native_open_blockers": [100],
+                    },
+                    "102": {
+                        "number": 102,
+                        "title": "Blocked by text blocker",
+                        "state": "OPEN",
+                        "labels": [],
+                        "text_open_blockers": [100],
+                    },
+                    "103": {
+                        "number": 103,
+                        "title": "Unblocked because blocker merged",
+                        "state": "OPEN",
+                        "labels": [],
+                        "native_open_blockers": [290],
+                    },
+                    "289": {
+                        "number": 289,
+                        "title": "Stale OPEN cache for merged_prs issue",
+                        "state": "OPEN",
+                        "labels": [],
+                    },
+                    "290": {
+                        "number": 290,
+                        "title": "Stale OPEN cache for tombstoned issue",
+                        "state": "OPEN",
+                        "labels": [],
+                    },
+                    "291": {
+                        "number": 291,
+                        "title": "Clean ready follow-up",
+                        "state": "OPEN",
+                        "labels": [],
+                    },
+                },
+            },
+        )
+        code, data, out, err = self._handoff(repo, "--write")
+        self.assertEqual(code, 0, f"stderr={err}\nstdout={out}")
+        assert data is not None
+        ready_nums = [t["number"] for t in data["sections"]["next_ready_tickets"]]
+        self.assertEqual(ready_nums, [100, 103, 291])
+
+    def test_r1_b4_view_only_blocks_launch_without_invoking_agentapi(self) -> None:
+        repo = self._new_repo()
+        code_w, _, _, err_w = self._handoff(repo, "--write")
+        self.assertEqual(code_w, 0, err_w)
+
+        with tempfile.TemporaryDirectory() as bin_tmp:
+            tmp_root = Path(bin_tmp)
+            empty_home = tmp_root / "home"
+            empty_home.mkdir()
+            fake_bin_dir = tmp_root / "bin"
+            fake_bin_dir.mkdir()
+            args_log = tmp_root / "should_not_exist.json"
+            _write_fake_agentapi(fake_bin_dir, args_log)
+
+            env = _isolated_agentapi_env(empty_home, extra_bin_dir=fake_bin_dir)
+            env["COORD_VIEW_ONLY"] = "1"
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_l, data_l, out_l, err_l = self._handoff(repo, "--launch")
+            self.assertEqual(code_l, 1, f"stdout={out_l}\nstderr={err_l}")
+            self.assertIsNotNone(data_l)
+            assert data_l is not None
+            self.assertFalse(data_l["launched"])
+            self.assertFalse(args_log.exists(), "agentapi must not run under COORD_VIEW_ONLY=1")
+
+    def test_r1_b5_bare_repo_with_linked_worktree_succeeds_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            seed = make_repo(tmp_root / "seed")
+            bare_dir = tmp_root / "project.git"
+            git(tmp_root, "clone", "--bare", "-q", str(seed), str(bare_dir))
+            linked_wt = tmp_root / "main-wt"
+            git(
+                tmp_root,
+                f"--git-dir={bare_dir}",
+                "worktree",
+                "add",
+                "-q",
+                str(linked_wt),
+                "main",
+            )
+
+            code, data, out, err = self._handoff(linked_wt, "--write")
+            self.assertEqual(code, 0, f"Bare repo falsely held: stdout={out}\nstderr={err}")
+            self.assertIsNotNone(data)
+            assert data is not None
+            self.assertTrue(data["written"])
+            self.assertFalse(data["held"])
+            self.assertEqual(data["holds"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

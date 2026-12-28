@@ -47,10 +47,7 @@ DEFAULT_RUNTIME_REL = Path(".agents") / "coordinator" / "runtime"
 DEFAULT_TICKETS_REL = Path(".agents") / "coordinator" / "tickets"
 
 BOUNCE_ORIGIN_BUCKETS = ("SPEC", "PLAN", "WEAK_TESTS", "CODE_BUG", "INFRA")
-ORIGIN_TAG_RE = re.compile(
-    r"\bORIGIN\s*:\s*(SPEC|PLAN|WEAK_TESTS|CODE_BUG|INFRA)\b",
-    re.IGNORECASE,
-)
+ORIGIN_TAG_RE = re.compile(r"\bORIGIN\s*:\s*(SPEC|PLAN|WEAK_TESTS|CODE_BUG|INFRA)\b", re.I)
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "gh_cli": "gh",
@@ -2489,9 +2486,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     }
     apply_gate_settings_info(payload, cfg)
     _profiles.apply_workflow_profile_info(payload, cfg)
-    from coord_lib.wave_handoff import apply_wave_handoff_info
-
-    apply_wave_handoff_info(payload, repo_root, cfg)
+    cli_attr("apply_wave_handoff_info")(payload, repo_root, cfg)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

@@ -1020,15 +1020,19 @@ def _build_resume_prompt(
     wave: int | None,
 ) -> str:
     cli_path = (SCRIPT_DIR / "coord_cli.py").resolve()
+    skill_md_path = (SCRIPT_DIR.parent / "SKILL.md").resolve()
     cli_q = shlex.quote(str(cli_path))
     repo_q = shlex.quote(str(repo_root))
     next_wave = f"Wave {wave + 1}" if wave is not None else "the next wave"
     return (
-        f"Start {next_wave} for `{remote.repo_slug}` (`{repo_root}`). "
-        f"First run `python3 {cli_q} --repo-dir {repo_q} info --json` and "
-        f"`python3 {cli_q} --repo-dir {repo_q} wave-handoff --read` to consume the unread "
-        "handoff note. Verify every item against live `prs`, `backlog`, and "
-        "`worktrees --skip-sizes` (trusting live state on any mismatch), then dispatch the wave."
+        f"You are the Coordinator for this repo (`{remote.repo_slug}` at `{repo_root}`), "
+        f"picking up {next_wave}. "
+        f"First read `{skill_md_path}` in full, then read the unread handoff note via "
+        f"`python3 {cli_q} --repo-dir {repo_q} wave-handoff --read` "
+        f"(and `python3 {cli_q} --repo-dir {repo_q} info --json`), then check live state "
+        "with `prs`, `backlog`, and `worktrees --skip-sizes` (trusting live state on any "
+        f"mismatch). In your first message, state that you are picking up {next_wave}, "
+        "then dispatch the wave."
     )
 
 
@@ -1041,6 +1045,8 @@ def _launch_next_wave(
     wave: int | None = None,
     model: str = "",
 ) -> dict[str, Any]:
+    clean_model = model.strip()
+    model_omitted = not clean_model
     agentapi_bin = cli_attr("_resolve_agentapi_bin", _resolve_agentapi_bin)()
     fallback_line = (
         f"Wave handoff saved ({note_path.name}); host cannot open a new conversation, "
@@ -1050,6 +1056,8 @@ def _launch_next_wave(
         return {
             "launched": False,
             "conversation_id": "",
+            "model": clean_model or None,
+            "model_omitted": model_omitted,
             "fallback": "continue_in_place",
             "status_line": fallback_line,
             "error": None,
@@ -1057,8 +1065,8 @@ def _launch_next_wave(
 
     next_label = f"Wave {wave + 1}" if wave is not None else "Next Wave"
     cmd_args = [agentapi_bin, "new-conversation"]
-    if model.strip():
-        cmd_args.append(f"--model={model.strip()}")
+    if clean_model:
+        cmd_args.append(f"--model={clean_model}")
     cmd_args.append(f"--title=Swarm Coordinator · {remote.repo_slug} ({next_label})")
     cmd_args.append(resume_prompt)
 
@@ -1069,6 +1077,8 @@ def _launch_next_wave(
         return {
             "launched": False,
             "conversation_id": "",
+            "model": clean_model or None,
+            "model_omitted": model_omitted,
             "fallback": "continue_in_place",
             "status_line": (
                 f"Wave handoff saved ({note_path.name}); conversation launch failed, "
@@ -1082,6 +1092,8 @@ def _launch_next_wave(
         return {
             "launched": False,
             "conversation_id": "",
+            "model": clean_model or None,
+            "model_omitted": model_omitted,
             "fallback": "continue_in_place",
             "status_line": (
                 f"Wave handoff saved ({note_path.name}); conversation launch failed, "
@@ -1092,11 +1104,23 @@ def _launch_next_wave(
     resp_obj = parsed.get("response") if isinstance(parsed.get("response"), dict) else {}
     new_conv = resp_obj.get("newConversation") or resp_obj.get("new_conversation") or {}
     conv_id = str(new_conv.get("conversationId") or new_conv.get("conversation_id") or "").strip()
+    if clean_model:
+        status_line = (
+            f"Launched fresh coordinator conversation ({conv_id or 'started'}) "
+            f"with model {clean_model}."
+        )
+    else:
+        status_line = (
+            f"Launched fresh coordinator conversation ({conv_id or 'started'}); "
+            "--model was omitted (current model unknown)."
+        )
     return {
         "launched": True,
         "conversation_id": conv_id,
+        "model": clean_model or None,
+        "model_omitted": model_omitted,
         "fallback": None,
-        "status_line": f"Launched fresh coordinator conversation ({conv_id or 'started'}).",
+        "status_line": status_line,
         "error": None,
     }
 

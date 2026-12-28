@@ -1327,6 +1327,97 @@ class WaveHandoffTests(unittest.TestCase):
             self.assertFalse(data["held"])
             self.assertEqual(data["holds"], [])
 
+    # ------------------------------------------------------------------
+    # Round 2 updates: same-model launch, resume prompt order, owner notice
+    # ------------------------------------------------------------------
+
+    def test_r2_launch_model_flag_status_line_and_resume_prompt_ordering(self) -> None:
+        repo = self._new_repo()
+        code_w, data_w, out_w, err_w = self._handoff(repo, "--write", "--wave", "4")
+        self.assertEqual(code_w, 0, f"stderr={err_w}\nstdout={out_w}")
+        assert data_w is not None
+        prompt = data_w["resume_prompt"]
+
+        # Resume prompt opens with exact coordinator framing and ordered startup steps:
+        # SKILL.md -> wave-handoff --read -> live prs/backlog/worktrees -> state picked-up wave.
+        self.assertTrue(
+            prompt.startswith("You are the Coordinator for this repo"),
+            f"Unexpected resume_prompt opening: {prompt!r}",
+        )
+        skill_path_str = str(SKILL_MD.resolve())
+        idx_skill = prompt.find(skill_path_str)
+        idx_read = prompt.find("wave-handoff --read")
+        idx_live = prompt.find("prs")
+        idx_wave = prompt.find("Wave 5")
+        self.assertGreater(idx_skill, 0, f"Missing resolved SKILL.md path in: {prompt!r}")
+        self.assertGreater(idx_read, idx_skill, "SKILL.md must come before wave-handoff --read")
+        self.assertGreater(idx_live, idx_read, "wave-handoff --read must come before live state")
+        self.assertGreater(idx_wave, 0, "Expected next wave (Wave 5) in resume_prompt")
+        self.assertIn("backlog", prompt)
+        self.assertIn("worktrees", prompt)
+        self.assertRegex(prompt, r"(?i)first message[^\n]*Wave 5")
+
+        with tempfile.TemporaryDirectory() as bin_tmp:
+            tmp_root = Path(bin_tmp)
+            empty_home = tmp_root / "home"
+            empty_home.mkdir()
+            fake_bin_dir = tmp_root / "bin"
+            fake_bin_dir.mkdir()
+            args_log = tmp_root / "captured_args.json"
+            _write_fake_agentapi(fake_bin_dir, args_log)
+            env = _isolated_agentapi_env(empty_home, extra_bin_dir=fake_bin_dir)
+
+            # 1) --launch WITH --model passes --model=<id> and names the model in status_line.
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_m, data_m, out_m, err_m = self._handoff(
+                    repo, "--launch", "--model", "frontier-test-model"
+                )
+            self.assertEqual(code_m, 0, f"stderr={err_m}\nstdout={out_m}")
+            assert data_m is not None
+            self.assertTrue(data_m["launched"])
+            self.assertEqual(data_m["model"], "frontier-test-model")
+            self.assertFalse(data_m["model_omitted"])
+            self.assertIn("frontier-test-model", data_m["status_line"])
+            self.assertNotIn("--model was omitted", data_m["status_line"])
+            argv_with_model = json.loads(args_log.read_text(encoding="utf-8"))
+            self.assertIn("--model=frontier-test-model", argv_with_model)
+
+            # 2) --launch WITHOUT --model omits --model and notes omission in status_line.
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_o, data_o, out_o, err_o = self._handoff(repo, "--launch")
+            self.assertEqual(code_o, 0, f"stderr={err_o}\nstdout={out_o}")
+            assert data_o is not None
+            self.assertTrue(data_o["launched"])
+            self.assertIsNone(data_o["model"])
+            self.assertTrue(data_o["model_omitted"])
+            self.assertIn("--model", data_o["status_line"])
+            self.assertRegex(data_o["status_line"], r"(?i)omitted")
+            argv_no_model = json.loads(args_log.read_text(encoding="utf-8"))
+            self.assertFalse(any(a.startswith("--model=") for a in argv_no_model))
+
+    def test_r2_skill_and_gate6_document_same_model_and_owner_handoff_lines(self) -> None:
+        skill_body = _body_of(SKILL_MD.read_text(encoding="utf-8"))
+        gate6_body = _body_of(GATE6_MD.read_text(encoding="utf-8"))
+        self.assertLessEqual(len(skill_body.encode("utf-8")), 20_000)
+
+        for label, text in (("SKILL.md", skill_body), ("gate-6-after-merge.md", gate6_body)):
+            self.assertIn("--launch --model", text, f"{label} must instruct --launch --model")
+            self.assertRegex(
+                text,
+                r"(?i)cannot tell[^\n]*model|omit[^\n]*--model",
+                f"{label} must state what to do when current model cannot be determined",
+            )
+            self.assertRegex(
+                text,
+                r"(?i)one line[^\n]*new conversation",
+                f"{label} must instruct ending old conversation with one line naming the new one",
+            )
+            self.assertRegex(
+                text,
+                r"(?i)first message[^\n]*wave|wave[^\n]*first message",
+                f"{label} must instruct the new conversation's first message to state its wave",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

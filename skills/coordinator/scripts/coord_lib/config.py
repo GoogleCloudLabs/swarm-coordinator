@@ -75,6 +75,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "ci": "auto",
     "dry_run": False,
     "auto_merge": False,
+    "fresh_coordinator_per_wave": True,
     "cross_family_review": True,
     "min_cross_family_quota_pct": 15,
     "merged_retention_hours": 24,
@@ -2488,6 +2489,9 @@ def cmd_info(args: argparse.Namespace) -> int:
     }
     apply_gate_settings_info(payload, cfg)
     _profiles.apply_workflow_profile_info(payload, cfg)
+    from coord_lib.wave_handoff import apply_wave_handoff_info
+
+    apply_wave_handoff_info(payload, repo_root, cfg)
     if args.json:
         print(json.dumps(payload, indent=2))
     else:

@@ -17,6 +17,7 @@
   "settle_seconds": 300,
   "dry_run": false,
   "auto_merge": false,
+  "fresh_coordinator_per_wave": true,
   "cross_family_review": true,
   "min_cross_family_quota_pct": 15,
   "merged_retention_hours": 24,

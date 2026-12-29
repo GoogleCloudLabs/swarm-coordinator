@@ -44,6 +44,7 @@ These match the agent-optimized settings in `.agents/coordinator/coordinator.jso
   only when the change alters what it checks). Keep shared helper code in one existing helper
   file or use distinct names so parallel test files do not collide at compile time. Project
   rules in `AGENTS.md` override this default when set.
+- Tests run at the same time as each other. A test that starts a server asks the system for a port (port `0`) and reads back the one it got. Never pick a free port first and use it later. Give each test its own temporary folder and data.
 - Do not add central re-export barrel files (`index.ts`, `index.tsx`, or root/non-leaf
   `__init__.py` barrels). Import from the module that defines the name; during brownfield
   decomposition, small `<= max_unit_lines` (default `300L`) strangler-fig facades and Python

@@ -136,6 +136,16 @@ Runs `wave_gate_command` once on a combined wave branch with the gate time limit
 - Commands: `verify-wave`
 - Tests: `tests/python/test_verify_wave.py`
 
+## `skills/coordinator/scripts/coord_lib/wave_handoff.py`
+
+### Wave-Boundary Handoff Notes and Fresh Coordinator Launch
+
+Validates `fresh_coordinator_per_wave`, reports unread handoff status in `info`, evaluates fail-closed hold guards (unanswered owner questions, active merges, unsaved work), writes `< 100`-line runtime handoff notes from recorded state, marks notes read by content hash, and launches the next wave via `agentapi` or falls back in place with one status line.
+
+- Starts at: `resolve_fresh_coordinator_per_wave`
+- Commands: `wave-handoff`
+- Tests: `tests/python/test_wave_handoff.py`
+
 ## `skills/coordinator/scripts/coord_lib/wave_review_ledger.py`
 
 ### Human Wave Review Ledger

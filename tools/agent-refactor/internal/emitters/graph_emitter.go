@@ -33,7 +33,8 @@ const (
 	graphAgentsHeading = "## Turn-1 Semantic Graph"
 	graphAgentsBody    = "## Turn-1 Semantic Graph\n\n" +
 		"- Read .agent/graph.json first on Turn 1; run python3 scripts/gen_graph.py before committing.\n" +
-		"- Verify graph freshness in CI with `python3 scripts/gen_graph.py --check`.\n"
+		"- Verify graph freshness in CI with `python3 scripts/gen_graph.py --check`.\n" +
+		"- Note: a committed generated `.agent/graph.json` conflicts across parallel branches; prefer generating it on demand or regenerating it at merge.\n"
 )
 
 var _ model.Emitter = GraphEmitter{}

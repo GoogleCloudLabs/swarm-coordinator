@@ -145,9 +145,9 @@ func TestBuildPlanRatchetCeilings(t *testing.T) {
 	files := []model.FileMetrics{
 		{RelPath: "pkg/huge.go", Language: "go", LineCount: 900, CommitsInWindow: 10},
 		{RelPath: "pkg/large.go", Language: "go", LineCount: 520, CommitsInWindow: 5},
-		{RelPath: "pkg/mid.go", Language: "go", LineCount: 280, CommitsInWindow: 2},
-		{RelPath: "pkg/just_over.go", Language: "go", LineCount: 151, CommitsInWindow: 0},
-		{RelPath: "pkg/exact_150.go", Language: "go", LineCount: 150, CommitsInWindow: 12},
+		{RelPath: "pkg/mid.go", Language: "go", LineCount: 410, CommitsInWindow: 2},
+		{RelPath: "pkg/just_over.go", Language: "go", LineCount: 301, CommitsInWindow: 0},
+		{RelPath: "pkg/exact_300.go", Language: "go", LineCount: 300, CommitsInWindow: 12},
 		{RelPath: "pkg/small.go", Language: "go", LineCount: 75, CommitsInWindow: 4},
 		{RelPath: "pkg/huge_test.go", Language: "go", LineCount: 800, IsTest: true},
 	}
@@ -167,8 +167,8 @@ func TestBuildPlanRatchetCeilings(t *testing.T) {
 	wantRatchet := map[string]int{
 		"pkg/huge.go":           900,
 		"pkg/large.go":          520,
-		"pkg/mid.go":            280,
-		"pkg/just_over.go":      151,
+		"pkg/mid.go":            410,
+		"pkg/just_over.go":      301,
 		"extra/only_hotspot.go": 310,
 	}
 	if !reflect.DeepEqual(plan.RatchetCeilings, wantRatchet) {
@@ -193,16 +193,16 @@ func TestBuildPlanRatchetCeilings(t *testing.T) {
 
 func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 	t.Run("clusters_symbols_and_routes_into_cohesive_leaves", func(t *testing.T) {
-		// LineCount=260 ensures naive ceil(260/150)=2 fallback cannot satisfy 4 cluster leaves.
+		// LineCount=360 ensures naive ceil(360/300)=2 fallback cannot satisfy 4 cluster leaves.
 		report := planner.ScoreRepository("/tmp/api", []model.FileMetrics{
 			{
 				RelPath:   "internal/api/server.go",
 				Language:  "go",
-				LineCount: 260,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "internal/api/server.go",
 					Language:  "go",
-					LineCount: 260,
+					LineCount: 360,
 					Routes:    []string{"GET /users", "POST /users", "GET /orders/:id"},
 					Symbols: []model.SymbolInfo{
 						{Name: "VerifyToken", Kind: "func", StartLine: 10, EndLine: 60, ClusterHint: "auth"},
@@ -214,7 +214,7 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 			},
 		}, planner.DefaultTargetLines)
 
-		// Explicit MaxLeavesPerHotspot=12 preserves all 4 distinct cluster leaves on a 260L file
+		// Explicit MaxLeavesPerHotspot=12 preserves all 4 distinct cluster leaves on a 360L file
 		// (default auto-budget clamps <2,000L files to 3 leaves).
 		plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: planner.DefaultMaxLeavesPerHotspot})
 		if err != nil {
@@ -238,8 +238,8 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 		matched := map[string]bool{}
 		for _, tk := range phase2 {
 			combined := tk.BodyMarkdown + " " + strings.Join(tk.AcceptanceCriteria, " ")
-			if !strings.Contains(combined, "150") {
-				t.Errorf("Phase 2 ticket %s should reference 150-line cap: %q", tk.TicketID, combined)
+			if !strings.Contains(combined, "300") {
+				t.Errorf("Phase 2 ticket %s should reference 300-line cap: %q", tk.TicketID, combined)
 			}
 			if len(tk.AssignedFiles) == 0 {
 				t.Errorf("Phase 2 ticket %s has empty AssignedFiles", tk.TicketID)
@@ -263,16 +263,16 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 	})
 
 	t.Run("routes_only_clustering_when_symbols_empty", func(t *testing.T) {
-		// LineCount=220 ensures naive ceil(220/150)=2 fallback cannot satisfy 3 route groups.
+		// LineCount=360 ensures naive ceil(360/300)=2 fallback cannot satisfy 3 route groups.
 		report := planner.ScoreRepository("/tmp/routes", []model.FileMetrics{
 			{
 				RelPath:   "internal/http/routes.go",
 				Language:  "go",
-				LineCount: 220,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "internal/http/routes.go",
 					Language:  "go",
-					LineCount: 220,
+					LineCount: 360,
 					Routes:    []string{"GET /users", "POST /users/:id", "GET /orders", "DELETE /billing/invoices"},
 				},
 			},
@@ -306,23 +306,23 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 		assertPhase2Disjoint(t, phase2)
 	})
 
-	t.Run("splits_oversized_single_cluster_into_150L_sub_leaves", func(t *testing.T) {
+	t.Run("splits_oversized_single_cluster_into_300L_sub_leaves", func(t *testing.T) {
 		report := planner.ScoreRepository("/tmp/engine", []model.FileMetrics{
 			{
 				RelPath:   "internal/worker/engine.go",
 				Language:  "go",
-				LineCount: 420,
+				LineCount: 780,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "internal/worker/engine.go",
 					Language:  "go",
-					LineCount: 420,
+					LineCount: 780,
 					Symbols: []model.SymbolInfo{
-						{Name: "Step1", Kind: "func", StartLine: 1, EndLine: 65, ClusterHint: "pipeline"},
-						{Name: "Step2", Kind: "func", StartLine: 66, EndLine: 130, ClusterHint: "pipeline"},
-						{Name: "Step3", Kind: "func", StartLine: 131, EndLine: 195, ClusterHint: "pipeline"},
-						{Name: "Step4", Kind: "func", StartLine: 196, EndLine: 260, ClusterHint: "pipeline"},
-						{Name: "Step5", Kind: "func", StartLine: 261, EndLine: 325, ClusterHint: "pipeline"},
-						{Name: "Step6", Kind: "func", StartLine: 326, EndLine: 390, ClusterHint: "pipeline"},
+						{Name: "Step1", Kind: "func", StartLine: 1, EndLine: 130, ClusterHint: "pipeline"},
+						{Name: "Step2", Kind: "func", StartLine: 131, EndLine: 260, ClusterHint: "pipeline"},
+						{Name: "Step3", Kind: "func", StartLine: 261, EndLine: 390, ClusterHint: "pipeline"},
+						{Name: "Step4", Kind: "func", StartLine: 391, EndLine: 520, ClusterHint: "pipeline"},
+						{Name: "Step5", Kind: "func", StartLine: 521, EndLine: 650, ClusterHint: "pipeline"},
+						{Name: "Step6", Kind: "func", StartLine: 651, EndLine: 780, ClusterHint: "pipeline"},
 					},
 				},
 			},
@@ -339,7 +339,7 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 			}
 		}
 		if len(phase2) < 3 {
-			t.Fatalf("390L single cluster should split into >= 3 <=150L leaves, got %d: %+v", len(phase2), phase2)
+			t.Fatalf("780L single cluster should split into >= 3 <=300L leaves, got %d: %+v", len(phase2), phase2)
 		}
 		assertPhase2Disjoint(t, phase2)
 	})
@@ -361,7 +361,7 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 				analysis: &model.FileAnalysis{
 					RelPath:   "legacy/empty.go",
 					Language:  "go",
-					LineCount: 460,
+					LineCount: 920,
 				},
 			},
 		}
@@ -371,12 +371,12 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 					{
 						RelPath:   tc.relPath,
 						Language:  "go",
-						LineCount: 460,
+						LineCount: 920,
 						Analysis:  tc.analysis,
 					},
 				}, planner.DefaultTargetLines)
 
-				// Explicit MaxLeavesPerHotspot=12 exercises ceil(460/150)=4 fallback leaves
+				// Explicit MaxLeavesPerHotspot=12 exercises ceil(920/300)=4 fallback leaves
 				// (default auto-budget clamps <2,000L files to 3 leaves).
 				plan, err := planner.BuildPlanWithOptions(report, planner.PlanOptions{MaxHotspots: 5, MaxLeavesPerHotspot: planner.DefaultMaxLeavesPerHotspot})
 				if err != nil {
@@ -389,7 +389,7 @@ func TestBuildPlanSymbolAndRouteClustering(t *testing.T) {
 					}
 				}
 				if len(phase2) < 4 {
-					t.Fatalf("460L file (%s) should yield >= 4 line-budgeted leaves (ceil(460/150)=4), got %d", tc.name, len(phase2))
+					t.Fatalf("920L file (%s) should yield >= 4 line-budgeted leaves (ceil(920/300)=4), got %d", tc.name, len(phase2))
 				}
 				assertPhase2Disjoint(t, phase2)
 			})
@@ -1310,11 +1310,11 @@ func TestBuildPlanCohesionSmallClustersAndPrefixGrouping(t *testing.T) {
 			{
 				RelPath:   "internal/api/server.go",
 				Language:  "go",
-				LineCount: 260,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "internal/api/server.go",
 					Language:  "go",
-					LineCount: 260,
+					LineCount: 360,
 					Symbols: []model.SymbolInfo{
 						{Name: "VerifyToken", Kind: "func", StartLine: 10, EndLine: 60, ClusterHint: "auth"},
 						{Name: "ChargeCard", Kind: "func", StartLine: 65, EndLine: 120, ClusterHint: "billing"},
@@ -1590,28 +1590,28 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 				t.Errorf("oversized Python leaf %s AssignedFiles = %v, want subpackage dir + __init__.py", tk.TicketID, tk.AssignedFiles)
 			}
 			combined := strings.ToLower(tk.BodyMarkdown + " " + strings.Join(tk.AcceptanceCriteria, " "))
-			if !strings.Contains(combined, "subpackage") || !strings.Contains(combined, "__init__.py") || !strings.Contains(combined, "150") {
-				t.Errorf("oversized Python leaf %s missing subpackage <=150L guidance: body=%q ac=%v", tk.TicketID, tk.BodyMarkdown, tk.AcceptanceCriteria)
+			if !strings.Contains(combined, "subpackage") || !strings.Contains(combined, "__init__.py") || !strings.Contains(combined, "300") {
+				t.Errorf("oversized Python leaf %s missing subpackage <=300L guidance: body=%q ac=%v", tk.TicketID, tk.BodyMarkdown, tk.AcceptanceCriteria)
 			}
 		}
 		assertPhase2Disjoint(t, p2)
 		assertDAGTopologicalOrder(t, plan.Tickets)
 	})
 
-	t.Run("boundary_150L_stays_flat_while_151L_becomes_subpackage", func(t *testing.T) {
+	t.Run("boundary_300L_stays_flat_while_301L_becomes_subpackage", func(t *testing.T) {
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
 				RelPath:   "src/pkg/order_state.py",
 				Language:  "python",
-				LineCount: 320,
+				LineCount: 620,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "src/pkg/order_state.py",
 					Language:  "python",
-					LineCount: 320,
+					LineCount: 620,
 					Symbols: []model.SymbolInfo{
-						{Name: "exact_fn", Kind: "func", StartLine: 1, EndLine: 150, ClusterHint: "exact"},
-						{Name: "heavy_a", Kind: "func", StartLine: 151, EndLine: 230, ClusterHint: "heavy_a"},
-						{Name: "heavy_b", Kind: "func", StartLine: 231, EndLine: 301, ClusterHint: "heavy_b"},
+						{Name: "exact_fn", Kind: "func", StartLine: 1, EndLine: 300, ClusterHint: "exact"},
+						{Name: "heavy_a", Kind: "func", StartLine: 301, EndLine: 451, ClusterHint: "heavy_a"},
+						{Name: "heavy_b", Kind: "func", StartLine: 452, EndLine: 601, ClusterHint: "heavy_b"},
 					},
 				},
 			},
@@ -1635,10 +1635,10 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 			}
 		}
 		if !sawExactFlat {
-			t.Errorf("150L Python leaf should stay flat src/pkg/order_state_exact.py; tickets=%+v", p2)
+			t.Errorf("300L Python leaf should stay flat src/pkg/order_state_exact.py; tickets=%+v", p2)
 		}
 		if !sawHeavySubpkg {
-			t.Errorf("151L Python leaf should emit subpackage src/pkg/order_state_heavy/ + __init__.py; tickets=%+v", p2)
+			t.Errorf("301L Python leaf should emit subpackage src/pkg/order_state_heavy/ + __init__.py; tickets=%+v", p2)
 		}
 	})
 
@@ -1647,11 +1647,11 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 			{
 				RelPath:   "src/pkg/order_state.py",
 				Language:  "python",
-				LineCount: 260,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "src/pkg/order_state.py",
 					Language:  "python",
-					LineCount: 260,
+					LineCount: 360,
 					Symbols: []model.SymbolInfo{
 						{Name: "small_fn", Kind: "func", StartLine: 1, EndLine: 90, ClusterHint: "small"},
 						{Name: "medium_fn", Kind: "func", StartLine: 91, EndLine: 200, ClusterHint: "medium"},
@@ -1695,8 +1695,8 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 					RelPath:   "order_state.py",
 					LineCount: 400,
 					Symbols: []model.SymbolInfo{
-						{Name: "job_a", Kind: "func", StartLine: 1, EndLine: 100, ClusterHint: "jobs_a"},
-						{Name: "job_b", Kind: "func", StartLine: 101, EndLine: 200, ClusterHint: "jobs_b"},
+						{Name: "job_a", Kind: "func", StartLine: 1, EndLine: 180, ClusterHint: "jobs_a"},
+						{Name: "job_b", Kind: "func", StartLine: 181, EndLine: 360, ClusterHint: "jobs_b"},
 					},
 				},
 			},
@@ -1709,8 +1709,8 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 					Language:  "go",
 					LineCount: 400,
 					Symbols: []model.SymbolInfo{
-						{Name: "JobA", Kind: "func", StartLine: 1, EndLine: 100, ClusterHint: "jobs_a"},
-						{Name: "JobB", Kind: "func", StartLine: 101, EndLine: 200, ClusterHint: "jobs_b"},
+						{Name: "JobA", Kind: "func", StartLine: 1, EndLine: 180, ClusterHint: "jobs_a"},
+						{Name: "JobB", Kind: "func", StartLine: 181, EndLine: 360, ClusterHint: "jobs_b"},
 					},
 				},
 			},
@@ -1723,8 +1723,8 @@ func TestBuildPlanPythonSubpackageDecomposition(t *testing.T) {
 					Language:  "ruby",
 					LineCount: 400,
 					Symbols: []model.SymbolInfo{
-						{Name: "job_a", Kind: "func", StartLine: 1, EndLine: 100, ClusterHint: "jobs_a"},
-						{Name: "job_b", Kind: "func", StartLine: 101, EndLine: 200, ClusterHint: "jobs_b"},
+						{Name: "job_a", Kind: "func", StartLine: 1, EndLine: 180, ClusterHint: "jobs_a"},
+						{Name: "job_b", Kind: "func", StartLine: 181, EndLine: 360, ClusterHint: "jobs_b"},
 					},
 				},
 			},
@@ -1967,11 +1967,11 @@ func TestBuildPlanPythonCoverageOmitAC(t *testing.T) {
 				{
 					RelPath:   "src/control_plane/order_state.py",
 					Language:  "python",
-					LineCount: 300,
+					LineCount: 360,
 					Analysis: &model.FileAnalysis{
 						RelPath:   "src/control_plane/order_state.py",
 						Language:  "python",
-						LineCount: 300,
+						LineCount: 360,
 						Symbols: []model.SymbolInfo{
 							{Name: "load_state", Kind: "func", StartLine: 1, EndLine: 90, ClusterHint: "load"},
 							{Name: "save_state", Kind: "func", StartLine: 91, EndLine: 180, ClusterHint: "save"},
@@ -1981,7 +1981,7 @@ func TestBuildPlanPythonCoverageOmitAC(t *testing.T) {
 				{
 					RelPath:   "internal/app/server.go",
 					Language:  "go",
-					LineCount: 300,
+					LineCount: 360,
 				},
 			}, planner.DefaultTargetLines)
 
@@ -2083,19 +2083,19 @@ func TestBuildPlanPythonBrownfieldDeterminismAndRaceSafety(t *testing.T) {
 
 	syms := []model.SymbolInfo{
 		{Name: "load_study", Kind: "func", StartLine: 1, EndLine: 90, ClusterHint: "load"},
-		{Name: "parse_a", Kind: "func", StartLine: 91, EndLine: 190, ClusterHint: "parse_a"},
-		{Name: "parse_b", Kind: "func", StartLine: 191, EndLine: 290, ClusterHint: "parse_b"},
+		{Name: "parse_a", Kind: "func", StartLine: 91, EndLine: 260, ClusterHint: "parse_a"},
+		{Name: "parse_b", Kind: "func", StartLine: 261, EndLine: 430, ClusterHint: "parse_b"},
 	}
 	makeReport := func(list []model.SymbolInfo) model.ReadinessReport {
 		return planner.ScoreRepository(root, []model.FileMetrics{
 			{
 				RelPath:   "src/control_plane/order_state.py",
 				Language:  "python",
-				LineCount: 400,
+				LineCount: 450,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "src/control_plane/order_state.py",
 					Language:  "python",
-					LineCount: 400,
+					LineCount: 450,
 					Symbols:   list,
 				},
 			},
@@ -2255,8 +2255,8 @@ func TestBuildPlanTSSubfolderDecomposition(t *testing.T) {
 			acText := strings.ToLower(strings.Join(tk.AcceptanceCriteria, "\n"))
 			bodyText := strings.ToLower(tk.BodyMarkdown)
 			for label, txt := range map[string]string{"AC": acText, "Body": bodyText} {
-				if !strings.Contains(txt, "150") || !strings.Contains(txt, "subfolder") || !strings.Contains(txt, "index.ts") {
-					t.Errorf("oversized TSX leaf %s %s missing <=150L subfolder / zero-barrel guidance: %q", tk.TicketID, label, txt)
+				if !strings.Contains(txt, "300") || !strings.Contains(txt, "subfolder") || !strings.Contains(txt, "index.ts") {
+					t.Errorf("oversized TSX leaf %s %s missing <=300L subfolder / zero-barrel guidance: %q", tk.TicketID, label, txt)
 				}
 			}
 		}
@@ -2269,21 +2269,21 @@ func TestBuildPlanTSSubfolderDecomposition(t *testing.T) {
 		assertDAGTopologicalOrder(t, plan.Tickets)
 	})
 
-	t.Run("boundary_150L_stays_flat_while_151L_becomes_subfolder", func(t *testing.T) {
+	t.Run("boundary_300L_stays_flat_while_301L_becomes_subfolder", func(t *testing.T) {
 		const target = "src/api/ClientRouter.ts"
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
 				RelPath:   target,
 				Language:  "typescript",
-				LineCount: 320,
+				LineCount: 620,
 				Analysis: &model.FileAnalysis{
 					RelPath:   target,
 					Language:  "typescript",
-					LineCount: 320,
+					LineCount: 620,
 					Symbols: []model.SymbolInfo{
-						{Name: "exactHandler", Kind: "function", StartLine: 1, EndLine: 150, ClusterHint: "exact"},
-						{Name: "heavyPartA", Kind: "function", StartLine: 151, EndLine: 230, ClusterHint: "heavy_a"},
-						{Name: "heavyPartB", Kind: "function", StartLine: 231, EndLine: 301, ClusterHint: "heavy_b"},
+						{Name: "exactHandler", Kind: "function", StartLine: 1, EndLine: 300, ClusterHint: "exact"},
+						{Name: "heavyPartA", Kind: "function", StartLine: 301, EndLine: 451, ClusterHint: "heavy_a"},
+						{Name: "heavyPartB", Kind: "function", StartLine: 452, EndLine: 601, ClusterHint: "heavy_b"},
 					},
 				},
 			},
@@ -2309,10 +2309,10 @@ func TestBuildPlanTSSubfolderDecomposition(t *testing.T) {
 			}
 		}
 		if !sawExactFlat {
-			t.Errorf("150L TS leaf should stay flat src/api/ClientRouter.exact.ts; tickets=%+v", p2)
+			t.Errorf("300L TS leaf should stay flat src/api/ClientRouter.exact.ts; tickets=%+v", p2)
 		}
 		if !sawHeavySubfolder {
-			t.Errorf("151L TS leaf should emit subfolder src/api/client_router/heavy/ + colocated heavy.test.ts; tickets=%+v", p2)
+			t.Errorf("301L TS leaf should emit subfolder src/api/client_router/heavy/ + colocated heavy.test.ts; tickets=%+v", p2)
 		}
 	})
 
@@ -2321,10 +2321,10 @@ func TestBuildPlanTSSubfolderDecomposition(t *testing.T) {
 			{
 				RelPath:   "AppShell.tsx",
 				Language:  "",
-				LineCount: 260,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "AppShell.tsx",
-					LineCount: 260,
+					LineCount: 360,
 					Symbols: []model.SymbolInfo{
 						{Name: "SmallPanel", Kind: "component", StartLine: 1, EndLine: 90, ClusterHint: "small"},
 						{Name: "MediumPanel", Kind: "component", StartLine: 91, EndLine: 200, ClusterHint: "medium"},
@@ -2334,11 +2334,11 @@ func TestBuildPlanTSSubfolderDecomposition(t *testing.T) {
 			{
 				RelPath:   "src/LegacyView.jsx",
 				Language:  "javascript",
-				LineCount: 260,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "src/LegacyView.jsx",
 					Language:  "javascript",
-					LineCount: 260,
+					LineCount: 360,
 					Symbols: []model.SymbolInfo{
 						{Name: "PanelView", Kind: "component", StartLine: 1, EndLine: 110, ClusterHint: "panel"},
 					},
@@ -2446,8 +2446,8 @@ func TestBuildPlanGoSubpackageDecomposition(t *testing.T) {
 			acText := strings.ToLower(strings.Join(tk.AcceptanceCriteria, "\n"))
 			bodyText := strings.ToLower(tk.BodyMarkdown)
 			for label, txt := range map[string]string{"AC": acText, "Body": bodyText} {
-				if !strings.Contains(txt, "subpackage") || !strings.Contains(txt, ".go") || !strings.Contains(txt, "150") {
-					t.Errorf("oversized Go leaf %s %s missing <=150L Go subpackage guidance: %q", tk.TicketID, label, txt)
+				if !strings.Contains(txt, "subpackage") || !strings.Contains(txt, ".go") || !strings.Contains(txt, "300") {
+					t.Errorf("oversized Go leaf %s %s missing <=300L Go subpackage guidance: %q", tk.TicketID, label, txt)
 				}
 			}
 		}
@@ -2460,20 +2460,20 @@ func TestBuildPlanGoSubpackageDecomposition(t *testing.T) {
 		assertDAGTopologicalOrder(t, plan.Tickets)
 	})
 
-	t.Run("boundary_150L_stays_flat_while_151L_becomes_subpackage_and_custom_cap", func(t *testing.T) {
+	t.Run("boundary_300L_stays_flat_while_301L_becomes_subpackage_and_custom_cap", func(t *testing.T) {
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
 				RelPath:   "internal/pkg/router.go",
 				Language:  "go",
-				LineCount: 320,
+				LineCount: 620,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "internal/pkg/router.go",
 					Language:  "go",
-					LineCount: 320,
+					LineCount: 620,
 					Symbols: []model.SymbolInfo{
-						{Name: "ExactRoute", Kind: "func", StartLine: 1, EndLine: 150, ClusterHint: "exact"},
-						{Name: "HeavyA", Kind: "func", StartLine: 151, EndLine: 230, ClusterHint: "heavy_a"},
-						{Name: "HeavyB", Kind: "func", StartLine: 231, EndLine: 301, ClusterHint: "heavy_b"},
+						{Name: "ExactRoute", Kind: "func", StartLine: 1, EndLine: 300, ClusterHint: "exact"},
+						{Name: "HeavyA", Kind: "func", StartLine: 301, EndLine: 451, ClusterHint: "heavy_a"},
+						{Name: "HeavyB", Kind: "func", StartLine: 452, EndLine: 601, ClusterHint: "heavy_b"},
 					},
 				},
 			},
@@ -2495,17 +2495,17 @@ func TestBuildPlanGoSubpackageDecomposition(t *testing.T) {
 			}
 		}
 		if !sawExactFlat || !sawHeavySubpkg {
-			t.Fatalf("Go 150/151 boundary failed: exactFlat=%v heavySubpkg=%v; tickets=%+v", sawExactFlat, sawHeavySubpkg, phase2TicketsFor(plan.Tickets, "internal/pkg/router.go"))
+			t.Fatalf("Go 300/301 boundary failed: exactFlat=%v heavySubpkg=%v; tickets=%+v", sawExactFlat, sawHeavySubpkg, phase2TicketsFor(plan.Tickets, "internal/pkg/router.go"))
 		}
 
 		rootReport := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
 				RelPath:   "main.go",
 				Language:  "",
-				LineCount: 260,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "main.go",
-					LineCount: 260,
+					LineCount: 360,
 					Symbols: []model.SymbolInfo{
 						{Name: "RunSmall", Kind: "func", StartLine: 1, EndLine: 90, ClusterHint: "small"},
 						{Name: "RunMedium", Kind: "func", StartLine: 91, EndLine: 200, ClusterHint: "medium"},
@@ -2617,8 +2617,8 @@ func TestBuildPlanSwiftCapsuleDecomposition(t *testing.T) {
 			acText := strings.ToLower(strings.Join(tk.AcceptanceCriteria, "\n"))
 			bodyText := strings.ToLower(tk.BodyMarkdown)
 			for label, txt := range map[string]string{"AC": acText, "Body": bodyText} {
-				if !strings.Contains(txt, "capsule") || !strings.Contains(txt, ".swift") || !strings.Contains(txt, "150") || !strings.Contains(txt, ".md") || !strings.Contains(txt, "sources/") {
-					t.Errorf("oversized Swift leaf %s %s missing <=150L capsule / zero-.md-in-Sources guidance: %q", tk.TicketID, label, txt)
+				if !strings.Contains(txt, "capsule") || !strings.Contains(txt, ".swift") || !strings.Contains(txt, "300") || !strings.Contains(txt, ".md") || !strings.Contains(txt, "sources/") {
+					t.Errorf("oversized Swift leaf %s %s missing <=300L capsule / zero-.md-in-Sources guidance: %q", tk.TicketID, label, txt)
 				}
 			}
 		}
@@ -2631,20 +2631,20 @@ func TestBuildPlanSwiftCapsuleDecomposition(t *testing.T) {
 		assertDAGTopologicalOrder(t, plan.Tickets)
 	})
 
-	t.Run("boundary_150L_stays_flat_while_151L_becomes_capsule_and_root_fallback", func(t *testing.T) {
+	t.Run("boundary_300L_stays_flat_while_301L_becomes_capsule_and_root_fallback", func(t *testing.T) {
 		report := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
 				RelPath:   "Sources/CoreKit/Coordinator.swift",
 				Language:  "swift",
-				LineCount: 320,
+				LineCount: 620,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "Sources/CoreKit/Coordinator.swift",
 					Language:  "swift",
-					LineCount: 320,
+					LineCount: 620,
 					Symbols: []model.SymbolInfo{
-						{Name: "ExactFlow", Kind: "struct", StartLine: 1, EndLine: 150, ClusterHint: "exact"},
-						{Name: "HeavyA", Kind: "struct", StartLine: 151, EndLine: 230, ClusterHint: "heavy_a"},
-						{Name: "HeavyB", Kind: "struct", StartLine: 231, EndLine: 301, ClusterHint: "heavy_b"},
+						{Name: "ExactFlow", Kind: "struct", StartLine: 1, EndLine: 300, ClusterHint: "exact"},
+						{Name: "HeavyA", Kind: "struct", StartLine: 301, EndLine: 451, ClusterHint: "heavy_a"},
+						{Name: "HeavyB", Kind: "struct", StartLine: 452, EndLine: 601, ClusterHint: "heavy_b"},
 					},
 				},
 			},
@@ -2666,17 +2666,17 @@ func TestBuildPlanSwiftCapsuleDecomposition(t *testing.T) {
 			}
 		}
 		if !sawExactFlat || !sawHeavyCapsule {
-			t.Fatalf("Swift 150/151 boundary failed: exactFlat=%v heavyCapsule=%v; tickets=%+v", sawExactFlat, sawHeavyCapsule, phase2TicketsFor(plan.Tickets, "Sources/CoreKit/Coordinator.swift"))
+			t.Fatalf("Swift 300/301 boundary failed: exactFlat=%v heavyCapsule=%v; tickets=%+v", sawExactFlat, sawHeavyCapsule, phase2TicketsFor(plan.Tickets, "Sources/CoreKit/Coordinator.swift"))
 		}
 
 		rootReport := planner.ScoreRepository(t.TempDir(), []model.FileMetrics{
 			{
 				RelPath:   "MainView.swift",
 				Language:  "",
-				LineCount: 240,
+				LineCount: 360,
 				Analysis: &model.FileAnalysis{
 					RelPath:   "MainView.swift",
-					LineCount: 240,
+					LineCount: 360,
 					Symbols: []model.SymbolInfo{
 						{Name: "SettingsPane", Kind: "struct", StartLine: 1, EndLine: 110, ClusterHint: "settings"},
 					},
@@ -2768,7 +2768,7 @@ func TestBuildPlanGiantTSXComponentPhase3Guidance(t *testing.T) {
 			combined := tk.BodyMarkdown + "\n" + strings.Join(tk.AcceptanceCriteria, "\n")
 			if tk.Phase == 3 {
 				sawP3 = true
-				if !hasGiantTSXGuidance(tk, "dashboard/frontend/src/components/swarm_dashboard/", "150") {
+				if !hasGiantTSXGuidance(tk, "dashboard/frontend/src/components/swarm_dashboard/", "300") {
 					t.Errorf("giant TSX Phase 3 missing hooks/sections/components guidance:\nAC=%v\nBody=%s", tk.AcceptanceCriteria, tk.BodyMarkdown)
 				}
 				if !strings.Contains(strings.ToLower(combined), "index.ts") {
@@ -2863,8 +2863,8 @@ func TestBuildPlanGiantTSXComponentPhase3Guidance(t *testing.T) {
 func TestBuildPlanMultiLangSubfolderDisjointnessDeterminismAndRaceSafety(t *testing.T) {
 	makeTwoPartSyms := func(prefix, hint string) []model.SymbolInfo {
 		return []model.SymbolInfo{
-			{Name: prefix + "PartA", Kind: "func", StartLine: 1, EndLine: 100, ClusterHint: hint + "_a"},
-			{Name: prefix + "PartB", Kind: "func", StartLine: 101, EndLine: 200, ClusterHint: hint + "_b"},
+			{Name: prefix + "PartA", Kind: "func", StartLine: 1, EndLine: 180, ClusterHint: hint + "_a"},
+			{Name: prefix + "PartB", Kind: "func", StartLine: 181, EndLine: 360, ClusterHint: hint + "_b"},
 		}
 	}
 	files := []model.FileMetrics{

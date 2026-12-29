@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	cohesionTargetLines = 140
+	cohesionTargetLines = 280
 	cohesionVerbs       = " add build calc check compute create delete do emit fetch find format from get handle has init is list load log make new on parse process read remove render run save send set to update validate write "
 )
 

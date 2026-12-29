@@ -46,7 +46,7 @@ AGENT_OPTIMIZED_PRESET: dict[str, Any] = {
     "review_surface": "coordinator_ui",
     "gate_budget_seconds": 60,
     "gate_budget_mode": "fail",
-    "max_unit_lines": 150,
+    "max_unit_lines": 300,
     "forbid_barrel_files": True,
     "require_agent_unit_headers": True,
     "auto_merge": False,

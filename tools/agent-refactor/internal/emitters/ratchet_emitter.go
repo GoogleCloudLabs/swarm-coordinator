@@ -27,7 +27,7 @@ import (
 )
 
 // DefaultMaxUnitLines is the default maximum line count for new production files.
-const DefaultMaxUnitLines = 150
+const DefaultMaxUnitLines = 300
 
 var _ model.Emitter = RatchetEmitter{}
 
@@ -125,8 +125,8 @@ func renderAgentsRefactorMarkdown(plan model.MigrationPlan, ceilings map[string]
 	b.WriteString("## Phased Strangler-Fig Workflow\n\n")
 	b.WriteString("- **Phase 0 (`characterization`):** Lock legacy behavior with characterization tests and record ratchet ceilings.\n")
 	b.WriteString("- **Phase 1 (`contracts-and-registry`):** Introduce shared contracts and auto-discovery registration seams.\n")
-	b.WriteString("- **Phase 2 (`parallel-leaf-extraction`):** Extract independent `<= 150`-line leaf modules in parallel with disjoint `assigned_files`.\n")
-	b.WriteString("- **Phase 3 (`slim-facade-and-lock`):** Delegate the monolith through the registry (`<= 150` lines) and lock it as a wiring facade.\n\n")
+	fmt.Fprintf(&b, "- **Phase 2 (`parallel-leaf-extraction`):** Extract independent `<= %d`-line leaf modules in parallel with disjoint `assigned_files`.\n", DefaultMaxUnitLines)
+	fmt.Fprintf(&b, "- **Phase 3 (`slim-facade-and-lock`):** Delegate the monolith through the registry (`<= %d` lines) and lock it as a wiring facade.\n\n", DefaultMaxUnitLines)
 
 	b.WriteString("## Locked Wiring Files\n\n")
 	if len(locked) == 0 {

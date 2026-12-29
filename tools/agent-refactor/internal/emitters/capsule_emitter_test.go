@@ -142,7 +142,7 @@ func TestCapsuleEmitterGoRepoAndExecutableScripts(t *testing.T) {
 	for _, want := range []string{
 		"units/<name>/",
 		"spec.md",
-		"150",
+		"300",
 		"_test.go",
 		"scripts/test_capsule.sh",
 		"scripts/gen_capsule_imports.sh",
@@ -263,7 +263,7 @@ func TestCapsuleEmitterPythonAndTypeScriptRepo(t *testing.T) {
 		"backend/<pkg>/units/<name>/",
 		"frontend/src/units/<name>/",
 		"spec.md",
-		"150",
+		"300",
 		"scripts/test_capsule.sh",
 	} {
 		if !strings.Contains(doc, want) {
@@ -354,7 +354,7 @@ func TestCapsuleEmitterSwiftRepo(t *testing.T) {
 	for _, want := range []string{
 		"Sources/<Target>/Units/<Name>/",
 		"spec.md",
-		"150",
+		"300",
 		"scripts/test_capsule.sh",
 	} {
 		if !strings.Contains(doc, want) {

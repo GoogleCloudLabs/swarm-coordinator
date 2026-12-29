@@ -526,6 +526,17 @@ from coord_lib.worktrees_gates import (  # noqa: E402
 from coord_lib.wave_gate import (  # noqa: E402
     cmd_verify_wave as cmd_verify_wave,
 )
+from coord_lib.wave_handoff import (  # noqa: E402
+    WAVE_HANDOFF_FILENAME as WAVE_HANDOFF_FILENAME,
+    WAVE_HANDOFF_MAX_LINES as WAVE_HANDOFF_MAX_LINES,
+    WAVE_HANDOFF_STATE_FILENAME as WAVE_HANDOFF_STATE_FILENAME,
+    apply_wave_handoff_info as apply_wave_handoff_info,
+    cmd_wave_handoff as cmd_wave_handoff,
+    evaluate_handoff_holds as evaluate_handoff_holds,
+    inspect_wave_handoff_status as inspect_wave_handoff_status,
+    resolve_fresh_coordinator_per_wave as resolve_fresh_coordinator_per_wave,
+    wave_handoff_paths as wave_handoff_paths,
+)
 from coord_lib.wave_review_ledger import (  # noqa: E402
     COMMENT_KINDS as COMMENT_KINDS,
     WAVE_REVIEWS_NAME as WAVE_REVIEWS_NAME,
@@ -1115,6 +1126,63 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_vw.add_argument("--json", action="store_true")
     sp_vw.set_defaults(func=cmd_verify_wave)
+
+    sp_wh = sub.add_parser(
+        "wave-handoff",
+        help="Write, read, or launch a wave-boundary coordinator handoff note",
+    )
+    sp_wh.add_argument("--config-file", dest="sub_config_file", default=None)
+    sp_wh.add_argument(
+        "--write",
+        action="store_true",
+        help="Write a <100-line handoff note in .agents/coordinator/runtime/ from recorded state",
+    )
+    sp_wh.add_argument(
+        "--read",
+        action="store_true",
+        help="Output the handoff note and mark it read so info --json stops reporting it unread",
+    )
+    sp_wh.add_argument(
+        "--launch",
+        action="store_true",
+        help="Launch the next wave in a new conversation via agentapi or continue in place",
+    )
+    sp_wh.add_argument("--wave", type=int, default=None, help="Optional current wave number")
+    sp_wh.add_argument(
+        "--decision",
+        action="append",
+        default=None,
+        help="Coordinator decision to include in the handoff note (repeatable)",
+    )
+    sp_wh.add_argument(
+        "--open-item",
+        action="append",
+        default=None,
+        help="Open item to include in the handoff note (repeatable)",
+    )
+    sp_wh.add_argument(
+        "--owner-request",
+        action="append",
+        default=None,
+        help="Owner request outside tickets to include in the handoff note (repeatable)",
+    )
+    sp_wh.add_argument(
+        "--owner-question-pending",
+        action="store_true",
+        help="Hold handoff because an unanswered question to the owner is open",
+    )
+    sp_wh.add_argument(
+        "--merge-in-progress",
+        action="store_true",
+        help="Hold handoff because a merge is actively in progress",
+    )
+    sp_wh.add_argument(
+        "--model",
+        default="",
+        help="Optional model ID to pass when launching a fresh coordinator conversation",
+    )
+    sp_wh.add_argument("--json", action="store_true")
+    sp_wh.set_defaults(func=cmd_wave_handoff)
 
     sp_wr = sub.add_parser(
         "wave-review",

@@ -27,7 +27,7 @@ If `.agents/coordinator/coordinator.json` already exists, `init --profile` keeps
 | `review_surface` | `"github"` | `"coordinator_ui"` |
 | `gate_budget_seconds` | `null` (no limit) | `60` |
 | `gate_budget_mode` | `"warn"` | `"fail"` |
-| `max_unit_lines` | `null` (no limit) | `150` |
+| `max_unit_lines` | `null` (no limit) | `300` |
 | `forbid_barrel_files` | `false` | `true` |
 | `require_agent_unit_headers` | `false` | `true` |
 | `auto_merge` | `false` | `false` |
@@ -35,16 +35,16 @@ If `.agents/coordinator/coordinator.json` already exists, `init --profile` keeps
 
 ### Development Rules by Profile
 
-In `traditional` mode, developers follow your repository's existing file layout and `verify-gate` runs your `gate_command`, file-lock checks, and test-deletion checks.
+In `traditional` mode, developers follow your repository's existing file layout and `verify-gate` runs your `gate_command`, file-lock checks, and test-deletion checks. Across both profiles, tests for a change go in a new test file named for that change (edit an existing test file only when the change alters what it checks), helper code lives in one existing helper file or uses distinct names so parallel test files do not collide at compile time, a repository's own `AGENTS.md` wins if it says otherwise, and reviewers ask for this without blocking merge.
 
 `verify-gate` also supports four structural checks controlled by their own settings in `coordinator.json`, independent of `workflow_profile`. Running `init --profile agent-optimized` turns on the first three checks, creates a starter `AGENTS.md` when none exists, and writes an empty `protected_wiring_files` list ready for your repository's wiring paths:
 
-1. **Line cap per production file (`max_unit_lines`):** Production source files that are added or changed must stay at or under `max_unit_lines` lines (150 in the `agent_optimized` preset; `null` disables the check). When a file goes over the cap, `verify-gate` fails if `gate_budget_mode` is `"fail"`, or prints a warning if it is `"warn"`. Test files, generated files, and non-source files like Markdown or JSON are exempt.
+1. **Line cap per production file (`max_unit_lines`):** Production source files that are added or changed must stay at or under `max_unit_lines` lines (`300` in the `agent_optimized` preset; `null` disables the check). When a file goes over the cap, `verify-gate` fails if `gate_budget_mode` is `"fail"`, or prints a warning if it is `"warn"`. Test files, generated files, and non-source files like Markdown or JSON are exempt.
 2. **`AGENT_UNIT:` header on line 1 (`require_agent_unit_headers`):** When `true`, every newly added non-empty production source file must start with an `AGENT_UNIT: <one-line summary>` comment on line 1 (or line 2 immediately after a `#!` line).
 3. **No barrel re-export files (`forbid_barrel_files`):** When `true`, branches cannot add or rename into `index.ts`, `index.tsx`, or an `__init__.py` that imports symbols or defines `__all__`. Callers import directly from the defining module so parallel lanes do not collide on shared export files.
 4. **Protected wiring files (`protected_wiring_files`):** Once you populate `protected_wiring_files` with repo-relative paths or globs (it starts empty `[]`), branches cannot modify matching files unless the ticket is explicitly scoped to central wiring and `verify-gate` is run with `--allow-wiring-edit`.
 
-In addition, the `agent_optimized` playbook ([agent-optimized-dev.md](../skills/coordinator/references/agent-optimized-dev.md)) instructs agents to register new routes, panels, and plugins through auto-discovery directories listed in `AGENTS.md` and to bind interactive UI controls directly to the repository's shared runtime state contract rather than shipping static placeholders.
+In addition, the `agent_optimized` playbook ([agent-optimized-dev.md](../skills/coordinator/references/agent-optimized-dev.md)) instructs agents to place new routes, panels, and plugins in self-registering auto-discovery directories listed in `AGENTS.md` and to bind interactive UI controls directly to the repository's shared runtime state contract rather than shipping static placeholders. Co-located `units/` capsules (`spec.md` files and `capsule_test_cmd`) and a `.agent/graph.json` code graph are optional extras rather than the main layout; because a committed generated `.agent/graph.json` conflicts across parallel branches, prefer generating it on demand or regenerating it at merge.
 
 ### Review Views by Profile
 
@@ -84,7 +84,7 @@ You can configure development rules and review surfaces independently. Setting `
   "guided_review_url": "https://review.example.com",
   "gate_budget_seconds": 60,
   "gate_budget_mode": "fail",
-  "max_unit_lines": 150,
+  "max_unit_lines": 300,
   "forbid_barrel_files": true,
   "require_agent_unit_headers": true,
   "protected_wiring_files": [

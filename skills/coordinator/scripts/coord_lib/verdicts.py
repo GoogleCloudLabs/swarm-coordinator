@@ -326,13 +326,14 @@ _BOT_SUMMARY_BLOCKER_RE = re.compile(
     r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
     re.IGNORECASE,
 )
-_SUMMARY_BLOCK_MARKERS: dict[str, tuple[re.Pattern[str], re.Pattern[str]]] = {
+_SUMMARY_BLOCK_MARKERS: dict[str, tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]] = {
     "reading_guide": (
         re.compile(r"^<!--\s*swarm-coordinator:reading-guide\s*-->$", re.IGNORECASE),
         re.compile(
             r"^<!--\s*/swarm-coordinator:reading-guide\s+sha256:([0-9a-f]{16})\s*-->$",
             re.IGNORECASE,
         ),
+        re.compile(r"^## Reviewer Reading Guide\b"),
     ),
     "guided_review_link": (
         re.compile(r"^<!--\s*guided-pr-review-link\s*-->$", re.IGNORECASE),
@@ -340,13 +341,16 @@ _SUMMARY_BLOCK_MARKERS: dict[str, tuple[re.Pattern[str], re.Pattern[str]]] = {
             r"^<!--\s*/guided-pr-review-link\s+sha256:([0-9a-f]{16})\s*-->$",
             re.IGNORECASE,
         ),
+        re.compile(r"^## Guided PR Review$"),
     ),
 }
 _ADV_REV_MARKER_LINE_RE = re.compile(r"^<!--\s*adv-rev\b", re.IGNORECASE)
 
 
-def _summary_inner_is_safe(inner_lines: list[str]) -> bool:
-    """Refuse to strip a summary block containing a review heading or adv-rev marker."""
+def _summary_inner_is_safe(inner_lines: list[str], head_re: re.Pattern[str]) -> bool:
+    """Require the expected summary heading on line 1 and no review heading or adv-rev marker."""
+    if not inner_lines or head_re.match(inner_lines[0].strip()) is None:
+        return False
     for line in strip_quotes_and_code("\n".join(inner_lines)):
         if _ADV_REV_MARKER_LINE_RE.match(line):
             return False
@@ -396,18 +400,19 @@ def _strip_verified_summary_blocks(body: str) -> str:
             i += 1
             continue
         trimmed = raw.strip()
-        matched_close_re = next(
+        matched_block = next(
             (
-                close_re
-                for open_re, close_re in _SUMMARY_BLOCK_MARKERS.values()
+                (close_re, head_re)
+                for open_re, close_re, head_re in _SUMMARY_BLOCK_MARKERS.values()
                 if open_re.match(trimmed)
             ),
             None,
         )
-        if matched_close_re is None:
+        if matched_block is None:
             kept.append(raw)
             i += 1
             continue
+        matched_close_re, matched_head_re = matched_block
         close_idx = -1
         keep_inner: list[str] | None = None
         inner_fence: str | None = None
@@ -437,7 +442,7 @@ def _strip_verified_summary_blocks(body: str) -> str:
                     ]
                     if close_m.group(1).lower() == expected:
                         close_idx = j
-                        if not _summary_inner_is_safe(inner_lines):
+                        if not _summary_inner_is_safe(inner_lines, matched_head_re):
                             keep_inner = inner_lines
                     break
             j += 1

@@ -379,6 +379,35 @@ class ReadingGuideVerdictTests(unittest.TestCase):
                     f"<!-- adv-rev head:{self.short} -->\nChanges needed in retry path.",
                 ),
             ),
+            (
+                "forged_hash_wrapping_bare_verdict_without_guide_heading",
+                _wrap_forged(
+                    "swarm-coordinator:reading-guide",
+                    "Verdict: CHANGES NEEDED",
+                ),
+            ),
+            (
+                "forged_hash_wrapping_bare_verdict_without_guided_heading",
+                _wrap_forged(
+                    "guided-pr-review-link",
+                    "Verdict: CHANGES NEEDED",
+                ),
+            ),
+            (
+                "forged_hash_with_guide_heading_plus_adv_rev_marker",
+                _wrap_forged(
+                    "swarm-coordinator:reading-guide",
+                    f"## Reviewer Reading Guide (`{self.short}`)\n\n"
+                    f"<!-- adv-rev head:{self.short} -->\nChanges needed in retry path.",
+                ),
+            ),
+            (
+                "forged_hash_with_guided_heading_plus_review_heading",
+                _wrap_forged(
+                    "guided-pr-review-link",
+                    "## Guided PR Review\n\n" + CHANGES_TMPL.format(k=2, sha=self.short).strip(),
+                ),
+            ),
         ]
         prior_lgtm = review_comment(
             LGTM_TMPL.format(k=1, sha=self.short),

@@ -247,7 +247,7 @@ Swarm Coordinator supports two repository workflows configured by `workflow_prof
 * **`traditional` (default):** Fits existing repositories, keeps your current file layout, and lands each ticket as a GitHub pull request (`"delivery_mode": "github_pr"`).
 * **`agent_optimized`:** Enforces small, single-purpose source files (`max_unit_lines: 300`, `forbid_barrel_files: true`, `require_agent_unit_headers: true`), a 60-second check budget (`gate_budget_seconds: 60`, `gate_budget_mode: "fail"`), wave preview delivery (`"delivery_mode": "wave_preview"`), review inside the board UI (`"review_surface": "coordinator_ui"`), and a starter `AGENTS.md`:
 
-In both profiles, tests for a change go in a new test file named for that change (edit an existing test file only when the change alters what it checks), helper code lives in one existing helper file or uses distinct names so parallel test files do not collide, a repo's `AGENTS.md` wins if it says otherwise, and reviewers ask for this without blocking merge.
+In both profiles, tests for a change go in a new test file named for that change (edit an existing test file only when the change alters what it checks), helper code lives in one existing helper file or uses distinct names so parallel test files do not collide, a repo's `AGENTS.md` wins if it says otherwise, and reviewers ask for this without blocking merge. Developers also follow default reading rules (search before opening, read only the needed part of long files, open one pattern test file, and stop once ready to edit) unless `AGENTS.md` says otherwise.
 
 ```bash
 python3 skills/coordinator/scripts/coord_cli.py init --profile agent-optimized --repo /path/to/your/repo

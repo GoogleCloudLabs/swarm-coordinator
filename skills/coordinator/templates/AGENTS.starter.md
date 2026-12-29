@@ -23,6 +23,13 @@ Where an agent should look first, so it does not have to crawl the whole tree.
 | Capsule test command (optional) | <!-- optional extra: capsule_test_cmd from .agents/coordinator/coordinator.json --> |
 | Semantic graph index (optional) | <!-- optional extra, e.g. .agent/graph.json (or .agent/graph.index.json + .agent/graphs/<domain>.json); a committed generated graph conflicts across parallel branches, so generate on demand or regenerate at merge --> |
 
+## Reading
+
+- Find before you open. Search for the names in the ticket, then read the parts you'll change and what calls them.
+- In a file over about 200 lines, read the part you need, not the whole file.
+- Open one existing test file as a pattern for yours. Read others only if your change breaks them.
+- Stop reading when you know what to edit. Don't survey the repository.
+
 ## Unit rules
 
 These match the agent-optimized settings in `.agents/coordinator/coordinator.json`, and

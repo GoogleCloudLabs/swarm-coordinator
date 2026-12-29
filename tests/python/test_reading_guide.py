@@ -1262,8 +1262,13 @@ class AcceptanceCheckTests(ReadingGuideBase):
         self.assertNotIn("https://evil.example", md_plain)
         self.assertNotIn("@octocat", md_plain)
         self.assertNotIn("@team/sec", md_plain)
-        self.assertEqual(md.count("<!--"), 1)
-        self.assertEqual(md.count("-->"), 1)
+        # Only the opening reading-guide marker and closing content-hash marker remain.
+        self.assertEqual(md.count("<!--"), 2)
+        self.assertEqual(md.count("-->"), 2)
+        self.assertRegex(
+            md.splitlines()[-1],
+            r"^<!-- /swarm-coordinator:reading-guide sha256:[0-9a-f]{16} -->$",
+        )
         self.assertNotIn("\n# Injected Heading", md)
 
         # Positive checks: blocks HTML/links/tables while leaving normal prose punctuation clean.

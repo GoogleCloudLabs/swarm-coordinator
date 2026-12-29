@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import os
 import re
@@ -2318,7 +2319,9 @@ def render_reading_guide_markdown(data: dict[str, Any], *, header_banner: str = 
             ),
         ]
     )
-    return "\n".join(lines) + "\n"
+    inner_body = "\n".join(lines[1:]).replace("\r\n", "\n")
+    digest = hashlib.sha256(inner_body.encode("utf-8")).hexdigest()[:16]
+    return f"{lines[0]}\n{inner_body}\n<!-- /swarm-coordinator:reading-guide sha256:{digest} -->\n"
 
 
 def upsert_reading_guide_comment(

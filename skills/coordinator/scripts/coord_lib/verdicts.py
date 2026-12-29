@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -325,6 +326,134 @@ _BOT_SUMMARY_BLOCKER_RE = re.compile(
     r"(?=[*_`]*\s*(?:$|[:(\[\u2014\u2013-]))",
     re.IGNORECASE,
 )
+_SUMMARY_BLOCK_MARKERS: dict[str, tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]] = {
+    "reading_guide": (
+        re.compile(r"^<!--\s*swarm-coordinator:reading-guide\s*-->$", re.IGNORECASE),
+        re.compile(
+            r"^<!--\s*/swarm-coordinator:reading-guide\s+sha256:([0-9a-f]{16})\s*-->$",
+            re.IGNORECASE,
+        ),
+        re.compile(r"^## Reviewer Reading Guide\b"),
+    ),
+    "guided_review_link": (
+        re.compile(r"^<!--\s*guided-pr-review-link\s*-->$", re.IGNORECASE),
+        re.compile(
+            r"^<!--\s*/guided-pr-review-link\s+sha256:([0-9a-f]{16})\s*-->$",
+            re.IGNORECASE,
+        ),
+        re.compile(r"^## Guided PR Review$"),
+    ),
+}
+_ADV_REV_MARKER_LINE_RE = re.compile(r"^<!--\s*adv-rev\b", re.IGNORECASE)
+
+
+def _summary_inner_is_safe(inner_lines: list[str], head_re: re.Pattern[str]) -> bool:
+    """Require the expected summary heading on line 1 and no review heading or adv-rev marker."""
+    if not inner_lines or head_re.match(inner_lines[0].strip()) is None:
+        return False
+    for line in strip_quotes_and_code("\n".join(inner_lines)):
+        if _ADV_REV_MARKER_LINE_RE.match(line):
+            return False
+        for kind_rules in _VERDICT_KINDS.values():
+            if _review_title_kind(line, 1, kind_rules) is not None or kind_rules["heading"].match(
+                line
+            ):
+                return False
+            wide = kind_rules.get("heading_wide")
+            if wide is not None and wide.match(line):
+                return False
+            if line.startswith(("**", "__")):
+                delim = line[:2]
+                found = kind_rules["name"].search(line)
+                if found is not None and delim not in line[2 : found.start()]:
+                    return False
+    return True
+
+
+def _strip_verified_summary_blocks(body: str) -> str:
+    """Drop verified coordinator summary blocks (`opening..closing`) with matching SHA-256."""
+    raw_lines = (body or "").replace("\r\n", "\n").split("\n")
+    kept: list[str] = []
+    fence: str | None = None
+    i = 0
+    n = len(raw_lines)
+    while i < n:
+        raw = raw_lines[i]
+        fence_match = _FENCE_RE.match(raw)
+        if fence is not None:
+            if (
+                fence_match
+                and fence_match.group(1)[0] == fence[0]
+                and len(fence_match.group(1)) >= len(fence)
+            ):
+                fence = None
+            kept.append(raw)
+            i += 1
+            continue
+        if fence_match:
+            fence = fence_match.group(1)
+            kept.append(raw)
+            i += 1
+            continue
+        if raw.startswith(("    ", "\t")) or raw.lstrip().startswith(">"):
+            kept.append(raw)
+            i += 1
+            continue
+        trimmed = raw.strip()
+        matched_block = next(
+            (
+                (close_re, head_re)
+                for open_re, close_re, head_re in _SUMMARY_BLOCK_MARKERS.values()
+                if open_re.match(trimmed)
+            ),
+            None,
+        )
+        if matched_block is None:
+            kept.append(raw)
+            i += 1
+            continue
+        matched_close_re, matched_head_re = matched_block
+        close_idx = -1
+        keep_inner: list[str] | None = None
+        inner_fence: str | None = None
+        j = i + 1
+        while j < n:
+            cand = raw_lines[j]
+            cand_fence = _FENCE_RE.match(cand)
+            if inner_fence is not None:
+                if (
+                    cand_fence
+                    and cand_fence.group(1)[0] == inner_fence[0]
+                    and len(cand_fence.group(1)) >= len(inner_fence)
+                ):
+                    inner_fence = None
+                j += 1
+                continue
+            if cand_fence:
+                inner_fence = cand_fence.group(1)
+                j += 1
+                continue
+            if not cand.startswith(("    ", "\t")) and not cand.lstrip().startswith(">"):
+                close_m = matched_close_re.match(cand.strip())
+                if close_m is not None:
+                    inner_lines = raw_lines[i + 1 : j]
+                    expected = hashlib.sha256("\n".join(inner_lines).encode("utf-8")).hexdigest()[
+                        :16
+                    ]
+                    if close_m.group(1).lower() == expected:
+                        close_idx = j
+                        if not _summary_inner_is_safe(inner_lines, matched_head_re):
+                            keep_inner = inner_lines
+                    break
+            j += 1
+        if close_idx >= 0:
+            if keep_inner is not None:
+                kept.extend(keep_inner)
+            i = close_idx + 1
+            continue
+        kept.append(raw)
+        i += 1
+    return "\n".join(kept)
 
 
 def _mask_inline_code_spans(line: str) -> tuple[str, str, list[str]]:
@@ -970,6 +1099,7 @@ def parse_review_sections(body: str, kind: str = "adversarial") -> list[dict[str
     Otherwise it can still reject, and only reject: see `_loose_rejection`.
     """
     rules = _VERDICT_KINDS[kind]
+    body = _strip_verified_summary_blocks(body)
     marker_re = rules.get("marker")
     marker_ids: list[str] = []
     marker_line = ""

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -478,18 +479,31 @@ def format_guided_review_comment(
         f"| {label} | +{int(bd.get(add_k) or 0)} | -{int(bd.get(del_k) or 0)} |"
         for label, add_k, del_k in row_specs
     )
-    header = (
-        f"{GUIDED_REVIEW_LINK_MARKER}\n"
+    inner_header = (
         "## Guided PR Review\n\n"
         f"**[Open Guided Review]({review_url})**\n\n"
         "| Category | Additions | Deletions |\n"
         "| --- | ---: | ---: |\n"
         f"{rows}\n"
     )
-    overhead = len(header) + len(GUIDED_REVIEW_BUNDLE_PREFIX) + len(GUIDED_REVIEW_BUNDLE_SUFFIX) + 1
+    closing_marker_len = len("<!-- /guided-pr-review-link sha256:0000000000000000 -->\n")
+    overhead = (
+        len(GUIDED_REVIEW_LINK_MARKER)
+        + 1
+        + len(inner_header)
+        + len(GUIDED_REVIEW_BUNDLE_PREFIX)
+        + len(GUIDED_REVIEW_BUNDLE_SUFFIX)
+        + 1
+        + closing_marker_len
+    )
     budget = max(512, MAX_PR_COMMENT_CHARS - overhead)
     compact_json = _compact_bundle_for_comment(clean, budget)
-    return f"{header}{GUIDED_REVIEW_BUNDLE_PREFIX}{compact_json}{GUIDED_REVIEW_BUNDLE_SUFFIX}\n"
+    inner_body = (
+        f"{inner_header}{GUIDED_REVIEW_BUNDLE_PREFIX}{compact_json}{GUIDED_REVIEW_BUNDLE_SUFFIX}"
+    ).replace("\r\n", "\n")
+    digest = hashlib.sha256(inner_body.encode("utf-8")).hexdigest()[:16]
+    closing_marker = f"<!-- /guided-pr-review-link sha256:{digest} -->"
+    return f"{GUIDED_REVIEW_LINK_MARKER}\n{inner_body}\n{closing_marker}\n"
 
 
 def guided_review_enabled(cfg: dict[str, Any]) -> bool:

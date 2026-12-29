@@ -919,7 +919,9 @@ class WaveHandoffTests(unittest.TestCase):
             self.assertIs(self._info(repo)["unread_wave_handoff"], True)
 
             # When host cannot open a new conversation (no agentapi in isolated env),
-            # return continue_in_place with one status line in both JSON and text modes.
+            # a fresh note returns continue_in_place with one status line in JSON and text modes.
+            code_w2, _, _, err_w2 = self._handoff(repo, "--write", "--wave", "5")
+            self.assertEqual(code_w2, 0, err_w2)
             isolated_no_api = _isolated_agentapi_env(empty_home)
             with mock.patch.dict(os.environ, isolated_no_api, clear=True):
                 code_fb, data_fb, out_fb, err_fb = self._handoff(repo, "--launch")
@@ -1382,7 +1384,9 @@ class WaveHandoffTests(unittest.TestCase):
             argv_with_model = json.loads(args_log.read_text(encoding="utf-8"))
             self.assertIn("--model=frontier-test-model", argv_with_model)
 
-            # 2) --launch WITHOUT --model omits --model and notes omission in status_line.
+            # 2) --launch WITHOUT --model on a newly written note omits --model and notes it.
+            code_w2, _, _, err_w2 = self._handoff(repo, "--write", "--wave", "4")
+            self.assertEqual(code_w2, 0, err_w2)
             with mock.patch.dict(os.environ, env, clear=True):
                 code_o, data_o, out_o, err_o = self._handoff(repo, "--launch")
             self.assertEqual(code_o, 0, f"stderr={err_o}\nstdout={out_o}")
@@ -1416,6 +1420,113 @@ class WaveHandoffTests(unittest.TestCase):
                 text,
                 r"(?i)first message[^\n]*wave|wave[^\n]*first message",
                 f"{label} must instruct the new conversation's first message to state its wave",
+            )
+
+    # ------------------------------------------------------------------
+    # Round 3 fixes: duplicate launch refusal, timeout handling, non-stalling holds
+    # ------------------------------------------------------------------
+
+    def test_r3_duplicate_launch_refused_until_rewrite_and_timeout_warns(self) -> None:
+        repo = self._new_repo()
+        code_w, _, _, err_w = self._handoff(repo, "--write", "--wave", "6")
+        self.assertEqual(code_w, 0, err_w)
+
+        with tempfile.TemporaryDirectory() as bin_tmp:
+            tmp_root = Path(bin_tmp)
+            empty_home = tmp_root / "home"
+            empty_home.mkdir()
+            fake_bin_dir = tmp_root / "bin"
+            fake_bin_dir.mkdir()
+            args_log = tmp_root / "captured_args.json"
+            _write_fake_agentapi(fake_bin_dir, args_log)
+            env = _isolated_agentapi_env(empty_home, extra_bin_dir=fake_bin_dir)
+
+            # First --launch succeeds and records conversation ID in wave_handoff_state.json.
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_1, data_1, out_1, err_1 = self._handoff(repo, "--launch")
+            self.assertEqual(code_1, 0, f"stderr={err_1}\nstdout={out_1}")
+            assert data_1 is not None
+            self.assertTrue(data_1["launched"])
+            self.assertEqual(data_1["conversation_id"], "conv-wave-5")
+
+            # Second --launch for the SAME note refuses and names the running conversation ID.
+            args_log.unlink()
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_2, data_2, out_2, err_2 = self._handoff(repo, "--launch")
+            self.assertEqual(code_2, 1, f"Expected duplicate launch refusal: {out_2}\n{err_2}")
+            assert data_2 is not None
+            self.assertFalse(data_2["launched"])
+            self.assertTrue(data_2.get("already_launched"))
+            self.assertIn("conv-wave-5", data_2["status_line"])
+            self.assertFalse(args_log.exists(), "Duplicate --launch must not re-invoke agentapi")
+
+            # A new --write clears the recorded launch state so --launch works again.
+            code_w2, _, _, err_w2 = self._handoff(repo, "--write", "--wave", "7")
+            self.assertEqual(code_w2, 0, err_w2)
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_3, data_3, out_3, err_3 = self._handoff(repo, "--launch")
+            self.assertEqual(code_3, 0, f"stderr={err_3}\nstdout={out_3}")
+            assert data_3 is not None
+            self.assertTrue(data_3["launched"])
+            self.assertTrue(args_log.exists())
+
+            # When agentapi new-conversation times out, report uncertain launch (never in-place).
+            code_w3, _, _, err_w3 = self._handoff(repo, "--write", "--wave", "8")
+            self.assertEqual(code_w3, 0, err_w3)
+            import subprocess as _sp
+
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(
+                    self.cli,
+                    "_exec_agentapi",
+                    side_effect=_sp.TimeoutExpired(cmd=["agentapi"], timeout=30),
+                ),
+            ):
+                code_t, data_t, out_t, err_t = self._handoff(repo, "--launch")
+            self.assertEqual(code_t, 1, f"stdout={out_t}\nstderr={err_t}")
+            assert data_t is not None
+            self.assertFalse(data_t["launched"])
+            self.assertTrue(data_t.get("timed_out"))
+            self.assertIn("may have started, check before continuing", data_t["status_line"])
+            self.assertNotIn("continuing next wave in this conversation", data_t["status_line"])
+
+            # A blind retry after timeout on the same note also refuses instead of double-launching.
+            args_log.unlink()
+            with mock.patch.dict(os.environ, env, clear=True):
+                code_t2, data_t2, _, _ = self._handoff(repo, "--launch")
+            self.assertEqual(code_t2, 1)
+            assert data_t2 is not None
+            self.assertFalse(data_t2["launched"])
+            self.assertIn("may have started, check before continuing", data_t2["status_line"])
+            self.assertFalse(args_log.exists())
+
+    def test_r3_hold_never_stalls_work_in_cli_and_docs(self) -> None:
+        repo = self._new_repo()
+        (repo / "owner_wip.txt").write_text("uncommitted\n", encoding="utf-8")
+
+        code_j, data_j, out_j, err_j = self._handoff(repo, "--write")
+        self.assertEqual(code_j, 1, f"stdout={out_j}\nstderr={err_j}")
+        assert data_j is not None
+        self.assertTrue(data_j["held"])
+        self.assertRegex(data_j.get("guidance", ""), r"(?i)carry on[^\n]*this conversation")
+        self.assertRegex(data_j.get("status_line", ""), r"(?i)carry on[^\n]*this conversation")
+
+        code_t, out_t, err_t = run_cli(
+            self.cli, ["--repo-dir", str(repo), "wave-handoff", "--write"]
+        )
+        self.assertEqual(code_t, 1, err_t)
+        self.assertIn("unsaved_work", out_t)
+        self.assertRegex(out_t, r"(?i)carry on[^\n]*this conversation")
+
+        skill_body = _body_of(SKILL_MD.read_text(encoding="utf-8"))
+        gate6_body = _body_of(GATE6_MD.read_text(encoding="utf-8"))
+        self.assertLessEqual(len(skill_body.encode("utf-8")), 20_000)
+        for label, text in (("SKILL.md", skill_body), ("gate-6-after-merge.md", gate6_body)):
+            self.assertRegex(
+                text,
+                r"(?i)clear[^\n]*carry on[^\n]*this conversation",
+                f"{label} must instruct carrying on in this conversation when a hold cannot clear",
             )
 
 

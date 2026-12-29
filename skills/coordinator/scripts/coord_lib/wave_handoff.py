@@ -1072,10 +1072,27 @@ def _launch_next_wave(
 
     try:
         proc = cli_attr("_exec_agentapi", _exec_agentapi)(cmd_args)
+    except subprocess.TimeoutExpired as exc:
+        return {
+            "launched": False,
+            "timed_out": True,
+            "already_launched": False,
+            "conversation_id": "",
+            "model": clean_model or None,
+            "model_omitted": model_omitted,
+            "fallback": "check_before_continuing",
+            "status_line": (
+                f"Wave handoff launch timed out ({note_path.name}); "
+                "the new conversation may have started, check before continuing."
+            ),
+            "error": str(exc),
+        }
     except (OSError, subprocess.SubprocessError) as exc:
         err_msg = str(exc)
         return {
             "launched": False,
+            "timed_out": False,
+            "already_launched": False,
             "conversation_id": "",
             "model": clean_model or None,
             "model_omitted": model_omitted,
@@ -1091,6 +1108,8 @@ def _launch_next_wave(
         err_msg = str(parsed.get("error") or proc.stderr.strip() or proc.stdout.strip())
         return {
             "launched": False,
+            "timed_out": False,
+            "already_launched": False,
             "conversation_id": "",
             "model": clean_model or None,
             "model_omitted": model_omitted,
@@ -1116,6 +1135,8 @@ def _launch_next_wave(
         )
     return {
         "launched": True,
+        "timed_out": False,
+        "already_launched": False,
         "conversation_id": conv_id,
         "model": clean_model or None,
         "model_omitted": model_omitted,
@@ -1125,16 +1146,53 @@ def _launch_next_wave(
     }
 
 
+def _record_launch_outcome(
+    state_path: Path,
+    *,
+    content_sha: str,
+    launch_res: dict[str, Any],
+) -> None:
+    """Persist launched conversation ID or timeout stamp without marking the note read."""
+    if not launch_res.get("launched") and not launch_res.get("timed_out"):
+        return
+    now_iso = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
+    with _dedicated_file_lock(state_path):
+        existing, _ = _read_json_strict(state_path)
+        doc = dict(existing) if isinstance(existing, dict) else {}
+        doc.setdefault("content_sha256", content_sha)
+        if launch_res.get("launched"):
+            doc["launched_at"] = now_iso
+            doc["launched_conversation_id"] = str(launch_res.get("conversation_id") or "")
+            doc["launched_sha256"] = content_sha
+            doc["launch_timed_out_at"] = None
+            doc["launch_timed_out_sha256"] = ""
+            launch_res["launched_at"] = now_iso
+        elif launch_res.get("timed_out"):
+            doc["launch_timed_out_at"] = now_iso
+            doc["launch_timed_out_sha256"] = content_sha
+        _atomic_write_text(state_path, json.dumps(doc, indent=2) + "\n")
+
+
 def _emit_hold_response(
     holds: list[dict[str, str]],
     *,
     as_json: bool,
     attempted_launch: bool = False,
 ) -> int:
+    hold_names = ", ".join(sorted({h["condition"] for h in holds}))
+    guidance = (
+        f"Clear any hold you can ({hold_names}); if you cannot clear it yourself, "
+        "carry on with the next wave in this conversation and name the hold in one line."
+    )
     payload: dict[str, Any] = {
         "written": False,
         "held": True,
         "holds": holds,
+        "guidance": guidance,
+        "status_line": (
+            f"Wave handoff held ({hold_names}); clear what you can, or carry on with the "
+            "next wave in this conversation and name the hold in one line."
+        ),
     }
     if attempted_launch:
         payload["launched"] = False
@@ -1144,6 +1202,7 @@ def _emit_hold_response(
         print(f"Wave handoff HELD ({len(holds)} blocking condition(s)):")
         for h in holds:
             print(f"  - {h['condition']}: {h['detail']}")
+        print(guidance)
     return 1
 
 
@@ -1287,6 +1346,11 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             "content_sha256": content_sha,
             "read_sha256": "",
             "read_at": None,
+            "launched_at": None,
+            "launched_conversation_id": "",
+            "launched_sha256": "",
+            "launch_timed_out_at": None,
+            "launch_timed_out_sha256": "",
             "line_count": line_count,
             "summary": summary,
             "resume_prompt": resume_prompt,
@@ -1310,6 +1374,7 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             "resume_prompt": resume_prompt,
             "sections": sections,
         }
+        exit_code = 0
         if do_launch:
             launch_res = _launch_next_wave(
                 repo_root,
@@ -1319,14 +1384,17 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
                 wave=wave_arg,
                 model=str(getattr(args, "model", "") or ""),
             )
+            _record_launch_outcome(state_path, content_sha=content_sha, launch_res=launch_res)
             payload.update(launch_res)
+            if launch_res.get("timed_out"):
+                exit_code = 1
         if args.json:
             print(json.dumps(payload, indent=2))
         elif do_launch:
             print(payload["status_line"])
         else:
             print(f"Wrote wave handoff note to {note_path} ({line_count} lines; {summary}).")
-        return 0
+        return exit_code
 
     # --launch only (after worker teardown): note must exist first.
     note_path, state_path = wave_handoff_paths(repo_root, ensure_dir=False)
@@ -1341,7 +1409,92 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             print(msg, file=sys.stderr)
         return 1
 
-    state_doc, _ = _read_json_strict(state_path)
+    try:
+        note_content = note_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"Failed to read {note_path}: {exc}"
+        if args.json:
+            print(json.dumps({"launched": False, "held": False, "error": msg}, indent=2))
+        else:
+            print(msg, file=sys.stderr)
+        return 1
+    current_sha = _sha256_text(note_content)
+
+    state_doc, state_err = _read_json_strict(state_path)
+    if state_err:
+        msg = f"Cannot verify prior launch state ({state_err}); refusing duplicate launch."
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "launched": False,
+                        "already_launched": False,
+                        "held": True,
+                        "error": msg,
+                        "status_line": msg,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(msg, file=sys.stderr)
+        return 1
+
+    if isinstance(state_doc, dict):
+        if str(state_doc.get("launched_sha256") or "") == current_sha and (
+            state_doc.get("launched_conversation_id") or state_doc.get("launched_at")
+        ):
+            prior_id = str(state_doc.get("launched_conversation_id") or "unknown")
+            prior_at = str(state_doc.get("launched_at") or "")
+            when_note = f" at {prior_at}" if prior_at else ""
+            msg = (
+                f"Wave handoff note was already launched in conversation {prior_id}"
+                f"{when_note}; refusing duplicate launch. Write a new handoff note "
+                "with `wave-handoff --write` first."
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "launched": False,
+                            "already_launched": True,
+                            "held": False,
+                            "conversation_id": prior_id,
+                            "launched_at": prior_at or None,
+                            "error": msg,
+                            "status_line": msg,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(msg, file=sys.stderr)
+            return 1
+        if str(state_doc.get("launch_timed_out_sha256") or "") == current_sha:
+            msg = (
+                "Previous wave-handoff launch for this note timed out; "
+                "the new conversation may have started, check before continuing "
+                "or write a new handoff note with `wave-handoff --write`."
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "launched": False,
+                            "already_launched": False,
+                            "timed_out": True,
+                            "held": False,
+                            "fallback": "check_before_continuing",
+                            "error": msg,
+                            "status_line": msg,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                print(msg, file=sys.stderr)
+            return 1
+
     saved_wave = (
         state_doc.get("wave")
         if isinstance(state_doc, dict) and isinstance(state_doc.get("wave"), int)
@@ -1360,6 +1513,7 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
         wave=saved_wave,
         model=str(getattr(args, "model", "") or ""),
     )
+    _record_launch_outcome(state_path, content_sha=current_sha, launch_res=launch_res)
     out = {
         "held": False,
         "holds": [],
@@ -1372,4 +1526,4 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
         print(json.dumps(out, indent=2))
     else:
         print(out["status_line"])
-    return 0
+    return 1 if launch_res.get("timed_out") else 0

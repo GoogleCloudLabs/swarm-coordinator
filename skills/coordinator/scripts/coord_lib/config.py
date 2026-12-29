@@ -2277,10 +2277,14 @@ def cmd_init(args: argparse.Namespace) -> int:
     skipped: list[str] = []
 
     coord_gitignore = coord_dir / ".gitignore"
-    required_ignores = ("coordinator.local.json", "runtime/", "nit-backlog.md")
-    desired_coord_ignore = "\n".join(required_ignores) + "\n"
+    required_ignores = (
+        "coordinator.local.json",
+        "runtime/",
+        "nit-backlog.md",
+        "review-pitfalls.md.lock",
+    )
     if args.force or not coord_gitignore.exists():
-        coord_gitignore.write_text(desired_coord_ignore, encoding="utf-8")
+        coord_gitignore.write_text("\n".join(required_ignores) + "\n", encoding="utf-8")
         created.append(coord_gitignore.relative_to(repo_root).as_posix())
     else:
         existing_ignore = coord_gitignore.read_text(encoding="utf-8", errors="replace")
@@ -2288,10 +2292,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         missing_ignores = [item for item in required_ignores if item not in existing_lines]
         if missing_ignores:
             suffix = "" if existing_ignore.endswith("\n") or not existing_ignore else "\n"
-            coord_gitignore.write_text(
-                f"{existing_ignore}{suffix}" + "\n".join(missing_ignores) + "\n",
-                encoding="utf-8",
-            )
+            body = f"{existing_ignore}{suffix}" + "\n".join(missing_ignores) + "\n"
+            coord_gitignore.write_text(body, encoding="utf-8")
             created.append(coord_gitignore.relative_to(repo_root).as_posix())
 
     runtime_gitignore = runtime_dir / ".gitignore"

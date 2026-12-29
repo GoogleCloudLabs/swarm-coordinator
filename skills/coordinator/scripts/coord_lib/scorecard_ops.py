@@ -45,6 +45,7 @@ from coord_lib.backlog import (
 from coord_lib.config import (
     BOUNCE_ORIGIN_BUCKETS,
     DEFAULT_CONFIG,
+    DEFAULT_PITFALLS_REL,
     DEFAULT_RUNTIME_REL,
     SCRIPT_DIR,
     UTC,
@@ -790,45 +791,55 @@ def _cmd_pitfalls_add(args: argparse.Namespace, *, repo_root: Path, pitfalls_pat
         return _emit_err(check)
 
     pitfalls_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = pitfalls_path.with_name(f"{pitfalls_path.name}.lock")
+    default_pitfalls = (repo_root / DEFAULT_PITFALLS_REL).resolve()
+    if pitfalls_path.resolve() == default_pitfalls:
+        lock_path = cli_attr("_runtime_dir_path")(repo_root) / f"{pitfalls_path.name}.lock"
+    else:
+        lock_path = pitfalls_path.with_name(f"{pitfalls_path.name}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-        existing_md = pitfalls_path.read_text(encoding="utf-8") if pitfalls_path.is_file() else ""
-        candidate_md, is_dup = _insert_pitfall_bullet_markdown(
-            existing_md,
-            check["areaSlug"],
-            check["cleanBody"],
-            check["bulletLine"],
-        )
-        post_health = cli_attr("audit_pitfalls_markdown", audit_pitfalls_markdown)(candidate_md)
-        if post_health["status"] == "bloated":
-            return _emit_err(
-                {
-                    "ok": False,
-                    "reason": "over_budget",
-                    "error": (
-                        f"Refusing to exceed review-pitfalls.md budget after insertion: "
-                        f"{post_health['bulletCount']}/{post_health['maxBullets']} bullets, "
-                        f"{post_health['byteSize']}/{post_health['maxBytes']} bytes. "
-                        "Compact or graduate old bullets first."
-                    ),
-                    **post_health,
-                }
+        try:
+            existing_md = (
+                pitfalls_path.read_text(encoding="utf-8") if pitfalls_path.is_file() else ""
             )
-        if not is_dup:
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                dir=str(pitfalls_path.parent),
-                prefix=f".{pitfalls_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tf:
-                tf.write(candidate_md)
-                tf.flush()
-                os.fsync(tf.fileno())
-                tmp_name = tf.name
-            os.replace(tmp_name, pitfalls_path)
+            candidate_md, is_dup = _insert_pitfall_bullet_markdown(
+                existing_md,
+                check["areaSlug"],
+                check["cleanBody"],
+                check["bulletLine"],
+            )
+            post_health = cli_attr("audit_pitfalls_markdown", audit_pitfalls_markdown)(candidate_md)
+            if post_health["status"] == "bloated":
+                return _emit_err(
+                    {
+                        "ok": False,
+                        "reason": "over_budget",
+                        "error": (
+                            f"Refusing to exceed review-pitfalls.md budget after insertion: "
+                            f"{post_health['bulletCount']}/{post_health['maxBullets']} bullets, "
+                            f"{post_health['byteSize']}/{post_health['maxBytes']} bytes. "
+                            "Compact or graduate old bullets first."
+                        ),
+                        **post_health,
+                    }
+                )
+            if not is_dup:
+                with tempfile.NamedTemporaryFile(
+                    "w",
+                    encoding="utf-8",
+                    dir=str(pitfalls_path.parent),
+                    prefix=f".{pitfalls_path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tf:
+                    tf.write(candidate_md)
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                    tmp_name = tf.name
+                os.replace(tmp_name, pitfalls_path)
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
     result = {
         "ok": True,

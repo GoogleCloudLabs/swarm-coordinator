@@ -268,6 +268,7 @@ IGNORED_COORD_DIFF_FILES: frozenset[str] = frozenset(
     {
         ".agents/coordinator/coordinator.local.json",
         ".agents/coordinator/nit-backlog.md",
+        ".agents/coordinator/review-pitfalls.md.lock",
     }
 )
 

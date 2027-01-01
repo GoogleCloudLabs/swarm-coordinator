@@ -45,6 +45,7 @@ export const DEFAULT_COORDINATOR_CONFIG = Object.freeze({
   tickets_dir: '.agents/coordinator/tickets',
   backlog_command: null,
   delivery_mode: 'github_pr',
+  overlapping_tickets: 'wait',
   base_branch: 'main',
   gate_command: null,
   gate_timeout_seconds: 900,
@@ -141,6 +142,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
     description: 'Branch targeting, Ready/merge automation, cross-model enforcement, and post-CI settle windows.',
     keys: [
       'delivery_mode',
+      'overlapping_tickets',
       'workflow_profile',
       'review_surface',
       'base_branch',
@@ -237,6 +239,14 @@ const FIELD_DEFS = {
     options: ['github_pr', 'local_branch', 'wave_preview'],
     description:
       'github_pr opens Draft/Ready GitHub PRs; local_branch keeps verified commits on local feat/* branches; wave_preview merges verified branches onto preview/wave-<N>, runs verify-wave, then opens one batch PR.',
+    policy: true,
+  },
+  overlapping_tickets: {
+    label: 'Overlapping tickets',
+    type: 'enum',
+    options: ['wait', 'together'],
+    description:
+      'wait keeps file locks and eligible bundles. together gives overlapping tickets separate developers and requires a joint review before closing the wave.',
     policy: true,
   },
   workflow_profile: {

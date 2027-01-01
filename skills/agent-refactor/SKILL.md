@@ -13,7 +13,7 @@ Resolve `<PLUGIN_DIR>` to the directory containing this plugin's `plugin.json`. 
 
 ### Step 1: Scan the repository
 
-Run the scanner on the target repository to measure file sizes, Git commit churn, import fan-in, and language structure across Go, Python, TypeScript/JavaScript, and Swift:
+Run the scanner on the target repository to measure file sizes, Git commit churn, import fan-in, and language structure across Go, Python, TypeScript/JavaScript, and Swift. Generated files (marked in the first 50 lines or by Git `linguist-generated`) are left out of `scan`, `plan`, `emit`, and `ratchet-check`:
 
 ```sh
 scripts/agent-refactor scan <repo>
@@ -25,7 +25,7 @@ Pass `--json` if you need structured output or `--commits <N>` to adjust the Git
 
 Before emitting files or changing code, walk the developer through the scan output:
 
-- Report the **Agent-Readiness Score** (`0–100`), total production files, median and maximum file sizes, and counts of files over `300` and `500` lines.
+- Report the **Agent-Readiness Score** (`0–100`), total production files, median and maximum file sizes, counts of files over `300` and `500` lines, and generated files left out.
 - Review the top ranked hotspots (line count, recent commits, import fan-in, ROI score, and plain-English reasons).
 - Confirm which hotspots to include in the migration wave (and whether to adjust `--max-hotspots`, default `5`). You can preview the phased wave breakdown without writing files using `scripts/agent-refactor plan <repo>`.
 

@@ -14,10 +14,10 @@
 
 Run via the auto-building launcher shim `scripts/agent-refactor` (which caches `.cache/agent-refactor` and rebuilds automatically when Go sources change):
 
-- `scripts/agent-refactor scan <repo>` — Inspect file sizes, git churn, co-change coupling, import fan-in, and compute a 0–100 Agent-Readiness Score (`--json`, `--commits <N>`).
+- `scripts/agent-refactor scan <repo>` — Inspect file sizes, git churn, co-change coupling, import fan-in, and compute a 0–100 Agent-Readiness Score (`--json`, `--commits <N>`). Leaves out generated files (comment markers in the first 50 lines or Git's `linguist-generated` attribute) and reports how many it skipped.
 - `scripts/agent-refactor plan <repo>` — Propose a phased strangler-fig decomposition (Phase 0 characterization tests + ratchet, Phase 1 contracts & registries, Phase 2 parallel `<=300L` leaf extractions, Phase 3 monolith slim-down). Leaf ticket counts scale automatically with file size (3 to 12) unless you pass `--max-leaves-per-hotspot <N>`.
 - `scripts/agent-refactor emit <repo> --out <dir>` — Generate Swarm Coordinator tickets (`markdown`, `github-json`), `max_unit_lines_ratchet.json` (`ratchet`), `AGENTS.refactor.md` / `coordinator.patch.json`, Turn-1 Semantic Graph (`graph`; pass `--compact` for one-line-per-node JSON), and Co-Located Atomic Capsules (`capsule`).
-- `scripts/agent-refactor ratchet-check <repo> --baseline <file>` — Enforce that no existing file grows past its recorded baseline ceiling while all new production files stay `<=300` lines (`--update` tightens ceilings as files shrink).
+- `scripts/agent-refactor ratchet-check <repo> --baseline <file>` — Enforce that no existing non-generated file grows past its recorded baseline ceiling while all new production files stay `<=300` lines (`--update` tightens ceilings as files shrink).
 
 ## Development
 

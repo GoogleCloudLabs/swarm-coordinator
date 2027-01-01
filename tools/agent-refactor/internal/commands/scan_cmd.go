@@ -89,6 +89,7 @@ func printScanTable(w io.Writer, r model.ReadinessReport) {
 	fmt.Fprintf(w, "Production Files:      %d (%d lines, median %.1fL, max %dL)\n",
 		r.TotalProdFiles, r.TotalProdLines, r.MedianProdLines, r.MaxProdLines)
 	fmt.Fprintf(w, "Files > 300L / > 500L: %d / %d\n", r.FilesOver300, r.FilesOver500)
+	fmt.Fprintf(w, "Generated Left Out:    %d\n", r.GeneratedFilesSkipped)
 
 	if len(r.Hotspots) == 0 {
 		fmt.Fprintln(w, "\nTop Hotspots: none (all production files <= 300 lines)")

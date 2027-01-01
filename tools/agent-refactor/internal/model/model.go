@@ -62,16 +62,17 @@ type HotspotRank struct {
 
 // ReadinessReport summarizes a repository's 0-100 Agent-Readiness score and hotspots.
 type ReadinessReport struct {
-	RepoRoot        string        `json:"repo_root"`
-	Score           int           `json:"score"`
-	TotalProdFiles  int           `json:"total_prod_files"`
-	TotalProdLines  int           `json:"total_prod_lines"`
-	MedianProdLines float64       `json:"median_prod_lines"`
-	MaxProdLines    int           `json:"max_prod_lines"`
-	FilesOver300    int           `json:"files_over_300"`
-	FilesOver500    int           `json:"files_over_500"`
-	Hotspots        []HotspotRank `json:"hotspots,omitempty"`
-	Files           []FileMetrics `json:"files,omitempty"`
+	RepoRoot              string        `json:"repo_root"`
+	Score                 int           `json:"score"`
+	TotalProdFiles        int           `json:"total_prod_files"`
+	TotalProdLines        int           `json:"total_prod_lines"`
+	MedianProdLines       float64       `json:"median_prod_lines"`
+	MaxProdLines          int           `json:"max_prod_lines"`
+	FilesOver300          int           `json:"files_over_300"`
+	FilesOver500          int           `json:"files_over_500"`
+	GeneratedFilesSkipped int           `json:"generated_files_skipped"`
+	Hotspots              []HotspotRank `json:"hotspots,omitempty"`
+	Files                 []FileMetrics `json:"files,omitempty"`
 }
 
 // RefactorTicket represents one phased strangler-fig ticket for Swarm Coordinator.

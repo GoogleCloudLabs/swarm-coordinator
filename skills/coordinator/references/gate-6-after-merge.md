@@ -13,8 +13,12 @@ after every ticket lands on the review target:
 - `wave_preview`: the actual local `preview/wave-<W>` tip, **before** opening
   the batch PR. The ordinary preview gate is not a joint review.
 
+Wait for `JOINT_REVIEW_CLEAN` from the named reviewer before recording.
+On `JOINT_REVIEW_CHANGES_NEEDED`, route defects to the fix developer, resolve
+any blocked checks, and ask the reviewer for one recheck.
+
 Use a clean checkout of the target. For preview, add `--worktree <preview_wt>`
-and `--branch preview/wave-<W>`. Record only a clean verdict:
+and `--branch preview/wave-<W>`. Record the clean verdict:
 
 ```bash
 python3 "$SKILL_DIR/scripts/coord_cli.py" verify-wave --wave "$W" \
@@ -32,8 +36,9 @@ joint-fix branch refs needed for this proof until the clean receipt is recorded.
 To check the receipt, repeat without `--joint-clean` or `--reviewer`. For
 handoff, pass the same wave and issue flags to `wave-handoff --write`. A regular launch rechecks it. The receipt stays valid if the reviewed commit is an ancestor of
 the live target and no later change touches a file changed by the wave.
-Otherwise get a fresh review and rewrite any handoff. Do not close the wave
-or start the next wave without a valid receipt. In `wave_preview`, also wait
+Otherwise get a fresh review and rewrite any handoff. Mark local tickets done
+as they merge. Only the wave waits: do not close it or start the next wave
+without a valid receipt. In `wave_preview`, also wait
 for the batch PR to merge before closing or handing off the wave.
 
 ### Gate 6 — Merged, Worktree Reap & Next Wave Pull

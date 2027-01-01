@@ -10,8 +10,10 @@ batch PR opens. In other modes, review the configured base.
 Start fresh. Read the acceptance criteria and try the points where changes
 meet in a safe running app or test environment. Check shared inputs, state,
 permissions, and errors where relevant. Stay read-only on repository branches.
-Report the commit, tickets, steps, and expected and actual results. Cite the
-ticket requirement each defect breaks. Report blocked checks as blockers.
+Post `JOINT_REVIEW_CLEAN` if the interaction checks pass. Post
+`JOINT_REVIEW_CHANGES_NEEDED` if a defect remains or a check is blocked.
+Use the same verdicts after the fix recheck. Report the commit, tickets, steps,
+and expected and actual results. Cite the ticket requirement each defect breaks.
 If the reviewer dies, start a fresh reviewer with a numeric suffix, for
 example `joint-rev-w3-2`, and record the name that actually did the review.
 

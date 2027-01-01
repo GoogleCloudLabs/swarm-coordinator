@@ -9,7 +9,8 @@ fall back to `wait` and report a `config_warnings` entry:
 - `wait` (default) keeps the locks, bundles, and depth-1 staging below.
 - `together` gives each ready ticket its own developer, branch, and file
   list. `bundle_candidates` is empty. Pass the active wave's ticket numbers
-  to `backlog --json --wave-issues`. Without the flag, all locks stay in place.
+  separated by spaces, as in `backlog --json --wave-issues 1 2 3`. Without the
+  flag, all locks stay in place.
   Only ordinary same-wave peer locks are exempt. Keep sensitive and external
   locks, teammate lanes, dependencies, lane limits, and quota reserve.
 

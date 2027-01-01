@@ -30,7 +30,8 @@ forward and rerun `verify-gate`.
 After each integration, send `MAIN_MOVED` with the ref and SHA to all
 unmerged developers so they merge forward and rerun `verify-gate`. Send
 conflict resolutions that change production code for delta adversarial
-review. The re-review rules below still apply.
+review. The re-review rules below still apply. Mark local tickets done when
+they merge. Only the wave waits for a required joint receipt.
 
 ### Gate 5 — Ready PR Settle, Human Review & Fast-Drain Merge (`pr-mgr`)
 1. **Distill pitfalls:** If Gate 4 caught a repeatable codebase or harness trap not yet in `.agents/coordinator/review-pitfalls.md`, add one validated single-line rule via `coord_cli.py pitfalls --area <slug> --origin <BUCKET> --add "<rule>"`.

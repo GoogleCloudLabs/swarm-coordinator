@@ -77,7 +77,7 @@ python3 <SKILL_DIR>/scripts/coord_cli.py worktrees --skip-sizes
 - Fix what `audit-ci-parity` reports (`missing_gaps`, `scoped_gate_blind_spots`) before you dispatch the wave.
 - `overlapping_tickets`: `wait` (default) keeps locks, bundles, and depth-1
   staging. `together` uses one developer and branch per ticket, no bundles.
-  Pass `--wave-issues` to `backlog --json` to exempt only same-wave peer locks.
+  `backlog --json --wave-issues 1 2 3` exempts only same-wave peer locks.
   `together` falls back to `wait` with a `config_warnings` entry if
   `auto_merge` is false or `dry_run` is true.
 - Honor the host lane limit and 15% quota reserve. Leave `teammate_lane` alone.
@@ -159,7 +159,7 @@ Read `<SKILL_DIR>/references/gate-5-ready-and-merge.md` when a ticket has a clea
 - **Do:** when `backlog_source == "local"`, close the ticket with `coord_cli.py ticket <N> --set-state done`. Terminate `dev-<N>` and `adv-rev-<N>`, prune merged worktrees (`coord_cli.py worktrees --skip-sizes --prune-merged`), and archive `#t-<N>`. Run `coord_cli.py backlog` before the next dispatch.
 - **Human escapes:** when the merge notice carries `HUMAN_ESCAPE_CAPTURED PR #<PR>`, read `python3 <SKILL_DIR>/scripts/coord_cli.py escapes --undistilled --json`, act on the `escape` records with a check or a lesson, and then run `coord_cli.py escapes --mark-distilled <PR> --cause code` (or `--cause process`).
 - **Scorecard:** at each wave boundary run `python3 <SKILL_DIR>/scripts/coord_cli.py scorecard --window last20 --json` and act on `operatorBrief`, top card first. If the answer has `dataWarnings`, tell the operator before acting on its numbers. Report the outcome of a Scorecard action with `coord_cli.py operator-action`.
-- **Together wave:** for two or more tickets, require a clean joint receipt before closure, handoff, or next dispatch. In `wave_preview`, review the preview tip before opening the batch PR, then wait for it to merge. Read `<SKILL_DIR>/references/role-joint-review.md` first.
+- **Together wave:** for two or more tickets, require a clean joint receipt before wave closure, handoff, or next dispatch. In `wave_preview`, review the preview tip before opening the batch PR, then wait for it to merge. Read `<SKILL_DIR>/references/role-joint-review.md` first.
 - **Handoff guards:** Hand off only when no worker is mid-task and there is no unanswered owner question, active merge, or unsaved work. Clear other holds if you can; after the wave checks pass, carry on in this conversation if held.
 - **Light wave handoff:** If `fresh_coordinator_per_wave` is `true`, only the original coordinator runs `wave-handoff --write`. On success, end the wave's workers and add `lead-w<N>` on the same model with the note. The lead starts a `monitor`. Never call `wave-handoff --launch`.
 - **Regular wave handoff:** If `fresh_coordinator_per_wave` is `true`, write the note, end workers, and run `wave-handoff --launch --model <model>` with your model. Omit `--model` if unknown and say so. End with one line naming the new conversation. If unsupported, continue in place.

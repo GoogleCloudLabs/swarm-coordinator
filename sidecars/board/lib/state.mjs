@@ -77,6 +77,7 @@ import {
   isRealTicketTitle,
   parseWorkerNameIssues,
 } from './gates.mjs';
+import { parseWaveWorkerName } from './worker_roles.mjs';
 import {
   buildUpNextQueue,
   formatReviewDigestMarkdown,
@@ -2085,6 +2086,14 @@ function buildFullStateWithoutVersion(
     (m) => !['coordinator', 'pr-mgr', 'monitor'].some((p) => m.name === p || m.name.startsWith(`${p}-`))
   );
 
+  const waveWorkers = [];
+  if (!activeSwarm.isArchived) {
+    for (const { name, killed, state, quotaError, errorReason, activity } of nonSys) {
+      const waveWorker = killed ? null : parseWaveWorkerName(name);
+      if (waveWorker) waveWorkers.push({ ...waveWorker, name, state, quotaError, errorReason, activity });
+    }
+  }
+
   const dismissedEscalations = fixture?.dismissedEscalations || operatorState.dismissedEscalations;
   let escalation = null;
   const coord = enrichedMembers.coordinator;
@@ -2380,6 +2389,7 @@ function buildFullStateWithoutVersion(
     worktrees: rc.worktrees.summary,
     waveGate: fixture || projectUnknown ? null : readLatestWaveReceipt(repoRoot),
     daemons,
+    ...(waveWorkers.length > 0 ? { waveWorkers } : {}),
     escalation,
     reviewQueue,
     reviewDigestMarkdown,

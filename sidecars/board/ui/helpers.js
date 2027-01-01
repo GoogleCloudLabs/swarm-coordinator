@@ -980,13 +980,14 @@ function renderTelemetryStrip(data) {
 
   const pools = data.quotaPools || [];
   const daemons = data.daemons || [];
+  const waveWorkers = data.waveWorkers || [];
   const coordDaemon = daemons.find(
     (d) => d.name === 'coordinator' || d.name.startsWith('coordinator-')
   );
   const prMgr = daemons.find((d) => d.name.startsWith('pr-mgr'));
   const mon = daemons.find((d) => d.name.startsWith('monitor'));
 
-  if (pools.length === 0 && daemons.length === 0) {
+  if (pools.length === 0 && daemons.length === 0 && waveWorkers.length === 0) {
     strip.innerHTML = '';
     return;
   }
@@ -1040,6 +1041,15 @@ function renderTelemetryStrip(data) {
         <strong class="mono">${daemons.length}</strong>
       </span>
     `);
+  }
+
+  for (const w of waveWorkers) {
+    const isError = w.state === 'error' || w.quotaError;
+    const detail = explainWorkerState(w.state, w.quotaError, w.errorReason || w.activity);
+    summaryPills.push(`<span class="quota-pill ${isError ? 'low' : ''}" ${tipAttr(w.name, detail)}>
+      <span class="pulse-dot ${esc(isError ? 'error' : w.state)}"></span>
+      <span>Wave ${esc(w.wave)} ${w.kind === 'joint-rev' ? 'joint review' : 'joint fix'}</span>
+    </span>`);
   }
 
   const quotaCards = pools.map((p) => {

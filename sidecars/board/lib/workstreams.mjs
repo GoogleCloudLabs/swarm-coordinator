@@ -28,6 +28,7 @@ import {
   parseWorkerNameIssues,
   parseWorkerNameNumbers,
 } from './gates.mjs';
+import { parseWaveWorkerName } from './worker_roles.mjs';
 import {
   WORKSTREAM_ID_BASE,
   parseWorkerNameWorkstream,
@@ -1685,13 +1686,16 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
     const isExplicitlyTagged =
       kind !== 'brief' && (issueField > 0 || leadingBlock.tags.length > 0);
 
-    let briefTargetWorker = '';
+    // A joint brief names the tickets to check, not a bundle to work on.
+    const firstMention = leadingBlock.mentions[0];
+    const waveBriefTarget = kind === 'brief' && parseWaveWorkerName(firstMention) ? firstMention : '';
+    let briefTargetWorker = waveBriefTarget;
     let briefTagIssues = [];
     let briefClosesIssues = [];
     let briefExplicitIssues = [];
     let briefPhraseIssues = [];
     let briefBundleIssues = [];
-    if (kind === 'brief') {
+    if (kind === 'brief' && !waveBriefTarget) {
       const lead = BRIEF_LEADING_MENTION_RE.exec(trimmedTxt);
       if (lead?.[1]) briefTargetWorker = lead[1];
       const refs = extractBriefIssueRefParts(txt);
@@ -1708,7 +1712,7 @@ function indexTicketBoardMessages(ticketBoardMsgs) {
     if (issueField > 0) issueSetLocal.add(issueField);
 
     if (kind === 'brief') {
-      for (const n of leadingBlock.tags) {
+      for (const n of waveBriefTarget ? [] : leadingBlock.tags) {
         tagIssues.push(n);
         issueSetLocal.add(n);
       }

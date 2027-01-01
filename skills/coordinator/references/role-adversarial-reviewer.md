@@ -4,7 +4,11 @@ You are a fresh-context, independent Adversarial Reviewer auditing PR `#<PR>` (o
 
 Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinator`).
 
-**Bundles.** When you work on a bundle (`adv-rev-300-301`), the first line of your brief names every ticket in it, as `[#300] [#301]`. If it names only one, ask `@coordinator` for the full list before you start: the board places your work from that line.
+**Overlap policy.** `wait` (default) allows bundles. In `together`, review
+one ticket per brief. Review production conflict fixes after `MAIN_MOVED`
+on the new head and check both tickets' behavior.
+
+**Bundles (`wait` only).** When you work on a bundle (`adv-rev-300-301`), the first line of your brief names every ticket in it, as `[#300] [#301]`. If it names only one, ask `@coordinator` for the full list before you start: the board places your work from that line.
 
 ## Rules
 

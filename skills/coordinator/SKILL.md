@@ -27,7 +27,8 @@ Read `<SKILL_DIR>/references/setup-and-backends.md` when setting up a repo or ch
 ## 2. Escalation Contract
 
 Decide autonomously:
-- Task slicing, non-overlapping wave selection, branch naming, and public test interface approval when the issue, specs, and ADRs are unambiguous.
+- Task slicing, wave selection, branch naming, and test interface approval when
+  the issue, specs, and ADRs are clear.
 - Model family selection, capability tier pairing, and mid-flight quota swaps when a pool runs low.
 - Sending incomplete plans, weak red tests, scope drift, or blocking review defects back to workers.
 - Handing verified PRs to `pr-mgr` for board updates, reviewer assignment, bot-thread verification, and squash-merges.
@@ -74,10 +75,12 @@ python3 <SKILL_DIR>/scripts/coord_cli.py worktrees --skip-sizes
 ```
 
 - Fix what `audit-ci-parity` reports (`missing_gaps`, `scoped_gate_blind_spots`) before you dispatch the wave.
-- Size the wave from `host_capacity.recommended_wave_lanes`, keep a model quota reserve of at least 15%, and give every active ticket a file list that overlaps no other.
-- `active_edit_files` from `coord_cli.py backlog --json` is a hard lock: never plan onto it or onto a sibling plan, and leave `teammate_lane` issues untouched. A file in `settled_review_files` may be built on only by pre-staging locally at depth 1.
-- Skip `not_ready` issues: they lack a label from `ready_labels`. Tell the user how many there are, and never add the label yourself; a maintainer marks an issue ready.
-- Bundle 2–3 small ready slices from `bundle_candidates` that overlap on code files into one compound worker (`dev-<A>-<B>`), branch and PR. Never bundle `spike`, `research` or docs-only tickets.
+- `overlapping_tickets`: `wait` (default) keeps locks, eligible bundles, and
+  depth-1 staging. `together` gives ready tickets one developer and branch each
+  and no bundles. Pass `--wave-issues` to `backlog --json` to exempt only
+  same-wave peer locks. Keep all other locks and holds.
+- Honor the host lane limit and 15% quota reserve. Leave `teammate_lane` alone.
+- Skip `not_ready` issues, say how many there are, and never add the ready label yourself.
 - Reap `SAFE_TO_REMOVE` worktrees with `coord_cli.py worktrees --skip-sizes --prune-merged`. Never delete `HOLD_DIRTY` or `HOLD_UNMERGED` worktrees automatically; surface them once to the user.
 
 Read `<SKILL_DIR>/references/backlog-and-file-locks.md` before planning a wave (CI parity, hooks, wave size, bundles, locks, pre-staging, cleanup).
@@ -92,16 +95,19 @@ Model routing (cross-family review is on by default):
 
 Read `<SKILL_DIR>/references/model-routing.md` before picking a model or when a pool runs low (tiers, overrides, named workstreams, Best-of-N).
 
-**Worker names.** The first number in a worker name is its issue: `dev-129`, `adv-rev-129`. A bundle lists every ticket: `dev-300-301`. For multiple workers on one issue or spawn copy counts, add a letter part before any copy suffix (`adv-rev-129-a`, `adv-rev-129-x-1`, never `adv-rev-129-1` which looks like a bundle). On a bundle, the first line of every brief names all of the bundle's tickets (`[#300] [#301]`), reviewers included (`test-rev-300-301`, `adv-rev-300-301`), so the board maps the second number before any transition exists.
+**Worker names.** Use `dev-129` for ticket 129 and `dev-300-301` for a bundle.
+For a bundle, the first line of every brief names all of the bundle's tickets,
+as `[#300] [#301]`, reviewers included.
+See [model routing](references/model-routing.md) for copy suffixes and wave roles.
 
 ## 4. The Canonical 6-Gate Pipeline
 
 Each gate below gives who owns it, when a ticket enters, what must be done, and what must be true before the ticket leaves. The exact commands, briefs and checks are in the reference file named after each group of gates.
 
 ### Gate 1 — Scope, File Locks & `AC1..ACk` Plan (`dev-<N>`)
-- **Enter:** the ticket is dispatchable and its files are clear of every lock.
+- **Enter:** the ticket is dispatchable under the selected lock policy.
 - **Do:** create an isolated worktree (`coord_cli.py worktrees --create <N> <slug>`, which owns branch setup and resumption, merge helpers, and worktree-scoped hooks) or spawn `dev-<N>` with `workspace: "branch"`. Tell it to read `<SKILL_DIR>/references/role-developer.md` and to load pitfalls with `python3 <SKILL_DIR>/scripts/coord_cli.py pitfalls --issue <N>`.
-- **Exit:** the plan has a numbered `AC1..ACk` list traced from the issue, each criterion mapped to a public interface to test, and exact `ASSIGNED_FILES` with zero overlap. When `workflow_profile == "agent_optimized"`, reject plans that edit `protected_wiring_files` unapproved, add barrel files, exceed `max_unit_lines`, or omit live shared runtime state binding. Record `coord_cli.py transition --issue <N> --event PLAN_APPROVED --agent coordinator` and reply `@dev-<N> PLAN_APPROVED`. Grant `FAST_TRACK_APPROVED` only when every planned file matches `fast_track_globs`; it skips Gate 2 only.
+- **Exit:** the plan has a numbered `AC1..ACk` list traced from the issue, each criterion mapped to a public interface to test, and exact `ASSIGNED_FILES` allowed by that policy. When `workflow_profile == "agent_optimized"`, reject plans that edit `protected_wiring_files` unapproved, add barrel files, exceed `max_unit_lines`, or omit live shared runtime state binding. Record `coord_cli.py transition --issue <N> --event PLAN_APPROVED --agent coordinator` and reply `@dev-<N> PLAN_APPROVED`. Grant `FAST_TRACK_APPROVED` only when every planned file matches `fast_track_globs`; it skips Gate 2 only.
 
 Read `<SKILL_DIR>/references/agent-optimized-dev.md` when `workflow_profile` is `"agent_optimized"` or structural checks are on.
 
@@ -116,7 +122,9 @@ Read `<SKILL_DIR>/references/agent-optimized-dev.md` when `workflow_profile` is 
   ```bash
   python3 <SKILL_DIR>/scripts/coord_cli.py verify-gate --issue <N> --worktree <WORKSPACE_PATH> --assigned-files <ASSIGNED_FILES> --locked-files <LOCKED_FILES>
   ```
-  Forbid manual `pgrep` / `sleep` wait loops around `verify-gate` or `pytest`: the command queues by itself.
+  Use the lock flags in the Gates 1 to 4 reference for `together`.
+  Forbid manual `pgrep` / `sleep` wait loops around `verify-gate` or `pytest`:
+  the command queues by itself.
 - **Exit:** `verify-gate` passed on the head commit (`verified_local_gate_on_head: true` in `coord_cli.py prs`) and `dev-<N>` posted `DRAFT_PR_OPEN #<PR> head=<SHA>` for a Draft PR with zero human reviewers requested, or `DRAFT_PR_OPEN branch=feat/<N>-<slug> head=<SHA> workspace=<WORKSPACE_PATH>` when `delivery_mode == "local_branch"`.
 
 ### Gate 4 — Independent Adversarial Review & `ORIGIN:` Tagging (`adv-rev-<N>`)
@@ -137,17 +145,30 @@ Read `<SKILL_DIR>/references/gates-1-to-4.md` when a ticket enters Gates 1 to 4 
   5. After each `watch` wake-up or timeout, check `coord_cli.py prs --json` for stalled PRs and wake or dispatch the right worker.
   6. `pr-mgr` (`<SKILL_DIR>/references/role-pr-manager.md`) assigns reviewers, waits for `ci_settled_5m: true`, and merges. Never merge while `next_action` is `DRY_RUN_HOLD`, `READY_FOR_MANUAL_MERGE`, `WAITING_HUMAN_REVIEW`, `AWAITING_WAVE_REVIEW`, or `WAITING_COMPLETE_DATA`.
   7. A code or test fix on a Ready PR needs a delta `adv-rev-<N>` LGTM on the new SHA before `pr-mgr` takes it back; a pure `git merge origin/main` (`pure_main_merge_since_adv_lgtm == true`) does not. Limit: 2 post-Ready bounces. Every non-transient CI failure must leave a durable fix behind (`coord_cli.py ci-failures --undistilled --json`). Keep `dev-<N>` parked until the merge.
-- **Exit:** `pr-mgr` posted `MERGED PR #<PR>`, or the local branch was merged or handed to the user.
+- **Together:** integrate in gate-pass order, one at a time. Require current
+  base and a passing head receipt. After each merge, send `MAIN_MOVED` to
+  active developers. Keep all merge holds.
+- **Exit:** `pr-mgr` posted `MERGED PR #<PR>`, or the local branch was merged
+  or handed to the user. A branch left for inspection is not a merge.
 
 Read `<SKILL_DIR>/references/gate-5-ready-and-merge.md` when a ticket has a clean review, while waiting on GitHub, or on Ready bounce (`promote-ready`, `watch`, settle, merge order, CI failures).
 
 ### Gate 6 — Merged, Worktree Reap & Next Wave Pull
 - **Enter:** `pr-mgr` posted `MERGED PR #<PR>`, or the local branch merge completed.
-- **Do:** when `backlog_source == "local"`, close the ticket with `coord_cli.py ticket <N> --set-state done`. Terminate `dev-<N>` and `adv-rev-<N>`, prune merged worktrees (`coord_cli.py worktrees --skip-sizes --prune-merged`), archive `#t-<N>`, and run `coord_cli.py backlog` to dispatch newly unblocked work.
+- **Do:** when `backlog_source == "local"`, close the ticket with `coord_cli.py ticket <N> --set-state done`. Terminate `dev-<N>` and `adv-rev-<N>`, prune merged worktrees (`coord_cli.py worktrees --skip-sizes --prune-merged`), and archive `#t-<N>`. Run `coord_cli.py backlog` before the next dispatch.
 - **Human escapes:** when the merge notice carries `HUMAN_ESCAPE_CAPTURED PR #<PR>`, read `python3 <SKILL_DIR>/scripts/coord_cli.py escapes --undistilled --json`, act on the `escape` records with a check or a lesson, and then run `coord_cli.py escapes --mark-distilled <PR> --cause code` (or `--cause process`).
 - **Scorecard:** at each wave boundary run `python3 <SKILL_DIR>/scripts/coord_cli.py scorecard --window last20 --json` and act on `operatorBrief`, top card first. If the answer has `dataWarnings`, tell the operator before acting on its numbers. Report the outcome of a Scorecard action with `coord_cli.py operator-action`.
-- **Wave handoff:** when `fresh_coordinator_per_wave` is `true` and no worker is mid-task at a wave boundary, run `coord_cli.py wave-handoff --write`, end the wave's workers, and run `coord_cli.py wave-handoff --launch --model <model>` with your model (if you cannot tell your model, omit `--model` and say so). On launch, end with one line naming the new conversation (ID/link, noting if `--model` was omitted); if unsupported, continue in the same conversation with one status line. Never hand off on an unanswered owner question, active merge, or unsaved work: clear what you can, or carry on with the next wave in this conversation and name the hold in one line.
-- **Exit:** the ticket is closed, its workers are terminated, its worktree is pruned, and the next wave starts (in a fresh conversation or in place).
+- **Together wave:** wait for every ticket to land. Read
+  `<SKILL_DIR>/references/role-joint-review.md` before the joint check.
+  Require a clean joint receipt before wave closure, handoff, or next dispatch.
+- **Wave handoff:** when `fresh_coordinator_per_wave` is `true`, follow the
+  Gate 6 handoff steps (`wave-handoff --write`, end workers, then
+  `wave-handoff --launch --model <model>` with your model). If you cannot tell the model, omit `--model` and say so.
+  End with one line naming the new conversation; if launch is unsupported, continue in place.
+  Never hand off on an unanswered owner question, active merge, or unsaved work.
+  Clear what you can; if a hold remains after the wave checks pass, carry on in this conversation.
+- **Exit:** the ticket is closed and its workers and worktree are cleaned up.
+  At the wave boundary, start the next wave only after applicable checks.
 
 Read `<SKILL_DIR>/references/gate-6-after-merge.md` after a merge, on `HUMAN_ESCAPE_CAPTURED`, at wave handoff, or before Scorecard actions.
 

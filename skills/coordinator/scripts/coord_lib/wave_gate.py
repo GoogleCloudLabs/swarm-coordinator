@@ -19,7 +19,8 @@ Runs optional `semantic_graph_check_cmd` (fail-fast freshness check) and `wave_g
 combined wave branch, such as `preview/wave-<N>`, with the same time limit and
 process-group handling as `verify-gate`. Each run that reaches a command appends a receipt
 pinned to the commit it tested to `.agents/coordinator/runtime/wave_receipts.jsonl` in the
-main checkout.
+main checkout. In together mode, wave completion also requires a joint review receipt
+for the current base and complete wave ticket set.
 """
 
 from __future__ import annotations
@@ -28,13 +29,21 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from coord_lib import cli_attr
-from coord_lib.config import _profiles, _runtime_context, _utc_now
+from coord_lib.config import (
+    DEFAULT_RUNTIME_REL,
+    _configured_base_branch,
+    _profiles,
+    _runtime_context,
+    _utc_now,
+    _view_only,
+)
 from coord_lib.gate_settings import resolve_wave_gate_command
 from coord_lib.pr_enrichment import _default_worktree
 from coord_lib.transitions import _runtime_dir_path
@@ -49,6 +58,76 @@ WAVE_RECEIPTS_NAME = "wave_receipts.jsonl"
 
 def _wave_receipts_path(repo_root: Path) -> Path:
     return _runtime_dir_path(repo_root) / WAVE_RECEIPTS_NAME
+
+
+class JointReviewError(ValueError):
+    """The requested wave cannot close on the current base."""
+
+
+def joint_review_target(
+    repo_root: Path, cfg: dict[str, Any], wave: int | None, issues: list[int] | None
+) -> dict[str, Any]:
+    """Pin the complete supplied ticket set to the live local or hosted base."""
+    if (
+        type(wave) is not int
+        or wave < 1
+        or not isinstance(issues, list)
+        or not issues
+        or any(type(issue) is not int or issue < 1 for issue in issues)
+    ):
+        raise JointReviewError("Joint review requires --wave and every --issue (positive numbers).")
+    branch = _configured_base_branch(cfg)
+    ref = f"refs/heads/{branch}"
+    local = cfg.get("delivery_mode") == "local_branch"
+    cmd = (
+        ["show-ref", "--verify", "--hash", ref]
+        if local
+        else ["ls-remote", "--refs", "--exit-code", "origin", ref]
+    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), *cmd],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        proc = None
+    fields = proc.stdout.split() if proc and proc.returncode == 0 else []
+    if not fields or fields[1:] != ([] if local else [ref]):
+        source = branch if local else f"origin/{branch}"
+        raise JointReviewError(f"Could not resolve live base {source} for joint review.")
+    return {
+        "branch": branch,
+        "head_oid": fields[0],
+        "wave": wave,
+        "issues": sorted(set(issues)),
+        "joint_reviewer": f"joint-rev-w{wave}",
+    }
+
+
+def require_joint_review(repo_root: Path, target: dict[str, Any]) -> None:
+    """Require the newest receipt for this wave, ticket set, reviewer and current commit."""
+    path = repo_root / DEFAULT_RUNTIME_REL / WAVE_RECEIPTS_NAME
+    try:
+        with path.open(encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            lines = fh.readlines()
+        for line in reversed(lines):
+            row = json.loads(line) if line.strip() else None
+            if isinstance(row, dict) and all(row.get(key) == val for key, val in target.items()):
+                if row.get("passed") is True and row.get("joint_review_clean") is True:
+                    return
+                break
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        raise JointReviewError(f"Could not read joint review receipts: {exc}.") from exc
+    raise JointReviewError(
+        f"No clean joint review for wave {target['wave']} and its ticket set at "
+        f"{target['branch']}@{target['head_oid'][:12]}."
+    )
 
 
 def _current_branch(worktree: Path) -> str:
@@ -88,6 +167,11 @@ def _emit(args: argparse.Namespace, payload: dict[str, Any], code: int) -> int:
         print(f"[verify-wave] SKIPPED: {payload['reason']}")
     elif payload.get("error"):
         print(f"[verify-wave] REFUSED: {payload['error']}", file=sys.stderr)
+    elif payload.get("joint_review_clean"):
+        print(
+            f"[verify-wave] PASS: joint review clean for wave {payload['wave']} "
+            f"@ {payload['head_oid'][:12]}"
+        )
     else:
         verdict = "PASS" if payload["passed"] else "FAIL"
         print(
@@ -127,7 +211,32 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
     _, graph_cmd, graph_errors = _profiles.resolve_semantic_graph_settings(cfg)
     if graph_errors:
         return _refuse(args, "; ".join(graph_errors))
-    if command is None and graph_cmd is None:
+    together = cfg.get("overlapping_tickets") == "together"
+    wave, issues, reviewed_head, reviewer = args.wave, args.issue, args.joint_clean, args.reviewer
+    has_joint_args = any(val is not None for val in (wave, issues, reviewed_head, reviewer))
+    if has_joint_args and not together:
+        return _refuse(args, "Joint review flags require overlapping_tickets=together.")
+    if reviewed_head is not None and _view_only():
+        return _refuse(args, "Recording a joint review is disabled when COORD_VIEW_ONLY=1.")
+
+    target_wt: Path | None = None
+    joint: dict[str, Any] = {}
+    if together:
+        target_wt = Path(args.worktree).resolve() if args.worktree else _default_worktree(args)
+        branch = _current_branch(target_wt)
+        preview_gate = (
+            not has_joint_args
+            and cfg.get("delivery_mode") == "wave_preview"
+            and re.fullmatch(r"preview/wave-[1-9]\d*", branch)
+            and branch != _configured_base_branch(cfg)
+        )
+        if not preview_gate:
+            try:
+                joint = joint_review_target(repo_root, cfg, wave, issues)
+            except JointReviewError as exc:
+                return _refuse(args, str(exc))
+
+    if command is None and graph_cmd is None and not joint:
         payload = {
             "ok": True,
             "skipped": True,
@@ -137,7 +246,8 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
         }
         return _emit(args, payload, 0)
 
-    target_wt = Path(args.worktree).resolve() if args.worktree else _default_worktree(args)
+    if target_wt is None:
+        target_wt = Path(args.worktree).resolve() if args.worktree else _default_worktree(args)
     head = _read_head_oid(target_wt)
     if not head:
         return _refuse(args, f"No committed HEAD in {target_wt}.", worktree=str(target_wt))
@@ -157,6 +267,25 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
             "so the wave receipt describes one commit.",
             worktree=str(target_wt),
         )
+
+    if joint:
+        if branch != joint["branch"] or head != joint["head_oid"]:
+            return _refuse(
+                args, "Check out the current configured base before verifying joint review."
+            )
+        if reviewed_head is None:
+            if reviewer is not None:
+                return _refuse(args, "--reviewer requires --joint-clean <SHA>.")
+            try:
+                require_joint_review(repo_root, joint)
+            except JointReviewError as exc:
+                return _refuse(args, str(exc))
+            payload = dict(joint, ok=True, skipped=False, passed=True, joint_review_clean=True)
+            return _emit(args, dict(payload, receipt_recorded=False), 0)
+        if reviewed_head != head:
+            return _refuse(args, "The joint reviewer must review the current base commit.")
+        if reviewer != joint["joint_reviewer"]:
+            return _refuse(args, f"Use --reviewer {joint['joint_reviewer']} for this wave.")
 
     timeout_s = _resolve_gate_timeout_seconds(cfg, getattr(args, "timeout_seconds", None))
     graph_check: dict[str, Any] | None = None
@@ -204,12 +333,21 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
         exit_code = int(wave_run["exit_code"])
         timed_out = bool(wave_run["timed_out"])
         output_tail = str(wave_run["output_tail"])
-    else:
-        assert graph_check is not None
+    elif graph_check is not None:
         passed = bool(graph_check["passed"])
         exit_code = int(graph_check["exit_code"])
         timed_out = bool(graph_check["timed_out"])
         output_tail = str(graph_check["output_tail"])
+    else:
+        passed, exit_code, timed_out, output_tail = True, 0, False, ""
+
+    if joint:
+        try:
+            current = joint_review_target(repo_root, cfg, wave, issues)
+        except JointReviewError as exc:
+            return _refuse(args, str(exc))
+        if current != joint or not cli_attr("_is_worktree_clean_for_receipt")(target_wt):
+            return _refuse(args, "Base or worktree changed during joint verification; retry.")
 
     total_duration = round(
         (float(graph_check["duration_seconds"]) if graph_check else 0.0)
@@ -224,7 +362,10 @@ def cmd_verify_wave(args: argparse.Namespace) -> int:
         "exit_code": exit_code,
         "duration_seconds": total_duration,
         "timed_out": timed_out,
+        **joint,
     }
+    if joint:
+        row["joint_review_clean"] = passed
     receipts_path = _wave_receipts_path(repo_root)
     _append_wave_receipt(receipts_path, row)
     payload = {

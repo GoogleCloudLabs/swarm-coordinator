@@ -4,6 +4,7 @@
   "tickets_dir": ".agents/coordinator/tickets",
   "backlog_command": null,
   "delivery_mode": "github_pr",
+  "overlapping_tickets": "wait",
   "base_branch": "main",
   "gate_command": null,
   "gate_timeout_seconds": 900,

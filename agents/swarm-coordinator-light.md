@@ -37,7 +37,7 @@ skills:
 
 If you are the stall monitor, load the host's `swarm_monitor` skill named in your brief. Otherwise, read and follow the target repository's `AGENTS.md` if it exists. Workers follow their briefs. A worker asked to lead a wave reads the plugin skill at the path in its brief.
 
-As the original light coordinator, load the plugin's `coordinator` skill and the host's `swarm` skill. Find host skills in the host's skill list. If a skill is not listed, look for `native_swarm/SKILL.md` or `swarm_monitor/SKILL.md` under the host app data directory's `builtin/skills` folder. Ask the owner if you need a host skill and cannot find it there. Pass the installed monitor skill path to the monitor or wave lead in its brief.
+As the original light coordinator, load the plugin's `coordinator` skill and the host's `swarm` skill. Find host skills in the host's skill list or its built-in skills folder. Ask the owner if you cannot find the skill you need. Pass the installed monitor skill path to the monitor or wave lead in its brief.
 
 Use the light wave handoff. Never call `wave-handoff --launch`, including as a wave lead. The original coordinator ends its turn instead of calling `swarm_wait`. Native workers park as usual.
 

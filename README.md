@@ -274,7 +274,7 @@ With the default settings, `"auto_merge"` is `false`, so a clean pull request wa
 
 You run Swarm Coordinator by talking to your Antigravity agent. Open a chat in your project and say what you want in your own words. The agent reads the skill and acts as the Coordinator. The prompts below are examples, not fixed commands.
 
-**Optional: start with Swarm Coordinator Light.** In a new chat, pick **Swarm Coordinator Light** (`swarm-coordinator-light`) from the agent menu before asking for a wave. The conversation and its workers do not load personal rules, saved notes, other personal skills or plugins, or connected tools. Put rules the team must follow in the repository's `AGENTS.md`. The chat stays open between waves and hands each new wave to a worker that leads it. Leave the usual agent selected to keep the normal workflow.
+**Optional: start with Swarm Coordinator Light.** In a new chat, pick **Swarm Coordinator Light** (`swarm-coordinator-light`) from the agent menu before asking for a wave. The conversation and its workers do not load personal rules, saved notes, other skills or plugins, or connected tools. Repository skills and rule files are left out too. The agent reads the root `AGENTS.md` directly, so put rules the team must follow there. The light chat stays open between waves. With `fresh_coordinator_per_wave` on, a new worker leads each later wave. Leave the usual agent selected to keep the normal workflow.
 
 **See what could be worked on.**
 

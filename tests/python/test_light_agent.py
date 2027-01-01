@@ -89,8 +89,8 @@ class LightAgentTests(unittest.TestCase):
         for pointer in (
             "`coordinator`",
             "`swarm`",
-            "native_swarm/SKILL.md",
-            "swarm_monitor/SKILL.md",
+            "built-in skills folder",
+            "`swarm_monitor`",
             "AGENTS.md",
         ):
             self.assertIn(pointer, body)
@@ -122,6 +122,15 @@ class LightAgentTests(unittest.TestCase):
         self.assertIn("`--merge-in-progress`", text)
         self.assertRegex(text, r"(?i)in every worker brief.+replace `@coordinator` and `@pr-mgr`")
         self.assertRegex(text, r"(?i)relays? owner replies")
+        self.assertIn("carry on with the next wave in this conversation", text)
+        self.assertRegex(text, r"(?i)same lead.+new brief.+next wave")
+        self.assertIn("`lead-w<N>-2`", text)
+
+    def test_fresh_coordinator_can_be_disabled_for_light_waves(self) -> None:
+        for path in (GATE_6, Path("sidecars/board/lib/settings.mjs")):
+            with self.subTest(path=path):
+                text = " ".join((REPO_ROOT / path).read_text(encoding="utf-8").split())
+                self.assertRegex(text, r"(?i)false.{0,80}original coordinator runs every wave")
 
     def test_release_tarball_keeps_the_agent_next_to_its_skill(self) -> None:
         text = self.agent_text()

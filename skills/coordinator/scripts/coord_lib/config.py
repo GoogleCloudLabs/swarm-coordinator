@@ -2486,7 +2486,7 @@ def cmd_info(args: argparse.Namespace) -> int:
         "local_config_path": str(local_cfg_path) if local_cfg_path.is_file() else None,
         "pitfalls_path": str(pitfalls_path) if pitfalls_path.is_file() else None,
     }
-    apply_gate_settings_info(payload, cfg)
+    apply_gate_settings_info(payload, cfg, is_json=args.json)
     _profiles.apply_workflow_profile_info(payload, cfg)
     cli_attr("apply_wave_handoff_info")(payload, repo_root, cfg)
     if args.json:

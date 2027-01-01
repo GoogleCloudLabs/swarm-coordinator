@@ -4,7 +4,16 @@ You are `pr-mgr`, the persistent Pull Request Management and Board Hygiene agent
 
 Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinator`), and inspect repository settings once on startup via `python3 <SKILL_DIR>/scripts/coord_cli.py info --json` (`gh_cli`, `gh_repo_arg`, `base_branch`, `owner_login`, `default_reviewers`, `bot_logins`, `gate_command`, `settle_seconds`, `dry_run`, `auto_merge`).
 
-**Bundles.** For a bundle, the first line of a brief or hand-over names every ticket in it, as `[#300] [#301]`. If one names a single ticket for a pull request that closes several, ask `@coordinator` for the full list.
+**Overlap policy.** `wait` (default) uses leaf-first order. `together` uses
+[serial integration](gate-5-ready-and-merge.md#serial-integration-in-together):
+fetch and require live base plus a passing exact-head receipt before merging.
+Both `prs` and `promote-ready` check the live remote base, not just the
+local tracking ref. On `STALE_BASE_NEEDS_MERGE`, send the lane back to merge
+the live base and rerun `verify-gate`. A CI pass is not a substitute for a
+gate receipt. Keep all other holds. Report each merge and new base SHA for
+`MAIN_MOVED` notices.
+
+**Bundles (`wait` only).** For a bundle, the first line of a brief or hand-over names every ticket in it, as `[#300] [#301]`. If one names a single ticket for a pull request that closes several, ask `@coordinator` for the full list.
 
 ## Hard Rules
 
@@ -103,12 +112,14 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
        `python3 <SKILL_DIR>/scripts/coord_cli.py resolve-thread <thread_id>`
 
    - **`READY_TO_MERGE` (`review_decision == "APPROVED"` or solo-repo `default_reviewers: []` with `adv_lgtm_on_head == true` and `review_decision == null`, `merge_state_status` in `{"CLEAN", "HAS_HOOKS"}`, `ci_settled_5m == true`, 0 unresolved threads) — Leaf-First Fast-Drain Batch Protocol:**
-     Drain all `READY_TO_MERGE` PRs back-to-back in a **single sweep turn** using this strict ordering:
+     In `wait`, drain all `READY_TO_MERGE` PRs back-to-back in a **single sweep
+     turn**, in the order below. In `together`, use gate-pass order instead.
+     Keep the pre-merge checks in steps 4 and 5 in both modes.
      1. **First — Disjoint Leaf PRs:** `overlapping_open_prs == []` AND `touches_shared_contract == false` (land cleanly without creating conflicts on siblings or shared contracts).
      2. **Second — Shared-Contract PRs:** `touches_shared_contract == true` (merging these after leaf PRs avoids triggering trial-merge gates on every leaf PR).
      3. **Third — Overlapping Open PRs:** `overlapping_open_prs != []` (smallest diff first, immediately bouncing colliding siblings after merge).
      4. **Pre-Merge Trial Gate (`needs_trial_merge_gate`):**
-        - When `needs_trial_merge_gate == false`, skip scratch trial-merge testing and squash-merge immediately.
+        - When `needs_trial_merge_gate == false`, skip scratch trial-merge testing and continue to step 5.
         - When `needs_trial_merge_gate == true`, create a temporary detached worktree in your scratch directory (`git worktree add --detach <scratch>/wt-merge-<PR> origin/<base_branch>`), run `git merge --no-commit --no-ff origin/<head_branch>`, execute `gate_command`, and clean up `<scratch>/wt-merge-<PR>` + `git worktree prune`. Bounce to `@coordinator` if the combined trial fails.
      5. **Uncached Pre-Merge Check, Pinned Squash-Merge & Per-PR Typed Transition (Inside the Loop):**
         Immediately before each `pr merge` (including after any `needs_trial_merge_gate` trial), run `python3 <SKILL_DIR>/scripts/coord_cli.py prs --no-cache --json`. Abort and report/bounce if the command fails or `next_action` is no longer `READY_TO_MERGE` for `<head_oid>` (for example, a late `human_review_labels` label, unreadable labels, or `CHANGES_REQUESTED` review). Only when still `READY_TO_MERGE`:
@@ -117,7 +128,13 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
         python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <N> --pr <PR> --event MERGED --head <head_oid[:7]> --agent pr-mgr
         ```
         When draining multiple PRs in a single sweep turn, record `coord_cli.py transition ... --event MERGED` immediately **for each merged PR inside the loop** (not just once at the end of the turn), and when `human_escape == true` on that PR also run `python3 <SKILL_DIR>/scripts/coord_cli.py record-escape --pr <PR> --issue <N>` and include `HUMAN_ESCAPE_CAPTURED PR #<PR>` in your merge notice.
-     6. **Immediate Same-Turn Re-Poll:** Wait 5 seconds, fetch `origin`, and re-run `coord_cli.py prs --no-cache --json` to merge the next `READY_TO_MERGE` PR or immediately bounce any newly `DIRTY` or held sibling PR. Once the batch loop finishes, run `coord_cli.py sync-board --apply`, `coord_cli.py worktrees --skip-sizes --prune-merged`, and post `@coordinator MERGED PR #<PR> ...`.
+     6. **Immediate Same-Turn Re-Poll:** In `wait`, wait 5 seconds, fetch
+        `origin`, and re-run `coord_cli.py prs --no-cache --json` to merge
+        the next `READY_TO_MERGE` PR or bounce a newly `DIRTY` or held PR.
+        In `together`, report the merge and new base SHA immediately. Wait
+        for the next head to pass on the updated base before merging again.
+        After the sweep, sync the board and prune merged worktrees. In `wait`,
+        post `@coordinator MERGED PR #<PR> ...` after the batch loop.
 
    - **`BOT_PR_NEEDS_ASSESSMENT`, `BOT_PR_ASSESSING`, or `BOT_PR_CONCERNS_NEEDS_OPERATOR`:**
      - When an open bot-authored PR (`is_bot_pr == true`) has `next_action == "BOT_PR_NEEDS_ASSESSMENT"`, run `python3 <SKILL_DIR>/scripts/coord_cli.py transition --issue <PR> --pr <PR> --event BOT_PR_ASSESSING --head <head_oid[:7]> --agent pr-mgr` and execute `python3 <SKILL_DIR>/scripts/coord_cli.py assess-bot-pr --pr <PR> --run-gate --record --post --json` (or notify `@coordinator` to run it). Note that `--run-gate` automatically skips fork pull requests (`isCrossRepository: true`), unverified authors, and pull requests with any `high`-severity static concern (reporting `gate_skipped_reason` and leaving `verdict == "CONCERNS"`).

@@ -311,7 +311,9 @@ test('AC3: static import graph across all sidecars/board modules is a strict DAG
   }
 
   const allowedDeps = {
-    scorecard_metrics: new Set(['./runtime.mjs', './models.mjs', './discovery.mjs', './gates.mjs']),
+    scorecard_metrics: new Set([
+      './runtime.mjs', './models.mjs', './discovery.mjs', './gates.mjs', './worker_roles.mjs',
+    ]),
     scorecard_insights: new Set(['./runtime.mjs', './gates.mjs', './scorecard_metrics.mjs']),
     scorecard: new Set([
       './runtime.mjs',

@@ -62,6 +62,14 @@ from coord_lib.config import (
     run_gh_cli,
     update_gh_meta_cache,
 )
+from coord_lib.overlap_policy import (
+    explicit_dependencies,
+    print_backlog_locks,
+    remaining_backlog_locks,
+    report_backlog_header,
+    resolve_overlapping_tickets,
+    teammate_owned,
+)
 from coord_lib.path_policy import is_effective_sensitive_path
 from coord_lib.verdicts import (
     configured_trusted_logins,
@@ -673,6 +681,8 @@ def _evaluate_ready_issue_author_trust(
 def cmd_backlog(args: argparse.Namespace) -> int:
     repo_root, cfg, remote, gh_cli, project_id = _runtime_context(args)
     backlog_source = resolve_backlog_source(repo_root, cfg)
+    overlap_mode = resolve_overlapping_tickets(cfg)
+    together = overlap_mode == "together"
     base_branch = _configured_base_branch(cfg)
     nit_nums = _nit_tracker_numbers(cfg)
     epic_labels = set(normalized_label_names(cfg, "epic_labels"))
@@ -971,6 +981,17 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             clear_warning=fallback_warn is None,
         )
 
+    if together and (wave_issues := getattr(args, "wave_issues", None)):
+        in_flight_files, active_edit_files, settled_review_files = remaining_backlog_locks(
+            cfg,
+            normalized_issues,
+            enriched_pr_by_num,
+            wave_issues,
+            in_flight_files,
+            active_edit_files,
+            settled_review_files,
+        )
+
     tracked_repo_files = _list_tracked_repo_files(repo_root)
     tracked_repo_set = frozenset(tracked_repo_files)
     shared_code_surface = _infer_shared_code_surface(cfg, tracked_repo_files)
@@ -1009,8 +1030,11 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         labels = iss["labels"]
         lower_labels = {str(lbl).strip().lower() for lbl in labels if str(lbl).strip()}
         assignees = iss["assignees"]
-        assignee_set = set(assignees)
+        full_text = f"{iss['title']}\n{iss.get('body') or ''}"
         open_blockers = iss["open_blockers"]
+        if together:
+            text_deps = explicit_dependencies(full_text) & open_issue_nums
+            open_blockers = sorted((set(open_blockers) | text_deps) - {num})
         unbuilt_blockers = [b for b in open_blockers if b not in pr_related_map]
         board_status = iss["board_status"]
         linked_prs = sorted(set(pr_related_map.get(num, [])))
@@ -1028,13 +1052,6 @@ def cmd_backlog(args: argparse.Namespace) -> int:
         }
         if iss.get("url"):
             record["url"] = iss["url"]
-
-        is_teammate_owned = bool(
-            teammate_logins
-            and (assignee_set & teammate_logins)
-            and (not owner_login or owner_login not in assignee_set)
-        )
-        full_text = f"{iss['title']}\n{iss.get('body') or ''}"
 
         def _populate_ready_fields(
             target: dict[str, Any], blockers_open: list[int], issue_num: int, text: str
@@ -1057,7 +1074,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             classified["epics_and_trackers"].append(record)
         elif lower_labels & human_labels:
             classified["human_only"].append(record)
-        elif is_teammate_owned:
+        elif teammate_owned(assignees, teammate_logins, owner_login):
             classified["teammate_lane"].append(record)
         elif linked_prs:
             classified["in_flight_pr"].append(record)
@@ -1102,7 +1119,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             )
             record["depends_on_refs"] = [n for n in _extract_dependency_refs(full_text) if n != num]
             classified["dispatchable_ready"].append(record)
-        elif not unbuilt_blockers:
+        elif not together and not unbuilt_blockers:
             _populate_ready_fields(record, open_blockers, num, full_text)
             classified["soft_ready"].append(record)
         else:
@@ -1111,13 +1128,14 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             _populate_ready_fields(chain_rec, open_blockers, num, full_text)
             blocked_chain_recs.append(chain_rec)
 
-    classified["bundle_candidates"] = _compute_bundle_candidates(
-        classified["dispatchable_ready"],
-        cfg=cfg,
-        tracked_repo_files=tracked_repo_files,
-        active_edit_files=active_edit_files,
-        blocked_issues=blocked_chain_recs,
-    )
+    if not together:
+        classified["bundle_candidates"] = _compute_bundle_candidates(
+            classified["dispatchable_ready"],
+            cfg=cfg,
+            tracked_repo_files=tracked_repo_files,
+            active_edit_files=active_edit_files,
+            blocked_issues=blocked_chain_recs,
+        )
 
     cli_attr("_compact_expired_runtime_records")(repo_root, cfg)
 
@@ -1137,12 +1155,8 @@ def cmd_backlog(args: argparse.Namespace) -> int:
             classified["ready_labels_warning"] = warning
             print(f"WARNING (ready_labels): {warning}", file=sys.stderr)
 
-    if args.json:
-        print(json.dumps(classified, indent=2))
+    if report_backlog_header(cfg, classified, as_json=args.json):
         return 0
-
-    if board_warning:
-        print(f"WARNING (board fallback): {board_warning}", file=sys.stderr)
     for bucket in (
         "dispatchable_ready",
         "soft_ready",
@@ -1190,19 +1204,7 @@ def cmd_backlog(args: argparse.Namespace) -> int:
                 f" -> shared={bc['shared_files']}"
             )
 
-    if active_edit_files:
-        print(f"\n=== ACTIVE_EDIT_FILE_LOCKS ({len(active_edit_files)} files — hard lock) ===")
-        for fpath, pr_nums in sorted(
-            active_edit_files.items(), key=lambda kv: (-len(kv[1]), kv[0])
-        ):
-            tag = " [OVERLAP!]" if len(pr_nums) > 1 else ""
-            print(f"  {fpath} -> PRs {pr_nums}{tag}")
-
-    if settled_review_files:
-        cnt = len(settled_review_files)
-        print(f"\n=== SETTLED_REVIEW_FILES ({cnt} files — depth-1 pre-stage ok) ===")
-        for fpath, info in sorted(settled_review_files.items()):
-            print(f"  {fpath} -> PR #{info['pr']} ({info['head_branch']} @ {info['head_oid'][:7]})")
+    print_backlog_locks(active_edit_files, settled_review_files, together=together)
     return 0
 
 

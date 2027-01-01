@@ -585,8 +585,10 @@ export async function refreshRepoInfo(repoRoot, force = false) {
         Number.isFinite(Number(info.settle_seconds))
           ? Math.max(0, Math.trunc(Number(info.settle_seconds)))
           : rc.info.data.settleSeconds;
+      const nextInfo = { ...rc.info.data };
+      delete nextInfo.overlappingTickets;
       rc.info.data = {
-        ...rc.info.data,
+        ...nextInfo,
         repoRoot: info.repo_root || repoRoot,
         host: info.host || rc.info.data.host,
         owner: info.owner || rc.info.data.owner,
@@ -618,6 +620,7 @@ export async function refreshRepoInfo(repoRoot, force = false) {
             : Number(rc.info.data.mergedRetentionHours ?? 24),
         backlogSource: info.backlog_source || rc.info.data.backlogSource || 'github',
         deliveryMode: info.delivery_mode || rc.info.data.deliveryMode || 'github_pr',
+        ...(info.overlapping_tickets === 'together' ? { overlappingTickets: 'together' } : {}),
         botLogins: Array.isArray(info.bot_logins)
           ? info.bot_logins.map((x) => String(x))
           : rc.info.data.botLogins || ['dependabot[bot]', 'renovate[bot]'],

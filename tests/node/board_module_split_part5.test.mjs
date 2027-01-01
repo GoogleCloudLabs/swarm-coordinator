@@ -197,6 +197,7 @@ test('AC3: sidecars/board module DAG is acyclic, index.html loads split UI scrip
       './gates.mjs',
       './project_audit.mjs',
       './project_audit_remove.mjs',
+      './worker_roles.mjs',
     ]),
     ledger: new Set([
       './runtime.mjs',
@@ -224,6 +225,7 @@ test('AC3: sidecars/board module DAG is acyclic, index.html loads split UI scrip
       './risk_band.mjs',
       './wave_receipts.mjs',
       './card_activity.mjs',
+      './worker_roles.mjs',
     ]),
     actions: new Set([
       './runtime.mjs',

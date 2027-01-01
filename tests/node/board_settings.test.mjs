@@ -337,7 +337,7 @@ function createSettingsDomHarness(ElementProto) {
   };
 }
 
-test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (58 keys, 5 groups, Apache headers)', async () => {
+test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (59 keys, 5 groups, Apache headers)', async () => {
   assert.ok(fs.existsSync(SETTINGS_MJS), 'Expected sidecars/board/lib/settings.mjs to exist');
   assert.ok(fs.existsSync(SETTINGS_UI_JS), 'Expected sidecars/board/ui/settings.js to exist');
   for (const p of [SETTINGS_MJS, SETTINGS_UI_JS]) {
@@ -352,7 +352,8 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (58 k
 
   const pyDefaults = loadPythonDefaultConfig();
   const pyKeys = Object.keys(pyDefaults).sort();
-  assert.equal(pyKeys.length, 58, `Expected 58 keys in Python DEFAULT_CONFIG, got ${pyKeys.length}`);
+  assert.equal(pyKeys.length, 59, `Expected 59 keys in Python DEFAULT_CONFIG, got ${pyKeys.length}`);
+  assert.equal(pyDefaults.overlapping_tickets, 'wait');
   assert.equal(pyDefaults.fresh_coordinator_per_wave, true);
   assert.deepEqual(pyDefaults.human_review_labels, ['needs-human-review']);
 
@@ -376,6 +377,8 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (58 k
   assert.deepEqual(Object.keys(schemaFields).sort(), pyKeys);
   assert.equal(schemaFields.human_review_labels?.type, 'string_array');
   assert.equal(schemaFields.human_review_labels?.section, 'backlog');
+  assert.equal(schemaFields.overlapping_tickets?.type, 'enum');
+  assert.deepEqual(schemaFields.overlapping_tickets?.options, ['wait', 'together']);
   assert.equal(schemaFields.fresh_coordinator_per_wave?.type, 'boolean');
   assert.equal(schemaFields.fresh_coordinator_per_wave?.section, 'delivery');
   const sectionIds = new Set((settingsMod.SETTINGS_SCHEMA.sections || []).map((s) => s.id));
@@ -384,7 +387,7 @@ test('1. Schema and DEFAULT_COORDINATOR_CONFIG match Python DEFAULT_CONFIG (58 k
   }
 });
 
-test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (58 keys, source badges, layer parity, malformed JSON resilience)', async () => {
+test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.local.json (59 keys, source badges, layer parity, malformed JSON resilience)', async () => {
   await withCleanConfigEnv(async () => {
     const repoDir = initGitProject('settings-merge', { initialized: true });
     const repoCfgPath = path.join(repoDir, '.agents', 'coordinator', 'coordinator.json');
@@ -433,7 +436,7 @@ test('2. GET /api/settings merges defaults, coordinator.json, and coordinator.lo
       assert.equal(body.repoRoot, repoDir);
       assert.equal(body.paths.repoConfig, repoCfgPath);
       assert.equal(body.paths.localConfig, localCfgPath);
-      assert.equal(body.fields.length, 58);
+      assert.equal(body.fields.length, 59);
 
       const byKey = new Map(body.fields.map((f) => [f.key, f]));
       assert.deepEqual(byKey.get('human_review_labels')?.value, ['needs-human-review']);
@@ -754,6 +757,7 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors (i
             gate_timeout_seconds: 0,
             min_cross_family_quota_pct: 120,
             delivery_mode: 'ftp_upload',
+            overlapping_tickets: 'parallel',
             backlog_source: 'jira',
             ci: 'sometimes',
             max_parallel_gates: -2,
@@ -778,6 +782,7 @@ test('6. POST /api/settings returns HTTP 400 with per-field validation errors (i
         'gate_timeout_seconds',
         'min_cross_family_quota_pct',
         'delivery_mode',
+        'overlapping_tickets',
         'backlog_source',
         'ci',
         'max_parallel_gates',
@@ -833,7 +838,7 @@ test('7. Uninitialized projects return read-only state on GET and non-mutating H
       const getBody = await getResp.json();
       assert.equal(getBody.ok, true);
       assert.equal(getBody.initialized, false);
-      assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 58);
+      assert.ok(Array.isArray(getBody.fields) && getBody.fields.length === 59);
 
       for (const payload of [
         { target: 'local', updates: { dry_run: true } },

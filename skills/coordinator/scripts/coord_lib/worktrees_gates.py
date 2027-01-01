@@ -58,6 +58,17 @@ from coord_lib.config import (
     resolve_config_path,
     update_gh_meta_cache,
 )
+from coord_lib.overlap_policy import (
+    gate_base_snapshot,
+    moved_gate_base,
+    resolve_overlapping_tickets,
+)
+from coord_lib.overlap_policy import (
+    git_merge_base as _git_merge_base,
+)
+from coord_lib.overlap_policy import (
+    git_rev_parse_commit as _rev_parse_commit,
+)
 from coord_lib.path_policy import (
     ensure_worktree_symlink_excludes,
     evaluate_verify_gate_policy,
@@ -783,30 +794,6 @@ def _commits_past_base(repo_dir: Path, head: str, base_ref: str) -> int | None:
         return int(proc.stdout.strip())
     except ValueError:
         return None
-
-
-def _rev_parse_commit(repo_dir: Path, ref: str) -> str | None:
-    proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        return None
-    val = proc.stdout.strip()
-    return val or None
-
-
-def _git_merge_base(repo_dir: Path, ref_a: str, ref_b: str) -> str | None:
-    proc = subprocess.run(
-        ["git", "-C", str(repo_dir), "merge-base", ref_a, ref_b],
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        return None
-    val = proc.stdout.strip()
-    return val or None
 
 
 def _cmd_worktrees_install_hooks(args: argparse.Namespace, repo_dir: Path) -> int:
@@ -1997,6 +1984,15 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     base_branch = _configured_base_branch(cfg)
     base_ref = args.base or _resolve_git_base_ref(target_wt, base_branch)
     start_head_oid = _read_head_oid(target_wt)
+    together = resolve_overlapping_tickets(cfg) == "together"
+    base_error = None
+    base_oids: dict[str, str | None] = {}
+    if together:
+        mode = str(cfg.get("delivery_mode") or "github_pr").strip().lower()
+        base_ref, base_oids, base_error = gate_base_snapshot(
+            target_wt, mode, base_branch, args.base, start_head_oid
+        )
+    diff_base = base_oids.get(base_ref) or (start_head_oid if base_error else base_ref)
     start_clean = cli_attr("_is_worktree_clean_for_receipt")(target_wt)
     pin_diff = bool(start_head_oid and start_clean)
     head_ref = start_head_oid or "HEAD"
@@ -2007,7 +2003,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     locked_patterns = list(args.locked_files or [])
 
     diff_entries = _collect_branch_diff_entries(
-        target_wt, base_ref, head_ref=head_ref, pin_to_head=pin_diff
+        target_wt, diff_base, head_ref=head_ref, pin_to_head=pin_diff
     )
     policy = evaluate_verify_gate_policy(
         diff_entries,
@@ -2017,6 +2013,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         assigned_patterns=assigned_patterns,
         locked_patterns=locked_patterns,
         cli_gate_command=args.gate_command,
+        allow_peer_overlap=together,
+        exclusive_locked_patterns=getattr(args, "exclusive_locked_files", None),
     )
     changed_files: list[str] = policy["changed_files"]
     touched_files: list[str] = policy["touched_files"]
@@ -2039,13 +2037,13 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         if getattr(args, "allow_secret_literals", False)
         else _scan_branch_diff_for_secret_leaks(
             target_wt,
-            base_ref,
+            diff_base,
             test_globs=test_globs,
             head_ref=head_ref,
             pin_to_head=pin_diff,
         )
     )
-    speed = _speed.preflight(args, cfg, target_wt, base_ref, head_ref, pin_diff, test_globs)
+    speed = _speed.preflight(args, cfg, target_wt, diff_base, head_ref, pin_diff, test_globs)
     structure = _profiles.gate_preflight(args, cfg, target_wt, diff_entries, head_ref, pin_diff)
     is_ghes_host = bool(remote.host and remote.host not in {"github.com", "local"})
     workflow_hazard_findings = _scan_workflow_files_for_hazards(
@@ -2053,7 +2051,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     )
     test_deletion_violation = bool(deleted_test_files and not args.allow_test_deletion)
     static_preflight_failed = bool(
-        assigned_file_drift
+        base_error
+        or assigned_file_drift
         or locked_file_collisions
         or test_deletion_violation
         or secret_leak_findings
@@ -2169,8 +2168,9 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
 
     end_head_oid = _read_head_oid(target_wt)
     head_moved = bool(head_moved_in_queue or (start_head_oid and end_head_oid != start_head_oid))
-    retry_required = head_moved
-    passed = bool(cmd_exit_code == 0 and not static_preflight_failed and not head_moved)
+    base_error = base_error or moved_gate_base(target_wt, base_oids)
+    retry_required = bool(head_moved or base_error)
+    passed = bool(cmd_exit_code == 0 and not static_preflight_failed and not retry_required)
     path_gates_seconds = round(
         sum(float(r.get("duration_seconds") or 0.0) for r in path_gate_results), 2
     )
@@ -2268,6 +2268,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
         **speed,
         **structure,
     }
+    if together:
+        payload["base_error"] = base_error
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
@@ -2282,6 +2284,8 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             )
         if receipt_warning:
             print(f"  WARNING: {receipt_warning}")
+        if base_error:
+            print(f"  {base_error}")
         if assigned_file_drift:
             print(f"  assigned_file_drift: {assigned_file_drift}")
         if locked_file_collisions:

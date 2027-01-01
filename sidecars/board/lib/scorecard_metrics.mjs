@@ -21,6 +21,7 @@ import { dataWarnings, noteDataWarning, parseBoardTimeMs } from './runtime.mjs';
 import { coarseModelFamily } from './models.mjs';
 import { readCached } from './discovery.mjs';
 import { hasIssueEvidence, isRealTicketTitle, parseWorkerNameNumbers } from './gates.mjs';
+import { parseWaveWorkerName } from './worker_roles.mjs';
 
 // True for a history row that exists only because a worker's copy number was once read
 // as an issue number: the ticket is not merged, has no pull request, and every worker on
@@ -412,6 +413,14 @@ export function readCiFailures(repoRoot, repoSlug = '') {
   return out;
 }
 
+function normalizeJointWorkerRole(roleOrName) {
+  const raw = String(roleOrName || '').trim().toLowerCase();
+  const kind = parseWaveWorkerName(raw)?.kind || raw;
+  if (kind === 'joint-fix') return 'developer';
+  if (kind === 'joint-rev') return 'code_reviewer';
+  return '';
+}
+
 export function normalizeWorkerRole(rawRoleOrKind) {
   const s = String(rawRoleOrKind || '').trim().toLowerCase();
   if (s === 'dev' || s === 'developer' || s.startsWith('dev-')) return 'developer';
@@ -428,7 +437,7 @@ export function normalizeWorkerRole(rawRoleOrKind) {
   ) {
     return 'code_reviewer';
   }
-  return '';
+  return normalizeJointWorkerRole(s);
 }
 
 export function normalizeTokenCounts(raw) {
@@ -1062,7 +1071,11 @@ export function summarizeUnitTokens(rows = [], mergedKeysByIssue = new Map()) {
     if (!wtu) return [];
     const list = [];
     for (const [wKey, rawW] of Object.entries(wtu)) {
-      const role = normalizeWorkerRole(rawW?.role || rawW?.kind || rawW?.name || wKey);
+      const roleOrKind = rawW?.role || rawW?.kind;
+      const name = rawW?.name || wKey;
+      // A shared wave worker does not establish that two tickets were bundled.
+      if (normalizeJointWorkerRole(name) || normalizeJointWorkerRole(roleOrKind)) continue;
+      const role = normalizeWorkerRole(roleOrKind || name);
       const cid = String(rawW?.conversationId || '').trim();
       if (role && cid) list.push({ role, cid });
     }

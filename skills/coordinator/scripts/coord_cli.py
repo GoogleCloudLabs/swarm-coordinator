@@ -882,6 +882,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Alias for --no-cache",
     )
+    sp_b.add_argument(
+        "--wave-issues", nargs="+", type=int, help="Active ticket numbers in the current wave"
+    )
     sp_b.add_argument("--json", action="store_true")
     sp_b.set_defaults(func=cmd_backlog)
 
@@ -1078,7 +1081,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vg.add_argument("--worktree", default=None, help="Target branch worktree path")
     sp_vg.add_argument("--base", default=None, help="Base git ref (defaults to origin/<base>)")
     sp_vg.add_argument("--assigned-files", nargs="*", default=None)
-    sp_vg.add_argument("--locked-files", nargs="*", default=None)
+    sp_vg.add_argument(
+        "--locked-files", nargs="*", default=None, help="File locks held by other wave tickets"
+    )
+    sp_vg.add_argument(
+        "--exclusive-locked-files", nargs="*", default=None, help="Locks kept in both overlap modes"
+    )
     sp_vg.add_argument("--allow-test-deletion", action="store_true")
     sp_vg.add_argument("--allow-secret-literals", action="store_true")
     sp_vg.add_argument(
@@ -1114,7 +1122,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run wave_gate_command once on a combined wave branch and record a wave receipt",
     )
     sp_vw.add_argument("--config-file", dest="sub_config_file", default=None)
-    sp_vw.add_argument("--worktree", default=None, help="Checkout of the wave preview branch")
+    sp_vw.add_argument("--worktree", default=None, help="Checkout of the preview or base branch")
     sp_vw.add_argument(
         "--branch", default=None, help="Refuse unless this branch is checked out there"
     )
@@ -1124,6 +1132,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Stop the wave command after this many seconds (default: gate_timeout_seconds)",
     )
+    sp_vw.add_argument("--wave", type=int, default=None, help="Wave number for the joint review")
+    sp_vw.add_argument("--issue", type=int, action="append", help="Wave ticket (repeatable)")
+    sp_vw.add_argument("--joint-clean", metavar="SHA", help="Record a clean joint review of SHA")
+    sp_vw.add_argument("--reviewer", help="Joint reviewer name, joint-rev-w<W>[-<K>]")
     sp_vw.add_argument("--json", action="store_true")
     sp_vw.set_defaults(func=cmd_verify_wave)
 
@@ -1148,6 +1160,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Launch the next wave in a new conversation via agentapi or continue in place",
     )
     sp_wh.add_argument("--wave", type=int, default=None, help="Optional current wave number")
+    sp_wh.add_argument("--issue", type=int, action="append", help="Wave ticket (repeatable)")
     sp_wh.add_argument(
         "--decision",
         action="append",

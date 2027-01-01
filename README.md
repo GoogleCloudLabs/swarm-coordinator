@@ -100,7 +100,26 @@ Swarm Coordinator builds on two things most teams already have: a backlog of tic
 
 ### Work Starts From a Backlog
 
-A one-line request handed to several agents at once leads to overlapping changes. A ticket gives each agent a clear job: what to build and how to tell when it is done. The Coordinator reads the tickets to see which ones touch the same files. It runs the ones that do not overlap side by side, and it can put two or three small related tickets into one pull request.
+A ticket gives each agent a clear job: what to build and how to tell when it is
+done. The Coordinator reads the tickets to see which ones touch the same files.
+
+Set `overlapping_tickets` in `.agents/coordinator/coordinator.json`:
+
+- `"wait"` (default) runs tickets with separate file lists in parallel. It can
+  bundle two or three small related tickets into one pull request.
+- `"together"` runs ready tickets in the same wave in parallel even when their
+  files overlap. Each gets its own developer and branch, within the same lane
+  and quota limits. Dependencies, other locks, and merge controls still apply.
+  A joint review checks how the tickets work together after they land. It is
+  only needed for waves with more than one ticket. In `wave_preview`, the
+  review runs on the combined preview tip before the batch PR opens.
+
+`"together"` requires `"auto_merge": true` and `"dry_run": false`. Otherwise
+it falls back to `"wait"` and reports a `config_warnings` entry. Required
+human approvals still apply.
+
+Use `"together"` to finish sooner when file locks slow a wave. It costs more in
+model usage, conflict resolution, and repeat checks.
 
 Swarm Coordinator starts once you have a backlog. It does not write the tickets for you. One way to build a backlog, and not the only one, is [Matt Pocock's agent skills](https://github.com/mattpocock/skills). They question your design, write a spec and split it into GitHub issues that Swarm Coordinator can pick up. Any other way of writing clear tickets works as well.
 
@@ -120,8 +139,8 @@ GitHub pull requests are optional. The `delivery_mode` setting picks how finishe
 
 | Delivery Mode | What Happens on Disk (Gates 1-4) | How Work Lands (Gates 5-6) |
 | :--- | :--- | :--- |
-| `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and waiting on a local branch when building on an unmerged pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges independent changes before overlapping ones. |
-| `"local_branch"` | Separate worktrees, failing tests before the fix, file-overlap checks across worktrees, queued local checks and review on a ticket branch. | Makes no GitHub calls. Leaves tested ticket branches ready to inspect by default (`auto_merge: false`) or when `dry_run: true`, and merges them into `base_branch` on disk when `"auto_merge": true`. |
+| `"github_pr"` (default) | Separate worktrees, failing tests before the fix, queued local checks, review by another model family when available, and waiting on a local branch when building on an unmerged pull request. | Opens a draft pull request, marks it ready once checks and review threads are clear, records failed checks, waits for review bots and squash-merges verified changes. |
+| `"local_branch"` | Separate worktrees, failing tests before the fix, queued local checks and review on a ticket branch. | Makes no GitHub calls. Leaves tested ticket branches ready to inspect by default (`auto_merge: false`) or when `dry_run: true`, and merges them into `base_branch` on disk when `"auto_merge": true`. |
 | `"wave_preview"` | The same as `"local_branch"`: tested ticket branches on disk, with no pull request for each ticket. | Merges the wave's tested branches onto `preview/wave-<N>`, runs `verify-wave` (your `wave_gate_command`, such as an end-to-end test or a production build) once on the combined code, then opens one batch pull request that closes every ticket in the wave. |
 
 ### Good to Know Before You Start

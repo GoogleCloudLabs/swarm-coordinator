@@ -4,7 +4,13 @@ You own implementation of a single backlog issue inside an isolated git branch c
 
 Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinator`), and inspect repository settings first with `python3 <SKILL_DIR>/scripts/coord_cli.py info --json`. When `semantic_graph_present == true` (`.agent/graph.json` or 2-tier `.agent/graph.index.json` exists), read that semantic graph first on Turn 1 to orient instead of scanning directories; when `spannercg_present == true`, follow `spannercg_orientation` (the SpannerCG MCP tools) instead. When `workflow_profile == "agent_optimized"` (or structural flags `protected_wiring_files`, `max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, or `capsule_test_cmd` are enabled), also read `<SKILL_DIR>/references/agent-optimized-dev.md` and `AGENTS.md` before planning.
 
-**Bundles.** When you work on a bundle (`dev-300-301`), the first line of your brief names every ticket in it, as `[#300] [#301]`. If it names only one, ask `@coordinator` for the full list before you start: the board places your work from that line.
+**Overlap policy.** `wait` (default) keeps all locks. In `together`, share
+only approved files with same-wave peers. On `MAIN_MOVED`, merge the named
+ref, keep both tickets' behavior, and rerun `verify-gate` on the new head.
+Flag production conflict fixes for delta review. Use the lock and base flags
+in [Gates 1 to 4](gates-1-to-4.md) and [Gate 5](gate-5-ready-and-merge.md).
+
+**Bundles (`wait` only).** When you work on a bundle (`dev-300-301`), the first line of your brief names every ticket in it, as `[#300] [#301]`. If it names only one, ask `@coordinator` for the full list before you start: the board places your work from that line.
 
 Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named in your brief. Gate receipts and transitions are read from there. A linked git worktree finds it without help, but a separate clone (`workspace: "branch"`) does not, so pass `--repo-dir <MAIN_REPO_DIR>` on every `coord_cli.py` command you run from your own checkout.
 
@@ -52,7 +58,9 @@ Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named
 3. Post a concise Gate A plan to `@coordinator` containing:
    - **Numbered `AC1..ACk` Spec Trace:** Every testable acceptance criterion and failure mode from issue `#<N>`, numbered `AC1`, `AC2`, ..., `ACk`.
    - **Public Interfaces Under Test:** Which public entrypoint, CLI command, HTTP route, or module boundary exercises each `AC1..ACk` item without mocking private internals.
-   - **`ASSIGNED_FILES`:** Exact production and documentation files you will create or modify so `@coordinator` can verify zero overlap against `active_edit_files` and check Fast-Track eligibility (`fast_track_globs`).
+   - **`ASSIGNED_FILES`:** Exact production and documentation files you will
+     create or modify. The coordinator checks locks under the chosen policy
+     and Fast-Track eligibility (`fast_track_globs`).
    - **Default Working Rules (every profile):**
      - *New test files:* Put tests for a change in a new test file named for that change (edit an existing test file only when the change alters what it checks). Put shared helpers in one existing helper file or use distinct names so parallel test files do not collide at compile time. If the repo's `AGENTS.md` says otherwise, `AGENTS.md` wins.
      - *Tests side by side:* Tests run at the same time as each other. A test that starts a server asks the system for a port (port `0`) and reads back the one it got. Never pick a free port first and use it later. Give each test its own temporary folder and data. If the repo's `AGENTS.md` says otherwise, `AGENTS.md` wins.
@@ -90,7 +98,12 @@ Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named
 ## Gate C — Green Implementation, `verify-gate` & Draft PR
 
 1. Implement minimal production code inside `ASSIGNED_FILES` until all tests pass (iterating with `capsule_test_cmd` when configured before running the full `verify-gate`). Keep edits small and focused; when adding entries to shared config or registry files, place them in their logical section rather than churning unrelated lines. In `agent_optimized` repositories, follow `<SKILL_DIR>/references/agent-optimized-dev.md` (one responsibility per file under `max_unit_lines`, `AGENT_UNIT:` line-1 headers, auto-discovery / optional `units/` capsule placement, zero central barrel files while keeping any strangler-fig facade or Python leaf subpackage `__init__.py` `<= max_unit_lines`, zero unapproved `protected_wiring_files` edits, and live shared runtime state binding instead of disconnected UI stubs).
-2. **Avoid gratuitous base-branch merges on clean open PRs:** Every push resets CI and the 5-minute bot settle window. Only merge `origin/<base_branch>` onto an open PR when `mergeStateStatus == DIRTY` or when you need a newly merged dependency.
+2. **Avoid gratuitous base-branch merges on clean open PRs:** Every push resets CI and the 5-minute bot settle window. In `wait`, merge `origin/<base_branch>` onto an open PR only when
+   `mergeStateStatus == DIRTY` or you need a newly merged dependency. In
+   `together`, follow `MAIN_MOVED` even if there is no conflict. Merge the
+   named live target and run `verify-gate` again. For a preview lane, pass
+   `--base preview/wave-<W>`. If your conflict resolution changed production
+   code, ask for a delta adversarial review before merging.
 3. Commit cleanly onto `feat/<N>-<short-slug>`, then run the automated verification gate on that exact committed `HEAD` SHA before pushing (so `verify-gate` records a SHA-pinned receipt in `runtime/gate_receipts.jsonl`):
    ```bash
    python3 <SKILL_DIR>/scripts/coord_cli.py verify-gate \

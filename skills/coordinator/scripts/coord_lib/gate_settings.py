@@ -29,12 +29,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from coord_lib.overlap_policy import overlapping_tickets_warnings, resolve_overlapping_tickets
 from coord_lib.path_policy import matches_any_pattern
 
 GATE_SETTINGS_DEFAULTS: dict[str, Any] = {
     "gate_budget_seconds": None,
     "gate_budget_mode": "warn",
     "wave_gate_command": None,
+    "overlapping_tickets": "wait",
 }
 GATE_BUDGET_MODES = ("warn", "fail")
 DELIVERY_MODES = ("github_pr", "local_branch", "wave_preview")
@@ -113,15 +115,20 @@ def gate_settings_warnings(cfg: dict[str, Any]) -> list[str]:
     return [e for e in errors if e]
 
 
-def apply_gate_settings_info(payload: dict[str, Any], cfg: dict[str, Any]) -> None:
+def apply_gate_settings_info(
+    payload: dict[str, Any], cfg: dict[str, Any], *, is_json: bool = False
+) -> None:
     """Add the gate speed and wave settings, and any warnings about them, to `info`."""
     _secs, mode, _err = resolve_gate_budget(cfg)
     payload["gate_budget_seconds"] = cfg.get("gate_budget_seconds")
     payload["gate_budget_mode"] = mode if mode in GATE_BUDGET_MODES else cfg.get("gate_budget_mode")
     payload["wave_gate_command"] = cfg.get("wave_gate_command")
     payload["config_warnings"] = list(payload.get("config_warnings") or []) + (
-        gate_settings_warnings(cfg)
+        gate_settings_warnings(cfg) + overlapping_tickets_warnings(cfg)
     )
+    overlap_mode = resolve_overlapping_tickets(cfg)
+    if is_json or overlap_mode != "wait":
+        payload["overlapping_tickets"] = overlap_mode
 
 
 def _diff_target_path(header: str) -> str:

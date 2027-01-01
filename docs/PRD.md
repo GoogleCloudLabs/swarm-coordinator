@@ -45,7 +45,9 @@ Put several agents on one repository; five things go wrong.
 ### 4.1 Goals
 
 - Take tickets all the way to pull requests or to tested branches, through Gates 1 to 6, using either the `traditional` per-ticket pull request workflow or the `agent_optimized` workflow (`delivery_mode: "wave_preview"` and `review_surface: "coordinator_ui"`).
-- Stop collisions before they happen. Files in open pull requests are locked. Two or three small tickets that touch the same files can be given to one worker. One ticket can be built on top of a pull request that is waiting for review.
+- Stop file collisions by default. Lock files in open pull requests, allow
+  small ticket bundles, and allow work to build on a pull request waiting for
+  review. Let owners opt in to building overlapping tickets separately.
 - Keep the machine usable and checks fast. Local check runs wait in a queue, each run gets a share of the CPUs, a change to a few folders can run a shorter set of checks, Tier 1 gate speed budgets flag or fail slow local runs, and `verify-wave` runs slower integration suites once on the combined wave branch.
 - Catch what the author missed. A read-only test reviewer checks the tests. A reviewer from a different model family checks the code and the claims in the pull request. A switch on the board turns the second family off when its quota is low.
 - Give human reviewers a focused surface. The board's **Wave Review** tab presents a 4-step guided walkthrough for combined `preview/wave-*` branches and open pull request branches, separating high-risk production files from tests, fixtures, and styling.
@@ -99,10 +101,12 @@ Look at the top of the pipeline view. The Up Next bar is there. It tells you:
 - where the tickets come from;
 - which tickets are ready, with no locked file in their way;
 - which ones wait on a pull request still in review;
-- which small tickets could share one worker;
+- which small tickets could share one worker in `wait`;
 - how many open issues have no ready label, if the project asks for one (no card is drawn for those).
 
-One click dispatches a ticket. One click dispatches a whole wave of tickets that do not overlap. Click a ticket number: the issue opens in the browser. For a Markdown ticket the file opens in the editor.
+One click dispatches a ticket or a wave. By default, wave tickets do not share
+files. Click a ticket number to open the issue in the browser or the Markdown
+ticket in the editor.
 
 Hard work can take two optional steps ahead of the gates. In the first, three planners each write a plan; a judge picks the best parts. In the second, three versions of a screen are built on a throwaway branch for you to try.
 
@@ -156,6 +160,23 @@ The **Wave Review** tab provides a 4-step guided review experience for both comb
 
 ## 6. Requirements
 
+`overlapping_tickets` in `coordinator.json` defaults to `"wait"`, which keeps
+file locks and allows bundles. `"together"` builds ready same-wave tickets
+on separate branches, even when they share files. This can finish a wave
+sooner but costs more in model usage, conflict resolution, and repeat checks.
+`"together"` requires `auto_merge` on and `dry_run` off. Otherwise use `"wait"`
+and report a `config_warnings` entry. Merge one ticket at a time in gate-pass
+order while keeping the usual approval checks. Require the live target in the
+branch and a passing gate on the exact head. Hold stale pull requests both
+when marking Ready and when checking readiness to merge.
+
+Waves with more than one ticket need a clean joint review after all tickets
+land on the review target. For `wave_preview`, review the combined preview tip
+before opening the batch pull request. In other modes, review the base branch.
+Do not close or hand off the wave without a valid receipt. The reviewed commit
+may trail the target if it is still an ancestor and later changes do not touch
+files changed by the wave.
+
 | ID | Area | Requirement | Priority |
 | :--- | :--- | :--- | :--- |
 | FR-01 | Setup | `init` creates the settings file, the lessons file and the ignore rules. Settings for one machine live in a separate ignored file. | P0 |
@@ -168,7 +189,7 @@ The **Wave Review** tab provides a 4-step guided review experience for both comb
 | FR-08 | Local checks | Run local checks through a first-come queue with a CPU share for each run. Support shorter checks for named folders, extra checks for named files, Tier 1 gate speed budgets, test-sleep scanning, and structural rules (`max_unit_lines`, `forbid_barrel_files`, `require_agent_unit_headers`, `protected_wiring_files`). Scan for secrets. Write a receipt for the checked commit. Refuse changes to files outside the plan or under lock. | P0 |
 | FR-09 | Code review | Have an independent reviewer read every change and the claims in its description. Each finding names one of five causes: spec, plan, weak tests, infrastructure or code bug. | P0 |
 | FR-10 | Loop limits | Later review rounds look only at what changed. Stop after 3 rounds of test review (warning at round 2, with round 3 as a bounded extension when converging), 3 rounds of code review on a draft (plus 1 bounded extension pass to round 4 when converging), and 2 bounces after ready. Then ask a person. | P0 |
-| FR-11 | Merge control | Support a wait after CI, including none. Hold clean pull requests for manual merge by default (`auto_merge: false`), with opt-in automatic merging (`auto_merge: true`) and dry run (`dry_run: true`). Merge without a human reviewer on a repository that asks for none when automatic merging is enabled. Merge unrelated pull requests first and shared files after. | P0 |
+| FR-11 | Merge control | Support a wait after CI, including none. Hold clean pull requests for manual merge by default (`auto_merge: false`), with opt-in automatic merging (`auto_merge: true`) and dry run (`dry_run: true`). Merge without a human reviewer on a repository that asks for none when automatic merging is enabled. In `wait`, merge unrelated pull requests first and shared files after. | P0 |
 | FR-12 | Optional planning | Offer a three-plan comparison and a three-version screen prototype ahead of the gates. | P1 |
 | FR-13 | Board page | Serve the board as one page with its styles and script inside, so that it loads in the host's protected web view. Show a short quota line and live step clocks. Open only safe links. | P0 |
 | FR-14 | Board actions | Offer the operator's actions on the board: send an instruction, pause or resume a ticket, change a model, break a loop, ask for a new review, dispatch tickets, act on Scorecard items, and merge what is ready. | P1 |

@@ -1533,6 +1533,9 @@ async function executeOperatorActionInner(
   }
 
   if (action === 'drain_ready_prs') {
+    if (repoInfo.overlappingTickets === 'together') {
+      return { ok: false, error: 'Together waves merge one at a time. Ask the coordinator to advance the next gated ticket.' };
+    }
     const ready = (snap.tickets || []).filter((t) => t.pr?.nextAction === 'READY_TO_MERGE');
     const prMgrMember = snap.daemons?.find((d) => d.name.startsWith('pr-mgr'));
     const listTxt = ready.length

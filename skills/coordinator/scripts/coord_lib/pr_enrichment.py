@@ -66,6 +66,7 @@ from coord_lib.config import (
     select_primary_pr_issue,
     update_gh_meta_cache,
 )
+from coord_lib.overlap_policy import check_live_pr_base, resolve_overlapping_tickets
 from coord_lib.pr_queries import (
     FETCH_GAP_CHECKS,
     FETCH_GAP_LABELS,
@@ -1463,6 +1464,9 @@ def _compute_pr_rows(
         )
         for pr in prs
     ]
+
+    if resolve_overlapping_tickets(cfg) == "together":
+        check_live_pr_base(repo_dir, base_branch, results)
 
     for i, r_a in enumerate(results):
         set_a = set(r_a["changed_files"])

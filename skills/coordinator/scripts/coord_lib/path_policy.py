@@ -349,6 +349,8 @@ def evaluate_verify_gate_policy(
     assigned_patterns: list[str],
     locked_patterns: list[str],
     cli_gate_command: str | None,
+    allow_peer_overlap: bool = False,
+    exclusive_locked_patterns: list[str] | None = None,
 ) -> dict[str, Any]:
     """Evaluate path-based verify-gate policies from branch diff entries."""
     changed_files = collect_changed_dest_paths(diff_entries)
@@ -376,11 +378,15 @@ def evaluate_verify_gate_policy(
         if assigned_patterns
         else []
     )
-    locked_file_collisions = (
-        [p for p in touched_files if matches_any_pattern(p, locked_patterns)]
-        if locked_patterns
-        else []
-    )
+    locked_file_collisions = [
+        p
+        for p in touched_files
+        if matches_any_pattern(p, exclusive_locked_patterns or [])
+        or (
+            matches_any_pattern(p, locked_patterns)
+            and (not allow_peer_overlap or is_effective_sensitive_path(p, cfg))
+        )
+    ]
 
     all_diff_paths = collect_touched_paths(diff_entries, include_ignored=True)
     touches_sensitive = any(is_effective_sensitive_path(p, cfg) for p in all_diff_paths)

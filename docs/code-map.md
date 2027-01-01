@@ -51,6 +51,15 @@ Matches ticket edit targets against locked or settled files, groups bundle candi
 - Starts at: `edit_intent_text`
 - Tests: `tests/python/test_coord_cli.py`, `tests/python/test_coord_cli_split_part1.py`
 
+## `skills/coordinator/scripts/coord_lib/overlap_policy.py`
+
+### Wave Overlap Policy
+
+Resolves the effective overlap setting, keeps locks outside the named wave, and checks base ancestry for lane gate receipts and pull request readiness.
+
+- Starts at: `resolve_overlapping_tickets`
+- Tests: `tests/python/test_overlapping_tickets.py`
+
 ## `skills/coordinator/scripts/coord_lib/pr_queries.py`
 
 ### GitHub Queries and Check Deduplication

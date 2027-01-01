@@ -45,12 +45,14 @@ from coord_lib.config import (
     resolve_backlog_source,
 )
 from coord_lib.models import _exec_agentapi, _extract_trailing_json, _resolve_agentapi_bin
+from coord_lib.overlap_policy import resolve_overlapping_tickets
 from coord_lib.path_policy import is_ignored_coord_diff_path
 from coord_lib.transitions import (
     _atomic_write_text,
     _dedicated_file_lock,
     _runtime_dir_path,
 )
+from coord_lib.wave_gate import JointReviewError, joint_review_target, require_joint_review
 from coord_lib.worktrees_gates import _parse_worktree_porcelain
 
 WAVE_HANDOFF_FILENAME = "wave_handoff.md"
@@ -1178,6 +1180,7 @@ def _emit_hold_response(
     *,
     as_json: bool,
     attempted_launch: bool = False,
+    together: bool = False,
 ) -> int:
     hold_names = ", ".join(sorted({h["condition"] for h in holds}))
     guidance = (
@@ -1194,6 +1197,15 @@ def _emit_hold_response(
             "next wave in this conversation and name the hold in one line."
         ),
     }
+    if together:
+        guidance = (
+            "Finish joint review and write a current handoff before starting the next wave."
+            if any(h["condition"] == "joint_review_pending" for h in holds)
+            else "Clear what you can and confirm a clean joint review before continuing in place."
+        )
+        payload.update(
+            guidance=guidance, status_line=f"Wave handoff held ({hold_names}). {guidance}"
+        )
     if attempted_launch:
         payload["launched"] = False
     if as_json:
@@ -1311,19 +1323,43 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             print(msg, file=sys.stderr)
         return 1
 
+    together = resolve_overlapping_tickets(cfg) == "together"
+    wave_arg = getattr(args, "wave", None)
+    issues = getattr(args, "issue", None)
     holds, wt_entries, transitions, gh_cache = evaluate_handoff_holds(
         repo_root,
         owner_question_pending=bool(getattr(args, "owner_question_pending", False)),
         merge_in_progress=bool(getattr(args, "merge_in_progress", False)),
     )
     if holds:
-        return _emit_hold_response(holds, as_json=args.json, attempted_launch=do_launch)
+        return _emit_hold_response(
+            holds,
+            as_json=args.json,
+            attempted_launch=do_launch,
+            together=together and not (issues and len(set(issues)) == 1),
+        )
 
-    wave_arg = getattr(args, "wave", None)
+    def hold_joint(exc: JointReviewError) -> int:
+        return _emit_hold_response(
+            [{"condition": "joint_review_pending", "detail": str(exc)}],
+            as_json=args.json,
+            attempted_launch=do_launch,
+            together=True,
+        )
+
+    def current_joint(wave: int | None, tickets: list[int] | None) -> dict[str, Any]:
+        return require_joint_review(repo_root, joint_review_target(repo_root, cfg, wave, tickets))
+
     agentapi_avail = bool(cli_attr("_resolve_agentapi_bin", _resolve_agentapi_bin)())
     resume_prompt = _build_resume_prompt(repo_root, remote, wave_arg)
 
     if do_write:
+        joint = None
+        if together:
+            try:
+                joint = current_joint(wave_arg, issues)
+            except JointReviewError as exc:
+                return hold_joint(exc)
         written_at = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
         sections = _collect_handoff_sections(
             repo_root,
@@ -1356,6 +1392,8 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             "resume_prompt": resume_prompt,
             "sections": sections,
         }
+        if joint is not None:
+            state_doc["joint_review"] = joint
         with _dedicated_file_lock(state_path):
             _atomic_write_text(note_path, markdown)
             _atomic_write_text(state_path, json.dumps(state_doc, indent=2) + "\n")
@@ -1376,6 +1414,12 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
         }
         exit_code = 0
         if do_launch:
+            if together:
+                try:
+                    if current_joint(wave_arg, issues) != joint:
+                        raise JointReviewError("Joint review changed; write a new handoff first.")
+                except JointReviewError as exc:
+                    return hold_joint(exc)
             launch_res = _launch_next_wave(
                 repo_root,
                 remote,
@@ -1500,6 +1544,20 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
         if isinstance(state_doc, dict) and isinstance(state_doc.get("wave"), int)
         else wave_arg
     )
+    if together:
+        saved_joint = state_doc.get("joint_review") if isinstance(state_doc, dict) else None
+        try:
+            if not isinstance(saved_joint, dict):
+                raise JointReviewError("Write a new handoff after joint review is clean.")
+            if wave_arg is not None and wave_arg != saved_wave:
+                raise JointReviewError("The requested wave does not match the saved handoff.")
+            if issues is not None and sorted(set(issues)) != saved_joint.get("issues"):
+                raise JointReviewError("The requested ticket set does not match the saved handoff.")
+            if current_joint(saved_wave, saved_joint.get("issues")) != saved_joint:
+                raise JointReviewError("Joint review changed; write a new handoff first.")
+        except JointReviewError as exc:
+            return hold_joint(exc)
+
     effective_prompt = (
         str(state_doc.get("resume_prompt"))
         if isinstance(state_doc, dict) and isinstance(state_doc.get("resume_prompt"), str)

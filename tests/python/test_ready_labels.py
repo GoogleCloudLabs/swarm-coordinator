@@ -240,7 +240,8 @@ class BacklogTests(unittest.TestCase):
         for config in (BASE_CONFIG, {**BASE_CONFIG, "ready_labels": []}):
             with self.subTest(ready_labels=config.get("ready_labels", "absent")):
                 got = fixed_backlog_output(self.cli, config)
-                self.assertEqual(got["json"], golden["json"])
+                # The overlap mode is the only addition to the default backlog payload.
+                self.assertEqual(got["json"], {**golden["json"], "overlapping_tickets": "wait"})
                 self.assertEqual(got["text"], golden["text"])
                 self.assertEqual(got["stderr"], "", "a private repository gets no warning")
 

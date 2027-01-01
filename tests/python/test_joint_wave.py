@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _support import commit_file, git, load_cli, make_repo, run_cli
+from _support import commit_file, git, load_cli, make_repo, record_gate_pass, run_cli
 
 WAVE = ("--wave", "4", "--issue", "10", "--issue", "21")
 
@@ -33,6 +33,9 @@ class JointWaveTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.repo = make_repo(Path(tmp.name) / "repo", remote_url="")
+        (self.repo / ".git/info/exclude").write_text(
+            ".agents/coordinator/runtime/\n", encoding="utf-8"
+        )
         self.cfg = self.repo.parent / "coordinator.json"
         self.start = git(self.repo, "rev-parse", "HEAD")
         self._land(10, "app.txt")
@@ -43,7 +46,8 @@ class JointWaveTests(unittest.TestCase):
         target = git(self.repo, "branch", "--show-current")
         branch = f"feat/{issue}-change"
         git(self.repo, "checkout", "-b", branch)
-        commit_file(self.repo, path, f"ticket {issue}\n", f"Implement #{issue}")
+        head = commit_file(self.repo, path, f"ticket {issue}\n", f"Implement #{issue}")
+        record_gate_pass(self.repo, head, issue=issue)
         git(self.repo, "checkout", target)
         git(self.repo, "merge", "--no-ff", "-m", f"Merge #{issue}", branch)
         return git(self.repo, "rev-parse", "HEAD")
@@ -134,6 +138,22 @@ class JointWaveTests(unittest.TestCase):
         self.assertFalse(result["receipt_recorded"])
         self._held("--write", *WAVE)
 
+    def test_joint_receipt_refuses_an_empty_branch_even_with_a_gate(self) -> None:
+        git(self.repo, "reset", "--hard", "HEAD^1")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "branch", "-f", "feat/21-change", self.head)
+        for has_receipt in (False, True):
+            with self.subTest(has_receipt=has_receipt):
+                if has_receipt:
+                    record_gate_pass(self.repo, self.head, issue=21)
+                self.assertIn("#21", self._record(expect=2)["error"])
+
+    def test_joint_receipt_refuses_an_abandoned_ref_to_another_tickets_head(self) -> None:
+        git(self.repo, "reset", "--hard", "HEAD^1")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "branch", "feat/21-abandoned", "feat/10-change")
+        self.assertIn("#21", self._record(expect=2)["error"])
+
     def test_one_distinct_ticket_needs_no_joint_receipt(self) -> None:
         single = ("--wave", "4", "--issue", "21", "--issue", "21")
         self.assertFalse(self._run("verify-wave", *single)["receipt_recorded"])
@@ -154,7 +174,8 @@ class JointWaveTests(unittest.TestCase):
         git(self.repo, "branch", "-D", "feat/21-change")
         git(self.repo, "checkout", "-b", "feat/21-change")
         commit_file(self.repo, "first.txt", "first\n", "First ticket commit")
-        commit_file(self.repo, "second.txt", "second\n", "Second ticket commit")
+        head = commit_file(self.repo, "second.txt", "second\n", "Second ticket commit")
+        record_gate_pass(self.repo, head, issue=21)
         git(self.repo, "checkout", "main")
         git(self.repo, "merge", "--ff-only", "feat/21-change")
         self.head = git(self.repo, "rev-parse", "HEAD")

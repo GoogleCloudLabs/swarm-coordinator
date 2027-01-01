@@ -198,8 +198,8 @@ def _landed_wave_paths(
 ) -> list[str] | None:
     """Prove ticket landings and capture the files changed by the landed heads.
 
-    A normal integration merge gives its exact first-parent diff. A fast-forward
-    has no such boundary, so use its passing gate or locally recorded fork.
+    A branch must have a passing gate for the same ticket and a nonempty change.
+    A merged pull request can also prove a squash landed.
     """
     refs = _git(
         repo_root,
@@ -212,7 +212,8 @@ def _landed_wave_paths(
         raise JointReviewError("Could not list ticket branches for joint review.")
     issues = set(target["issues"])
     needed = {(issue, False) for issue in issues}
-    landed: dict[tuple[int, bool], list[tuple[str, str | None, str]]] = {}
+    gates = _read_gate_receipt_map(repo_root)
+    landed: dict[tuple[int, bool], list[set[str] | None]] = {}
     branches: dict[str, tuple[str, str]] = {}
     for line in refs.splitlines():
         ref, _, head = line.partition(" ")
@@ -225,20 +226,27 @@ def _landed_wave_paths(
             continue
         if key[1]:
             needed.add(key)
-        if _is_ancestor(repo_root, head, reviewed):
-            history = _git(
-                repo_root,
-                "log",
-                "--first-parent",
-                "--ancestry-path",
-                "--reverse",
-                "--format=%H %P",
-                f"{head}..{reviewed}",
+        gate = gates.get(head, {})
+        if gate.get("issue") != key[0] or not _is_ancestor(repo_root, head, reviewed):
+            continue
+        history = _git(
+            repo_root,
+            "log",
+            "--first-parent",
+            "--ancestry-path",
+            "--reverse",
+            "--format=%H %P",
+            f"{head}..{reviewed}",
+        )
+        first = (history or "").splitlines()
+        commit = first[0].split() if first else []
+        paths = _diff_paths(repo_root, f"{commit[0]}^1", commit[0]) if head in commit[2:] else None
+        if paths is None:
+            paths = set(gate.get("changed_files") or []) or _local_branch_paths(
+                repo_root, ref, head
             )
-            first = (history or "").splitlines()
-            commit = first[0].split() if first else []
-            merge = commit[0] if head in commit[2:] else None
-            landed.setdefault(key, []).append((head, merge, ref))
+        if paths:
+            landed.setdefault(key, []).append(paths)
 
     if hosted and needed - landed.keys():
         for row in _merged_ticket_prs(repo_root, *hosted, target["branch"]):
@@ -256,7 +264,7 @@ def _landed_wave_paths(
                 and row.get("isCrossRepository") is False
                 and _is_ancestor(repo_root, merge, reviewed)
             ):
-                landed.setdefault(key, []).append((head, merge, current_ref))
+                landed.setdefault(key, []).append(_diff_paths(repo_root, f"{merge}^1", merge))
 
     missing = needed - landed.keys()
     if missing:
@@ -266,18 +274,8 @@ def _landed_wave_paths(
         raise JointReviewError(f"Joint review cannot prove {labels} landed in the reviewed commit.")
 
     files: set[str] = set()
-    gates = None
-    for (issue, _), commits in landed.items():
-        for head, merge, ref in commits:
-            paths = _diff_paths(repo_root, f"{merge}^1", merge) if merge else None
-            if paths is None:
-                if gates is None:
-                    gates = _read_gate_receipt_map(repo_root)
-                gate = gates.get(head, {})
-                if gate.get("issue") == issue and gate.get("changed_files"):
-                    paths = set(gate["changed_files"])
-                else:
-                    paths = _local_branch_paths(repo_root, ref, head)
+    for groups in landed.values():
+        for paths in groups:
             if paths is None:
                 return None
             files.update(paths)

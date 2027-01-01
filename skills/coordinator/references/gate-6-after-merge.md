@@ -24,8 +24,9 @@ python3 "$SKILL_DIR/scripts/coord_cli.py" verify-wave --wave "$W" \
 `W` is the wave, `SHA` the reviewed target commit, and `101`/`102` the ticket
 numbers. Pass every wave ticket with its own `--issue`. Use the reviewer's
 actual name, including its numeric suffix if it was replaced. The receipt
-requires proof that each ticket landed: its branch head is an ancestor of
-`SHA`, or its merged PR reached the configured base. Keep the lane and any
+requires proof that each ticket landed: its nonempty branch has a passing gate
+receipt for that ticket and its head is an ancestor of `SHA`, or its merged PR
+reached the configured base. Keep the lane and any
 joint-fix branch refs needed for this proof until the clean receipt is recorded.
 
 To check the receipt, repeat without `--joint-clean` or `--reviewer`. For

@@ -119,9 +119,11 @@ class JointWaveTests(unittest.TestCase):
         self.assertIn("joint-rev-w4", self._record(reviewer="joint-rev-w3", expect=2)["error"])
 
     def test_replacement_reviewer_can_record_and_reuse_receipt(self) -> None:
-        self.assertTrue(self._record(reviewer="joint-rev-w4-2")["receipt_recorded"])
-        self.assertTrue(self._run("wave-handoff", "--write", *WAVE)["written"])
-        for invalid in ("joint-rev-w4-b", "joint-rev-w4-0"):
+        for name in ("joint-rev-w4-2", "joint-rev-w4-0"):
+            with self.subTest(name=name):
+                self.assertTrue(self._record(reviewer=name)["receipt_recorded"])
+                self.assertTrue(self._run("wave-handoff", "--write", *WAVE)["written"])
+        for invalid in ("joint-rev-w4-b", "joint-rev-w4-", "joint-rev-w4-2-3"):
             self._record(reviewer=invalid, expect=2)
 
     def test_joint_receipt_refuses_an_unlanded_ticket(self) -> None:

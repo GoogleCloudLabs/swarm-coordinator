@@ -19,9 +19,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -33,57 +31,82 @@ import (
 
 const binarySniffBytes = 8192
 
+// WalkResult holds scanned non-generated file metrics and the count of skipped generated files.
+type WalkResult struct {
+	Files          []model.FileMetrics
+	GeneratedCount int
+}
+
 // ScanRepo walks a repository, invokes matching analyzers, attaches git churn, and computes import fan-in.
 func ScanRepo(repoRoot string, commitWindow int) ([]model.FileMetrics, error) {
-	files, err := WalkFiles(repoRoot)
+	res, err := ScanRepoWithSummary(repoRoot, commitWindow)
+	return res.Files, err
+}
+
+// ScanRepoWithSummary walks a repository, skips generated files, attaches git churn, and computes import fan-in.
+func ScanRepoWithSummary(repoRoot string, commitWindow int) (WalkResult, error) {
+	res, err := WalkFilesWithSummary(repoRoot)
 	if err != nil {
-		return nil, err
+		return WalkResult{}, err
 	}
 	churn, err := CollectGitChurn(repoRoot, commitWindow)
 	if err != nil {
-		return nil, err
+		return WalkResult{}, err
 	}
-	for i := range files {
-		if st, ok := churn[files[i].RelPath]; ok {
-			files[i].CommitsInWindow = st.CommitsInWindow
-			files[i].CochangePartners = st.CochangePartners
+	for i := range res.Files {
+		if st, ok := churn[res.Files[i].RelPath]; ok {
+			res.Files[i].CommitsInWindow = st.CommitsInWindow
+			res.Files[i].CochangePartners = st.CochangePartners
 		}
 	}
-	ComputeImportFanIn(files)
-	return files, nil
+	ComputeImportFanIn(res.Files)
+	return res, nil
 }
 
 // WalkFiles lists tracked source files (or walks repoRoot if .git is absent) and produces FileMetrics.
 func WalkFiles(repoRoot string) ([]model.FileMetrics, error) {
+	res, err := WalkFilesWithSummary(repoRoot)
+	return res.Files, err
+}
+
+// WalkFilesWithSummary lists non-generated source files and reports how many generated files were skipped.
+func WalkFilesWithSummary(repoRoot string) (WalkResult, error) {
 	if _, err := os.Stat(repoRoot); err != nil {
-		return nil, err
+		return WalkResult{}, err
 	}
-	rels, err := listRepoFiles(repoRoot)
+	rels, hasGit, err := listRepoFiles(repoRoot)
 	if err != nil {
-		return nil, err
+		return WalkResult{}, err
 	}
-	out := make([]model.FileMetrics, 0, len(rels))
-	for _, rel := range rels {
-		fm, err := inspectFile(repoRoot, rel)
+	cands := filterCandidatePaths(rels)
+	var gitGen map[string]bool
+	if hasGit {
+		gitGen, err = checkGitGeneratedAttrs(repoRoot, cands)
 		if err != nil {
-			return nil, err
-		}
-		if fm != nil {
-			out = append(out, *fm)
+			return WalkResult{}, err
 		}
 	}
-	slices.SortFunc(out, func(a, b model.FileMetrics) int { return strings.Compare(a.RelPath, b.RelPath) })
+	out := WalkResult{Files: make([]model.FileMetrics, 0, len(cands))}
+	for _, rel := range cands {
+		fm, isGen, err := inspectFile(repoRoot, rel, gitGen[rel])
+		if err != nil {
+			return WalkResult{}, err
+		}
+		if isGen {
+			out.GeneratedCount++
+		} else if fm != nil {
+			out.Files = append(out.Files, *fm)
+		}
+	}
+	slices.SortFunc(out.Files, func(a, b model.FileMetrics) int { return strings.Compare(a.RelPath, b.RelPath) })
 	return out, nil
 }
 
-func inspectFile(repoRoot, rel string) (*model.FileMetrics, error) {
-	if isSkippedPath(rel) || isLockfile(rel) {
-		return nil, nil
-	}
+func inspectFile(repoRoot, rel string, isGitGenerated bool) (*model.FileMetrics, bool, error) {
 	lang := ClassifyLanguage(rel)
 	analyzer, hasAnalyzer := registry.AnalyzerForExtension(strings.ToLower(path.Ext(rel)))
 	if lang == "" && !hasAnalyzer {
-		return nil, nil
+		return nil, false, nil
 	}
 	if lang == "" {
 		lang = strings.ToLower(analyzer.Language())
@@ -91,72 +114,28 @@ func inspectFile(repoRoot, rel string) (*model.FileMetrics, error) {
 	full := filepath.Join(repoRoot, filepath.FromSlash(rel))
 	info, err := os.Stat(full)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if isGitGenerated {
+		return nil, true, nil
 	}
 	data, err := os.ReadFile(full)
 	if err != nil || bytes.IndexByte(data[:min(len(data), binarySniffBytes)], 0) >= 0 {
-		return nil, err
+		return nil, false, err
+	}
+	if IsGeneratedContent(lang, data) {
+		return nil, true, nil
 	}
 	fm := model.FileMetrics{RelPath: rel, Language: lang, LineCount: countLines(data), IsTest: IsTestFile(rel)}
 	if hasAnalyzer {
 		analysis, aErr := analyzer.Analyze(rel, data)
 		if aErr != nil {
-			return nil, fmt.Errorf("analyze %s: %w", rel, aErr)
+			return nil, false, fmt.Errorf("analyze %s: %w", rel, aErr)
 		}
 		fm.Analysis = &analysis
 	}
-	return &fm, nil
-}
-
-func listRepoFiles(repoRoot string) ([]string, error) {
-	if _, err := os.Stat(filepath.Join(repoRoot, ".git")); err == nil {
-		cmd := exec.Command("git", "-C", repoRoot, "-c", "core.quotepath=false", "ls-files", "-z")
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
-			return nil, fmt.Errorf("git ls-files failed: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		var rels []string
-		for _, p := range bytes.Split(stdout.Bytes(), []byte{0}) {
-			if len(p) > 0 {
-				rels = append(rels, filepath.ToSlash(string(p)))
-			}
-		}
-		return rels, nil
-	}
-	var rels []string
-	err := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, wErr error) error {
-		if wErr != nil {
-			return wErr
-		}
-		if d.IsDir() {
-			if p != repoRoot && skippedDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, rErr := filepath.Rel(repoRoot, p)
-		if rErr == nil {
-			rels = append(rels, filepath.ToSlash(rel))
-		}
-		return rErr
-	})
-	return rels, err
-}
-
-func countLines(data []byte) int {
-	if len(data) == 0 {
-		return 0
-	}
-	lines := bytes.Count(data, []byte{'\n'})
-	if data[len(data)-1] != '\n' {
-		lines++
-	}
-	return lines
+	return &fm, false, nil
 }

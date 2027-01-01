@@ -126,12 +126,12 @@ func resolveRepoArg(pos []string, stderr io.Writer, usage string) (string, int) 
 }
 
 func scanAndScore(repoRoot string, commitWindow int) (model.ReadinessReport, error) {
-	files, err := scanner.ScanRepo(repoRoot, commitWindow)
+	res, err := scanner.ScanRepoWithSummary(repoRoot, commitWindow)
 	if err != nil {
-		var empty model.ReadinessReport
-		return empty, err
+		return model.ReadinessReport{}, err
 	}
-	report := planner.ScoreRepository(repoRoot, files, planner.DefaultTargetLines)
+	report := planner.ScoreRepository(repoRoot, res.Files, planner.DefaultTargetLines)
+	report.GeneratedFilesSkipped = res.GeneratedCount
 	return report, nil
 }
 

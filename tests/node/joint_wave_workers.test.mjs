@@ -14,10 +14,13 @@
 
 import './_isolate.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { buildFullState, computeScorecard } from '../../sidecars/board/main.mjs';
+import { buildFullState, computeScorecard, executeOperatorAction } from '../../sidecars/board/main.mjs';
+import { readLocalRepoMetadataSync } from '../../sidecars/board/lib/discovery.mjs';
 
 const NOW = Date.parse('2026-11-20T12:00:00Z');
 const SLUG = 'acme-org/widget-api';
@@ -90,4 +93,21 @@ test('a shared joint reviewer does not combine unrelated merged units', () => {
   const { tokens } = computeScorecard([42, 43].map((issue) => tokenRecord(issue, usage))).kpis;
   assert.equal(tokens.mergedUnitCount, 2);
   assert.equal(tokens.byRole.codeReviewer.unitCount, 2);
+});
+
+
+test('the board refuses a Fast-Drain batch in together mode', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'coord-wave-drain-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, '.agents', 'coordinator');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'coordinator.json'), JSON.stringify({
+    auto_merge: true, overlapping_tickets: 'together',
+  }));
+  const result = await executeOperatorAction({ action: 'drain_ready_prs' }, {
+    snap: { repo: readLocalRepoMetadataSync(root), swarm: { id: '01234567-abcd' } },
+    sendToConversation: () => assert.fail('Must not send a batch merge instruction'),
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /one at a time/);
 });

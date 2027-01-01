@@ -55,7 +55,7 @@ Matches ticket edit targets against locked or settled files, groups bundle candi
 
 ### Wave Overlap Policy
 
-Resolves the overlap setting, keeps locks outside the named wave, and checks the current base before a lane can earn a gate receipt.
+Resolves the effective overlap setting, keeps locks outside the named wave, and checks base ancestry for lane gate receipts and pull request readiness.
 
 - Starts at: `resolve_overlapping_tickets`
 - Tests: `tests/python/test_overlapping_tickets.py`

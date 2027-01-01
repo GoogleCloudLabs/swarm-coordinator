@@ -70,7 +70,7 @@ ALLOWED_COORD_LIB_DEPS: dict[str, set[str]] = {
     "verdicts": {"__init__", "config"},
     "transitions": {"__init__", "config"},
     "telemetry": {"__init__", "config", "transitions"},
-    "pr_enrichment": {"__init__", "config", "backlog", "pr_queries", "verdicts"},
+    "pr_enrichment": {"__init__", "config", "backlog", "overlap_policy", "pr_queries", "verdicts"},
     "worktrees_gates": {
         "__init__",
         "config",

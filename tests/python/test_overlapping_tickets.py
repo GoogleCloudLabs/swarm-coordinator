@@ -21,8 +21,20 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
-from _support import commit_file, git, load_cli, make_repo, run_cli, set_origin_main, write_config
+from _support import (
+    commit_file,
+    git,
+    load_cli,
+    make_repo,
+    pr_node,
+    record_gate_pass,
+    review_comment,
+    run_cli,
+    set_origin_main,
+    write_config,
+)
 
 
 class OverlappingTicketsTests(unittest.TestCase):
@@ -37,7 +49,7 @@ class OverlappingTicketsTests(unittest.TestCase):
         commit_file(self.repo, "src/app.py", "value = 1\n", "add app")
         set_origin_main(self.repo)
 
-    def command(self, command: str, *flags: str, expected: int = 0) -> dict[str, Any]:
+    def command(self, command: str, *flags: str, expected: int = 0) -> Any:
         code, out, err = run_cli(
             self.cli, ["--repo-dir", str(self.repo), command, "--json", *flags]
         )
@@ -45,6 +57,7 @@ class OverlappingTicketsTests(unittest.TestCase):
         return json.loads(out)
 
     def config(self, **settings: Any) -> None:
+        settings = {"auto_merge": True, **settings}
         write_config(self.repo, backlog_source="local", gate_command="true", **settings)
 
     def tickets(self, *entries: tuple[int, str]) -> None:
@@ -77,6 +90,55 @@ class OverlappingTicketsTests(unittest.TestCase):
                     self.assertEqual(
                         any("overlapping_tickets" in w for w in warnings), bool(settings)
                     )
+
+    def test_together_falls_back_when_automatic_merges_are_disabled(self) -> None:
+        for options in ({"auto_merge": False}, {"auto_merge": True, "dry_run": True}):
+            with self.subTest(options=options):
+                self.config(overlapping_tickets="together", **options)
+                for cmd in ("info", "backlog"):
+                    out = self.command(cmd)
+                    self.assertEqual(out["overlapping_tickets"], "wait")
+                    self.assertTrue(
+                        any("auto_merge" in warning for warning in out["config_warnings"])
+                    )
+
+    def test_published_head_is_held_when_host_base_moves_past_its_receipt(self) -> None:
+        bare = self.scratch / "remote.git"
+        git(self.repo, "init", "--bare", str(bare))
+        git(self.repo, "remote", "set-url", "origin", str(bare))
+        git(self.repo, "push", "origin", "main")
+        worktree = self.branch()
+        head = git(worktree, "rev-parse", "HEAD")
+        record_gate_pass(self.repo, head, issue=10)
+        self.tickets((10, "Edit `src/app.py`."))
+        self.config(
+            overlapping_tickets="together",
+            settle_seconds=0,
+            owner_login="leaddev",
+            human_review_labels=[],
+        )
+        comment = review_comment(
+            f"### Adversarial Review \N{EM DASH} Round 1 (`{head[:7]}`) \N{EM DASH} LGTM",
+            at="2026-11-07T11:06:00Z",
+        )
+        node = pr_node(
+            10, head, is_draft=False, comments=[comment], extra={"mergeable": "MERGEABLE"}
+        )
+        with mock.patch.object(
+            self.cli, "_fetch_open_prs_with_fallback", return_value=([node], None)
+        ):
+            self.assertEqual("READY_TO_MERGE", self.command("prs", "--no-fetch")[0]["next_action"])
+            previous = git(self.repo, "rev-parse", "main")
+            commit_file(self.repo, "src/sibling.py", "value = 3\n", "advance host base")
+            git(self.repo, "push", "origin", "main")
+            set_origin_main(self.repo, previous)
+            out = self.command("prs", "--no-fetch")[0]
+            self.assertTrue(out["verified_local_gate_on_head"])
+            self.assertEqual("STALE_BASE_NEEDS_MERGE", out["next_action"])
+            out = self.command("promote-ready", "--pr", "10", "--no-fetch", expected=1)
+            self.assertIn(
+                "STALE_BASE_NEEDS_MERGE", {blocker["code"] for blocker in out["blockers"]}
+            )
 
     def test_backlog_releases_only_same_wave_non_sensitive_locks(self) -> None:
         self.tickets(

@@ -1135,7 +1135,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vw.add_argument("--wave", type=int, default=None, help="Wave number for the joint review")
     sp_vw.add_argument("--issue", type=int, action="append", help="Wave ticket (repeatable)")
     sp_vw.add_argument("--joint-clean", metavar="SHA", help="Record a clean joint review of SHA")
-    sp_vw.add_argument("--reviewer", help="Joint reviewer name, joint-rev-w<W>")
+    sp_vw.add_argument("--reviewer", help="Joint reviewer name, joint-rev-w<W>[-<K>]")
     sp_vw.add_argument("--json", action="store_true")
     sp_vw.set_defaults(func=cmd_verify_wave)
 

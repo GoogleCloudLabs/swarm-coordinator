@@ -389,6 +389,9 @@ function readRepoMetadataOf(root) {
     settleSeconds,
     dryRun,
     autoMerge,
+    ...(userCfg.overlapping_tickets === 'together' && userCfg.auto_merge === true && !dryRun
+      ? { overlappingTickets: 'together' }
+      : {}),
     crossFamilyReview,
     minCrossFamilyQuotaPct,
     mergedRetentionHours,

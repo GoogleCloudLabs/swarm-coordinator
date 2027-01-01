@@ -164,9 +164,18 @@ The **Wave Review** tab provides a 4-step guided review experience for both comb
 file locks and allows bundles. `"together"` builds ready same-wave tickets
 on separate branches, even when they share files. This can finish a wave
 sooner but costs more in model usage, conflict resolution, and repeat checks.
-In `"together"`, merge one ticket at a time in gate-pass order. Require the
-live target in the branch and a passing gate on the exact head. A clean joint
-review on the merged code is required before the wave can close.
+`"together"` requires `auto_merge` on and `dry_run` off. Otherwise use `"wait"`
+and report a `config_warnings` entry. Merge one ticket at a time in gate-pass
+order while keeping the usual approval checks. Require the live target in the
+branch and a passing gate on the exact head. Hold stale pull requests both
+when marking Ready and when checking readiness to merge.
+
+Waves with more than one ticket need a clean joint review after all tickets
+land on the review target. For `wave_preview`, review the combined preview tip
+before opening the batch pull request. In other modes, review the base branch.
+Do not close or hand off the wave without a valid receipt. The reviewed commit
+may trail the target if it is still an ancestor and later changes do not touch
+files changed by the wave.
 
 | ID | Area | Requirement | Priority |
 | :--- | :--- | :--- | :--- |

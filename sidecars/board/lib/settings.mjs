@@ -246,7 +246,7 @@ const FIELD_DEFS = {
     type: 'enum',
     options: ['wait', 'together'],
     description:
-      'wait keeps file locks and eligible bundles. together gives overlapping tickets separate developers and requires a joint review before closing the wave.',
+      'wait keeps file locks and eligible bundles. together runs overlapping tickets separately and requires auto_merge on and dry_run off. Waves with more than one ticket need a joint review.',
     policy: true,
   },
   workflow_profile: {

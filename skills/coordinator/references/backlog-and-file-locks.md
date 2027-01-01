@@ -2,8 +2,9 @@
 
 Part of the Coordinator skill (`../SKILL.md`). `<SKILL_DIR>` is the folder that holds `SKILL.md`. Read this before you plan a wave: it holds the rules for CI parity, wave size, bundles, file locks, pre-staging behind an open pull request, and worktree cleanup.
 
-Read `overlapping_tickets` in `info --json` or `backlog --json`. Invalid
-values use `wait` and appear in `config_warnings`:
+Read the effective `overlapping_tickets` in `info --json` or `backlog --json`.
+Invalid values and `together` with `auto_merge: false` or `dry_run: true`
+fall back to `wait` and report a `config_warnings` entry:
 
 - `wait` (default) keeps the locks, bundles, and depth-1 staging below.
 - `together` gives each ready ticket its own developer, branch, and file

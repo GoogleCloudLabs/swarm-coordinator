@@ -233,6 +233,13 @@ def promote_ready_blockers(row: dict[str, Any] | None) -> list[dict[str, str]]:
                     f"branch '{wanted_base}'. Retarget it or wait for its parent to merge.",
                 }
             )
+    if "live_base_oid" in row and not row.get("contains_origin_main"):
+        detail = (
+            "Merge the live base into this head and rerun verify-gate."
+            if row["live_base_oid"]
+            else "Could not read the live base from origin. Check the remote and retry."
+        )
+        blockers.append({"code": "STALE_BASE_NEEDS_MERGE", "detail": detail})
     if row.get("adv_loop_cap_exceeded"):
         blockers.append(
             {

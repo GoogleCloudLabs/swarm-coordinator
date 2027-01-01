@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,17 +34,39 @@ class JointWaveTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.repo = make_repo(Path(tmp.name) / "repo", remote_url="")
         self.cfg = self.repo.parent / "coordinator.json"
-        self.head = commit_file(self.repo, "app.txt", "merged work\n", "integrate wave")
+        self.start = git(self.repo, "rev-parse", "HEAD")
+        self._land(10, "app.txt")
+        self.head = self._land(21, "other.txt")
         self._config()
 
-    def _config(self, **options: str) -> None:
-        settings = {"delivery_mode": "local_branch", "overlapping_tickets": "together", **options}
+    def _land(self, issue: int, path: str) -> str:
+        target = git(self.repo, "branch", "--show-current")
+        branch = f"feat/{issue}-change"
+        git(self.repo, "checkout", "-b", branch)
+        commit_file(self.repo, path, f"ticket {issue}\n", f"Implement #{issue}")
+        git(self.repo, "checkout", target)
+        git(self.repo, "merge", "--no-ff", "-m", f"Merge #{issue}", branch)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def _config(self, **options: str | bool) -> None:
+        settings = {
+            "delivery_mode": "local_branch",
+            "overlapping_tickets": "together",
+            "auto_merge": True,
+            "dry_run": False,
+            **options,
+        }
         self.cfg.write_text(json.dumps(settings), encoding="utf-8")
 
     def _run(self, command: str, *args: str, expect: int = 0) -> dict:
         cli = load_cli()
         setup = ["--repo-dir", str(self.repo), "--config-file", str(self.cfg)]
-        with mock.patch.object(cli, "_resolve_agentapi_bin", return_value=None):
+        from coord_lib import wave_handoff
+
+        with (
+            mock.patch.object(cli, "_resolve_agentapi_bin", return_value=None),
+            mock.patch.object(wave_handoff, "_launch_next_wave", return_value={"launched": False}),
+        ):
             code, out, err = run_cli(cli, [*setup, command, *args, "--json"])
         self.assertEqual(code, expect, out or err)
         return json.loads(out)
@@ -87,13 +110,63 @@ class JointWaveTests(unittest.TestCase):
 
     def test_receipt_does_not_cover_a_different_wave_or_ticket_set(self) -> None:
         self._record()
-        for args in (("--wave", "5", *WAVE[2:]), WAVE[:-2]):
+        for args in (("--wave", "5", *WAVE[2:]), (*WAVE[:-2], "--issue", "30")):
             with self.subTest(args=args):
                 self._run("verify-wave", *args, expect=2)
                 self._held("--write", *args)
 
     def test_recording_refuses_the_wrong_reviewer(self) -> None:
         self.assertIn("joint-rev-w4", self._record(reviewer="joint-rev-w3", expect=2)["error"])
+
+    def test_replacement_reviewer_can_record_and_reuse_receipt(self) -> None:
+        self.assertTrue(self._record(reviewer="joint-rev-w4-2")["receipt_recorded"])
+        self.assertTrue(self._run("wave-handoff", "--write", *WAVE)["written"])
+        for invalid in ("joint-rev-w4-b", "joint-rev-w4-0"):
+            self._record(reviewer=invalid, expect=2)
+
+    def test_joint_receipt_refuses_an_unlanded_ticket(self) -> None:
+        git(self.repo, "reset", "--hard", "HEAD^1")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        result = self._record(expect=2)
+        self.assertIn("21", result["error"])
+        self.assertFalse(result["receipt_recorded"])
+        self._held("--write", *WAVE)
+
+    def test_one_distinct_ticket_needs_no_joint_receipt(self) -> None:
+        single = ("--wave", "4", "--issue", "21", "--issue", "21")
+        self.assertFalse(self._run("verify-wave", *single)["receipt_recorded"])
+        self.assertTrue(self._run("wave-handoff", "--write", *single)["written"])
+        self._run("wave-handoff", "--launch")
+        self._held("--launch", *WAVE)
+
+    def test_unrelated_changes_do_not_invalidate_a_review_or_handoff(self) -> None:
+        commit_file(self.repo, "unrelated.txt", "extra\n", "Unrelated before recording")
+        self.assertTrue(self._record()["receipt_recorded"])
+        self.assertTrue(self._run("wave-handoff", "--write", *WAVE)["written"])
+        commit_file(self.repo, "different.txt", "more\n", "Unrelated after writing")
+        self.assertTrue(self._run("verify-wave", *WAVE)["joint_review_clean"])
+        self.assertFalse(self._run("wave-handoff", "--launch")["held"])
+
+    def test_fast_forward_lane_covers_every_path_from_its_branch(self) -> None:
+        git(self.repo, "reset", "--hard", "HEAD^1")
+        git(self.repo, "branch", "-D", "feat/21-change")
+        git(self.repo, "checkout", "-b", "feat/21-change")
+        commit_file(self.repo, "first.txt", "first\n", "First ticket commit")
+        commit_file(self.repo, "second.txt", "second\n", "Second ticket commit")
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--ff-only", "feat/21-change")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self._record()
+        commit_file(self.repo, "README.md", "new docs\n", "Unrelated change")
+        self.assertTrue(self._run("verify-wave", *WAVE)["joint_review_clean"])
+        commit_file(self.repo, "first.txt", "overwritten\n", "Changed wave file")
+        self._run("verify-wave", *WAVE, expect=2)
+
+    def test_a_reverted_wave_file_touch_still_invalidates_the_review(self) -> None:
+        self._record()
+        change = commit_file(self.repo, "other.txt", "updated\n", "Edit wave file")
+        git(self.repo, "revert", "--no-edit", change)
+        self._run("verify-wave", *WAVE, expect=2)
 
     def test_recording_refuses_an_old_review_after_the_base_moves(self) -> None:
         commit_file(self.repo, "app.txt", "new base\n", "base moved")
@@ -126,14 +199,52 @@ class JointWaveTests(unittest.TestCase):
         self._run("verify-wave", *WAVE, expect=2)
         self._held("--write", *WAVE)
 
-    def test_pre_merge_preview_gate_is_not_joint_review(self) -> None:
+    def test_preview_review_runs_before_the_batch_reaches_main(self) -> None:
+        git(self.repo, "branch", "preview/wave-4")
+        git(self.repo, "reset", "--hard", self.start)
         self._seed_remote()
         self._config(delivery_mode="wave_preview", wave_gate_command="true")
-        git(self.repo, "checkout", "-b", "preview/wave-4")
+        git(self.repo, "checkout", "preview/wave-4")
         self.assertTrue(self._run("verify-wave", "--branch", "preview/wave-4")["passed"])
-        self._record(expect=2)
+        self._run("verify-wave", *WAVE, expect=2)
+        self.assertEqual(self._record()["branch"], "preview/wave-4")
         git(self.repo, "checkout", "main")
-        self._held("--write", *WAVE)
+        self.assertEqual(git(self.repo, "rev-parse", "main"), self.start)
+        self.assertTrue(self._run("wave-handoff", "--write", *WAVE)["written"])
+
+    def test_github_merged_pr_can_prove_a_squash_but_unrelated_merge_cannot(self) -> None:
+        ticket_head = git(self.repo, "rev-parse", "feat/21-change")
+        git(self.repo, "reset", "--hard", "HEAD^1")
+        git(self.repo, "merge", "--squash", "feat/21-change")
+        git(self.repo, "commit", "-m", "Squash #21")
+        self.head = git(self.repo, "rev-parse", "HEAD")
+        self._seed_remote()
+        self._config(delivery_mode="github_pr", gh_cli="gh-wave-test")
+        pr = {
+            "headRefName": "feat/21-change",
+            "headRefOid": ticket_head,
+            "mergeCommit": {"oid": self.head},
+            "isCrossRepository": False,
+        }
+        run = subprocess.run
+
+        def mock_gh(argv, **kwargs):
+            if argv[0] != "gh-wave-test":
+                return run(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([pr]), stderr="")
+
+        with mock.patch.object(subprocess, "run", side_effect=mock_gh):
+            pr["headRefName"] = "feat/99-unrelated"
+            self._record(expect=2)
+            pr["headRefName"] = "feat/21-change"
+            self.assertTrue(self._record()["receipt_recorded"])
+
+    def test_effective_wait_does_not_require_a_joint_review(self) -> None:
+        for settings in ({"auto_merge": False}, {"dry_run": True}):
+            with self.subTest(settings=settings):
+                self._config(**settings)
+                self.assertTrue(self._run("verify-wave")["skipped"])
+                self.assertTrue(self._run("wave-handoff", "--write")["written"])
 
     def test_wait_still_skips_unconfigured_verification_and_writes_handoff(self) -> None:
         self._config(overlapping_tickets="wait")

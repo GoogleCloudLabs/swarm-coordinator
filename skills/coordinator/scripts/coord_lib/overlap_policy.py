@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -27,12 +28,20 @@ from coord_lib.path_policy import is_effective_sensitive_path
 
 
 def resolve_overlapping_tickets(cfg: dict[str, Any]) -> str:
-    return "together" if cfg.get("overlapping_tickets") == "together" else "wait"
+    if cfg.get("overlapping_tickets") == "together" and not overlapping_tickets_warnings(cfg):
+        return "together"
+    return "wait"
 
 
 def overlapping_tickets_warnings(cfg: dict[str, Any]) -> list[str]:
-    if cfg.get("overlapping_tickets", "wait") not in ("wait", "together"):
+    setting = cfg.get("overlapping_tickets", "wait")
+    if setting not in ("wait", "together"):
         return ['overlapping_tickets must be "wait" or "together". Using "wait".']
+    if setting == "together" and (cfg.get("auto_merge") is not True or cfg.get("dry_run")):
+        return [
+            'overlapping_tickets "together" requires auto_merge: true and dry_run: false. '
+            'Using "wait".'
+        ]
     return []
 
 
@@ -143,6 +152,47 @@ def git_merge_base(repo_dir: Path, ref_a: str, ref_b: str) -> str | None:
         text=True,
     )
     return (proc.stdout.strip() or None) if proc.returncode == 0 else None
+
+
+def check_live_pr_base(worktree: Path, branch: str, rows: list[dict[str, Any]]) -> None:
+    """Do not use a stale tracking ref to decide whether a pull request can merge."""
+    if not rows:
+        return
+    base_oid = None
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(worktree),
+                "ls-remote",
+                "--refs",
+                "--exit-code",
+                "origin",
+                f"refs/heads/{branch}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            base_oid = proc.stdout.split()[0]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    ready = {"READY_TO_MERGE", "READY_FOR_MANUAL_MERGE", "BOT_PR_READY_FOR_SELF_APPROVE_AND_MERGE"}
+    for row in rows:
+        head = row["head_oid"]
+        contains = bool(base_oid and head and git_merge_base(worktree, base_oid, head) == base_oid)
+        row["live_base_oid"] = base_oid
+        row["contains_origin_main"] = contains
+        if not contains:
+            row["merge_fast_path"] = False
+        if row["next_action"] in ready:
+            if not contains:
+                row["next_action"] = "STALE_BASE_NEEDS_MERGE"
+            elif not row["is_bot_pr"] and not row["verified_local_gate_on_head"]:
+                row["next_action"] = "WAITING_LOCAL_GATE"
 
 
 def gate_base_snapshot(

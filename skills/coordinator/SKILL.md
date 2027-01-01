@@ -75,10 +75,11 @@ python3 <SKILL_DIR>/scripts/coord_cli.py worktrees --skip-sizes
 ```
 
 - Fix what `audit-ci-parity` reports (`missing_gaps`, `scoped_gate_blind_spots`) before you dispatch the wave.
-- `overlapping_tickets`: `wait` (default) keeps locks, eligible bundles, and
-  depth-1 staging. `together` gives ready tickets one developer and branch each
-  and no bundles. Pass `--wave-issues` to `backlog --json` to exempt only
-  same-wave peer locks. Keep all other locks and holds.
+- `overlapping_tickets`: `wait` (default) keeps locks, bundles, and depth-1
+  staging. `together` uses one developer and branch per ticket, no bundles.
+  Pass `--wave-issues` to `backlog --json` to exempt only same-wave peer locks.
+  `together` falls back to `wait` with a `config_warnings` entry if
+  `auto_merge` is false or `dry_run` is true.
 - Honor the host lane limit and 15% quota reserve. Leave `teammate_lane` alone.
 - Skip `not_ready` issues, say how many there are, and never add the ready label yourself.
 - Reap `SAFE_TO_REMOVE` worktrees with `coord_cli.py worktrees --skip-sizes --prune-merged`. Never delete `HOLD_DIRTY` or `HOLD_UNMERGED` worktrees automatically; surface them once to the user.
@@ -145,9 +146,9 @@ Read `<SKILL_DIR>/references/gates-1-to-4.md` when a ticket enters Gates 1 to 4 
   5. After each `watch` wake-up or timeout, check `coord_cli.py prs --json` for stalled PRs and wake or dispatch the right worker.
   6. `pr-mgr` (`<SKILL_DIR>/references/role-pr-manager.md`) assigns reviewers, waits for `ci_settled_5m: true`, and merges. Never merge while `next_action` is `DRY_RUN_HOLD`, `READY_FOR_MANUAL_MERGE`, `WAITING_HUMAN_REVIEW`, `AWAITING_WAVE_REVIEW`, or `WAITING_COMPLETE_DATA`.
   7. A code or test fix on a Ready PR needs a delta `adv-rev-<N>` LGTM on the new SHA before `pr-mgr` takes it back; a pure `git merge origin/main` (`pure_main_merge_since_adv_lgtm == true`) does not. Limit: 2 post-Ready bounces. Every non-transient CI failure must leave a durable fix behind (`coord_cli.py ci-failures --undistilled --json`). Keep `dev-<N>` parked until the merge.
-- **Together:** integrate in gate-pass order, one at a time. Require current
-  base and a passing head receipt. After each merge, send `MAIN_MOVED` to
-  active developers. Keep all merge holds.
+- **Together:** integrate one at a time in gate-pass order. Require live
+  target ancestry and an exact-head gate receipt at merge time. Send
+  `MAIN_MOVED` after each merge. Keep all merge holds.
 - **Exit:** `pr-mgr` posted `MERGED PR #<PR>`, or the local branch was merged
   or handed to the user. A branch left for inspection is not a merge.
 
@@ -158,9 +159,10 @@ Read `<SKILL_DIR>/references/gate-5-ready-and-merge.md` when a ticket has a clea
 - **Do:** when `backlog_source == "local"`, close the ticket with `coord_cli.py ticket <N> --set-state done`. Terminate `dev-<N>` and `adv-rev-<N>`, prune merged worktrees (`coord_cli.py worktrees --skip-sizes --prune-merged`), and archive `#t-<N>`. Run `coord_cli.py backlog` before the next dispatch.
 - **Human escapes:** when the merge notice carries `HUMAN_ESCAPE_CAPTURED PR #<PR>`, read `python3 <SKILL_DIR>/scripts/coord_cli.py escapes --undistilled --json`, act on the `escape` records with a check or a lesson, and then run `coord_cli.py escapes --mark-distilled <PR> --cause code` (or `--cause process`).
 - **Scorecard:** at each wave boundary run `python3 <SKILL_DIR>/scripts/coord_cli.py scorecard --window last20 --json` and act on `operatorBrief`, top card first. If the answer has `dataWarnings`, tell the operator before acting on its numbers. Report the outcome of a Scorecard action with `coord_cli.py operator-action`.
-- **Together wave:** wait for every ticket to land. Read
-  `<SKILL_DIR>/references/role-joint-review.md` before the joint check.
-  Require a clean joint receipt before wave closure, handoff, or next dispatch.
+- **Together wave:** for two or more tickets, require a clean joint receipt
+  after all land, before closure, handoff, or next dispatch. In `wave_preview`,
+  review the preview tip before opening the batch PR, then wait for the
+  batch merge. Read `<SKILL_DIR>/references/role-joint-review.md` first.
 - **Wave handoff:** when `fresh_coordinator_per_wave` is `true`, follow the
   Gate 6 handoff steps (`wave-handoff --write`, end workers, then
   `wave-handoff --launch --model <model>` with your model). If you cannot tell the model, omit `--model` and say so.

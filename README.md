@@ -110,7 +110,13 @@ Set `overlapping_tickets` in `.agents/coordinator/coordinator.json`:
 - `"together"` runs ready tickets in the same wave in parallel even when their
   files overlap. Each gets its own developer and branch, within the same lane
   and quota limits. Dependencies, other locks, and merge controls still apply.
-  A joint review checks how the tickets work together after they land.
+  A joint review checks how the tickets work together after they land. It is
+  only needed for waves with more than one ticket. In `wave_preview`, the
+  review runs on the combined preview tip before the batch PR opens.
+
+`"together"` requires `"auto_merge": true` and `"dry_run": false`. Otherwise
+it falls back to `"wait"` and reports a `config_warnings` entry. Required
+human approvals still apply.
 
 Use `"together"` to finish sooner when file locks slow a wave. It costs more in
 model usage, conflict resolution, and repeat checks.

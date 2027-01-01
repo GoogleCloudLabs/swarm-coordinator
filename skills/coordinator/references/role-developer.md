@@ -100,7 +100,10 @@ Resolve `<MAIN_REPO_DIR>` to the main project checkout that `@coordinator` named
 1. Implement minimal production code inside `ASSIGNED_FILES` until all tests pass (iterating with `capsule_test_cmd` when configured before running the full `verify-gate`). Keep edits small and focused; when adding entries to shared config or registry files, place them in their logical section rather than churning unrelated lines. In `agent_optimized` repositories, follow `<SKILL_DIR>/references/agent-optimized-dev.md` (one responsibility per file under `max_unit_lines`, `AGENT_UNIT:` line-1 headers, auto-discovery / optional `units/` capsule placement, zero central barrel files while keeping any strangler-fig facade or Python leaf subpackage `__init__.py` `<= max_unit_lines`, zero unapproved `protected_wiring_files` edits, and live shared runtime state binding instead of disconnected UI stubs).
 2. **Avoid gratuitous base-branch merges on clean open PRs:** Every push resets CI and the 5-minute bot settle window. In `wait`, merge `origin/<base_branch>` onto an open PR only when
    `mergeStateStatus == DIRTY` or you need a newly merged dependency. In
-   `together`, follow `MAIN_MOVED` even if the PR has no conflict.
+   `together`, follow `MAIN_MOVED` even if there is no conflict. Merge the
+   named live target and run `verify-gate` again. For a preview lane, pass
+   `--base preview/wave-<W>`. If your conflict resolution changed production
+   code, ask for a delta adversarial review before merging.
 3. Commit cleanly onto `feat/<N>-<short-slug>`, then run the automated verification gate on that exact committed `HEAD` SHA before pushing (so `verify-gate` records a SHA-pinned receipt in `runtime/gate_receipts.jsonl`):
    ```bash
    python3 <SKILL_DIR>/scripts/coord_cli.py verify-gate \

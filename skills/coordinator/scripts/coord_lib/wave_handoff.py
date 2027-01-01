@@ -45,6 +45,7 @@ from coord_lib.config import (
     resolve_backlog_source,
 )
 from coord_lib.models import _exec_agentapi, _extract_trailing_json, _resolve_agentapi_bin
+from coord_lib.overlap_policy import resolve_overlapping_tickets
 from coord_lib.path_policy import is_ignored_coord_diff_path
 from coord_lib.transitions import (
     _atomic_write_text,
@@ -1322,7 +1323,9 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             print(msg, file=sys.stderr)
         return 1
 
-    together = cfg.get("overlapping_tickets") == "together"
+    together = resolve_overlapping_tickets(cfg) == "together"
+    wave_arg = getattr(args, "wave", None)
+    issues = getattr(args, "issue", None)
     holds, wt_entries, transitions, gh_cache = evaluate_handoff_holds(
         repo_root,
         owner_question_pending=bool(getattr(args, "owner_question_pending", False)),
@@ -1330,11 +1333,11 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
     )
     if holds:
         return _emit_hold_response(
-            holds, as_json=args.json, attempted_launch=do_launch, together=together
+            holds,
+            as_json=args.json,
+            attempted_launch=do_launch,
+            together=together and not (issues and len(set(issues)) == 1),
         )
-
-    wave_arg = getattr(args, "wave", None)
-    issues = getattr(args, "issue", None)
 
     def hold_joint(exc: JointReviewError) -> int:
         return _emit_hold_response(
@@ -1344,6 +1347,9 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
             together=True,
         )
 
+    def current_joint(wave: int | None, tickets: list[int] | None) -> dict[str, Any]:
+        return require_joint_review(repo_root, joint_review_target(repo_root, cfg, wave, tickets))
+
     agentapi_avail = bool(cli_attr("_resolve_agentapi_bin", _resolve_agentapi_bin)())
     resume_prompt = _build_resume_prompt(repo_root, remote, wave_arg)
 
@@ -1351,8 +1357,7 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
         joint = None
         if together:
             try:
-                joint = joint_review_target(repo_root, cfg, wave_arg, issues)
-                require_joint_review(repo_root, joint)
+                joint = current_joint(wave_arg, issues)
             except JointReviewError as exc:
                 return hold_joint(exc)
         written_at = cli_attr("_utc_now", _utc_now)().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1409,6 +1414,12 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
         }
         exit_code = 0
         if do_launch:
+            if together:
+                try:
+                    if current_joint(wave_arg, issues) != joint:
+                        raise JointReviewError("Joint review changed; write a new handoff first.")
+                except JointReviewError as exc:
+                    return hold_joint(exc)
             launch_res = _launch_next_wave(
                 repo_root,
                 remote,
@@ -1540,12 +1551,10 @@ def cmd_wave_handoff(args: argparse.Namespace) -> int:
                 raise JointReviewError("Write a new handoff after joint review is clean.")
             if wave_arg is not None and wave_arg != saved_wave:
                 raise JointReviewError("The requested wave does not match the saved handoff.")
-            target = joint_review_target(repo_root, cfg, saved_wave, saved_joint.get("issues"))
-            if target != saved_joint or (
-                issues is not None and sorted(set(issues)) != target["issues"]
-            ):
-                raise JointReviewError("Joint review or base changed; write a new handoff first.")
-            require_joint_review(repo_root, target)
+            if issues is not None and sorted(set(issues)) != saved_joint.get("issues"):
+                raise JointReviewError("The requested ticket set does not match the saved handoff.")
+            if current_joint(saved_wave, saved_joint.get("issues")) != saved_joint:
+                raise JointReviewError("Joint review changed; write a new handoff first.")
         except JointReviewError as exc:
             return hold_joint(exc)
 

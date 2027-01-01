@@ -7,7 +7,11 @@ Resolve `<SKILL_DIR>` to the directory containing `SKILL.md` (`skills/coordinato
 **Overlap policy.** `wait` (default) uses leaf-first order. `together` uses
 [serial integration](gate-5-ready-and-merge.md#serial-integration-in-together):
 fetch and require live base plus a passing exact-head receipt before merging.
-Keep all holds. Report each merge and new base SHA for `MAIN_MOVED` notices.
+Both `prs` and `promote-ready` check the live remote base, not just the
+local tracking ref. On `STALE_BASE_NEEDS_MERGE`, send the lane back to merge
+the live base and rerun `verify-gate`. A CI pass is not a substitute for a
+gate receipt. Keep all other holds. Report each merge and new base SHA for
+`MAIN_MOVED` notices.
 
 **Bundles (`wait` only).** For a bundle, the first line of a brief or hand-over names every ticket in it, as `[#300] [#301]`. If one names a single ticket for a pull request that closes several, ask `@coordinator` for the full list.
 

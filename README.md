@@ -145,6 +145,7 @@ swarm-coordinator/
 ├── plugin.json                # Antigravity plugin manifest (v0.6.2)
 ├── CHANGELOG.md               # What changed in each release
 ├── .github/                   # Issue forms, pull request template and workflows
+├── agents/                    # Optional light coordinator agent
 ├── assets/logo.svg            # Plugin icon
 ├── docs/PRD.md                # Product Requirements Document
 ├── docs/TDD.md                # Technical Design Document & schemas
@@ -273,6 +274,8 @@ With the default settings, `"auto_merge"` is `false`, so a clean pull request wa
 
 You run Swarm Coordinator by talking to your Antigravity agent. Open a chat in your project and say what you want in your own words. The agent reads the skill and acts as the Coordinator. The prompts below are examples, not fixed commands.
 
+**Optional: start with Swarm Coordinator Light.** In a new chat, pick **Swarm Coordinator Light** (`swarm-coordinator-light`) from the agent menu before asking for a wave. The conversation and its workers do not load personal rules, saved notes, other personal skills or plugins, or connected tools. Put rules the team must follow in the repository's `AGENTS.md`. The chat stays open between waves and hands each new wave to a worker that leads it. Leave the usual agent selected to keep the normal workflow.
+
 **See what could be worked on.**
 
 ```
@@ -326,7 +329,7 @@ git -C ~/.gemini/config/plugins/swarm-coordinator pull
 
 What happens next depends on what changed. When the plugin's manifest files changed, the board restarts on its own. Otherwise the board shows a notice at the top of the page within about a minute: "The plugin was updated on disk. Restart the board." Restart it then.
 
-If you replace the folder by hand instead, fully restart Antigravity afterwards. Keep any backup of the old folder outside the plugins directory. A renamed copy left inside the plugins directory was loaded in place of the new one.
+If you replace the folder by hand instead, use the full release folder, including `agents/`, and fully restart Antigravity afterwards. Keep any backup of the old folder outside the plugins directory. A renamed copy left inside the plugins directory was loaded in place of the new one.
 
 The [changelog](CHANGELOG.md) has the upgrade notes for each release.
 
@@ -391,7 +394,7 @@ Build a release tarball of the current commit:
 python3 scripts/build_tarball.py
 ```
 
-It writes `dist/swarm-coordinator-v<version>-<commit>.tar.gz`. A copy unpacked from the tarball shows the same version line as the checkout it was built from.
+It writes `dist/swarm-coordinator-v<version>-<commit>.tar.gz`. The tarball includes `agents/`. A copy unpacked from the tarball shows the same version line as the checkout it was built from.
 
 ## License and Disclaimers
 

@@ -281,7 +281,7 @@ const FIELD_DEFS = {
     label: 'Fresh coordinator per wave',
     type: 'boolean',
     description:
-      'When true, ends each wave by writing a handoff note and starting the next wave in a new conversation; set false to keep one coordinator across waves.',
+      'When true, writes a handoff note and starts the next wave in a new chat, or with a lead worker in a light chat. When false, the original coordinator runs every wave.',
     policy: true,
   },
   unattended: {

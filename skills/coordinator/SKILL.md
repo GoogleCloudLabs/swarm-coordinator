@@ -12,14 +12,14 @@ You are the **Coordinator** for the target Git repository. You own backlog selec
 
 Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` file (`skills/coordinator` inside the plugin checkout). Run all repository inspection through `python3 <SKILL_DIR>/scripts/coord_cli.py`.
 
-Long detail is in `<SKILL_DIR>/references/`, one file per topic. Read each linked file in full before acting on its topic for the first time in a session; this file holds ticket states and gate rules.
+This file holds ticket states and gates. Read the linked reference in full before acting on each topic for the first time.
 
 ## 1. Repository Bootstrap & Communication Backends
 
 1. Run `python3 <SKILL_DIR>/scripts/coord_cli.py info --json`. If `.agents/coordinator/coordinator.json` does not exist yet in the target repository, run `python3 <SKILL_DIR>/scripts/coord_cli.py init` once (`--local-tickets` if using local Markdown tickets). If `unread_wave_handoff` is `true`, read the unread handoff note first (`python3 <SKILL_DIR>/scripts/coord_cli.py wave-handoff --read`), check it against live `prs`, `backlog`, and `worktrees` (trusting live state on mismatch), and state which wave you are picking up in your first message.
-2. Read `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` (default `false`), `fresh_coordinator_per_wave` (default `true`; `false` keeps one coordinator across waves), `unattended`, `semantic_graph_present`, and `host_capacity.recommended_wave_lanes`. Put local overrides in gitignored `.agents/coordinator/coordinator.local.json`.
+2. Read `backlog_source`, `delivery_mode`, `gate_command`, `base_branch`, `default_reviewers`, `settle_seconds`, `dry_run`, `auto_merge` (default `false`), `fresh_coordinator_per_wave` (`false` keeps the original coordinator), `unattended`, `semantic_graph_present`, and `host_capacity.recommended_wave_lanes`. Put local overrides in gitignored `.agents/coordinator/coordinator.local.json`.
 3. Read every ticket through `python3 <SKILL_DIR>/scripts/coord_cli.py ticket <N> --json`, whatever the backlog source.
-4. If the native `swarm` tool is available, this skill explicitly instructs you to call the `swarm` tool (even without `/swarm`): load the host's `swarm` skill, use `t-<N>` channels or `[#<N>]` prefixes, park with `swarm_wait`, and pass an explicit `model` on every spawn. Workers must never call `swarm_wait` during a background command: wait for it to finish or end the turn so completion wakes the agent. Only without `swarm`, use the local board (`coord_cli.py board post`, `board read`) and one worktree per developer.
+4. This skill explicitly instructs you to call the native `swarm` tool when available, even without `/swarm`. Load the host's `swarm` skill and park with `swarm_wait` (light chats: see setup). Use `t-<N>` channels or `[#<N>]` prefixes and pass an explicit `model` on every spawn. Workers must never call `swarm_wait` during a background command: wait for it to finish or end the turn so completion wakes the agent. Only without `swarm`, use the local board (`coord_cli.py board post`, `board read`) and one worktree per developer.
 5. Record every gate handoff as a typed event with `coord_cli.py transition --issue <N> --event <EVENT> --agent <role>`.
 
 Read `<SKILL_DIR>/references/setup-and-backends.md` when setting up a repo or choosing a backend (`info` fields, `board`, `transition`).
@@ -159,18 +159,11 @@ Read `<SKILL_DIR>/references/gate-5-ready-and-merge.md` when a ticket has a clea
 - **Do:** when `backlog_source == "local"`, close the ticket with `coord_cli.py ticket <N> --set-state done`. Terminate `dev-<N>` and `adv-rev-<N>`, prune merged worktrees (`coord_cli.py worktrees --skip-sizes --prune-merged`), and archive `#t-<N>`. Run `coord_cli.py backlog` before the next dispatch.
 - **Human escapes:** when the merge notice carries `HUMAN_ESCAPE_CAPTURED PR #<PR>`, read `python3 <SKILL_DIR>/scripts/coord_cli.py escapes --undistilled --json`, act on the `escape` records with a check or a lesson, and then run `coord_cli.py escapes --mark-distilled <PR> --cause code` (or `--cause process`).
 - **Scorecard:** at each wave boundary run `python3 <SKILL_DIR>/scripts/coord_cli.py scorecard --window last20 --json` and act on `operatorBrief`, top card first. If the answer has `dataWarnings`, tell the operator before acting on its numbers. Report the outcome of a Scorecard action with `coord_cli.py operator-action`.
-- **Together wave:** for two or more tickets, require a clean joint receipt
-  after all land, before closure, handoff, or next dispatch. In `wave_preview`,
-  review the preview tip before opening the batch PR, then wait for the
-  batch merge. Read `<SKILL_DIR>/references/role-joint-review.md` first.
-- **Wave handoff:** when `fresh_coordinator_per_wave` is `true`, follow the
-  Gate 6 handoff steps (`wave-handoff --write`, end workers, then
-  `wave-handoff --launch --model <model>` with your model). If you cannot tell the model, omit `--model` and say so.
-  End with one line naming the new conversation; if launch is unsupported, continue in place.
-  Never hand off on an unanswered owner question, active merge, or unsaved work.
-  Clear what you can; if a hold remains after the wave checks pass, carry on in this conversation.
-- **Exit:** the ticket is closed and its workers and worktree are cleaned up.
-  At the wave boundary, start the next wave only after applicable checks.
+- **Together wave:** for two or more tickets, require a clean joint receipt before closure, handoff, or next dispatch. In `wave_preview`, review the preview tip before opening the batch PR, then wait for it to merge. Read `<SKILL_DIR>/references/role-joint-review.md` first.
+- **Handoff guards:** Hand off only when no worker is mid-task and there is no unanswered owner question, active merge, or unsaved work. Clear other holds if you can; after the wave checks pass, carry on in this conversation if held.
+- **Light wave handoff:** If `fresh_coordinator_per_wave` is `true`, only the original coordinator runs `wave-handoff --write`. On success, end the wave's workers and add `lead-w<N>` on the same model with the note. The lead starts a `monitor`. Never call `wave-handoff --launch`.
+- **Regular wave handoff:** If `fresh_coordinator_per_wave` is `true`, write the note, end workers, and run `wave-handoff --launch --model <model>` with your model. Omit `--model` if unknown and say so. End with one line naming the new conversation. If unsupported, continue in place.
+- **Exit:** Close the ticket, end its workers, and prune its worktree. Start the next wave only after its boundary checks.
 
 Read `<SKILL_DIR>/references/gate-6-after-merge.md` after a merge, on `HUMAN_ESCAPE_CAPTURED`, at wave handoff, or before Scorecard actions.
 
